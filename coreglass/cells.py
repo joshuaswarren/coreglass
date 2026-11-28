@@ -114,7 +114,7 @@ for p in $(seq 1 {int(cell.get('pairs', 5))}); do
     curl -fsS http://127.0.0.1:$port/v1/chat/completions -H 'Content-Type: application/json' -d \\
       '{{"model":"{model_id}","messages":[{{"role":"user","content":"warm up"}}],"max_tokens":1,"temperature":0,"enable_thinking":false}}' >/dev/null
     echo "{MARK} run $p $v gate $(qwait)"
-    {py} {bench} --endpoint http://127.0.0.1:$port/v1/chat/completions --model {model_id} --prompt-file {prompt} \\
+    {py} -u {bench} --endpoint http://127.0.0.1:$port/v1/chat/completions --model {model_id} --prompt-file {prompt} \\
       --max-tokens 128 --timeout 300 --repeats 1 --concurrency {levels} 2> $work/$p-$v/bench.err |\\
       tee $work/$p-$v/bench.out | sed 's/^/{MARK} bench /'
     grep 'Chat completion: .* 128 tokens' $work/$p-$v/log | sed 's/^/{MARK} log /'
