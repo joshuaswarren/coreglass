@@ -1,0 +1,119 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from coreglass import app as appmod
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def fixture_app(tmp):
+    data = Path(tmp) / "data"
+    prefs = Path(tmp) / "prefs" / "app.json"
+    with mock.patch.object(appmod, "DATA", data), mock.patch.object(appmod, "PREFS", prefs):
+        yield appmod.App(), data, prefs
+
+
+class State(unittest.TestCase):
+    def test_a_fresh_app_is_idle_on_synthwave_with_no_session(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            st = a.state()
+            self.assertEqual((st["mode"], st["theme"], st["samples"], st["error"]), ("idle", "synthwave", 0, None))
+            self.assertEqual(st["palette"], "synthwave")
+            self.assertTrue((data / "captures").is_dir())
+
+    def test_set_theme_rejects_unknown_names_and_persists_the_pick(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, prefs):
+            a.set_theme("omarchy")
+            self.assertEqual(a.theme_name, "omarchy")
+            self.assertEqual(json.loads(prefs.read_text())["theme"], "omarchy")
+            a.set_theme("neon-1999")
+            self.assertEqual(a.theme_name, "synthwave")
+
+    def test_state_returns_the_last_twelve_log_lines(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _):
+            for i in range(15):
+                a.say(f"step {i}")
+            self.assertEqual(len(a.state()["log"]), 12)
+            self.assertIn("step 14", a.state()["log"][-1])
+
+
+class Captures(unittest.TestCase):
+    def test_only_captures_that_open_with_a_meta_line_are_listed(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            caps = data / "captures"
+            good = caps / "m2-20261101T000000Z.jsonl"
+            good.write_text(json.dumps({"meta": {"host": "m2", "model": "qwen3"}}) + "\n")
+            (caps / "dead-20261102T000000Z.jsonl").write_text("")  # stopped before the sampler spoke
+            (caps / "m2-20261101T000000Z.run.json").write_text(json.dumps({"seconds": 12.34,
+                "steps": [{"label": "idle"}, {"label": "bench"}]}))
+            rows = a.captures()
+            self.assertEqual([r["name"] for r in rows], [good.name])
+            row = rows[0]
+            self.assertEqual((row["host"], row["model"], row["kind"]), ("m2", "qwen3", "run"))
+            self.assertEqual(row["steps"], ["idle", "bench"])
+            self.assertFalse(row["built"])
+
+
+def serve(a):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), appmod.handler(a))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def get(port, path):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def post(port, path):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+class Handler(unittest.TestCase):
+    def test_state_and_pages_and_the_theme_post(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _):
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, body = get(port, "/api/state")
+                self.assertEqual((code, json.loads(body)["mode"]), (200, "idle"))
+                code, body = get(port, "/")
+                self.assertEqual((code, body[:15]), (200, b"<!doctype html>"))
+                code, body = post(port, "/api/theme?name=omarchy")
+                self.assertEqual(code, 200)
+                self.assertEqual(a.theme_name, "omarchy")
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_out_traversal_and_unknown_paths_get_404(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            (data / "out").mkdir(exist_ok=True)
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                self.assertEqual(get(port, "/nope")[0], 404)
+                self.assertEqual(post(port, "/api/nope")[0], 404)
+                self.assertEqual(get(port, "/out/../captures/x.jsonl")[0], 404)
+                self.assertEqual(get(port, "/out/missing.html")[0], 404)
+            finally:
+                server.shutdown(); server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
