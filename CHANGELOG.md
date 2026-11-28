@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.4
+
+### Added
+
+- A test parses `ledger.example.toml` and `hosts.example.toml` (the files
+  users copy) and pins their schema against the real readers, so a key
+  rename in either side fails CI instead of a user's run.
+
+### Data
+
+- Nightly ledger rows for 2026-11-10 through 2026-11-12 with their
+  measured tables.
+
 ## 0.2.3
 
 ### Added
