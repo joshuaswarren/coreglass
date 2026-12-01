@@ -90,7 +90,15 @@ def resolve(name):
 
 
 def ssh(host, cmd, stdin="", timeout=120, text=True):
-    """Return text by default; cell captures request unmodified bytes with text=False."""
+    """Return text by default; cell captures request unmodified bytes with text=False.
+    `local = true` in the host's own hosts.toml entry runs the command here instead of
+    sshing home: a machine whose self key-auth is unavailable, so an on-host ledger run (the
+    guard-row payload) can only probe itself locally."""
+    if host.get("local") is True:
+        return subprocess.run(["bash", "-c", cmd],
+                              input=stdin.encode() if not text and isinstance(stdin, str) else stdin,
+                              text=text, capture_output=True,
+                              timeout=timeout)
     return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host["ssh"], cmd],
                           input=stdin.encode() if not text and isinstance(stdin, str) else stdin,
                           text=text, capture_output=True,
