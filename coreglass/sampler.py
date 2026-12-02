@@ -39,6 +39,15 @@ def cpu_times():
     return out
 
 
+def cpu_busy(prev, cur, n=0):
+    """Busy fraction per CPU id, at least `n` long; an offline CPU, or one with no previous reading, reads 0.0."""
+    busy = [0.0] * max(n, max(cur, default=-1) + 1)
+    for i, (tot, idle) in cur.items():
+        if i in prev and tot > prev[i][0]:
+            busy[i] = round(min(max(1 - (idle - prev[i][1]) / (tot - prev[i][0]), 0.0), 1.0), 3)
+    return busy
+
+
 def clusters():
     have = set(cpu_times())
     pols = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"), key=lambda p: int(p.rsplit("policy", 1)[1]))
@@ -196,6 +205,7 @@ def main():
     model = read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
+    width = max([*prev_cpu, *(i for c in cl for i in c["cpus"])], default=-1) + 1  # readers index `cpu` by these ids
     started, t0 = time.time(), time.monotonic()
     print(json.dumps({"meta": {
         "host": socket.gethostname(), "kernel": os.uname().release, "model": model, "hz": hz,
@@ -211,12 +221,8 @@ def main():
         now, cpu, irq, sysc, proc = time.monotonic(), cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
         cur_eng = {name: read_kv(p) for name, p in eng.items()}
         dt = now - prev_t
-        busy = []
-        for i in sorted(cpu):
-            tot, idle = cpu[i][0] - prev_cpu[i][0], cpu[i][1] - prev_cpu[i][1]
-            busy.append(round(1 - idle / tot, 3) if tot > 0 else 0.0)
         sample = {
-            "t": round(now - t0, 3), "cpu": busy,
+            "t": round(now - t0, 3), "cpu": cpu_busy(prev_cpu, cpu, width),
             "khz": {c["label"]: int(read(c["path"] + "/scaling_cur_freq", "0") or 0) for c in cl},
             "w": {lab: round(int(read(p, "0") or 0) / 1e6, 2) for (k, lab), p in rails.items() if k == "w"},
             "c": {lab: round(int(read(p, "0") or 0) / 1e3, 1) for (k, lab), p in rails.items() if k == "c"},
