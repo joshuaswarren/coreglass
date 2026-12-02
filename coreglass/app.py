@@ -87,37 +87,49 @@ class App:
 
     def start_live(self, name):
         self._begin("live", name)
-        host = remote.resolve(name)
+        host, cancel = remote.resolve(name), self.cancel
         record = self._record(name)
         self.capture = Path(record).name
 
         def go():
             self.say(f"connecting to {host['ssh']} …")
-            self.session = Session(host["ssh"], 10, record).start()
-            self.say("streaming · recording " + Path(record).name)
+            if self._adopt(Session(host["ssh"], 10, record).start(), cancel):
+                self.say("streaming · recording " + Path(record).name)
         self._thread(go)
 
     def start_run(self, name):
         self._begin("run", name)
-        record = self._record(name)
+        record, cancel = self._record(name), self.cancel
         self.capture = Path(record).name
+        # the run stops its own session when cancelled, so a late one is only left unshown
         self._thread(lambda: remote.run_cmd(name, [], [], True, 10, None, False, False, 8, 4, 10, record,
-                                            attach=lambda s: setattr(self, "session", s), log=self.say,
-                                            cancel=self.cancel, wait=600))
+                                            attach=lambda s: self._adopt(s, cancel, own=False), log=self.say,
+                                            cancel=cancel, wait=600))
 
     def start_replay(self, capture):
         self._begin("replay", Path(capture).stem)
-        self.capture = Path(capture).name
+        self.capture, cancel = Path(capture).name, self.cancel
         path = DATA / "captures" / self.capture
 
         def go():
-            self.session = Session("replay", 10, None, None, str(path), 1.0).start()
-            self.say(f"replaying {path.name}")
+            if self._adopt(Session("replay", 10, None, None, str(path), 1.0).start(), cancel):
+                self.say(f"replaying {path.name}")
         self._thread(go)
+
+    def _adopt(self, s, cancel, own=True):
+        """Show `s` unless the user moved on while it connected; a cancelled session we own is stopped, not leaked."""
+        with self.lock:
+            if not cancel.is_set():
+                self.session = s
+                return True
+        if own:
+            s.stop()
+        return False
 
     def stop(self):
         self.cancel.set()
-        s, self.session = self.session, None
+        with self.lock:
+            s, self.session = self.session, None
         if s:
             s.stop()
         with self.lock:
