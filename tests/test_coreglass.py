@@ -78,6 +78,22 @@ class Ingest(unittest.TestCase):
         self.assertEqual({lim["label"]: lim["value"] for lim in out["limits"]},
                          {"Quiet-box load1 (max)": 0.28, "PSI cpu avg10 (max)": 0.10})
 
+    def test_ingest_accepts_a_relative_root(self):
+        """`coreglass ingest-lab --root lab` from the directory that holds `lab`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            win = Path(tmp) / "lab/GemvBw/w1"
+            win.mkdir(parents=True)
+            (win / "q.ndjson").write_text(json.dumps({"k": "pat", "arm": "null_r8", "med_wall_gb_s": 100.0}) + "\n"
+                                          + json.dumps({"k": "pat", "arm": "contiguous_r8", "med_wall_gb_s": 200.0}))
+            here = os.getcwd()
+            os.chdir(tmp)
+            try:
+                bundle = ingest.ingest(root="lab")
+            finally:
+                os.chdir(here)
+        self.assertEqual(bundle["sources"], ["GemvBw/w1"])
+        self.assertEqual(bundle["kernels"][0]["src"], "GemvBw/w1/q.ndjson")
+
     def test_ane_run_takes_median_and_power_in_watts(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "AneSpeed/run1"
