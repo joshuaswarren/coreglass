@@ -450,6 +450,17 @@ class Remote(unittest.TestCase):
         self.assertEqual(metrics["off · c4 server decode tok/s"]["median"], 21.5)  # median of the 4 requests
         self.assertEqual(texts, {"off": ["aa"], "on": ["aa"]})
 
+    def test_cell_parse_reads_each_concurrency_level_from_its_own_log_lines(self):
+        """The bench runs the levels in order, so the server logs 1, then 4, then 8 completions."""
+        res = lambda c: json.dumps({"type": "result", "concurrency": c, "aggregate_tok_s": 50.0,
+                                    "request_results": [{"ttft_ms": 500.0, "completion_text_sha256": "aa"}]})
+        rates = [90.0] + [40.0] * 4 + [20.0] * 8
+        text = "\n".join(["@@cell run 1 off gate 1 0.99 0.0", *(f"@@cell bench {res(c)}" for c in (1, 4, 8)),
+                          *(f"@@cell log Chat completion: 128 tokens ({t} tok/s)" for t in rates)])
+        metrics, _, _, _ = cells.parse(text, {"concurrency": [1, 4, 8]})
+        self.assertEqual(metrics["off · c4 server decode tok/s"]["median"], 40.0)
+        self.assertEqual(metrics["off · c8 server decode tok/s"]["median"], 20.0)
+
 
 class CellArtifacts(unittest.TestCase):
     """A server cell keeps its full raw output — the benchmark's stdout and stderr, the server's log, and the

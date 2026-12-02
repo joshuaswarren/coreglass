@@ -150,11 +150,13 @@ def parse(text, cell):
             "c1 aggregate tok/s": [r["bench"][1]["aggregate_tok_s"] for r in good],
             "c1 TTFT ms": [r["bench"][1]["request_results"][0]["ttft_ms"] for r in good],
         }
-        for c in cell.get("concurrency", [1, 4]):
-            if c != 1:
+        levels = cell.get("concurrency", [1, 4])
+        for i, c in enumerate(levels):
+            if c != 1:  # the bench runs the levels in order, so level c's log lines follow every earlier level's
+                a = sum(levels[:i])
                 series[f"c{c} aggregate tok/s"] = [r["bench"][c]["aggregate_tok_s"] for r in good if c in r["bench"]]
-                series[f"c{c} server decode tok/s"] = [statistics.median(r["server"][1:1 + c]) for r in good
-                                                       if len(r["server"]) >= 1 + c]
+                series[f"c{c} server decode tok/s"] = [statistics.median(r["server"][a:a + c]) for r in good
+                                                       if len(r["server"]) >= a + c]
         for name, vs in series.items():
             if vs:
                 out[f"{v} · {name}"] = {"median": round(statistics.median(vs), 2), "min": min(vs), "max": max(vs),
