@@ -85,6 +85,43 @@ def post(port, path):
         return e.code, e.read()
 
 
+class Sessions(unittest.TestCase):
+    def test_a_session_still_connecting_when_replaced_is_stopped_not_leaked(self):
+        """Switching target while the first sampler connects must stop the first stream, not keep it recording."""
+        made = []
+
+        class Slow:
+            def __init__(self, *args, **kw):
+                self.gate, self.stopped = threading.Event(), False
+                made.append(self)
+
+            def start(self):
+                self.gate.wait(5)
+                return self
+
+            def stop(self):
+                self.stopped = True
+
+        def until(cond):
+            for _ in range(200):
+                if cond():
+                    return
+                threading.Event().wait(0.01)
+
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _), \
+                mock.patch.object(appmod, "Session", Slow), \
+                mock.patch.object(appmod.remote, "resolve", lambda n: {"name": n, "ssh": n}):
+            a.start_live("first")
+            a.start_live("second")
+            until(lambda: len(made) == 2)
+            made[1].gate.set()
+            until(lambda: a.session is made[1])
+            made[0].gate.set()
+            until(lambda: made[0].stopped)
+            self.assertTrue(made[0].stopped)
+            self.assertIs(a.session, made[1])
+
+
 class Handler(unittest.TestCase):
     def test_state_and_pages_and_the_theme_post(self):
         with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _):
