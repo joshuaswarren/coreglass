@@ -205,7 +205,7 @@ def ingest(root=None, host_profile_dir=None, gemv_dir=None, ane_dir=None,
     root = root or os.environ.get(LAB_ROOT_ENV)
     if not root:
         raise SystemExit(f"ingest-lab needs --root <artifacts dir> or ${LAB_ROOT_ENV}")
-    root = Path(root).expanduser()
+    root = Path(root).expanduser().resolve()  # inputs are resolved before relative_to(root)
     hp = Path(host_profile_dir) if host_profile_dir else newest(root, "*HostProfile*/*/host-split.json")
     gw = Path(gemv_dir) if gemv_dir else newest(root, "*GemvBw*/**/q.ndjson")
     bundle = {"schema": "coreglass/v1", "sources": []}
