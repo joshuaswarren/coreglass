@@ -188,6 +188,27 @@ class Remote(unittest.TestCase):
         finally:
             remote.preflight = real
 
+    def test_a_run_cancelled_while_it_waits_for_the_host_never_starts(self):
+        """Stop in the app while a run waits for a busy host: the run must not start once the host is ready."""
+        import threading
+        from unittest import mock
+        cancel, opened = threading.Event(), []
+
+        def preflight(host):
+            busy = not cancel.is_set()
+            cancel.set()  # the user presses Stop during the first wait
+            return {"reachable": True, "gpu_lock_held": False, "load1": 2.0 if busy else 0.1, "busy": []}
+
+        def session(*args, **kw):
+            opened.append(args)
+            raise SystemExit("a session opened")
+        with mock.patch.object(remote, "preflight", preflight), mock.patch.object(remote, "Session", session), \
+                mock.patch.object(remote, "resolve", lambda n: {"name": n, "ssh": n}):
+            with self.assertRaises(SystemExit):
+                remote.run_cmd("t", [], [], True, 10, None, False, False, 0, 0, 1, None, log=lambda m: None,
+                               cancel=cancel, wait=0.5)
+        self.assertEqual(opened, [])
+
     def test_probe_steps_follow_clusters_and_mlx(self):
         meta = {"clusters": [{"label": "E", "cpus": [0, 1]}, {"label": "P0", "cpus": [2, 3]}]}
         steps = remote.probe_steps({"mlx_python": "/x/python"}, meta, 10)

@@ -187,18 +187,19 @@ def kernel_log(host, since):
     return [ln for ln in p.stdout.splitlines() if "UFW BLOCK" not in ln][-20:]
 
 
-def wait_ready(host, seconds, log, poll=60, only=lambda problem: True):
-    """Poll the preflight until the host has no blockers (those `only` selects) or `seconds` pass. The run then
-    checks again itself."""
+def wait_ready(host, seconds, log, poll=60, only=lambda problem: True, cancel=None):
+    """Poll the preflight until the host has no blockers (those `only` selects), `seconds` pass, or `cancel` is set.
+    The run then checks again itself."""
+    cancel = cancel or threading.Event()
     deadline, last = time.time() + seconds, None
-    while time.time() < deadline:
+    while time.time() < deadline and not cancel.is_set():
         problems = [p for p in blockers(preflight(host), host) if only(p)]
         if not problems:
             return
         if problems != last:
             log(f"waiting up to {(deadline - time.time()) / 60:.0f} min: {'; '.join(problems)}")
             last = problems
-        time.sleep(min(poll, max(0.0, deadline - time.time())))
+        cancel.wait(min(poll, max(0.0, deadline - time.time())))
 
 
 MARK = "@@coreglass"
@@ -220,14 +221,17 @@ def turn_script(host, plan, baseline, gap):
 def run_cmd(name, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, secs, record,
             attach=None, log=lambda msg: print(msg, flush=True), cancel=None, wait=0, overrides=None):
     """Capture `name` while running marked steps. `attach(session)` lets a GUI show the stream; `cancel` (a
-    threading.Event) stops before the next step. `wait` seconds lets a busy host become ready first; on a host with
-    `gpu_turn` it bounds the queue wait for the one ticket that runs every GPU step. `overrides` replace host keys."""
+    threading.Event) ends the wait for the host and stops before the next step. `wait` seconds lets a busy host
+    become ready first; on a host with `gpu_turn` it bounds the queue wait for the one ticket that runs every GPU
+    step. `overrides` replace host keys."""
     host = {**resolve(name), **(overrides or {})}
     if wait and not force:
         if host.get("gpu_turn"):  # a rebooting host cannot queue yet; the ticket itself waits for the GPU
-            wait_ready(host, wait, log, only=lambda problem: problem.startswith("unreachable"))
+            wait_ready(host, wait, log, only=lambda problem: problem.startswith("unreachable"), cancel=cancel)
         else:
-            wait_ready(host, wait, log)
+            wait_ready(host, wait, log, cancel=cancel)
+    if cancel and cancel.is_set():
+        raise SystemExit(f"{host['name']}: cancelled before the run started")
     return _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, secs, record, attach, log,
                 cancel, wait)
 
