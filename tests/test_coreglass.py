@@ -175,6 +175,25 @@ class Remote(unittest.TestCase):
         names = sorted(ln.split()[0] for ln in mods.read_text().splitlines()) if mods.exists() else []
         self.assertEqual(got, names)
 
+    def test_preflight_busy_ignores_its_own_ancestors_but_not_other_jobs(self):
+        """On a `local` target the coreglass process that asks is an ancestor, and its argv carries the step
+        commands, so a busy pattern from those steps must not make the run refuse itself."""
+        import subprocess, sys
+        marker = "coreglass-test-job-7f3a"
+        pats = json.dumps([marker])
+        parent = f"{sys.executable} - '' '' '{pats}'; exit $?"
+        own = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True, timeout=30)
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertEqual(json.loads(own.stdout)["busy"], [])
+        job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
+        try:
+            other = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True,
+                                   timeout=30)
+        finally:
+            job.kill()
+            job.wait()
+        self.assertEqual(len(json.loads(other.stdout)["busy"]), 1)
+
     def test_wait_ready_polls_until_quiet_and_gives_up_at_deadline(self):
         loads, real = iter([2.0, 0.9, 0.1, 0.1]), remote.preflight
         remote.preflight = lambda h: {"reachable": True, "gpu_lock_held": False, "load1": next(loads), "busy": []}
