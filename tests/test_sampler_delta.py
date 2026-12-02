@@ -58,6 +58,27 @@ class ProcDelta(unittest.TestCase):
         self.assertLessEqual(len(d["threads"]), 8)
 
 
+class CpuBusy(unittest.TestCase):
+    """Every reader indexes `cpu` by CPU id (meta clusters list ids), so the list must be id-indexed."""
+
+    def test_the_list_is_indexed_by_cpu_id_when_a_cpu_is_offline(self):
+        prev = {0: (100, 50), 1: (100, 50), 3: (100, 50)}
+        cur = {0: (200, 100), 1: (200, 50), 3: (200, 150)}
+        busy = sampler.cpu_busy(prev, cur)
+        self.assertEqual(busy[1], 1.0)
+        self.assertEqual(busy[3], 0.0)                 # cpu 3 was idle; cpu 2 is offline
+        self.assertEqual(len(busy), 4)
+
+    def test_a_cpu_that_comes_online_mid_run_does_not_crash_the_sampler(self):
+        prev = {0: (100, 50)}
+        cur = {0: (200, 50), 1: (40, 10)}
+        self.assertEqual(sampler.cpu_busy(prev, cur), [1.0, 0.0])
+
+    def test_the_list_keeps_its_width_when_the_last_cpu_goes_offline(self):
+        prev = {0: (100, 50), 1: (100, 50)}
+        self.assertEqual(sampler.cpu_busy(prev, {0: (200, 50)}, 2), [1.0, 0.0])
+
+
 class ReadKv(unittest.TestCase):
     def test_only_two_column_digit_rows_parse(self):
         import tempfile
