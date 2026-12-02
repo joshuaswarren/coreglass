@@ -27,9 +27,16 @@ def held(p):
             return False
         except BlockingIOError:
             return True
+mine, p = set(), os.getpid()
+while p > 1 and p not in mine:  # this preflight and its ancestors (a `local` run's own argv holds its steps)
+    mine.add(p)
+    try:
+        p = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
+    except OSError:
+        break
 busy = []
 for d in os.listdir("/proc"):
-    if d.isdigit() and int(d) != os.getpid():
+    if d.isdigit() and int(d) not in mine:
         try:
             cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
