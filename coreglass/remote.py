@@ -10,7 +10,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .live import Session
+from .live import Session, command
 
 HOSTS_FILE = Path.home() / ".config/coreglass/hosts.toml"
 
@@ -91,7 +91,7 @@ def resolve(name):
 
 def ssh(host, cmd, stdin="", timeout=120, text=True):
     """Return text by default; cell captures request unmodified bytes with text=False."""
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host["ssh"], cmd],
+    return subprocess.run(command(host["ssh"], cmd),
                           input=stdin.encode() if not text and isinstance(stdin, str) else stdin,
                           text=text, capture_output=True,
                           timeout=timeout)
@@ -315,8 +315,7 @@ def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, s
 def _turn(host, plan, baseline, gap, wait, log, open_session, finish):
     """Submit the GPU plan as one gpu_turn ticket and follow its markers. The capture starts when the ticket does,
     so the idle baseline never includes another job's turn. Gives up (and kills the ticket) after `wait` s queued."""
-    p = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host["ssh"],
-                          f"exec {host['gpu_turn']} -- bash -s"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    p = subprocess.Popen(command(host["ssh"], f"exec {host['gpu_turn']} -- bash -s"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          text=True)
     p.stdin.write(turn_script(host, plan, baseline, gap))
     p.stdin.close()

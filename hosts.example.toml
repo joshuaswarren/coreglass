@@ -1,6 +1,7 @@
 # Coreglass targets. Copy to ~/.config/coreglass/hosts.toml and edit.
 # Section name: the name you pass to `coreglass hosts|live|run`.
-# ssh:           SSH alias the viewer uses (key auth; no password prompts).
+# ssh:           SSH alias the viewer uses (key auth; no password prompts), or "local" to run every probe, ticket
+#                and sampler on the viewer itself (an on-host ledger run on a machine that cannot ssh to itself).
 # gpu_lock:      flock file that serializes GPU work on the target; --gpu-step and the MLX probe run under it.
 # mlx_python:    optional interpreter with MLX, enables the built-in GPU probe step.
 # llm_model:     optional MLX model directory; it adds a real LLM request to the probe
