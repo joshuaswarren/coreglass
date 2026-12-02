@@ -142,7 +142,7 @@ const es=new EventSource('/events');
 es.onmessage=e=>{if(paused)return;const m=JSON.parse(e.data);lastRecv=Date.now();
   if(m.meta){meta=m.meta;S=[];marks=[];toks=[]}else if(m.mark!==undefined)marks.push(m);else if(m.tokens)toks.push(...m.tokens.t);
   else if(m.cpu){
-    const k=Math.max(1,Math.round(meta.hz)), tail=S.slice(-(k-1));m.sirq={};
+    const k=Math.max(1,Math.round(meta.hz)), tail=S.slice(S.length-k+1);m.sirq={};
     for(const n in m.irq)m.sirq[n]=avg([...tail.map(s=>s.irq[n]||0),m.irq[n]]);
     S.push(m);if(S.length>WINDOW*meta.hz*2)S.splice(0,S.length-WINDOW*meta.hz)}};
 let markN=0;
