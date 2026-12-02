@@ -13,6 +13,12 @@ from . import livepage
 
 SAMPLER = Path(__file__).with_name("sampler.py")
 BACKLOG = 1200
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+
+
+def command(target, cmd):
+    """argv that runs shell `cmd` on `target`: in place for "local", else over ssh."""
+    return ["bash", "-c", cmd] if target == "local" else [*SSH, target, cmd]
 
 
 class Hub:
@@ -145,9 +151,7 @@ class Session:
         return self
 
     def _pump(self):
-        remote = ["python3", "-u", "-", "--hz", str(self.hz)]
-        cmd = remote if self.ssh == "local" else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", self.ssh, *remote]
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.proc = subprocess.Popen(command(self.ssh, f"python3 -u - --hz {self.hz}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.proc.stdin.write(SAMPLER.read_text())
         self.proc.stdin.close()
         for line in self.proc.stdout:
