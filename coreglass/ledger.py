@@ -335,7 +335,7 @@ def measure_macos(cfg, ref, log):
     host = {"name": "reference", "ssh": ref["ssh"], "mlx_python": f"{base}/{ref['venv']}/bin/python",
             "llm_runs": llm_runs(cfg, base, {})}
     steps = [s for s in remote.probe_steps(host, {"clusters": []}, 10) if s[2]]
-    reps, digests, skipped = [], [], []
+    reps, digests, skipped, failed = [], [], [], []
     limit = ref.get("gpu_busy_max")
     for i in range(ref.get("reps", cfg.get("reps", 3))):
         if limit is not None:  # the reference Mac serves other work: measure only on a quiet GPU
@@ -344,9 +344,14 @@ def measure_macos(cfg, ref, log):
                 log(f"reference rep {i + 1} skipped: GPU {busy}% busy (limit {limit}%)")
                 skipped.append(busy)
                 continue
-        out, sha = {}, {}
+        out, sha, ran = {}, {}, False
         for label, cmd, _ in steps:
             p = remote.ssh(host, "bash -s", cmd, timeout=1800)
+            if p.returncode:
+                log(f"reference {label} rep {i + 1}: rc {p.returncode} {p.stderr.strip()[-160:]}")
+                failed.append(label)
+                continue
+            ran = True
             res = next((json.loads(ln) for ln in reversed(p.stdout.splitlines()) if ln.startswith(remote.RESULT)), None)
             if res:
                 r = res["coreglass_result"]
@@ -357,10 +362,12 @@ def measure_macos(cfg, ref, log):
                         out[f"{label} · {name}"] = r[key]
             elif m := re.search(r"tflops=([\d.]+)", p.stdout):
                 out["GPU matmul TFLOPS"] = float(m[1])
-            else:
-                log(f"reference {label} rep {i + 1}: rc {p.returncode} {p.stderr.strip()[-160:]}")
-        reps.append(out)
-        digests.append(sha)
+        if ran:  # every step failing (an unreachable Mac) is no rep: the merger keeps the row with more reps
+            reps.append(out)
+            digests.append(sha)
+    if not reps and not skipped:
+        log("reference: no rep ran a step; no row")
+        return None
     p = remote.ssh(host, f"{shlex.quote(host['mlx_python'])} -c 'import mlx.core as m; print(m.__version__)'; "
                          "sw_vers -productVersion", timeout=60)
     ver, os_ver = (p.stdout.split() + ["-", "-"])[:2]
@@ -370,7 +377,8 @@ def measure_macos(cfg, ref, log):
             m["median"] = m["min"] if name.endswith(LOWER_IS_BETTER) else m["max"]
     row = {"chip": ref["chip"], "os": "macos", "stack": "macOS reference", "wheel": f"mlx {ver}",
            "driver": f"Metal (macOS {os_ver})", "kernel_id": "-", "reps": len(reps), "kernel_warnings": 0,
-           "failed_steps": [], "stat": "best" if ref.get("stat") == "best" else "median", "metrics": metrics,
+           "failed_steps": sorted(set(failed)), "stat": "best" if ref.get("stat") == "best" else "median",
+           "metrics": metrics,
            "digests": digest_sets(digests), "skipped_busy": skipped}
     if limit is not None and not reps:
         row["contaminated"] = f"GPU never quiet (last readings {skipped}% busy)"
@@ -680,7 +688,8 @@ def run_cmd(only, reference, stacks=(), log=lambda msg: print(msg, flush=True), 
 
     jobs = [lambda t=t: target_job(t) for t in cfg["targets"] if not only or t["host"] in only]
     if reference and cfg.get("reference") and not cells_only:
-        jobs.append(lambda: merge(measure_macos(cfg, cfg["reference"], lambda msg: log(f"[reference] {msg}"))))
+        jobs.append(lambda: (row := measure_macos(cfg, cfg["reference"], lambda msg: log(f"[reference] {msg}")))
+                    and merge(row))
     with ThreadPoolExecutor(max_workers=len(jobs) or 1) as ex:
         for f in [ex.submit(j) for j in jobs]:
             f.result()

@@ -142,6 +142,32 @@ class QuietWindowTests(unittest.TestCase):
         ledger.quiet_command(no_hooks, log.append, "quiet_set", 5)
 
 
+class MacosReferenceTests(unittest.TestCase):
+    """The merger keeps the row with more good reps, so a rep whose steps all failed must not count as one."""
+
+    REF = {"base": "/Users/x/ref", "venv": "venv", "ssh": "mac-fixture-never-dialed", "chip": "M1 Max"}
+    OK = '{"coreglass_result": {"decode_tok_s": 30.0, "prefill_tok_s": 900.0, "ttft_ms": 80.0}, "token_unix": []}'
+
+    def measure(self, answer):
+        import subprocess
+        from unittest import mock
+
+        def ssh(host, cmd, stdin="", timeout=120, text=True):
+            rc, out = answer(stdin)
+            return subprocess.CompletedProcess(cmd, rc, out, "ssh: connect to host: Connection refused" if rc else "")
+        with mock.patch.object(ledger.remote, "ssh", ssh):
+            return ledger.measure_macos({**CFG, "reps": 2}, self.REF, lambda msg: None)
+
+    def test_an_unreachable_reference_yields_no_row(self):
+        self.assertIsNone(self.measure(lambda stdin: (255, "")))
+
+    def test_a_failed_step_is_recorded_and_its_rep_still_counts(self):
+        row = self.measure(lambda stdin: (1, "") if "mx.random.normal" in stdin else (0, self.OK))
+        self.assertEqual(row["reps"], 2)
+        self.assertEqual(row["failed_steps"], ["GPU matmul"])
+        self.assertEqual(row["metrics"]["Q8 · mlx · decode tok/s"]["median"], 30.0)
+
+
 class BuildTests(unittest.TestCase):
     def test_resolve_and_a_full_build_of_the_reference(self):
         self.assertEqual(build.resolve("reference"), str(build.REFERENCE))
