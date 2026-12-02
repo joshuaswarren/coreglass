@@ -44,7 +44,7 @@ def cpu_busy(prev, cur, n=0):
     busy = [0.0] * max(n, max(cur, default=-1) + 1)
     for i, (tot, idle) in cur.items():
         if i in prev and tot > prev[i][0]:
-            busy[i] = round(1 - (idle - prev[i][1]) / (tot - prev[i][0]), 3)
+            busy[i] = round(min(max(1 - (idle - prev[i][1]) / (tot - prev[i][0]), 0.0), 1.0), 3)
     return busy
 
 
@@ -205,7 +205,7 @@ def main():
     model = read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
-    width = max(prev_cpu, default=-1) + 1  # readers index `cpu` by the ids in meta clusters
+    width = max([*prev_cpu, *(i for c in cl for i in c["cpus"])], default=-1) + 1  # readers index `cpu` by these ids
     started, t0 = time.time(), time.monotonic()
     print(json.dumps({"meta": {
         "host": socket.gethostname(), "kernel": os.uname().release, "model": model, "hz": hz,
