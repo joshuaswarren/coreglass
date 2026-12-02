@@ -1,11 +1,14 @@
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
-from coreglass import live, page, theme
+from coreglass import live, livepage, page, theme
 
 
 class Hub(unittest.TestCase):
@@ -86,6 +89,25 @@ class Render(unittest.TestCase):
         blob = doc.split('id="coreglass-summary">', 1)[1].split("</script>", 1)[0]
         self.assertEqual(json.loads(blob)["findings"][0]["factor"], 2.5)
         self.assertNotIn("</scr" + "ipt>", blob)  # "</" is escaped inside the JSON blob
+
+
+@unittest.skipUnless(shutil.which("node"), "runs the page's script in node")
+class LiveIrqAverage(unittest.TestCase):
+    def sirq(self, hz, rates):
+        """The page's own SSE handler, fed one meta line and `rates` samples; returns the last 1 s IRQ average."""
+        handler = re.search(r"es\.onmessage=e=>\{(.*?)\}\};\n", livepage.render("t"), re.S).group(1) + "}"
+        js = ("let meta=null,S=[],marks=[],toks=[],paused=false,lastRecv=0;const WINDOW=60;"
+              "const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;"
+              f"const on=e=>{{{handler}}};const send=m=>on({{data:JSON.stringify(m)}});"
+              f"send({{meta:{{hz:{hz}}}}});for(const r of {json.dumps(rates)})send({{t:0,cpu:[0],irq:{{gpu_fw:r}}}});"
+              "console.log(S[S.length-1].sirq.gpu_fw)")
+        return float(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+    def test_at_one_hz_the_one_second_average_is_the_last_sample(self):
+        self.assertEqual(self.sirq(1, [100, 100, 100, 0]), 0.0)
+
+    def test_at_ten_hz_it_averages_the_last_ten_samples(self):
+        self.assertEqual(self.sirq(10, [100] * 12 + [0] * 5), 50.0)
 
 
 if __name__ == "__main__":
