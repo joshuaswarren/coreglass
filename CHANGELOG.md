@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.5
+
+### Added
+
+- The test suite now covers the app server state, the captures listing and its
+  handler, `live.Hub`, replay sessions, `page.render`, apppage, livepage,
+  servestep, theme, views, compare, `ingest.capture`, model, the sampler's
+  delta helpers, and the daily ledger's pure machinery plus the build pipeline
+  (#22-#27).
+
+### Fixed
+
+- The bench runs unbuffered so a kill keeps its raw stdout (#21); the sampler
+  indexes per-CPU busy by CPU id (#31); the remote preflight busy scan skips
+  its own ancestors (#32) and a run cancelled while it waits for the host
+  never starts (#37); a `local=true` host probe runs in place (#29); a macOS
+  reference rep needs one step that ran (#33); a session that finishes
+  connecting after the user moved on stops (#34); each concurrency level's
+  server log lines read at their own offset (#35); at 1 Hz the 1 s IRQ average
+  is the last sample, not the whole buffer (#36); `ingest` resolves the lab
+  root so a relative `--root` works (#38).
+
 ## 0.2.4
 
 ### Added
