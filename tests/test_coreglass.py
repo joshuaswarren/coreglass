@@ -244,6 +244,37 @@ class Remote(unittest.TestCase):
             job.wait()
         self.assertEqual(len(json.loads(other.stdout)["busy"]), 1)
 
+    def test_preflight_answers_on_a_host_without_proc(self):
+        """macOS has no /proc: a Mac target (the M1 Ultra Studio in hosts.toml) must still report load, the lock and
+        busy jobs instead of `unreachable: FileNotFoundError ... '/proc'`. Here /proc is hidden from the script."""
+        import shlex
+        hide_proc = "\n".join((
+            "import builtins, os, sys",
+            "isdir, exists, listdir, real_open = os.path.isdir, os.path.exists, os.listdir, builtins.open",
+            "def proc(p): return str(p) == '/proc' or str(p).startswith('/proc/')",
+            "def gone(p): raise FileNotFoundError(2, 'No such file or directory', str(p))",
+            "os.path.isdir = lambda p: False if proc(p) else isdir(p)",
+            "os.path.exists = lambda p: False if proc(p) else exists(p)",
+            "os.listdir = lambda p='.': gone(p) if proc(p) else listdir(p)",
+            "builtins.open = lambda p, *a, **k: gone(p) if proc(p) else real_open(p, *a, **k)",
+            "exec(sys.stdin.read())"))
+        marker = "coreglass-test-mac-9c2e"
+        parent = f"{sys.executable} -c {shlex.quote(hide_proc)} '' '' '{json.dumps([marker])}'; exit $?"
+        own = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True, timeout=30)
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertEqual(json.loads(own.stdout)["busy"], [])  # its own ancestors carry the marker; they never count
+        job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
+        try:
+            other = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True,
+                                   timeout=30)
+        finally:
+            job.kill()
+            job.wait()
+        self.assertEqual(other.returncode, 0, other.stderr)
+        got = json.loads(other.stdout)
+        self.assertEqual(len(got["busy"]), 1)
+        self.assertEqual(got["modules"], [])
+
     def test_wait_ready_polls_until_quiet_and_gives_up_at_deadline(self):
         loads, real = iter([2.0, 0.9, 0.1, 0.1]), remote.preflight
         remote.preflight = lambda h: {"reachable": True, "gpu_lock_held": False, "load1": next(loads), "busy": []}

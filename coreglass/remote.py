@@ -92,22 +92,29 @@ def held(p):
             return False
         except BlockingIOError:
             return True
+def processes():  # pid -> (parent pid, command line); macOS has no /proc, so ps answers there
+    if not os.path.isdir("/proc"):
+        rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True).stdout.decode(errors="replace")
+        return {int(r[0]): (int(r[1]), r[2] if len(r) > 2 else "")
+                for r in (ln.split(None, 2) for ln in rows.splitlines())
+                if len(r) > 1 and r[0].isdigit() and r[1].isdigit()}
+    table = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                ppid = int(open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()[1])
+                cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
+            except (OSError, IndexError, ValueError):
+                continue
+            table[int(d)] = (ppid, cmd)
+    return table
+table = processes()
 mine, p = set(), os.getpid()
 while p > 1 and p not in mine:  # this preflight and its ancestors (a `local` run's own argv holds its steps)
     mine.add(p)
-    try:
-        p = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
-    except OSError:
-        break
-busy = []
-for d in os.listdir("/proc") if os.path.isdir("/proc") else []:
-    if d.isdigit() and int(d) not in mine:
-        try:
-            cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
-        except OSError:
-            continue
-        if any(k in cmd for k in patterns + ["coreglass-spin"]):
-            busy.append(" ".join(cmd.split())[:100])
+    p = table.get(p, (1, ""))[0]
+busy = [" ".join(cmd.split())[:100] for pid, (_, cmd) in table.items()
+        if pid not in mine and any(k in cmd for k in patterns + ["coreglass-spin"])]
 model = open("/proc/device-tree/model").read().strip("\0\n") if os.path.exists("/proc/device-tree/model") else ""
 if not model and platform.system() == "Darwin":
     try:
