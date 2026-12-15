@@ -120,9 +120,12 @@ def _cuda_analyze(d, path):
             note = f"{regs or '?'} regs"
             if occ_pct is not None:
                 note += f", occupancy {occ_pct}"
+            if local_b and not spills and not (regs and regs >= 128):
+                note += f", {local_b} B local"
             out["attribution"].append(_att(
-                "gpu", name, spills or (regs or 0),
-                "spill-ops" if spills else ("registers" if regs else "bytes"),
+                "gpu", name,
+                spills or (regs if regs and regs >= 128 else 0) or local_b,
+                "spill-ops" if spills else ("registers" if regs and regs >= 128 else "bytes"),
                 src, note=note))
     if total_spills:
         out["flags"].insert(0, f"{total_spills} total spill ops across {d.get('kernel_count', '?')} kernels")
@@ -279,16 +282,36 @@ def _cpu_xray(d, path):
 # AGX / Xe shaderdb stderr text
 # ---------------------------------------------------------------------------
 
-# "CS shader: 2823 instrs, 2610 alu, 1308 fscib, 21050 code size, 67 gprs,
-#  432 uniforms, 8192 scratch, 1024 threads, 3 loops, 0:0 spills:fills,
-#  12 preamble inst" — field order per src/util/shader_stats.xml AGX2.
-_SHADER_LINE = re.compile(r"^([A-Za-z]{1,4})\s+shader:\s*(.*)$")
+# AGX: "CS shader: 2823 instrs, 2610 alu, ..., 67 gprs, ..., 0:0 spills:fills, ..."
+# (comma-separated, field order per src/util/shader_stats.xml AGX2).
+# Intel/brw (Xe): "SIMD16 shader: 1234 instructions. 2 loops. 5678 cycles.
+# 0:0 spills:fills, 17 sends, scheduled with mode top-down. ..." — period-
+# separated sentences, different label vocabulary.
+_SHADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
+_BRW_SEG = re.compile(r"^\s*(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _-]*?)\s*$")
+
+
+def _brw_fields(rest):
+    """Parse an Intel/brw `* shader:` stat line (period-separated sentences)."""
+    fields = {}
+    for seg in re.split(r"\.\s*", rest):
+        m = _SPILLS_FILLS.search(seg)
+        if m:
+            fields["spills"] = int(m.group(1))
+            fields["fills"] = int(m.group(2))
+        # "17 sends" can share a sentence with spills:fills after a comma
+        for num, label in re.findall(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _-]*?)(?=,|\.|$)", seg):
+            key = label.strip().lower().replace(" ", "_")
+            if key in ("spills:fills",):
+                continue
+            fields.setdefault(key, int(num.replace(",", "")))
+    return fields
 
 
 def parse_shaderdb_text(text, path):
-    """Parse `* shader:` statistics lines into per-shader rows."""
+    """Parse `* shader:` statistics lines (AGX and Intel/brw) into rows."""
     src = _src(path)
     rows = []
     for line in text.splitlines():
@@ -301,6 +324,12 @@ def parse_shaderdb_text(text, path):
         for num, label in _NUM_LABEL.findall(rest2):
             key = label.strip().lower().replace(" ", "_")
             fields[key] = int(num.replace(",", ""))
+        # Intel/brw lines are period-separated; the AGX comma regex can still
+        # pick up spills:fills/sends from them, so prefer the richer parse.
+        if ". " in rest or stage.upper().startswith("SIMD"):
+            bf = _brw_fields(rest)
+            if len(bf) > len(fields):
+                fields = bf
         if not fields:
             continue
         rows.append({"stage": stage, "fields": fields, "raw": line.strip()})
@@ -318,7 +347,8 @@ def _shaderdb(path, rows):
         dedup[key]["count"] += 1
     rows = sorted(dedup.values(),
                   key=lambda r: -(r["fields"].get("spills", 0) + r["fields"].get("fills", 0)
-                                  or r["fields"].get("gprs", 0)))
+                                  or r["fields"].get("gprs", 0)
+                                  or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)
     rows = rows[:16]
     out = {"tool": "shaderdb", "kind": "agx/xe-stats", "attribution": [], "headroom": [],
@@ -473,8 +503,8 @@ def ingest(paths):
     for p in paths:
         try:
             rec = parse(p)
-        except (OSError, ValueError) as exc:
-            skipped.append({"src": str(p), "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — one bad receipt never sinks the report
+            skipped.append({"src": str(p), "error": f"parser failed: {exc}"})
             continue
         if rec is None:
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
@@ -518,6 +548,10 @@ def _fmt(v, unit):
     return f"{v} {unit}".strip()
 
 
+def _cell(v):
+    return str(v).replace("|", "\\|") if v is not None else ""
+
+
 def markdown(report, title="xray"):
     lines = [f"# Coreglass x-ray: {title}", ""]
     if report["tools"]:
@@ -535,11 +569,18 @@ def markdown(report, title="xray"):
         for h in sorted(rows, key=lambda h: -(h["factor"] or 0)):
             lines.append(f"| {h['factor']}x | {_fmt(h['value'], h['unit'])} | "
                          f"{_fmt(h['ceiling'], h['unit'])} | {h.get('headroom_pct', '–')}% | "
-                         f"{h['label']} | {h['prov']} | `{h['src']}` |")
-        noceil = [h for h in report["headroom"] if not h.get("factor")]
+                         f"{_cell(h['label'])} | {h['prov']} | `{h['src']}` |")
+        noceil = [h for h in report["headroom"] if not h.get("ceiling")]
         for h in noceil:
             lines.append(f"| – | {_fmt(h['value'], h['unit'])} | no ceiling | – | "
-                         f"{h['label']} | {h['prov']} | `{h['src']}` |")
+                         f"{_cell(h['label'])} | {h['prov']} | `{h['src']}` |")
+        # ceiling exists but value is 0 (or non-finite factor): show the ceiling honestly
+        zerof = [h for h in report["headroom"]
+                 if h.get("ceiling") and not h.get("factor")]
+        for h in zerof:
+            lines.append(f"| – | {_fmt(h['value'], h['unit'])} | "
+                         f"{_fmt(h['ceiling'], h['unit'])} | {h.get('headroom_pct', '–')}% | "
+                         f"{_cell(h['label'])} | {h['prov']} | `{h['src']}` |")
         lines.append("")
     if report["attribution"]:
         lines.append("## Bottleneck attribution")
@@ -548,9 +589,9 @@ def markdown(report, title="xray"):
         for a in sorted(report["attribution"],
                         key=lambda a: -(a.get("share") if a.get("share") is not None else -1)):
             share = f"{a['share'] * 100:.1f}%" if a.get("share") is not None else "–"
-            note = (a.get("note") or "").replace("|", "\\|")
-            lines.append(f"| {share} | {_fmt(a['value'], a['unit'])} | {a['component']} | "
-                         f"{a['label']} | {note} | `{a['src']}` |")
+            note = _cell(a.get("note"))
+            lines.append(f"| {share} | {_fmt(a['value'], a['unit'])} | {_cell(a['component'])} | "
+                         f"{_cell(a['label'])} | {note} | `{a['src']}` |")
         lines.append("")
     if report["skipped"]:
         lines.append("## Skipped")

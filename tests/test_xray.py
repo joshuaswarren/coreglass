@@ -94,6 +94,12 @@ CENSUS = {
     ],
 }
 
+# Intel/brw (Xe) shaderdb format — period-separated sentences, per Mesa
+# src/util/shader_stats.xml brw path. Written from the Mesa format string.
+BRW_SHADERDB = """SIMD16 shader: 1234 instructions. 2 loops. 5678 cycles. 0:0 spills:fills, 17 sends, scheduled with mode top-down. Promoted 3 constants. Compacted 19744 to 16896 bytes (14%)
+SIMD8 shader: 640 instructions. 1 loops. 2100 cycles. 3:5 spills:fills, 9 sends, scheduled with mode top-down.
+"""
+
 
 class Parse(unittest.TestCase):
     def test_cuda_analyze_flags_spills_and_regs(self):
@@ -163,6 +169,63 @@ class Parse(unittest.TestCase):
         self.assertAlmostEqual(top[0]["share"], 9.0 / 17.5, places=3)
         self.assertTrue(any(a["component"] == "host" for a in rec["attribution"]))
         self.assertTrue(any("GPU busy" in h["label"] for h in rec["headroom"]))
+
+    def test_shaderdb_brw_xe_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "brw.log", BRW_SHADERDB)
+            rec = xray.parse(p)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["tool"], "shaderdb")
+        self.assertEqual(rec["meta"]["shaders"], 2)
+        self.assertTrue(any("3 spills / 5 fills" in f for f in rec["flags"]))
+
+    def test_census_name_with_pipe_escapes_markdown(self):
+        census = dict(CENSUS)
+        census["top_kernels_by_gpu_ms"] = [["QmmVecQ4ResNormBF16R2S8W2VecFast|n=128|op=4",
+                                            56.8, 1344]]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "c.json", census)
+            rep = xray.ingest([p])
+        md = xray.markdown(rep)
+        self.assertIn("QmmVecQ4ResNormBF16R2S8W2VecFast\\|n=128\\|op=4", md)
+        # the escaped label must not add phantom columns: attribution rows have 6 cells = 7 pipes
+        for line in md.splitlines():
+            if "gpu-ms" in line:
+                self.assertEqual(line.count("|") - line.count("\\|"), 7)
+
+    def test_parser_exception_lands_in_skipped_not_fatal(self):
+        # a recognized shape that breaks a parser (dict-shaped top_kernels)
+        bad = {"steady": {"gpu_busy_fraction": 0.5},
+               "top_kernels_by_gpu_ms": {"not": "a list"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            good = write(tmp, "good.json", CUDA_DOSSIER)
+            badp = write(tmp, "bad.json", bad)
+            rep = xray.ingest([good, badp])
+        self.assertEqual(len(rep["tools"]), 1)
+        self.assertEqual(len(rep["skipped"]), 1)
+        self.assertIn("parser failed", rep["skipped"][0]["error"])
+
+    def test_zero_value_headroom_shows_ceiling(self):
+        d = {"schema": "cuda-xray-dossier/1", "kernel": "k", "arch": "sm_89",
+             "gate": {"status": "PASS", "max_sol_pct": 0.0, "sol_headroom_pct": 100.0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "z.json", d)
+            rep = xray.ingest([p])
+        md = xray.markdown(rep)
+        self.assertIn("100.0 % SOL", md)
+        self.assertNotIn("no ceiling | – | SOL headroom", md)
+
+    def test_local_memory_only_kernel_reports_bytes(self):
+        d = {"schema": "cuda-xray-analyze/1", "arch": "sm_89",
+             "kernels": [{"name": "k", "registers": 40, "spill_stores": 0,
+                          "spill_loads": 0, "local_mem_bytes": 4096,
+                          "occupancy": {}, "heuristics": []}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "a.json", d)
+            rec = xray.parse(p)
+        row = [a for a in rec["attribution"] if a["label"] == "k"][0]
+        self.assertEqual(row["value"], 4096)
+        self.assertEqual(row["unit"], "bytes")
 
     def test_unrecognized_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
