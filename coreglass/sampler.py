@@ -1,15 +1,15 @@
 """Read-only counter sampler. Runs on the target host: `ssh host python3 -u - --hz 10 < sampler.py`.
 
 Stdlib only, no writes. Line 1 is {"meta": ...}; every later line is one sample.
-Sources (all Linux procfs/sysfs, no root):
-  cpu    per-core busy fraction from /proc/stat
-  khz    current frequency per cpufreq policy (cluster)
-  w, c   hwmon power rails (W) and temperatures (deg C)
+Sources (Linux procfs/sysfs plus a Darwin branch, no root):
+  cpu    per-core busy fraction from /proc/stat (Linux) or host_processor_info (macOS)
+  khz    current frequency per cpufreq policy (cluster; Linux only)
+  w, c   hwmon power rails (W) and temperatures (deg C; Linux only)
   irq    interrupts/s for the GPU firmware mailbox and any ANE line (activity proxy, not busy time)
-  psi    /proc/pressure some avg10; mem_gb = MemAvailable
+  psi    /proc/pressure some avg10; mem_gb = MemAvailable (vm_stat on macOS)
   sys    context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk MB/s
   proc   the process whose pid is in /tmp/coreglass-watch.pid (a workload writes it): CPU cores busy and
-         run-queue wait per thread (schedstat), faults/s, RSS
+         run-queue wait per thread (schedstat), faults/s, RSS (Linux only)
   gpu    discrete GPUs (Linux eGPU work): per-card busy % and VRAM from DRM sysfs
          (amdgpu/xe/i915/nouveau), plus nvidia-smi gauges refreshed ~1 Hz
 """
@@ -24,6 +24,8 @@ import sys
 import threading
 import time
 
+DARWIN = sys.platform == "darwin"
+
 
 def read(path, default=""):
     try:
@@ -34,6 +36,8 @@ def read(path, default=""):
 
 
 def cpu_times():
+    if DARWIN:
+        return darwin_cpu_times()
     out = {}
     with open("/proc/stat") as f:
         for ln in f:
@@ -41,6 +45,41 @@ def cpu_times():
                 v = list(map(int, ln.split()[1:8]))
                 out[int(ln.split()[0][3:])] = (sum(v), v[3] + v[4])
     return out
+
+
+def cpu_ticks_times(vals, ncpu):
+    """host_processor_info PROCESSOR_CPU_LOAD_INFO rows -> {cpu: (total, idle)} ticks.
+
+    Each CPU contributes CPU_STATE_MAX=4 ticks: USER, SYSTEM, IDLE, NICE. IDLE is the
+    only non-busy state; NICE counts as busy, matching the /proc/stat reader."""
+    out = {}
+    for i in range(ncpu):
+        t = vals[i * 4:(i + 1) * 4]
+        if len(t) < 4:
+            break
+        out[i] = (sum(t), t[2])
+    return out
+
+
+def darwin_cpu_times():
+    """Per-core tick counts via host_processor_info(2); {} when the mach call fails."""
+    import ctypes
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    libc.mach_host_self.restype = ctypes.c_uint32
+    host = libc.mach_host_self()
+    count = ctypes.c_uint32(0)
+    ticks = ctypes.POINTER(ctypes.c_uint32)()
+    tickcount = ctypes.c_uint32(0)
+    # host_processor_info(host, flavor, &processor_count, &processor_info, &info_count)
+    if libc.host_processor_info(host, 2, ctypes.byref(count), ctypes.byref(ticks),
+                                ctypes.byref(tickcount)) != 0 or not ticks:
+        return {}
+    try:
+        vals = [ticks[i] for i in range(tickcount.value)]
+    finally:
+        libc.vm_deallocate(libc.mach_task_self(), ctypes.cast(ticks, ctypes.c_void_p),
+                           tickcount.value * ctypes.sizeof(ctypes.c_uint32))
+    return cpu_ticks_times(vals, count.value)
 
 
 def cpu_busy(prev, cur, n=0):
@@ -54,6 +93,9 @@ def cpu_busy(prev, cur, n=0):
 
 def clusters():
     have = set(cpu_times())
+    if DARWIN:
+        ids = sorted(have)
+        return [{"name": "all", "cpus": ids, "label": "P0", "max_khz": 0, "path": ""}] if ids else []
     pols = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"), key=lambda p: int(p.rsplit("policy", 1)[1]))
     out = [{"name": os.path.basename(p), "cpus": [int(c) for c in read(p + "/related_cpus").split() if int(c) in have],
             "max_khz": int(read(p + "/cpuinfo_max_freq", "0") or 0), "path": p} for p in pols]
@@ -94,6 +136,8 @@ def irq_names():
 
 def irq_counts(want):
     out = {}
+    if not os.path.exists("/proc/interrupts"):
+        return out
     with open("/proc/interrupts") as f:
         ncpu = len(f.readline().split())
         for ln in f:
@@ -117,6 +161,30 @@ def psi():
 
 DISK = re.compile(r"nvme\d+n\d+|sd[a-z]+|vd[a-z]+|mmcblk\d+")
 WATCH = "/tmp/coreglass-watch.pid"
+
+
+VM_STAT_PAGE = re.compile(r"Pages (free|inactive|speculative|purgeable):\s+(\d+)")
+_MEM_CACHE = {"t": 0.0, "gb": None}
+
+
+def darwin_mem_gb():
+    """Approximate MemAvailable on macOS: (free + inactive + speculative + purgeable) pages.
+
+    `vm_stat` page counts times the hardware page size, refreshed at most once a second —
+    the per-tick value holds between refreshes."""
+    now = time.monotonic()
+    if _MEM_CACHE["gb"] is not None and now - _MEM_CACHE["t"] < 1.0:
+        return _MEM_CACHE["gb"]
+    try:
+        pagesize = int(subprocess.run(["sysctl", "-n", "hw.pagesize"], capture_output=True,
+                                      text=True, timeout=5).stdout.strip())
+        stat = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return _MEM_CACHE["gb"] or 0.0
+    pages = sum(int(m.group(2)) for m in VM_STAT_PAGE.finditer(stat))
+    gb = round(pages * pagesize / 2**30, 2)
+    _MEM_CACHE.update(t=now, gb=gb)
+    return gb
 
 
 def sys_counters():
@@ -283,7 +351,9 @@ def main():
     gpus = {**drm_gpus(), **nvidia_gpus()}
     nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
     nvbox, _nvstop = nvidia_refresher()
-    model = read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
+    model = (read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
+             or (subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True,
+                                timeout=5).stdout.strip() if DARWIN else ""))
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
     width = max([*prev_cpu, *(i for c in cl for i in c["cpus"])], default=-1) + 1  # readers index `cpu` by these ids
@@ -311,8 +381,9 @@ def main():
             "c": {lab: round(int(read(p, "0") or 0) / 1e3, 1) for (k, lab), p in rails.items() if k == "c"},
             "irq": {k: round((v - prev_irq.get(k, v)) / dt, 1) for k, v in irq.items()},
             "psi": psi(),
-            "mem_gb": round(int(re.search(r"MemAvailable:\s+(\d+)", read("/proc/meminfo")).group(1)) / 1048576, 2),
-            "sys": sys_delta(prev_sys, sysc, dt),
+            "mem_gb": darwin_mem_gb() if DARWIN else
+            round(int(re.search(r"MemAvailable:\s+(\d+)", read("/proc/meminfo")).group(1)) / 1048576, 2),
+            "sys": {} if DARWIN else sys_delta(prev_sys, sysc, dt),
         }
         if eng:
             sample["eng"] = {name: engine_delta(prev_eng[name], cur_eng[name], dt) for name in eng}
