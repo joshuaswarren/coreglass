@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A run on the machine Coreglass runs on starts while that machine is in use.
+  The load gate (load1 at or above 0.5) refused every probe on a `local`
+  target, and the app greyed out "Run probe"; a daily-driver M5 Max read 0.63
+  to 1.74. Load there is now a caution in the app, the log and the manifest
+  (`cautions`). A held GPU lock and a `busy_patterns` match still refuse, and
+  `quiet = true` keeps the load gate (the ledger sets it).
+- A chip with several clusters at the lowest clock (M5 Max: cpus 0-5 and 6-11)
+  gets one label per cluster (`E0`, `E1`). Both were `E`, so the clock map kept
+  one of them and the E-core probe step and E-busy means dropped six cores.
+
 ## 0.2.5
 
 ### Added

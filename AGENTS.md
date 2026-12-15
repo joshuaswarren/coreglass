@@ -35,7 +35,8 @@ still missing.
 ## Rules for runs on shared machines
 
 1. Run `coreglass hosts <target>` first. `coreglass run` refuses a target whose GPU lock is held,
-   whose load1 is ≥ 0.5, or that runs a process matching `busy_patterns`. Do not pass `--force` over
+   whose load1 is ≥ 0.5, or that runs a process matching `busy_patterns`. A `local` target (the machine
+   Coreglass runs on) starts over load and records it as a caution. Do not pass `--force` over
    a GPU lock that another job holds. To run unattended, use `coreglass run <target> --headless --wait 3h`:
    it polls the same preflight every minute and starts only when the target is ready.
 2. GPU steps run under the target's `gpu_lock` (`flock -w 60`). Start GPU work only through

@@ -92,9 +92,7 @@ def capture(path, cols=320):
         sm = [sum(series[max(0, i - k + 1):i + 1]) / len(series[max(0, i - k + 1):i + 1]) for i in range(len(series))]
         return round(max(sm), 3)
 
-    groups = {c["label"]: c["cpus"] for c in meta["clusters"]}
-    p_cpus = [c for lab, cs in groups.items() if lab != "E" for c in cs]
-    e_cpus = groups.get("E", [])
+    p_cpus, e_cpus = remote.cpu_split(meta)
     mean = lambda s, cs: sum(s["cpu"][c] for c in cs) / len(cs)
     gpu_busy = [s.get("eng", {}).get("gpu", {}).get("busy", 0.0) for s in samples] if "gpu" in engines else []
     gpu_busy += [s["gpu"][g]["busy_pct"] / 100

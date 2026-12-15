@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .live import Session, command
+from .sampler import slow_cluster
 
 HOSTS_FILE = Path.home() / ".config/coreglass/hosts.toml"
 LOCAL_GPU_LOCK = "/tmp/coreglass-local-gpu.lock"
@@ -190,6 +191,13 @@ def preflight(host):
     return {"reachable": True, **json.loads(p.stdout)}
 
 
+def _in_use(pf, host):
+    """A `local` target is the machine its user works on: the desktop, the browser and this app keep load1 above
+    0.5, so load there is a caution, not a blocker. `quiet = true` on the host keeps the gate (the ledger sets it)."""
+    host = host or {}
+    return pf["reachable"] and pf["load1"] >= 0.5 and host.get("ssh") == "local" and not host.get("quiet")
+
+
 def blockers(pf, host=None, in_turn=False):
     """Reasons not to start a run. On a host with `gpu_turn`, a held GPU lock does not block: the run queues for it.
     Inside a held turn, CPU load does not block either: the GPU is ours, every second of waiting idles the whole
@@ -200,11 +208,16 @@ def blockers(pf, host=None, in_turn=False):
     else:
         if pf["gpu_lock_held"] and not (host or {}).get("gpu_turn"):
             out.append("GPU lock held by another job")
-        if pf["load1"] >= 0.5 and not in_turn:
+        if pf["load1"] >= 0.5 and not in_turn and not _in_use(pf, host):
             out.append(f"not quiet: load1 {pf['load1']:.2f} >= 0.5")
         if pf["busy"]:
             out.append(f"lab job running: {pf['busy'][0]}")
     return out
+
+
+def cautions(pf, host=None):
+    """What a run starts over without being stopped; the manifest keeps them next to the numbers."""
+    return [f"in use: load1 {pf['load1']:.2f} (numbers include this machine's other work)"] if _in_use(pf, host) else []
 
 
 def hosts_cmd(names):
@@ -216,9 +229,8 @@ def hosts_cmd(names):
     for name in names or list(hosts):
         h = resolve(name)
         pf = preflight(h)
-        state = "; ".join(blockers(pf, h)) or "ready"
-        if pf.get("gpu_lock_held") and state == "ready":
-            state = "ready (queues for a GPU turn)"
+        ready = "ready (queues for a GPU turn)" if pf.get("gpu_lock_held") else "ready"
+        state = "; ".join(blockers(pf, h) or [ready, *cautions(pf, h)])
         tag = " (built-in)" if h.get("built_in") else ""
         if pf["reachable"]:
             print(f"{h['name']:<8} {h['ssh']:<14} {pf['arch']:<8} {pf['model'][:44]:<44} load1 {pf['load1']:.2f}  "
@@ -231,11 +243,10 @@ def probe_steps(host, meta, secs):
     """Built-in steps: spin every P core, spin every E core, an MLX matmul under the GPU lock, one real LLM
     request per `llm_runs` entry (in process or through a server; default: in process with `mlx_python`), then
     the host's `ane_cmd` in a loop under the GPU lock (and `ane_lock`, when set)."""
-    by = {c["label"]: c["cpus"] for c in meta["clusters"]}
-    p = [c for lab, cs in by.items() if lab != "E" for c in cs]
-    steps = [("P spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False)] if p and "E" in by else []
-    if "E" in by:
-        steps.append(("E spin", SPIN.format(cpus=" ".join(map(str, by["E"])), secs=secs), False))
+    p, e = cpu_split(meta)
+    steps = [("P spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False)] if p and e else []
+    if e:
+        steps.append(("E spin", SPIN.format(cpus=" ".join(map(str, e)), secs=secs), False))
     if not steps:
         steps.append(("CPU spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False))
     if not host.get("cpu_steps", True):
@@ -262,6 +273,14 @@ def probe_steps(host, meta, secs):
         lock = f"flock -w 60 {shlex.quote(host['ane_lock'])} " if host.get("ane_lock") else ""
         steps.append(("ANE", ANE.format(secs=secs, lock=lock, cmd=shlex.quote(host["ane_cmd"])), True))
     return steps
+
+
+def cpu_split(meta):
+    """(P cpus, E cpus) of a capture's cluster map; a chip with several slow clusters has all of them in E."""
+    split = [], []
+    for c in meta["clusters"]:
+        split[slow_cluster(c["label"])].extend(c["cpus"])
+    return split
 
 
 def kernel_log(host, since):
@@ -326,6 +345,9 @@ def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, s
     problems = blockers(pf, host, in_turn=in_turn)
     if problems and (not force or not pf["reachable"]):
         raise SystemExit(f"{host['name']}: refusing to run: {'; '.join(problems)} (use --force to override)")
+    notes = cautions(pf, host)
+    for note in notes:
+        log(note)
     stamp = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
     record = record or f"captures/{host['name']}-{stamp}.jsonl"
     plan = [(lab, cmd, False) for lab, cmd in steps] + [(lab, cmd, True) for lab, cmd in gpu_steps]
@@ -392,6 +414,7 @@ def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, s
         if session:
             session.stop()
     manifest = {"schema": "coreglass/run/v1", "host": host, "preflight": pf, "forced_over": problems,
+                "cautions": notes,
                 "capture": record, "samples": session.hub.count, "seconds": session.hub.t, "steps": done,
                 "coreglass_commit": _commit()}
     Path(record).with_suffix(".run.json").write_text(json.dumps(manifest, indent=1))
@@ -471,8 +494,7 @@ def phases(capture):
         marks = [m for m in lines if "mark" in m]
         ends = [m["t"] for m in marks[1:]] + [samples[-1]["t"]]
         spans = [(m["mark"], m["t"], z) for m, z in zip(marks, ends) if m["mark"] != "idle"]
-    by = {c["label"]: c["cpus"] for c in meta["clusters"]}
-    p_cpus = [c for lab, cs in by.items() if lab != "E" for c in cs]
+    p_cpus, e_cpus = cpu_split(meta)
     rail = next((r for r in meta["rails"] if "heatpipe" in r.lower()), None)
     system = next((r for key in ("total system", "ac input", "heatpipe") for r in meta["rails"] if key in r.lower()), None)
 
@@ -489,7 +511,7 @@ def phases(capture):
         pr = lambda k: mean([s.get("proc", {}).get(k) for s in ss])
         row = {"phase": label, "n": len(ss), "seconds": round(z - a, 1),
                "p_busy": mean([mean([s["cpu"][i] for i in p_cpus]) for s in ss]),
-               "e_busy": mean([mean([s["cpu"][i] for i in by["E"]]) for s in ss]) if "E" in by else None,
+               "e_busy": mean([mean([s["cpu"][i] for i in e_cpus]) for s in ss]) if e_cpus else None,
                "gpu_fw_irq_s": mean([s["irq"].get("gpu_fw", 0.0) for s in ss]) if "gpu_fw" in meta["irq"] else None,
                "heatpipe_w": mean([s["w"].get(rail, 0.0) for s in ss]) if rail else None,
                "ctx_s": sy("ctx_s"), "run_q": sy("run"), "disk_rd_mb_s": sy("rd_mb_s"), "majflt_s": sy("majflt_s"),

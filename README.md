@@ -75,6 +75,8 @@ coreglass live x --replay captures/<capture>.jsonl --speed 4   # play a capture 
 ```
 
 `coreglass run` refuses a busy target. Busy means a held GPU lock, load1 at or above 0.5, or a running benchmark.
+A `local` target is the machine you work on, so load does not refuse a run there: the run starts, and the manifest
+records the load as a caution. Set `quiet = true` on a `local` target to keep the load gate.
 For a run with nobody at the keyboard, add `--headless --wait 3h`. It waits until the target is free, then runs.
 Add your own steps with `--step 'LABEL=CMD'`. A `--gpu-step` runs under the host GPU lock.
 Each run writes the capture and a `.run.json` manifest. The manifest holds step times, exit codes, and preflight state.
