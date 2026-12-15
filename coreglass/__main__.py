@@ -35,8 +35,9 @@ def _xray_cmd(args):
     out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
     if args.out:
         Path(args.out).write_text(out)
-        print(f"{args.out}: {len(report['attribution'])} attribution rows, "
-              f"{len(report['headroom'])} headroom rows, {len(report['tools'])} receipts")
+        print(f"{args.out}: {len(report['attribution'])} attribution rows, {len(report['headroom'])} headroom rows, "
+              f"{len(report['timeline'])} timeline rows, {len(report['compile'])} compile rows, "
+              f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
 
@@ -110,10 +111,11 @@ def main(argv=None):
     i.add_argument("--ane-id", help="record id; reuse a fixture id (e.g. ane.encoder.m2max) to replace that replay")
     i.set_defaults(fn=ingest_lab)
 
-    x = sub.add_parser("xray", help="unified cross-vendor profiler ingest: one summary of GPU/CPU bottleneck "
-                                    "attribution and roofline headroom from *-xray receipts "
-                                    "(cuda-xray analyze/dossier/world JSON, metal-xray analyze JSON, "
-                                    "cpu-xray receipts, AGX/Xe shaderdb dumps, omarchy-mlx census JSON)")
+    x = sub.add_parser("xray", help="unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck "
+                                    "attribution, roofline headroom, timelines and compile statistics from "
+                                    "profiler receipts (cuda-xray, metal-xray and cpu-xray JSON, AGX/Xe shaderdb "
+                                    "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, "
+                                    "ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown")
     x.add_argument("-o", "--out", help="write the markdown report to a file (default: stdout)")

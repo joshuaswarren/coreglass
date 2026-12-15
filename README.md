@@ -177,11 +177,12 @@ writes `bundles/local/lab.json` by default (`-o -` for stdout). `coreglass build
 ## X-ray receipts
 
 `coreglass xray <receipt> [<receipt> ...]` is the fleet's one-stop profiler summary. Point it at the JSON/text
-receipts the x-ray tools already emit and it prints bottleneck attribution (GPU / CPU / host share) plus roofline
-headroom, largest factor first:
+receipts the x-ray tools already emit and it prints bottleneck attribution (GPU / CPU / ANE / host share), roofline
+headroom (largest factor first), one timeline row per traced device, and compile statistics:
 
 ```sh
 coreglass xray cuda-analyze.json metal-analyze.json cpu-receipt.json shaderdb.log census/analysis-ctx512.json
+coreglass xray gpu-profile.ndjson ane-run.log plan.json      # a Vulkan trace, ANE timings, an ANE compile plan
 ```
 
 Recognized receipts (sniffed by content, any mix in one call):
@@ -195,8 +196,21 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
 | Mesa AGX / Xe | driver stderr with `* shader:` stat lines | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure) |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
+| omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
+| metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
+| metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
+| cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel |
+| cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
+| omarchy-ane | `ane-run --time` log lines, `--time-raw` file | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom |
+| mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
+| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
 
-`--json` prints the report dict (`coreglass/xray-report/v1`); `--bundle out.json` also writes a `coreglass/v1`
+A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
+last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on
+Honeykrisp a dispatch that follows another in its submission runs from that one's end to its own end.
+
+`--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
+`flags`, `skipped`); `--bundle out.json` also writes a `coreglass/v1`
 bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the markdown report.
 Every row carries `prov` (`measured` for parsed counters, `modeled` for derived headroom with the rule stated) and
 `src`. Unrecognized files are listed under "Skipped", never guessed at.
