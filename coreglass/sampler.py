@@ -61,14 +61,41 @@ def cpu_ticks_times(vals, ncpu):
     return out
 
 
+_MACH = None
+
+
+def _mach_lib():
+    """libSystem with mach prototypes set once. mach_host_self() returns a new send
+    right per call, so the host port is fetched once per process and released at exit."""
+    global _MACH
+    if _MACH is None:
+        import atexit
+        import ctypes
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        u32 = ctypes.c_uint32
+        libc.mach_host_self.restype = u32
+        libc.mach_task_self.restype = u32
+        libc.host_processor_info.restype = ctypes.c_int
+        libc.host_processor_info.argtypes = [u32, ctypes.c_int,
+                                             ctypes.POINTER(u32),
+                                             ctypes.POINTER(ctypes.POINTER(ctypes.c_int32)),
+                                             ctypes.POINTER(u32)]
+        libc.vm_deallocate.restype = ctypes.c_int
+        libc.vm_deallocate.argtypes = [u32, ctypes.c_void_p, ctypes.c_uint]
+        libc.mach_port_deallocate.restype = ctypes.c_int
+        libc.mach_port_deallocate.argtypes = [u32, u32]
+        host = libc.mach_host_self()
+        atexit.register(lambda: libc.mach_port_deallocate(libc.mach_task_self(), host))
+        _MACH = (libc, host)
+    return _MACH
+
+
 def darwin_cpu_times():
     """Per-core tick counts via host_processor_info(2); {} when the mach call fails."""
     import ctypes
-    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    libc.mach_host_self.restype = ctypes.c_uint32
-    host = libc.mach_host_self()
+    libc, host = _mach_lib()
     count = ctypes.c_uint32(0)
-    ticks = ctypes.POINTER(ctypes.c_uint32)()
+    ticks = ctypes.POINTER(ctypes.c_int32)()
     tickcount = ctypes.c_uint32(0)
     # host_processor_info(host, flavor, &processor_count, &processor_info, &info_count)
     if libc.host_processor_info(host, 2, ctypes.byref(count), ctypes.byref(ticks),
@@ -78,7 +105,7 @@ def darwin_cpu_times():
         vals = [ticks[i] for i in range(tickcount.value)]
     finally:
         libc.vm_deallocate(libc.mach_task_self(), ctypes.cast(ticks, ctypes.c_void_p),
-                           tickcount.value * ctypes.sizeof(ctypes.c_uint32))
+                           tickcount.value * ctypes.sizeof(ctypes.c_int32))
     return cpu_ticks_times(vals, count.value)
 
 

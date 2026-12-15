@@ -1,12 +1,14 @@
 """Darwin (macOS) sampler path: mach CPU ticks, vm_stat memory, no /proc assumptions."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from coreglass import sampler
+from coreglass import build, ingest, sampler
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                              1000.
@@ -67,6 +69,27 @@ class DarwinShape(unittest.TestCase):
         real = sampler.os.path.exists
         with mock.patch("os.path.exists", side_effect=lambda p: p != "/proc/interrupts" and real(p)):
             self.assertEqual(sampler.irq_counts({"x"}), {})
+
+
+class DarwinCaptureBuild(unittest.TestCase):
+    def test_darwin_capture_ingests_and_builds_frames(self):
+        # The exact shape sampler.main() emits on macOS: one pseudo-cluster with
+        # max_khz 0 and empty khz/sys. An unknown clock is not a 0 GHz clock —
+        # ingest must drop the clock series and build must not divide by it.
+        meta = {"meta": {"host": "studio", "kernel": "Darwin 25.x", "model": "Mac15,14",
+                         "hz": 10.0, "ncpu": 2,
+                         "clusters": [{"name": "all", "label": "P0", "cpus": [0, 1], "max_khz": 0}],
+                         "rails": [], "temps": [], "irq": [], "engines": [], "started": 0.0}}
+        samples = [{"t": i / 10, "cpu": [0.4, 0.6], "khz": {"P0": 0}, "w": {}, "c": {},
+                    "irq": {}, "psi": {}, "mem_gb": 64.0, "sys": {}} for i in range(1, 11)]
+        with tempfile.TemporaryDirectory() as tmp:
+            cap = Path(tmp) / "cap.jsonl"
+            cap.write_text("\n".join(json.dumps(x) for x in [meta, *samples]))
+            bundle = ingest.capture(cap)
+            self.assertEqual(bundle["capture"]["clocks"], {})
+            self.assertIsNone(bundle["capture"]["max_ghz"])
+            out = build.build([str(cap)], Path(tmp) / "out")
+        self.assertIn("capture", out["frames"])
 
 
 if __name__ == "__main__":
