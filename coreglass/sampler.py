@@ -21,6 +21,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -237,6 +238,21 @@ def nvidia_gpus():
     return out
 
 
+def nvidia_refresher(period=1.0):
+    """Poll nvidia-smi on a daemon thread. A wedged CLI must never stall the sample loop,
+    and a failed poll publishes {} so a card that fell off the bus stops looking alive.
+    Returns (box, stop): box["gpus"] is the latest reading, stop ends the thread."""
+    box, stop = {}, threading.Event()
+
+    def work():
+        while not stop.is_set():
+            box["gpus"] = nvidia_gpus()
+            stop.wait(period)
+
+    threading.Thread(target=work, daemon=True).start()
+    return box, stop
+
+
 def engines():
     """Driver busy-time files (docs/DESIGN.md "Producer contract"), when the drivers export them."""
     return {name: hits[0] for name, pat in ENGINE_FILES.items() if (hits := sorted(glob.glob(pat)))}
@@ -266,6 +282,7 @@ def main():
     cl, rails, want, eng = clusters(), hwmon(), irq_names(), engines()
     gpus = {**drm_gpus(), **nvidia_gpus()}
     nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
+    nvbox, _nvstop = nvidia_refresher()
     model = read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
@@ -279,13 +296,12 @@ def main():
         "irq": sorted(prev_irq), "engines": sorted(eng), "gpus": sorted(gpus), "started": started,
         "accel": sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")}),
     }}), flush=True)
-    prev_t, nv_next = t0, t0 + 1.0
+    prev_t = t0
     while True:
         time.sleep(max(0.0, 1 / hz - (time.monotonic() - prev_t)))
         now, cpu, irq, sysc, proc = time.monotonic(), cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
-        if now >= nv_next:
-            nv = nvidia_gpus() or nv
-            nv_next = now + 1.0
+        if "gpus" in nvbox:
+            nv = nvbox["gpus"]
         cur_eng = {name: read_kv(p) for name, p in eng.items()}
         dt = now - prev_t
         sample = {
@@ -300,8 +316,9 @@ def main():
         }
         if eng:
             sample["eng"] = {name: engine_delta(prev_eng[name], cur_eng[name], dt) for name in eng}
-        if gpus:
-            sample["gpu"] = {**drm_gpus(), **nv}
+        gpu_now = {**drm_gpus(), **nv}
+        if gpu_now:
+            sample["gpu"] = gpu_now
         if (pd := proc_delta(prev_proc, proc, dt)) is not None:
             sample["proc"] = pd
         print(json.dumps(sample, separators=(",", ":")), flush=True)

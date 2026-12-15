@@ -156,6 +156,23 @@ class Ingest(unittest.TestCase):
         self.assertEqual(max(rows["nvidia:0 busy"]["values"]), 0.8)
         self.assertEqual(b["capture"]["stats"]["gpu_busy"], 0.8)
 
+    def test_capture_omits_cards_without_a_busy_counter(self):
+        # xe/i915/nouveau sysfs cards export no gpu_busy_percent: the sampler
+        # emits the card with no busy_pct, and ingest must not invent a 0%.
+        meta = {"meta": {"host": "egpu", "kernel": "k", "hz": 1, "rails": [], "temps": [],
+                         "irq": [], "engines": [], "gpus": ["xe:card1"],
+                         "clusters": [{"name": "p", "label": "C0", "cpus": [0], "max_khz": 1}]}}
+        samples = [{"t": float(i), "cpu": [0.5], "irq": {}, "khz": {"C0": 1}, "w": {}, "c": {},
+                    "gpu": {"xe:card1": {"driver": "xe", "name": "0000:04:00.0"}}}
+                   for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cap.jsonl"
+            path.write_text("\n".join(json.dumps(x) for x in [meta, *samples]))
+            b = ingest.capture(path)
+        labels = [r["label"] for r in b["capture"]["rows"]]
+        self.assertNotIn("xe:card1 busy", labels)
+        self.assertIsNone(b["capture"]["stats"]["gpu_busy"])
+
 
 class Sampler(unittest.TestCase):
     def test_engine_delta_turns_cumulative_counters_into_rates(self):

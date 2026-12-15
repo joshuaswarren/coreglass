@@ -1,6 +1,7 @@
 """eGPU sampler coverage: DRM sysfs cards (amdgpu/xe/i915/nouveau) and nvidia-smi gauges."""
 
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,6 +84,29 @@ class NvidiaGpus(unittest.TestCase):
     def test_malformed_rows_are_skipped(self):
         gpus, _ = self.run_smi(out="garbage\n0, Name Only\n")
         self.assertEqual(gpus, {})
+
+    def test_na_fields_are_omitted_not_zero(self):
+        out = "0, NVIDIA A100, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\n"
+        gpus, _ = self.run_smi(out=out)
+        g = gpus["nvidia:0"]
+        self.assertEqual(g["name"], "NVIDIA A100")
+        self.assertNotIn("busy_pct", g)
+        self.assertNotIn("power_w", g)
+
+
+class NvidiaRefresher(unittest.TestCase):
+    def test_failed_poll_publishes_empty_not_frozen_gpus(self):
+        # nvidia-smi answers once, then fails (card fell off the bus): the box
+        # must end at {} so samples stop carrying the stale gauges.
+        replies = iter([{"nvidia:0": {"busy_pct": 42.0}}, {}])
+        with mock.patch.object(sampler, "nvidia_gpus",
+                               side_effect=lambda: next(replies, {})):
+            box, stop = sampler.nvidia_refresher(period=0.01)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and box.get("gpus") != {}:
+                time.sleep(0.005)
+            stop.set()
+        self.assertEqual(box.get("gpus"), {})
 
 
 if __name__ == "__main__":

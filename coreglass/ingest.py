@@ -48,9 +48,13 @@ def capture(path, cols=320):
         rows.append({"label": f"{e.upper()} busy", "group": e.upper(), "lane": e,
                      "values": _bins([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in samples], cols)})
     for g in meta.get("gpus", []):
-        rows.append({"label": f"{g} busy", "group": "GPU", "lane": "gpu",
-                     "values": _bins([s.get("gpu", {}).get(g, {}).get("busy_pct", 0.0) / 100
-                                      for s in samples], cols)})
+        # Cards without a busy counter (xe/i915/nouveau sysfs) emit no busy_pct;
+        # absent stays absent — a missing counter is not a measured 0%.
+        vals = [s.get("gpu", {}).get(g, {}).get("busy_pct") for s in samples]
+        present = [v / 100 for v in vals if v is not None]
+        if present:
+            rows.append({"label": f"{g} busy", "group": "GPU", "lane": "gpu",
+                         "values": _bins(present, cols)})
     for name in meta["irq"]:
         if name == "gpu_fw" and "gpu" in engines:
             continue
@@ -93,8 +97,9 @@ def capture(path, cols=320):
     e_cpus = groups.get("E", [])
     mean = lambda s, cs: sum(s["cpu"][c] for c in cs) / len(cs)
     gpu_busy = [s.get("eng", {}).get("gpu", {}).get("busy", 0.0) for s in samples] if "gpu" in engines else []
-    gpu_busy += [s.get("gpu", {}).get(g, {}).get("busy_pct", 0.0) / 100
-                 for g in meta.get("gpus", []) for s in samples]
+    gpu_busy += [s["gpu"][g]["busy_pct"] / 100
+                 for g in meta.get("gpus", []) for s in samples
+                 if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None]
     stats = {
         "p_busy": peak([mean(s, p_cpus) for s in samples]) if p_cpus else None,
         "e_busy": peak([mean(s, e_cpus) for s in samples]) if e_cpus else None,
