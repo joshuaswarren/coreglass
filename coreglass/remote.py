@@ -94,7 +94,7 @@ def held(p):
             return True
 def processes():  # pid -> (parent pid, command line); macOS has no /proc, so ps answers there
     if not os.path.isdir("/proc"):
-        rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True).stdout.decode(errors="replace")
+        rows = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="], capture_output=True).stdout.decode(errors="replace")
         return {int(r[0]): (int(r[1]), r[2] if len(r) > 2 else "")
                 for r in (ln.split(None, 2) for ln in rows.splitlines())
                 if len(r) > 1 and r[0].isdigit() and r[1].isdigit()}
