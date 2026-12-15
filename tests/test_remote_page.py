@@ -7,6 +7,7 @@ markers, gap) and `page.render` writes the one-page HTML the frames land in.
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from coreglass import page, remote
 
@@ -22,17 +23,41 @@ class HostsTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_load_hosts_and_resolve_names_aliases_and_fallbacks(self):
-        self.assertEqual(remote.load_hosts()[0], {})
+        # no hosts.toml -> only the built-in local ("This machine") target
+        hosts0, _ = remote.load_hosts()
+        self.assertEqual(list(hosts0), ["local"])
+        self.assertEqual(hosts0["local"]["ssh"], "local")
+        self.assertTrue(hosts0["local"]["built_in"])
         self.hosts.write_text(
             '[m1]\nssh = "m1-host"\nchip = "M1"\n\n[m2]\nssh = "m2-host"\n')
         hosts, path = remote.load_hosts()
         self.assertEqual(path, self.hosts)
         self.assertEqual(hosts["m1"], {"name": "m1", "ssh": "m1-host",
                                        "chip": "M1"})
+        self.assertEqual(hosts["local"]["ssh"], "local")  # synthesized alongside
         self.assertEqual(remote.resolve("m1")["ssh"], "m1-host")
         self.assertEqual(remote.resolve("m2-host")["name"], "m2")
         self.assertEqual(remote.resolve("nowhere"),
                          {"name": "nowhere", "ssh": "nowhere"})
+
+    def test_user_local_target_is_not_duplicated(self):
+        self.hosts.write_text('[local]\nssh = "local"\ngpu_lock = "/tmp/my.lock"\n')
+        hosts, _ = remote.load_hosts()
+        self.assertEqual(hosts["local"]["gpu_lock"], "/tmp/my.lock")
+        self.assertNotIn("built_in", hosts["local"])
+
+    def test_local_python_detection_is_cached_and_safe(self):
+        remote._LOCAL_PY = "unset"
+        try:
+            with mock.patch("subprocess.run") as run:
+                run.return_value.returncode = 1
+                self.assertIsNone(remote._local_python())
+            # second call is cached: no more probes
+            with mock.patch("subprocess.run") as run2:
+                remote._local_python()
+                run2.assert_not_called()
+        finally:
+            remote._LOCAL_PY = "unset"
 
 
 class TurnScriptTests(unittest.TestCase):
