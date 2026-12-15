@@ -428,7 +428,11 @@ The last one is a macOS side of each paired run, parsed from its own receipt ins
 
 `coreglass xray <receipt> [...]` (`coreglass/xray.py`) is a separate path from bundle ingest: it reads the
 profiler receipts the fleet's `*-xray` tools emit and prints one bottleneck-attribution + roofline-headroom
-summary (`coreglass/xray-report/v1`; see README "X-ray receipts" for the receipt table). It does not go through
+summary (`coreglass/xray-report/v2`; see README "X-ray receipts" for the receipt table). Timeline traces
+(omarchy-mlx GPU profile streams, `sushi.timeline.v1`, Chrome traces) decode to one span shape (track, name,
+start, duration); one aggregator turns spans into a `timeline` row per track, attribution rows per span name,
+and a busy-share headroom row for device tracks. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
+compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. It does not go through
 `coreglass/v1`; `--bundle` converts only the headroom rows into `metrics` for `coreglass build`. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.

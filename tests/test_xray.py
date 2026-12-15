@@ -284,7 +284,395 @@ class Report(unittest.TestCase):
         self.assertIn("no ceiling", md)
 
 
+def ndjson(*records):
+    return "\n".join(json.dumps(r) for r in records) + "\n"
+
+
+def mlx_profile(device="Apple M1 (G13G B1)", tail=()):
+    """The record shapes of omarchy-mlx overlay/mlx/backend/omarchy/gpu_profiler.h, 2 ns per tick."""
+    return ndjson(
+        {"k": "meta", "device": device, "period_ns": 2.0, "valid_bits": 64, "pool": 65536, "label": "",
+         "host_t0": 1_000_000_000, "wheel": "0.32.4", "tag": "t"},
+        {"k": "kn", "names": ["MatmulBF16", "SoftmaxBF16"]},
+        {"k": "cal", "floor_ns": 1500, "samples": 32, "warmup": 2},
+        {"k": "b", "o": 1, "dur": 5_000_000, "t": 1_000_500_000},
+        {"k": "s", "s": 1, "dur": 1_000_000, "t": 1_002_000_000},
+        {"k": "j", "s": 1, "wait": 2_000_000, "inval": 125, "t": 1_003_000_000, "reason": "eval"},
+        {"k": "d", "s": 1, "e": 0, "op": 3, "n": 4, "gx": 1, "gy": 1, "gz": 1, "h": 4000, "tp": 0, "bar": 0,
+         "p": "", "t0": 100, "t1": 200, "b": []},
+        {"k": "d", "s": 1, "e": 1, "op": 3, "n": 4, "gx": 1, "gy": 1, "gz": 1, "h": 6000, "tp": 0, "bar": 1,
+         "p": "", "t0": 150, "t1": 260, "b": []},
+        {"k": "d", "s": 2, "e": 0, "op": 3, "n": 4, "gx": 1, "gy": 1, "gz": 1, "h": 8000, "tp": 0, "bar": 0,
+         "p": "", "t0": 1000, "t1": 1100, "b": []},
+        *tail)
+
+
+MLX_END = {"k": "end", "t": 1_100_000_000, "dispatches": 3, "dropped": 0, "submissions": 2, "joins": 1,
+           "barriers": 1, "barriers_skipped": 2}
+
+SUSHI_TIMELINE = "# sushi.timeline.v1\n" + ndjson(
+    {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch", "tid": "gpu0",
+     "meta": {"kernel": "qkv_gemm", "phase": 1}},
+    {"v": 1, "ts_ns": 6000, "dur_ns": 2000, "lane": "gpu", "event": "gpu.dispatch", "tid": "gpu0",
+     "meta": {"kernel": "rms_norm"}},
+    {"v": 1, "ts_ns": 1000, "dur_ns": 3000, "lane": "ssd", "event": "ssd.read", "bytes": 4096},
+    {"v": 1, "ts_ns": 9000, "dur_ns": 0, "lane": "cpu", "event": "token"})
+
+CHROME_TRACE = {"traceEvents": [
+    {"ph": "M", "pid": 1, "tid": 0, "name": "process_name", "args": {"name": "GPU"}},
+    {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "qkv_gemm", "ts": 0.0, "dur": 4.0, "args": {}},
+    {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "qkv_gemm", "ts": 2.0, "dur": 4.0, "args": {}},
+    {"ph": "B", "pid": 7, "tid": 1, "cat": "decode", "name": "sample", "ts": 10.0},
+    {"ph": "E", "pid": 7, "tid": 1, "ts": 13.0},
+    {"ph": "B", "pid": 7, "tid": 1, "cat": "decode", "name": "never closed", "ts": 20.0},
+]}
+
+CUDA_PROFILE = {
+    "schema": "cuda-xray-profile/1", "ok": True, "chip": {"chip_id": "rtx_5090"},
+    "warnings": ["ncu needs CAP_SYS_ADMIN"],
+    "timeline": {
+        "ok": True, "mode": "timeline", "multi_device": False,
+        "top_kernels": [
+            {"kernel": "void flash_attn<float>(...)", "short_name": "flash_attn", "total_us": 6000.0,
+             "exclusive_us": 6000.0, "calls": 30, "avg_us": 200.0, "raw_share_pct": 60.0,
+             "exclusive_share_pct": 60.0},
+            {"kernel": "rmsnorm", "short_name": "rmsnorm", "total_us": 1000.0, "exclusive_us": 1000.0,
+             "calls": 30, "avg_us": 33.3, "raw_share_pct": 10.0, "exclusive_share_pct": None}],
+        "memory_ops": [{"name": "memcpy HtoD", "total_us": 500.0, "calls": 4, "share_pct": 5.0}],
+        "gpu_busy_us": 7500.0, "wall_span_us": 10000.0, "gpu_busy_pct": 75.0, "gap_count": 9,
+        "largest_gap_us": 800.0},
+    "kernel_metrics": {"ok": True, "kernels": [
+        {"kernel": "void flash_attn<float>(...)", "short_name": "flash_attn", "sol_bw_pct": 40.0,
+         "sol_memory_pct": 55.0, "sol_compute_pct": None, "achieved_occupancy_pct": 25.0}]},
+}
+
+CUDA_TRACE = {
+    "schema": "cuda-xray-trace-analysis/1", "ok": True, "arch": "sm_120a", "chip": "rtx_5090",
+    "share_scope": "gpu_trace_span", "host_gap_pct": 25.0,
+    "hotspots": [
+        {"short_name": "flash_attn", "base_name": "flash_attn", "calls": 30, "total_us": 6000.0,
+         "gpu_span_share_pct": 60.0, "app_e2e_share_pct": None, "source_matches": {"matched": True}},
+        {"short_name": "rmsnorm", "calls": 30, "total_us": 1000.0, "gpu_span_share_pct": 10.0,
+         "app_e2e_share_pct": 8.0, "source_matches": {"matched": False}}],
+}
+
+# tools/ane-run.c prints these two shapes; the label-prefixed one comes from a multi-program runner's log.
+ANE_TIME = ("ane-run rc=0 total_s=51.04\n"
+            "exec ms over 40 calls (40 samples): min 10.000 p10 10.100 p25 10.200 median 10.500 p75 11.000 "
+            "p90 12.000 p99 20.000 max 21.000 mean 11.0000 (pipeline 2)\n"
+            "pipeline wall 440.000 ms for 40 calls = 11.0000 ms/call throughput (90.9 calls/s)\n")
+ANE_PROGRAMS = ("prog_000 exec ms over 1 calls: min 6.000 p10 6.000 p25 6.000 median 6.000 p75 6.000 p90 6.000 "
+                "p99 6.000 max 6.000 t15 golden max_abs=0.0007 exact=0.17\n"
+                "prog_001 exec ms over 1 calls: min 2.000 p10 2.000 p25 2.000 median 2.000 p75 2.000 p90 2.000 "
+                "p99 2.000 max 2.000 t15 golden\n")
+
+HWXC_BENCH = {
+    "schema": "mil-hwxc.h13-linux-benchmark.v1", "package": "/pkg/add", "warmup": 1, "iterations": 4,
+    "clock": "time.perf_counter", "host": {"kernel": "7.2.11", "machine": "aarch64"},
+    "programs": [{
+        "index": 0, "file": "program-0.anec", "operation": "add", "encoder": "h13-oracle-parity",
+        "setupSeconds": 0.02, "warmup": 1, "iterations": 4,
+        "transferSeconds": {"minSeconds": 0.0001, "medianSeconds": 0.0002, "meanSeconds": 0.0002,
+                            "maxSeconds": 0.0003, "samples": [0.0001, 0.0002, 0.0002, 0.0003]},
+        "submitSeconds": {"minSeconds": 0.001, "medianSeconds": 0.0015, "meanSeconds": 0.0015,
+                          "maxSeconds": 0.002, "samples": [0.001, 0.001, 0.002, 0.002]},
+        "readbackSeconds": {"minSeconds": 0.0001, "medianSeconds": 0.0001, "meanSeconds": 0.0001,
+                            "maxSeconds": 0.0001, "samples": [0.0001] * 4},
+        "totalSeconds": {"minSeconds": 0.0012, "medianSeconds": 0.0018, "meanSeconds": 0.0018,
+                         "maxSeconds": 0.0024, "samples": [0.0012, 0.0013, 0.0023, 0.0024]}}],
+    "endToEnd": {"minSeconds": 0.0012, "medianSeconds": 0.002, "meanSeconds": 0.002, "maxSeconds": 0.0024,
+                 "samples": [0.0012, 0.0016, 0.0024, 0.0024], "note": "..."},
+}
+
+HWXC_PLAN = {
+    "schema": "mil-hwxc.h13-linux-plan.v1", "deviceCalls": False,
+    "programs": [
+        {"index": 0, "file": "program-0.anec", "operation": "add", "encoder": "h13-oracle-parity",
+         "taskDescriptors": 1,
+         "inputs": [{"allocationBytes": 16384, "tensor": "a"}, {"allocationBytes": 16384, "tensor": "b"}],
+         "outputs": [{"allocationBytes": 16384, "tensor": "sum"}], "libaneCalls": []},
+        {"index": 1, "file": "program-1.anec", "operation": "conv", "encoder": "h13-conv", "taskDescriptors": 7,
+         "inputs": [{"allocationBytes": 32768, "tensor": "x"}], "outputs": [{"allocationBytes": 32768}],
+         "libaneCalls": []}],
+    "referenceOutputs": {"sum": 128}, "referenceCriteria": {"sum": "byte-for-byte"},
+}
+
+
+def parsed(obj, name="r.json"):
+    with tempfile.TemporaryDirectory() as tmp:
+        return xray.parse(write(tmp, name, obj))
+
+
+def row(rows, label):
+    return next(r for r in rows if r["label"] == label)
+
+
+class MlxGpuProfile(unittest.TestCase):
+    def test_honeykrisp_spans_run_from_the_previous_end(self):
+        rec = parsed(mlx_profile(tail=(MLX_END,)), "profile.jsonl")
+        self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-mlx", "gpu-profile"))
+        (gpu,) = rec["timeline"]
+        # ticks: [100,200], then [200,260] (chained to the end before it), then [1000,1100]; 2 ns per tick
+        self.assertEqual((gpu["track"], gpu["spans"], gpu["busy_ms"], gpu["wall_ms"], gpu["busy_pct"]),
+                         ("gpu", 3, 0.00052, 0.002, 26.0))
+        self.assertEqual((gpu["median_us"], gpu["p99_us"]), (0.2, 0.2))
+        matmul, softmax = row(rec["attribution"], "MatmulBF16"), row(rec["attribution"], "SoftmaxBF16")
+        self.assertEqual((matmul["value"], matmul["share"], matmul["component"]), (0.0004, 0.7692, "gpu"))
+        self.assertEqual((softmax["value"], softmax["share"]), (0.00012, 0.2308))
+        self.assertIn("2 spans", matmul["note"])
+        (busy,) = rec["headroom"]
+        self.assertEqual((busy["value"], busy["ceiling"], busy["prov"]), (26.0, 100.0, "modeled"))
+
+    def test_other_drivers_keep_start_to_end_and_overlap_counts_once(self):
+        rec = parsed(mlx_profile(device="NVIDIA GeForce RTX 5060 Ti", tail=(MLX_END,)), "profile.jsonl")
+        self.assertEqual(row(rec["attribution"], "SoftmaxBF16")["value"], 0.00022)  # [150,260], not [200,260]
+        self.assertEqual(rec["timeline"][0]["busy_ms"], 0.00052)  # [100,260] once, plus [1000,1100]
+
+    def test_host_costs_and_meta(self):
+        rec = parsed(mlx_profile(tail=(MLX_END,)), "profile.jsonl")
+        host = {a["label"]: a for a in rec["attribution"] if a["component"] == "host"}
+        self.assertEqual({k: (v["value"], v.get("share")) for k, v in host.items()}, {
+            "command-buffer begin": (5.0, 0.05), "submit": (1.0, 0.01), "join wait": (2.0, 0.02),
+            "dispatch record, median": (6.0, None)})  # of 100 ms between host_t0 and the end record
+        self.assertIn("waiting for the GPU", host["join wait"]["note"])
+        self.assertEqual(rec["meta"]["device"], "Apple M1 (G13G B1)")
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["submit_floor_ns"]), (3, 1500))
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("not release performance", rec["flags"][0])
+
+    def test_dropped_records_a_torn_line_and_a_missing_end_are_flagged(self):
+        text = mlx_profile(tail=({**MLX_END, "dropped": 12},)) + '{"k":"d","s":3,"e":0,"t0":5\n'
+        flags = " | ".join(parsed(text, "p.jsonl")["flags"])
+        self.assertIn("12 dispatch records dropped", flags)
+        self.assertIn("1 unreadable lines skipped", flags)
+        self.assertIn("no end record", " | ".join(parsed(mlx_profile(), "p.jsonl")["flags"]))
+
+    def test_tick_counter_wrap(self):
+        self.assertEqual(xray._unwrap([250, 4, 10], 8), [250, 260, 266])
+        self.assertEqual(xray._unwrap([250, 4], 64), [250, 4])
+        text = ndjson({"k": "meta", "device": "x", "period_ns": 1.0, "valid_bits": 8, "host_t0": 0},
+                      {"k": "kn", "names": ["K"]},
+                      {"k": "d", "s": 1, "e": 0, "h": 1, "t0": 250, "t1": 4}, MLX_END)
+        self.assertEqual(parsed(text, "p.jsonl")["timeline"][0]["busy_ms"], 0.00001)  # 10 ticks, not -246
+
+    def test_unknown_kernel_index_and_buffer_mode(self):
+        text = ndjson({"k": "meta", "device": "x", "period_ns": 1.0, "valid_bits": 64, "host_t0": 0},
+                      {"k": "d", "s": 1, "e": 9, "h": 1, "t0": 0, "t1": 1000}, MLX_END)
+        self.assertEqual(parsed(text, "p.jsonl")["attribution"][0]["label"], "kernel 9")
+        buffers = ndjson({"k": "meta", "device": "Apple M2", "period_ns": 1.0, "valid_bits": 64, "host_t0": 0},
+                         {"k": "b", "o": 1, "dur": 10, "t": 5, "bt0": 0, "bt1": 1, "t0": 0, "t1": 3000},
+                         {"k": "b", "o": 1, "dur": 10, "t": 9, "bt0": 2, "bt1": 3}, MLX_END)
+        rec = parsed(buffers, "p.jsonl")
+        self.assertEqual((rec["timeline"][0]["spans"], rec["attribution"][0]["label"]), (1, "command buffer"))
+        self.assertFalse(any("per-dispatch" in f for f in rec["flags"]))
+
+    def test_a_profile_without_timestamps_says_so(self):
+        text = ndjson({"k": "meta", "device": "x", "period_ns": 1.0, "valid_bits": 64, "host_t0": 0},
+                      {"k": "d", "s": 1, "e": 0, "h": 7000}, MLX_END)
+        rec = parsed(text, "p.jsonl")
+        self.assertEqual(rec["timeline"], [])
+        self.assertIn("the trace holds no timed spans", rec["flags"])
+
+
+class Timelines(unittest.TestCase):
+    def test_sushi_timeline_tracks_and_kernels(self):
+        rec = parsed(SUSHI_TIMELINE, "timeline.jsonl")
+        self.assertEqual((rec["tool"], rec["kind"]), ("metal-xray", "timeline"))
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual(sorted(tracks), ["cpu", "gpu", "ssd"])
+        self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"], tracks["gpu"]["wall_ms"],
+                          tracks["gpu"]["busy_pct"]), (2, 0.006, 0.008, 75.0))
+        self.assertEqual((tracks["cpu"]["spans"], tracks["cpu"]["busy_ms"], tracks["cpu"]["wall_ms"]),
+                         (1, 0.0, None))  # a zero-length marker is a span that covers no time
+        gemm = row(rec["attribution"], "qkv_gemm")
+        self.assertEqual((gemm["component"], gemm["value"], gemm["share"]), ("gpu", 0.004, 0.6667))
+        self.assertEqual(row(rec["attribution"], "ssd.read")["component"], "ssd")
+        self.assertEqual([h["label"] for h in rec["headroom"]], ["gpu busy in the trace window"])
+
+    def test_chrome_trace_spans_pairs_and_track_names(self):
+        rec = parsed(CHROME_TRACE, "stream.pftrace.json")
+        self.assertEqual((rec["tool"], rec["kind"]), ("chrome-trace", "trace-events"))
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual(sorted(tracks), ["GPU", "decode"])  # process name, else the category
+        self.assertEqual((tracks["GPU"]["spans"], tracks["GPU"]["busy_ms"], tracks["GPU"]["wall_ms"]),
+                         (2, 0.006, 0.006))  # [0,4] and [2,6] us overlap: 6 us covered, 8 us of span time
+        self.assertEqual(row(rec["attribution"], "qkv_gemm")["value"], 0.008)
+        self.assertEqual((tracks["decode"]["spans"], tracks["decode"]["busy_ms"]), (1, 0.003))
+        self.assertEqual(row(rec["attribution"], "sample")["component"], "host")
+        self.assertEqual(rec["flags"], ["1 begin events without an end: those spans are not counted"])
+
+    def test_chrome_trace_as_a_bare_event_list(self):
+        rec = parsed(CHROME_TRACE["traceEvents"], "trace.json")
+        self.assertEqual(rec["kind"], "trace-events")
+        self.assertIsNone(parsed([{"not": "a trace"}], "list.json"))
+        self.assertIsNone(parsed([1, 2, 3], "numbers.json"))
+
+    def test_cuda_profile_timeline_summary(self):
+        rec = parsed(CUDA_PROFILE)
+        self.assertEqual((rec["tool"], rec["kind"]), ("cuda-xray", "profile"))
+        fa = row(rec["attribution"], "flash_attn")
+        self.assertEqual((fa["value"], fa["share"]), (6.0, 0.6))
+        self.assertEqual(row(rec["attribution"], "rmsnorm")["share"], 0.1)  # falls back to the raw share
+        self.assertEqual(row(rec["attribution"], "memcpy HtoD")["share"], 0.05)
+        (gpu,) = rec["timeline"]
+        self.assertEqual((gpu["spans"], gpu["busy_ms"], gpu["wall_ms"], gpu["busy_pct"]), (60, 7.5, 10.0, 75.0))
+        heads = {h["label"]: h for h in rec["headroom"]}
+        self.assertEqual(heads["GPU busy in the trace span"]["value"], 75.0)
+        self.assertEqual(heads["SOL headroom flash_attn"]["value"], 55.0)  # the most saturated axis
+        self.assertEqual(rec["flags"], ["ncu needs CAP_SYS_ADMIN"])
+
+    def test_cuda_trace_analysis_hotspots(self):
+        rec = parsed(CUDA_TRACE)
+        self.assertEqual(rec["kind"], "trace-analysis")
+        self.assertEqual(row(rec["attribution"], "flash_attn")["share"], 0.6)
+        self.assertEqual(row(rec["attribution"], "rmsnorm")["share"], 0.08)  # app share wins when measured
+        self.assertIn("source matched", row(rec["attribution"], "flash_attn")["note"])
+        self.assertIn("not matched", row(rec["attribution"], "rmsnorm")["note"])
+        self.assertEqual(rec["flags"], ["GPU idle 25.0% of the trace span (gaps between kernels)"])
+
+
+class Ane(unittest.TestCase):
+    def test_time_summary_tail_and_throughput(self):
+        rec = parsed(ANE_TIME, "run.log")
+        self.assertEqual((rec["tool"], rec["kind"]), ("ane-run", "exec-time"))
+        (t,) = rec["timeline"]
+        self.assertEqual((t["track"], t["label"], t["spans"], t["busy_ms"], t["median_us"], t["p99_us"]),
+                         ("ane", "exec", 40, 440.0, 10500.0, 20000.0))
+        execs = row(rec["attribution"], "exec")
+        self.assertEqual((execs["component"], execs["value"], execs["unit"]), ("ane", 10.5, "ms/call"))
+        self.assertNotIn("share", execs)
+        self.assertEqual(row(rec["attribution"], "pipeline throughput")["value"], 90.9)
+        (head,) = rec["headroom"]  # 1000/11.0 against 1000/10.0
+        self.assertEqual((head["value"], head["ceiling"], head["unit"], head["prov"]),
+                         (90.91, 100.0, "calls/s", "modeled"))
+        self.assertEqual(rec["flags"], ["exec: p99 20 ms is 1.9x the median 10.5 ms — tail latency"])
+
+    def test_one_line_per_program_gets_shares(self):
+        rec = parsed(ANE_PROGRAMS, "encoder.log")
+        self.assertEqual([(a["label"], a["value"], a["share"]) for a in rec["attribution"]],
+                         [("prog_000", 6.0, 0.75), ("prog_001", 2.0, 0.25)])
+        self.assertEqual(rec["headroom"], [])  # one sample each: no mean, no ceiling
+        self.assertEqual(rec["timeline"][0]["busy_ms"], None)
+
+    def test_many_summaries_show_the_slowest_sixteen(self):
+        line = ("prog_{i:03d} exec ms over 1 calls: min {v}.000 p10 {v}.000 p25 {v}.000 median {v}.000 "
+                "p75 {v}.000 p90 {v}.000 p99 {v}.000 max {v}.000\n")
+        rec = parsed("".join(line.format(i=i, v=i + 1) for i in range(20)), "encoder.log")
+        self.assertEqual(len(rec["timeline"]), 16)
+        self.assertEqual(rec["attribution"][0]["label"], "prog_019")
+        self.assertIn("20 exec summaries in the log; the 16 slowest are shown", rec["flags"])
+
+    def test_raw_series_uses_ane_run_quantile_indices(self):
+        ns = [1_000_000 * v for v in (5, 1, 4, 2, 3, 9, 8, 7, 6, 10)]
+        rec = parsed("\n".join(map(str, ns)) + "\n", "raw.txt")
+        self.assertEqual((rec["tool"], rec["kind"]), ("ane-run", "exec-time-raw"))
+        (t,) = rec["timeline"]  # lat[n/2] = 6 ms, lat[n*99/100] = 10 ms, as tools/ane-run.c indexes them
+        self.assertEqual((t["spans"], t["busy_ms"], t["median_us"], t["p99_us"]), (10, 55.0, 6000.0, 10000.0))
+        self.assertEqual(rec["headroom"][0]["ceiling"], 1000.0)
+        self.assertIn("exec time drifts +166.7% from the first half of the calls to the second", rec["flags"][0])
+
+    def test_a_steady_raw_series_has_no_drift_flag_and_one_number_is_not_a_series(self):
+        self.assertEqual(parsed("1000000\n1000001\n1000000\n1000001\n", "raw.txt")["flags"], [])
+        self.assertIsNone(parsed("1000000\n", "raw.txt"))
+
+    def test_benchmark_splits_the_ane_from_the_host(self):
+        rec = parsed(HWXC_BENCH)
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "benchmark"))
+        submit = row(rec["attribution"], "add (program-0.anec) submit")
+        self.assertEqual((submit["component"], submit["value"], submit["share"]), ("ane", 2.0, 0.75))
+        transfer = row(rec["attribution"], "add (program-0.anec) transfer")
+        self.assertEqual((transfer["component"], transfer["value"], transfer["share"]), ("host", 0.2, 0.1))
+        self.assertEqual(row(rec["attribution"], "add (program-0.anec) readback")["share"], 0.05)
+        self.assertEqual(row(rec["attribution"], "end to end")["value"], 2.0)
+        self.assertEqual(rec["timeline"][0]["spans"], 4)
+        self.assertEqual(rec["meta"]["kernel"], "7.2.11")
+
+
+class Compile(unittest.TestCase):
+    def test_plan_lists_programs_and_task_descriptors(self):
+        rec = parsed(HWXC_PLAN)
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "plan"))
+        conv = row(rec["compile"], "conv (program-1.anec)")
+        self.assertEqual((conv["target"], conv["value"], conv["unit"]), ("ane", 7, "TDs"))
+        self.assertEqual(conv["note"], "encoder h13-conv, 1 in / 1 out, 65536 B surfaces")
+        self.assertEqual(rec["meta"], {"programs": 2, "schedule": "per-op", "task_descriptors": 8})
+        self.assertEqual(rec["flags"], ["dry-run plan: no device calls were made"])
+
+    def test_compile_line(self):
+        rec = parsed("compiled target=H13 artifacts=3 format=anec output=build/add\n", "compile.log")
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "compile"))
+        (c,) = rec["compile"]
+        self.assertEqual((c["label"], c["value"], c["unit"], c["note"]),
+                         ("mil-hwxc H13", 3, "artifacts", "format anec, output build/add"))
+        self.assertEqual(parsed("compiled target=H16G artifacts=1 output=o\n", "c.log")["compile"][0]["note"],
+                         "output o")
+
+    def test_shaderdb_summary(self):
+        rec = parsed(SHADERDB_TEXT, "shaderdb.log")
+        self.assertEqual({c["label"]: c["value"] for c in rec["compile"]}, {
+            "unique shaders": 2, "spill-free shaders": 1, "spill and fill ops, all shaders": 13,
+            "largest register count": 67, "largest scratch": 8192})
+
+
+class ReportV2(unittest.TestCase):
+    def report(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            return xray.ingest([write(tmp, name, obj) for name, obj in files])
+
+    def test_timeline_and_compile_sections_reach_the_report(self):
+        rep = self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME),
+                          ("plan.json", HWXC_PLAN), ("dossier.json", CUDA_DOSSIER))
+        self.assertEqual(rep["schema"], "coreglass/xray-report/v2")
+        self.assertEqual(rep["tools"], ["omarchy-mlx:gpu-profile", "ane-run:exec-time", "mil-hwxc:plan",
+                                        "cuda-xray:dossier"])
+        self.assertEqual([(t["tool"], t["track"]) for t in rep["timeline"]], [("omarchy-mlx", "gpu"),
+                                                                              ("ane-run", "ane")])
+        self.assertEqual([c["tool"] for c in rep["compile"]], ["mil-hwxc", "mil-hwxc"])
+        self.assertEqual(len(rep["sources"]), 4)  # a compile-only receipt is a source too
+        self.assertTrue(all(r["prov"] in ("measured", "modeled") and r["src"]
+                            for key in ("attribution", "headroom", "timeline", "compile") for r in rep[key]))
+
+    def test_markdown_tables(self):
+        md = xray.markdown(self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME),
+                                       ("plan.json", HWXC_PLAN)))
+        self.assertIn("## Timeline", md)
+        self.assertIn("| gpu | 3 | 0.00052 ms | 0.002 ms | 26% | 0.2 us | 0.2 us | omarchy-mlx |", md)
+        self.assertIn("| ane · exec | 40 | 440 ms | – | – | 10500 us | 20000 us | ane-run |", md)
+        self.assertIn("## Compile statistics", md)
+        self.assertIn("| ane | 7 TDs | conv (program-1.anec) | encoder h13-conv, 1 in / 1 out, 65536 B surfaces | "
+                      "mil-hwxc |", md)
+
+    def test_a_report_without_traces_has_empty_sections_and_no_tables(self):
+        rep = self.report(("d.json", CUDA_DOSSIER))
+        self.assertEqual((rep["timeline"], rep["compile"]), ([], []))
+        md = xray.markdown(rep)
+        self.assertNotIn("## Timeline", md)
+        self.assertNotIn("## Compile statistics", md)
+
+    def test_busy_headroom_reaches_the_bundle(self):
+        bundle = xray.to_bundle(self.report(("p.jsonl", mlx_profile(tail=(MLX_END,)))))
+        (m,) = bundle["metrics"]
+        self.assertEqual((m["label"], m["value"], m["ceiling"], m["prov"]),
+                         ("gpu busy in the trace window", 26.0, 100.0, "modeled"))
+        model.load([bundle])
+
+    def test_json_lines_that_are_no_known_trace_are_skipped(self):
+        rep = self.report(("x.jsonl", ndjson({"a": 1}, {"b": 2})))
+        self.assertEqual((rep["tools"], len(rep["skipped"])), ([], 1))
+
+
 class Cli(unittest.TestCase):
+    def test_xray_reads_a_trace_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace, out = write(tmp, "timeline.jsonl", SUSHI_TIMELINE), Path(tmp) / "report.md"
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", str(trace), "-o", str(out)])
+            md = out.read_text()
+        self.assertIn("3 timeline rows", buf.getvalue())
+        self.assertIn("| gpu | 2 | 0.006 ms | 0.008 ms | 75% | 4 us | 4 us | metal-xray |", md)
+
     def test_xray_subcommand_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "d.json", CUDA_DOSSIER)

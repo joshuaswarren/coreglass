@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `coreglass xray` reads timeline traces and compile statistics next to the
+  static profiler receipts: omarchy-mlx GPU profile streams (one span per
+  Vulkan dispatch), metal-xray `sushi.timeline.v1` files, Chrome and Perfetto
+  trace JSON, cuda-xray `profile` and `analyze-trace` output, `ane-run --time`
+  and `--time-raw` timings, and mil-hwxc benchmark and plan JSON. The report
+  (`coreglass/xray-report/v2`) gains a `timeline` section (spans, time
+  covered, window, median and p99 per track) and a `compile` section (ANE
+  programs and task descriptors, shader totals).
+
 ### Fixed
 
 - A run on the machine Coreglass runs on starts while that machine is in use.

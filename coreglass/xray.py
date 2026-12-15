@@ -26,6 +26,33 @@ Supported receipts (content-sniffed, any mix in one invocation):
   omarchy-mlx census   analysis-*.json ({"steady", "top_kernels_by_gpu_ms"}):
                        per-kernel GPU-time shares and gpu busy fraction
 
+Timeline traces (one span model: track, name, start, duration):
+
+  omarchy-mlx profile  NDJSON written with MLX_OMARCHY_GPU_PROFILE=<path>
+                       (first record {"k":"meta","period_ns":...}): one GPU span
+                       per Vulkan compute dispatch, host cost of record, submit
+                       and join
+  metal-xray timeline  `sushi.timeline.v1` JSONL ({"lane","event","ts_ns",
+                       "dur_ns"}): GPU dispatches by kernel, CPU, SSD, memory
+  Chrome trace         {"traceEvents": [...]} or a bare event list (metal-xray
+                       `stream.pftrace.json`, Perfetto exports): X and B/E spans
+  cuda-xray profile    schema "cuda-xray-profile/1": Nsight Systems timeline
+                       summary (per-kernel time, GPU busy share, idle gaps)
+  cuda-xray trace      schema "cuda-xray-trace-analysis/1": hotspots mapped to
+                       source
+  ane-run --time       "exec ms over N calls ...: min ... p99 ... mean ..." lines
+                       and "pipeline wall ..." lines from an ane-run log
+  ane-run --time-raw   one integer per line: per-call exec time in ns, call order
+  mil-hwxc benchmark   schema "mil-hwxc.h13-linux-benchmark.v1": per-program
+                       transfer / submit / readback samples on the ANE
+
+Compile statistics:
+
+  mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
+                       task descriptors per MIL operation
+  mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
+  shaderdb             the AGX/Xe lines above, summarized per file
+
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
 percentages, regime shares) are `modeled` with the rule stated; raw counters
 are `measured`.
@@ -33,9 +60,10 @@ are `measured`.
 
 import json
 import re
+import statistics
 from pathlib import Path
 
-REPORT_SCHEMA = "coreglass/xray-report/v1"
+REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
 
 # ---------------------------------------------------------------------------
@@ -48,6 +76,8 @@ BUNDLE_SCHEMA = "coreglass/v1"
 #   headroom    [{label, value, ceiling, unit, note?, prov, src}]
 #   flags       [str]  compiler-pressure / caveats a lane should read first
 #   meta        {chip?, host?, kernel_name?, ...} free-form context
+#   timeline    [{track, label, spans, busy_ms, wall_ms, busy_pct, median_us, p99_us, prov, src}]   (optional)
+#   compile     [{target, label, value, unit, note?, prov, src}]                                    (optional)
 # ---------------------------------------------------------------------------
 
 
@@ -76,9 +106,408 @@ def _head(label, value, ceiling, unit, src, prov="measured", note=None):
     return row
 
 
+def _comp(target, label, value, unit, src, note=None):
+    row = {"target": target, "label": label, "value": value, "unit": unit, "prov": "measured", "src": src}
+    if note:
+        row["note"] = note
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Timeline traces: every producer decodes to spans (track, name, start_ns, dur_ns); one aggregator makes the rows
+# ---------------------------------------------------------------------------
+
+_DEVICE = (("gpu", "gpu"), ("ane", "ane"), ("neural", "ane"), ("ssd", "ssd"), ("nvme", "ssd"), ("mem", "mem"),
+           ("cpu", "cpu"))
+
+
+def _component(track):
+    low = track.lower()
+    return next((comp for key, comp in _DEVICE if key in low), "host")
+
+
+def _quantile(ordered, q):
+    return ordered[min(len(ordered) - 1, int(len(ordered) * q))]
+
+
+def _union(intervals):
+    """Time covered by at least one interval: overlapping spans count once."""
+    busy, end = 0, None
+    for a, b in sorted(intervals):
+        if end is None or a > end:
+            busy, end = busy + b - a, b
+        elif b > end:
+            busy, end = busy + b - end, b
+    return busy
+
+
+def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
+    durs = sorted(durs_ns)
+    return {"track": track, "label": label, "spans": len(durs), "busy_ms": round(busy_ns / 1e6, 6),
+            "wall_ms": round(wall_ns / 1e6, 6) if wall_ns else None,
+            "busy_pct": round(100.0 * busy_ns / wall_ns, 1) if wall_ns else None,
+            "median_us": round(_quantile(durs, 0.5) / 1e3, 2) if durs else None,
+            "p99_us": round(_quantile(durs, 0.99) / 1e3, 2) if durs else None,
+            "prov": "measured", "src": src}
+
+
+def _spans_record(tool, kind, src, spans, top=12):
+    """One timeline row per track, each track's top names as attribution (share of that track's span time), and
+    the busy share of the trace window as headroom for device tracks."""
+    out = {"tool": tool, "kind": kind, "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
+    tracks = {}
+    for track, name, start, dur in spans:
+        t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
+        t["durs"].append(dur)
+        if dur > 0:
+            t["iv"].append((start, start + dur))
+        total = t["names"].setdefault(name, [0, 0])
+        total[0] += dur
+        total[1] += 1
+        t["lo"], t["hi"] = min(t["lo"], start), max(t["hi"], start + dur)
+    if not tracks:
+        out["flags"].append("the trace holds no timed spans")
+    for track, t in tracks.items():
+        busy, wall, total = _union(t["iv"]), t["hi"] - t["lo"], sum(t["durs"])
+        out["timeline"].append(_track_row(track, src, t["durs"], busy, wall))
+        comp = _component(track)
+        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+            if ns:
+                out["attribution"].append(_att(comp, name, round(ns / 1e6, 6), "ms", src, share=round(ns / total, 4),
+                                               note=f"{count} spans, avg {ns / count / 1e3:.1f} us"))
+        if comp in ("gpu", "ane") and wall and busy:
+            out["headroom"].append(_head(f"{track} busy in the trace window", round(100.0 * busy / wall, 1), 100.0,
+                                         "%", src, prov="modeled",
+                                         note="time covered by spans / first start to last end"))
+    return out
+
+
+def _jsonl(text):
+    """(records, unreadable line count) of a JSON-lines file; `#` lines are comments."""
+    records, bad = [], 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            bad += 1  # a process killed while it wrote leaves a torn line
+            continue
+        if isinstance(rec, dict):
+            records.append(rec)
+    return records, bad
+
+
+_MLX_HOST = {"b": ("dur", "command-buffer begin"), "s": ("dur", "submit"),
+             "j": ("wait", "join wait")}  # record kind -> (its host-cost field in ns, label)
+
+
+def _unwrap(ticks, bits):
+    """Device ticks as one increasing series; the counter wraps at 2^bits."""
+    if not ticks or not 0 < bits < 64:
+        return list(ticks)
+    m, out = 1 << bits, [ticks[0]]
+    for prev, raw in zip(ticks, ticks[1:]):
+        d = (raw - prev) % m
+        out.append(out[-1] + (d - m if d > m >> 1 else d))
+    return out
+
+
+def _mlx_gpu_spans(records, meta, names):
+    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py. Submissions go in id order, records in
+    the order written. On Honeykrisp the start stamp marks the stream start, not the dispatch's, so a dispatch that
+    follows another timed dispatch in its submission runs from that one's end to its own end."""
+    timed = [r for r in records if r.get("k") == "d" and "t0" in r and "t1" in r]
+    chain_ends = any(key in (meta.get("device") or "").lower() for key in ("apple", "honeykrisp"))
+    if not timed:  # buffer-level mode: one span per command buffer
+        timed, chain_ends = [r for r in records if r.get("k") == "b" and "t0" in r and "t1" in r], False
+    subs = {}
+    for r in timed:
+        subs.setdefault(r.get("s", 0), []).append(r)
+    ordered = [r for sid in sorted(subs) for r in subs[sid]]
+    ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])], int(meta.get("valid_bits") or 64))
+    period, spans, prev = float(meta.get("period_ns") or 1.0), [], (None, None)
+    for r, t0, t1 in zip(ordered, ticks[0::2], ticks[1::2]):
+        start = min(prev[1] if chain_ends and prev[0] == r.get("s", 0) else t0, t1)
+        e = r.get("e")
+        name = "command buffer" if r["k"] == "b" else names[e] if isinstance(e, int) and 0 <= e < len(names) \
+            else f"kernel {e}"
+        spans.append(("gpu", name, start * period, (t1 - start) * period))
+        prev = (r.get("s", 0), t1)
+    return spans
+
+
+def _mlx_gpu_profile(records, bad, path):
+    """omarchy-mlx GPU profiler stream (overlay/mlx/backend/omarchy/gpu_profiler.h). GPU ticks times
+    meta.period_ns are nanoseconds; host costs are host-clock nanoseconds."""
+    src = _src(path)
+    meta = next((r for r in records if r.get("k") == "meta"), {})
+    names = next((r.get("names") for r in records if r.get("k") == "kn"), None) or []
+    spans, host, record, end, floor = _mlx_gpu_spans(records, meta, names), {}, [], {}, None
+    for r in records:
+        k = r.get("k")
+        if k in _MLX_HOST:
+            key, label = _MLX_HOST[k]
+            host[label] = host.get(label, 0) + (r.get(key) or 0)
+        elif k == "d" and r.get("h"):
+            record.append(r["h"])
+        if k == "end":
+            end = r
+        elif k == "cal":
+            floor = r.get("floor_ns")
+    out = _spans_record("omarchy-mlx", "gpu-profile", src, spans)
+    host_wall = end["t"] - meta["host_t0"] if "t" in end and "host_t0" in meta else 0
+    for label, ns in host.items():
+        if ns:
+            out["attribution"].append(_att(
+                "host", label, round(ns / 1e6, 3), "ms", src, share=round(ns / host_wall, 4) if host_wall else None,
+                note="share of the process's profiled host time"
+                     + ("; includes waiting for the GPU" if label == "join wait" else "")))
+    if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
+        out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
+                                       "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
+    out["meta"] = {"device": meta.get("device"), "wheel": meta.get("wheel"), "label": meta.get("label") or None,
+                   "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
+                   "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
+                   "submit_floor_ns": floor}
+    if any(r.get("k") == "d" for r in records):
+        out["flags"].append("per-dispatch profile: two timestamps and a barrier per dispatch perturb scheduling; "
+                            "these timings are not release performance")
+    if end.get("dropped"):
+        out["flags"].append(f"{end['dropped']} dispatch records dropped: per-kernel totals undercount")
+    if not end:
+        out["flags"].append("no end record: the process did not exit cleanly, the trace may be cut short")
+    if bad:
+        out["flags"].append(f"{bad} unreadable lines skipped")
+    return out
+
+
+def _sushi_timeline(records, bad, path):
+    """metal-xray `sushi.timeline.v1`: a GPU dispatch is named by its kernel, every other event by its event name."""
+    spans = []
+    for r in records:
+        if "ts_ns" in r and r.get("event"):
+            kernel = (r.get("meta") or {}).get("kernel") if r["event"] == "gpu.dispatch" else None
+            spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
+                          int(r.get("dur_ns") or 0)))
+    out = _spans_record("metal-xray", "timeline", _src(path), spans)
+    if bad:
+        out["flags"].append(f"{bad} unreadable lines skipped")
+    return out
+
+
+def _chrome_trace(events, path):
+    """Chrome / Perfetto Trace Event JSON: complete (X) spans and begin/end (B/E) pairs, in microseconds. A track
+    is the event's process name, else its category, else its pid."""
+    procs, raw, stack = {}, [], {}
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        ph, key = e.get("ph"), (e.get("pid"), e.get("tid"))
+        if ph == "M" and e.get("name") == "process_name":
+            procs[e.get("pid")] = (e.get("args") or {}).get("name")
+        elif ph == "X" and "ts" in e:
+            raw.append((e, e["ts"], e.get("dur") or 0))
+        elif ph == "B" and "ts" in e:
+            stack.setdefault(key, []).append(e)
+        elif ph == "E" and "ts" in e and stack.get(key):
+            begin = stack[key].pop()
+            raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+    spans = [(str(procs.get(e.get("pid")) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
+              ts * 1e3, dur * 1e3) for e, ts, dur in raw]
+    out = _spans_record("chrome-trace", "trace-events", _src(path), spans)
+    unclosed = sum(len(v) for v in stack.values())
+    if unclosed:
+        out["flags"].append(f"{unclosed} begin events without an end: those spans are not counted")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# ANE: per-call latency (ane-run, mil-hwxc benchmark) and compile statistics (mil-hwxc)
+# ---------------------------------------------------------------------------
+
+_ANE_EXEC = re.compile(
+    r"(?:(\S+) )?exec ms over (\d+) calls(?: \((\d+) samples?\))?: min ([\d.]+) p10 ([\d.]+) p25 ([\d.]+) "
+    r"median ([\d.]+) p75 ([\d.]+) p90 ([\d.]+) p99 ([\d.]+) max ([\d.]+)(?: mean ([\d.]+))?(?: \(pipeline (\d+)\))?")
+_ANE_WALL = re.compile(r"pipeline wall ([\d.]+) ms for (\d+) calls = ([\d.]+) ms/call throughput \(([\d.]+) calls/s\)")
+_HWXC = re.compile(r"^compiled target=(\S+) artifacts=(\d+)(?: format=(\S+))? output=(\S+)\s*$", re.M)
+
+
+def _latency(label, ms):
+    """The summary ane-run prints, from per-call exec times in ms (same quantile indices as tools/ane-run.c)."""
+    lat, n = sorted(ms), len(ms)
+    return {"label": label, "calls": n, "samples": n, "min": lat[0], "median": lat[n // 2],
+            "p99": lat[n * 99 // 100], "max": lat[-1], "mean": sum(lat) / n}
+
+
+def _latency_rows(out, s, src, component="ane", share=None):
+    """One per-call latency summary -> a timeline row, an attribution row, tail and throughput headroom."""
+    label = s["label"] or "exec"
+    out["timeline"].append({"track": "ane", "label": label, "spans": s["calls"],
+                            "busy_ms": round(s["mean"] * s["samples"], 3) if s.get("mean") else None,
+                            "wall_ms": None, "busy_pct": None, "median_us": round(s["median"] * 1e3, 2),
+                            "p99_us": round(s["p99"] * 1e3, 2), "prov": "measured", "src": src})
+    out["attribution"].append(_att(component, label, s["median"], "ms/call", src, share=share,
+                                   note=f"{s['samples']} samples, min {s['min']:g}, p99 {s['p99']:g}, "
+                                        f"max {s['max']:g} ms"))
+    if s["samples"] >= 20 and s["p99"] > 1.5 * s["median"]:
+        out["flags"].append(f"{label}: p99 {s['p99']:g} ms is {s['p99'] / s['median']:.1f}x the median "
+                            f"{s['median']:g} ms — tail latency")
+    if s.get("mean") and s["min"] and s["samples"] > 1:
+        out["headroom"].append(_head(f"{label} calls/s", round(1e3 / s["mean"], 2), round(1e3 / s["min"], 2),
+                                     "calls/s", src, prov="modeled",
+                                     note="ceiling: every call as fast as the fastest observed call"))
+
+
+def _ane_text(text, path):
+    """An ane-run log: `--time` summaries, pipeline walls, and mil-hwxc compile lines, in any mix."""
+    src = _src(path)
+    out = {"tool": "ane-run", "kind": "exec-time", "attribution": [], "headroom": [], "flags": [], "meta": {},
+           "timeline": [], "compile": []}
+    runs = []
+    for m in _ANE_EXEC.finditer(text):
+        label, calls, samples, lo, _p10, _p25, med, _p75, _p90, p99, hi, mean, _pipe = m.groups()
+        runs.append({"label": label, "calls": int(calls), "samples": int(samples or calls), "min": float(lo),
+                     "median": float(med), "p99": float(p99), "max": float(hi),
+                     "mean": float(mean) if mean else None})
+    labelled = len(runs) > 1 and all(r["label"] for r in runs)  # one line per program of one model
+    total = sum(r["median"] for r in runs)
+    for r in sorted(runs, key=lambda r: -r["median"])[:16]:
+        _latency_rows(out, r, src, share=round(r["median"] / total, 4) if labelled and total else None)
+    if len(runs) > 16:
+        out["flags"].append(f"{len(runs)} exec summaries in the log; the 16 slowest are shown")
+    for m in _ANE_WALL.finditer(text):
+        wall, calls, per_call, rate = m.groups()
+        out["attribution"].append(_att("ane", "pipeline throughput", float(rate), "calls/s", src,
+                                       note=f"{calls} calls in {wall} ms wall, {per_call} ms/call"))
+    for m in _HWXC.finditer(text):
+        target, artifacts, fmt, output = m.groups()
+        out["compile"].append(_comp("ane", f"mil-hwxc {target}", int(artifacts), "artifacts", src,
+                                    note=f"format {fmt}, output {output}" if fmt else f"output {output}"))
+    if not runs and out["compile"]:
+        out["tool"], out["kind"] = "mil-hwxc", "compile"
+    return out if runs or out["compile"] or out["attribution"] else None
+
+
+def _ane_raw(values, path):
+    """`ane-run --time-raw FILE`: every call's exec time in ns, in call order."""
+    src = _src(path)
+    out = {"tool": "ane-run", "kind": "exec-time-raw", "attribution": [], "headroom": [], "flags": [], "meta": {},
+           "timeline": []}
+    ms = [v / 1e6 for v in values]
+    _latency_rows(out, _latency("per-call exec", ms), src)
+    half = len(ms) // 2
+    first, second = sum(ms[:half]) / half, sum(ms[half:]) / (len(ms) - half)
+    if first and abs(second - first) / first >= 0.02:
+        out["flags"].append(f"exec time drifts {100 * (second - first) / first:+.1f}% from the first half of the "
+                            f"calls to the second ({first:.3f} to {second:.3f} ms mean)")
+    return out
+
+
+def _hwxc_benchmark(d, path):
+    """mil-hwxc `tools/h13_run_linux.py --benchmark-json`: wall time around the libane calls of each program.
+    `submit` is the ANE executing; transfer and readback are host copies."""
+    src = _src(path)
+    out = {"tool": "mil-hwxc", "kind": "benchmark", "attribution": [], "headroom": [], "flags": [], "timeline": [],
+           "meta": {"package": d.get("package"), "iterations": d.get("iterations"), "warmup": d.get("warmup"),
+                    "kernel": (d.get("host") or {}).get("kernel")}}
+    end = ((d.get("endToEnd") or {}).get("medianSeconds") or 0) * 1e3
+    for p in d.get("programs") or []:
+        name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
+        samples = (p.get("submitSeconds") or {}).get("samples") or []
+        if samples:
+            _latency_rows(out, _latency(f"{name} submit", [s * 1e3 for s in samples]), src,
+                          share=round(statistics.median(samples) * 1e3 / end, 4) if end else None)
+        for part, label in (("transferSeconds", "transfer"), ("readbackSeconds", "readback")):
+            med = (p.get(part) or {}).get("medianSeconds")
+            if med is not None:
+                out["attribution"].append(_att("host", f"{name} {label}", round(med * 1e3, 4), "ms/call", src,
+                                               share=round(med * 1e3 / end, 4) if end else None))
+    if end:
+        out["attribution"].append(_att("host", "end to end", round(end, 4), "ms/iteration", src,
+                                       note="first transfer to last readback; includes host composition "
+                                            "between programs"))
+    return out
+
+
+def _hwxc_plan(d, path):
+    """mil-hwxc dispatch plan (`--dry-run`): what the compiler produced for each MIL operation."""
+    src = _src(path)
+    programs = d.get("programs") or []
+    out = {"tool": "mil-hwxc", "kind": "plan", "attribution": [], "headroom": [], "flags": [], "compile": [],
+           "meta": {"programs": len(programs), "schedule": d.get("schedule") or "per-op",
+                    "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs)}}
+    for p in programs:
+        surfaces = (p.get("inputs") or []) + (p.get("outputs") or [])
+        out["compile"].append(_comp(
+            "ane", f"{p.get('operation', '?')} ({p.get('file', '?')})", p.get("taskDescriptors"), "TDs", src,
+            note=f"encoder {p.get('encoder')}, {len(p.get('inputs') or [])} in / {len(p.get('outputs') or [])} out, "
+                 f"{sum(s.get('allocationBytes') or 0 for s in surfaces)} B surfaces"))
+    if d.get("deviceCalls") is False:
+        out["flags"].append("dry-run plan: no device calls were made")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # cuda-xray
 # ---------------------------------------------------------------------------
+
+def _cuda_profile(d, path):
+    """cuda-xray `profile --out` (Nsight Systems timeline summary + Nsight Compute kernel metrics)."""
+    src = _src(path)
+    tl = d.get("timeline") or {}
+    out = {"tool": "cuda-xray", "kind": "profile", "attribution": [], "headroom": [], "timeline": [],
+           "flags": [str(w) for w in d.get("warnings") or []],
+           "meta": {"chip": (d.get("chip") or {}).get("chip_id"), "ok": d.get("ok")}}
+    kernels = tl.get("top_kernels") or []
+    for k in kernels:
+        share = k.get("exclusive_share_pct")
+        share = k.get("raw_share_pct") if share is None else share
+        out["attribution"].append(_att(
+            "gpu", k.get("short_name") or k.get("kernel") or "?", round((k.get("total_us") or 0) / 1e3, 3), "ms", src,
+            share=round(share / 100.0, 4) if share is not None else None,
+            note=f"{k.get('calls')} calls, avg {k.get('avg_us')} us; share of the GPU trace span"))
+    for m in (tl.get("memory_ops") or [])[:4]:
+        out["attribution"].append(_att("gpu", m.get("name") or "memory op", round((m.get("total_us") or 0) / 1e3, 3),
+                                       "ms", src, share=round((m.get("share_pct") or 0) / 100.0, 4),
+                                       note=f"{m.get('calls')} calls"))
+    if tl.get("wall_span_us"):
+        out["timeline"].append({"track": "gpu", "label": None, "spans": sum(k.get("calls") or 0 for k in kernels),
+                                "busy_ms": round((tl.get("gpu_busy_us") or 0) / 1e3, 3),
+                                "wall_ms": round(tl["wall_span_us"] / 1e3, 3), "busy_pct": tl.get("gpu_busy_pct"),
+                                "median_us": None, "p99_us": None, "prov": "measured", "src": src})
+        if tl.get("gpu_busy_pct") is not None:
+            out["headroom"].append(_head("GPU busy in the trace span", tl["gpu_busy_pct"], 100.0, "%", src,
+                                         note=f"{tl.get('gap_count')} idle gaps, largest "
+                                              f"{tl.get('largest_gap_us')} us"))
+    if tl.get("note"):
+        out["flags"].append(str(tl["note"]))
+    for k in (d.get("kernel_metrics") or {}).get("kernels") or []:
+        sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct") if k.get(key) is not None]
+        if sol:
+            out["headroom"].append(_head(f"SOL headroom {k.get('short_name') or k.get('kernel')}", max(sol), 100.0,
+                                         "% SOL", src, note=f"occupancy {k.get('achieved_occupancy_pct')}%"))
+    return out
+
+
+def _cuda_trace(d, path):
+    """cuda-xray `analyze-trace --out`: the profile's hotspots mapped to source files."""
+    src = _src(path)
+    out = {"tool": "cuda-xray", "kind": "trace-analysis", "attribution": [], "headroom": [], "flags": [],
+           "meta": {"chip": d.get("chip"), "arch": d.get("arch"), "share_scope": d.get("share_scope")}}
+    for h in d.get("hotspots") or []:
+        share = h.get("app_e2e_share_pct")
+        share = h.get("gpu_span_share_pct") if share is None else share
+        matched = (h.get("source_matches") or {}).get("matched")
+        out["attribution"].append(_att(
+            "gpu", h.get("short_name") or h.get("base_name") or "?", round((h.get("total_us") or 0) / 1e3, 3), "ms",
+            src, share=round(share / 100.0, 4) if share is not None else None,
+            note=f"{h.get('calls')} calls; source {'matched' if matched else 'not matched'}"))
+    if d.get("host_gap_pct"):
+        out["flags"].append(f"GPU idle {d['host_gap_pct']}% of the trace span (gaps between kernels)")
+    return out
+
 
 def _cuda_analyze(d, path):
     src = _src(path)
@@ -389,6 +818,10 @@ def _shaderdb(path, rows):
                          if not (r["fields"].get("spills", 0) + r["fields"].get("fills", 0)))
         out["meta"].update({"max_gprs": gpr_max, "max_scratch_bytes": scratch_max,
                             "total_spill_ops": spill_total})
+        out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit in (
+            ("unique shaders", unique, "shaders"), ("spill-free shaders", spill_free, "shaders"),
+            ("spill and fill ops, all shaders", spill_total, "ops"), ("largest register count", gpr_max, "gprs"),
+            ("largest scratch", scratch_max, "B"))]
         out["headroom"].append(_head(
             "spill-free shader share", 100.0 * spill_free / unique,
             100.0, "%", src, prov="modeled",
@@ -454,6 +887,14 @@ def _detect_json(d):
         return "omarchy-census"
     if schema == "cuda-xray-app-wall-receipt/1":
         return "cuda-wall"
+    if schema == "cuda-xray-profile/1":
+        return "cuda-profile"
+    if schema == "cuda-xray-trace-analysis/1":
+        return "cuda-trace"
+    if schema == "mil-hwxc.h13-linux-benchmark.v1":
+        return "hwxc-benchmark"
+    if schema == "mil-hwxc.h13-linux-plan.v1":
+        return "hwxc-plan"
     return None
 
 
@@ -476,21 +917,37 @@ def parse(path):
     path = Path(path)
     text = path.read_text(errors="replace")
     stripped = text.lstrip()
-    if stripped.startswith("{") or stripped.startswith("["):
+    if stripped.startswith(("{", "[", "#")):
         try:
             d = json.loads(text)
         except json.JSONDecodeError:
             d = None
+        if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
+            return _chrome_trace(d["traceEvents"], path)
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
                 fn = {"cuda-analyze": _cuda_analyze, "cuda-dossier": _cuda_dossier,
                       "cuda-world": _cuda_world, "cuda-wall": _cuda_wall,
+                      "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
+                      "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census}[kind]
                 return fn(d, path)
         if isinstance(d, list):
-            return None
+            return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
+        if d is None:  # not one JSON value: a JSON-lines trace
+            records, bad = _jsonl(text)
+            if records and records[0].get("k") == "meta" and "period_ns" in records[0]:
+                return _mlx_gpu_profile(records, bad, path)
+            if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
+                return _sushi_timeline(records, bad, path)
+    ane = _ane_text(text, path)
+    if ane:
+        return ane
+    lines = text.split()
+    if len(lines) > 1 and all(ln.isdigit() for ln in lines):
+        return _ane_raw([int(ln) for ln in lines], path)
     rows = parse_shaderdb_text(text, path)
     if rows:
         return _shaderdb(path, rows)
@@ -515,15 +972,17 @@ def ingest(paths):
 
 def build_report(records, skipped):
     attribution, headroom, flags, sources = [], [], [], []
-    tools = []
+    tools, timeline, compiled = [], [], []
     for rec in records:
         tools.append(f"{rec['tool']}:{rec['kind']}")
         for row in rec["attribution"]:
             row.setdefault("prov", "measured")
             attribution.append(row)
         headroom.extend(rec["headroom"])
+        timeline.extend({"tool": rec["tool"], **row} for row in rec.get("timeline", []))
+        compiled.extend({"tool": rec["tool"], **row} for row in rec.get("compile", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
-        srcs = {r["src"] for r in rec["attribution"] + rec["headroom"]}
+        srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
     # de-dup flags preserving order
     seen, flags_u = set(), []
@@ -532,8 +991,8 @@ def build_report(records, skipped):
             seen.add(f)
             flags_u.append(f)
     return {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
-            "attribution": attribution, "headroom": headroom, "flags": flags_u,
-            "skipped": skipped}
+            "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
+            "flags": flags_u, "skipped": skipped}
 
 
 # ---------------------------------------------------------------------------
@@ -592,6 +1051,25 @@ def markdown(report, title="xray"):
             note = _cell(a.get("note"))
             lines.append(f"| {share} | {_fmt(a['value'], a['unit'])} | {_cell(a['component'])} | "
                          f"{_cell(a['label'])} | {note} | `{a['src']}` |")
+        lines.append("")
+    if report["timeline"]:
+        show = lambda v, unit="": "–" if v is None else f"{v:g}{unit}"
+        lines.append("## Timeline")
+        lines.append("| track | spans | busy | wall | busy share | median | p99 | tool | src |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
+        for t in report["timeline"]:
+            track = t["track"] + (f" · {_cell(t['label'])}" if t.get("label") else "")
+            lines.append(f"| {_cell(track)} | {t['spans']} | {show(t['busy_ms'], ' ms')} | "
+                         f"{show(t['wall_ms'], ' ms')} | {show(t['busy_pct'], '%')} | {show(t['median_us'], ' us')} | "
+                         f"{show(t['p99_us'], ' us')} | {t['tool']} | `{t['src']}` |")
+        lines.append("")
+    if report["compile"]:
+        lines.append("## Compile statistics")
+        lines.append("| target | value | label | note | tool | src |")
+        lines.append("|---|---|---|---|---|---|")
+        for c in report["compile"]:
+            lines.append(f"| {c['target']} | {_fmt(c['value'], c['unit'])} | {_cell(c['label'])} | "
+                         f"{_cell(c.get('note'))} | {c['tool']} | `{c['src']}` |")
         lines.append("")
     if report["skipped"]:
         lines.append("## Skipped")
