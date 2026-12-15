@@ -150,6 +150,14 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 Lines that are not samples: `{"mark": …}` (a step boundary or a key press). There is also
 `{"tokens": {"label": …, "t": [...]}}` (each generated token, on the sampler clock).
 
+On macOS targets the same line format holds with a smaller source set: `cpu` comes from
+`host_processor_info` (per-core USER/SYSTEM/IDLE/NICE ticks), `mem_gb` approximates available memory
+from `vm_stat` (free + inactive + speculative + purgeable pages, ~1 Hz refresh), and `model` from
+`sysctl hw.model`. `khz`, `w`/`c` rails, `irq`, `psi`, `sys`, `proc`, and `eng` (the producer
+contract lives in Linux sysfs) have no unprivileged macOS source and are emitted empty; Apple
+Silicon GPU counters are not in this sampler's source set. The macOS cluster reports `max_khz`
+0 (clock unknown), so ingested bundles carry no clock series and `max_ghz` is null.
+
 The server records every line to `captures/<host>-<UTC>.jsonl`. It fans the lines out over Server-Sent
 Events. It also accepts `POST /mark?label=…`, which writes a mark into the capture. The dashboard is one
 1600×900 canvas, so `p` saves any moment as a shareable 3200×1800 PNG.

@@ -66,7 +66,7 @@ def load_hosts():
     return hosts, HOSTS_FILE
 
 PREFLIGHT = r"""
-import fcntl, glob, json, os, platform, shutil, sys
+import fcntl, glob, json, os, platform, shutil, subprocess, sys
 lock, mlx, patterns = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 def held(p):
     if not p or not os.path.exists(p):
@@ -86,7 +86,7 @@ while p > 1 and p not in mine:  # this preflight and its ancestors (a `local` ru
     except OSError:
         break
 busy = []
-for d in os.listdir("/proc"):
+for d in os.listdir("/proc") if os.path.isdir("/proc") else []:
     if d.isdigit() and int(d) not in mine:
         try:
             cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
@@ -95,6 +95,11 @@ for d in os.listdir("/proc"):
         if any(k in cmd for k in patterns + ["coreglass-spin"]):
             busy.append(" ".join(cmd.split())[:100])
 model = open("/proc/device-tree/model").read().strip("\0\n") if os.path.exists("/proc/device-tree/model") else ""
+if not model and platform.system() == "Darwin":
+    try:
+        model = subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
 stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat in
          (("agx_stats", "/sys/class/drm/card*/device/agx_stats"), ("ane_stats", "/sys/class/accel/accel*/device/ane_stats"))}
 stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))

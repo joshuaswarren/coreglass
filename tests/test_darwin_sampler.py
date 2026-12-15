@@ -1,0 +1,96 @@
+"""Darwin (macOS) sampler path: mach CPU ticks, vm_stat memory, no /proc assumptions."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from coreglass import build, ingest, sampler
+
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                              1000.
+Pages active:                            2000.
+Pages inactive:                          3000.
+Pages speculative:                        500.
+Pages purgeable:                          100.
+Pages wired down:                        4000.
+"""
+
+
+class CpuTicksTimes(unittest.TestCase):
+    def test_four_state_rows_become_total_and_idle(self):
+        # two CPUs: (user, system, idle, nice)
+        vals = [100, 50, 800, 50,   10, 10, 700, 280]
+        got = sampler.cpu_ticks_times(vals, 2)
+        self.assertEqual(got[0], (1000, 800))   # nice counts as busy
+        self.assertEqual(got[1], (1000, 700))
+
+    def test_short_rows_stop_at_the_last_full_cpu(self):
+        self.assertEqual(sampler.cpu_ticks_times([1, 2, 3], 2), {})
+
+
+class DarwinMem(unittest.TestCase):
+    def setUp(self):
+        sampler._MEM_CACHE.update(t=0.0, gb=None)
+        self.addCleanup(lambda: sampler._MEM_CACHE.update(t=0.0, gb=None))
+
+    def _run(self, pagesize="16384", stat=VM_STAT):
+        def fake(cmd, **kw):
+            out = pagesize if "hw.pagesize" in cmd else stat
+            return mock.Mock(stdout=out + "\n", returncode=0)
+        with mock.patch("subprocess.run", side_effect=fake):
+            return sampler.darwin_mem_gb()
+
+    def test_free_inactive_speculative_purgeable_pages(self):
+        # (1000+3000+500+100) pages * 16384 B = 4608 pages = 0.0703 GiB
+        self.assertAlmostEqual(self._run(), 4608 * 16384 / 2**30, places=3)
+
+    def test_refresh_is_cached_for_one_second(self):
+        with mock.patch("subprocess.run", side_effect=OSError("no sysctl")):
+            self.assertEqual(sampler.darwin_mem_gb(), 0.0)
+        sampler._MEM_CACHE.update(t=__import__("time").monotonic(), gb=12.5)
+        with mock.patch("subprocess.run") as run:
+            self.assertEqual(sampler.darwin_mem_gb(), 12.5)
+            run.assert_not_called()
+
+
+class DarwinShape(unittest.TestCase):
+    def test_clusters_is_one_pseudo_cluster_on_darwin(self):
+        with mock.patch.object(sampler, "DARWIN", True), \
+             mock.patch.object(sampler, "cpu_times", return_value={0: (1, 1), 1: (1, 1), 7: (1, 1)}):
+            cl = sampler.clusters()
+        self.assertEqual(len(cl), 1)
+        self.assertEqual((cl[0]["label"], cl[0]["cpus"]), ("P0", [0, 1, 7]))
+
+    def test_irq_counts_empty_without_proc_interrupts(self):
+        real = sampler.os.path.exists
+        with mock.patch("os.path.exists", side_effect=lambda p: p != "/proc/interrupts" and real(p)):
+            self.assertEqual(sampler.irq_counts({"x"}), {})
+
+
+class DarwinCaptureBuild(unittest.TestCase):
+    def test_darwin_capture_ingests_and_builds_frames(self):
+        # The exact shape sampler.main() emits on macOS: one pseudo-cluster with
+        # max_khz 0 and empty khz/sys. An unknown clock is not a 0 GHz clock —
+        # ingest must drop the clock series and build must not divide by it.
+        meta = {"meta": {"host": "studio", "kernel": "Darwin 25.x", "model": "Mac15,14",
+                         "hz": 10.0, "ncpu": 2,
+                         "clusters": [{"name": "all", "label": "P0", "cpus": [0, 1], "max_khz": 0}],
+                         "rails": [], "temps": [], "irq": [], "engines": [], "started": 0.0}}
+        samples = [{"t": i / 10, "cpu": [0.4, 0.6], "khz": {"P0": 0}, "w": {}, "c": {},
+                    "irq": {}, "psi": {}, "mem_gb": 64.0, "sys": {}} for i in range(1, 11)]
+        with tempfile.TemporaryDirectory() as tmp:
+            cap = Path(tmp) / "cap.jsonl"
+            cap.write_text("\n".join(json.dumps(x) for x in [meta, *samples]))
+            bundle = ingest.capture(cap)
+            self.assertEqual(bundle["capture"]["clocks"], {})
+            self.assertIsNone(bundle["capture"]["max_ghz"])
+            out = build.build([str(cap)], Path(tmp) / "out")
+        self.assertIn("capture", out["frames"])
+
+
+if __name__ == "__main__":
+    unittest.main()

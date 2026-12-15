@@ -110,12 +110,15 @@ def capture(path, cols=320):
         "rails": {r: peak([s["w"].get(r, 0.0) for s in samples]) for r in rails},
         "temp_max": max((v for s in samples for v in s["c"].values()), default=None),
     }
+    # Clusters with max_khz 0 (the macOS pseudo-cluster) have an unknown clock,
+    # not a 0 GHz one: emit no clock series and no max rather than divide by zero downstream.
+    clockable = [c for c in sorted(meta["clusters"], key=lambda c: -c["max_khz"])[:4] if c["max_khz"]]
     return {"schema": "coreglass/v1", "power": power, "sources": [src], "capture": {
         "host": meta["host"], "model": meta.get("model", ""), "kernel": meta["kernel"], "hz": meta["hz"],
         "seconds": round(samples[-1]["t"] - t0, 1), "n": len(samples), "rows": rows, "stats": stats,
         "clocks": {c["label"]: _bins([s["khz"].get(c["label"], 0) / 1e6 for s in samples], cols)
-                   for c in sorted(meta["clusters"], key=lambda c: -c["max_khz"])[:4]},
-        "max_ghz": max(c["max_khz"] for c in meta["clusters"]) / 1e6,
+                   for c in clockable},
+        "max_ghz": max(c["max_khz"] for c in clockable) / 1e6 if clockable else None,
         "marks": [{"t": round(m["t"] - t0, 2), "label": m["mark"]} for m in lines if "mark" in m],
         "run": remote.phases(path), "prov": "measured", "src": src}}
 
