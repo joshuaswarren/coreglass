@@ -66,7 +66,7 @@ def load_hosts():
     return hosts, HOSTS_FILE
 
 PREFLIGHT = r"""
-import fcntl, glob, json, os, platform, sys
+import fcntl, glob, json, os, platform, shutil, sys
 lock, mlx, patterns = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 def held(p):
     if not p or not os.path.exists(p):
@@ -97,6 +97,10 @@ for d in os.listdir("/proc"):
 model = open("/proc/device-tree/model").read().strip("\0\n") if os.path.exists("/proc/device-tree/model") else ""
 stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat in
          (("agx_stats", "/sys/class/drm/card*/device/agx_stats"), ("ane_stats", "/sys/class/accel/accel*/device/ane_stats"))}
+stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))
+for drv in ("amdgpu", "xe", "i915", "nouveau"):
+    stats[f"drm:{drv}"] = any(os.path.basename(os.path.realpath(d + "/driver")) == drv
+                              for d in glob.glob("/sys/class/drm/card*/device") if os.path.exists(d + "/driver"))
 accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []
 print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "model": model,

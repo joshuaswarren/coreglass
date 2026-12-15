@@ -10,6 +10,8 @@ Sources (all Linux procfs/sysfs, no root):
   sys    context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk MB/s
   proc   the process whose pid is in /tmp/coreglass-watch.pid (a workload writes it): CPU cores busy and
          run-queue wait per thread (schedstat), faults/s, RSS
+  gpu    discrete GPUs (Linux eGPU work): per-card busy % and VRAM from DRM sysfs
+         (amdgpu/xe/i915/nouveau), plus nvidia-smi gauges refreshed ~1 Hz
 """
 
 import glob
@@ -17,7 +19,9 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
+import threading
 import time
 
 
@@ -173,6 +177,80 @@ def proc_delta(a, b, dt):
 
 
 ENGINE_FILES = {"gpu": "/sys/class/drm/card*/device/agx_stats", "ane": "/sys/class/accel/accel*/device/ane_stats"}
+DRM_GPUS = ("amdgpu", "xe", "i915", "nouveau")
+NVIDIA_SMI = ["nvidia-smi",
+              "--query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,"
+              "temperature.gpu,power.draw,clocks.sm",
+              "--format=csv,noheader,nounits"]
+
+
+def _num(text):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def drm_gpus(root="/sys/class/drm"):
+    """Discrete GPUs under a DRM sysfs root: whatever busy/VRAM counters the driver exports, nothing invented."""
+    out = {}
+    for card in sorted(glob.glob(root + "/card[0-9]*")):
+        dev = card + "/device"
+        drv = os.path.basename(os.path.realpath(dev + "/driver")) if os.path.exists(dev + "/driver") else ""
+        if drv not in DRM_GPUS:
+            continue
+        pci = next((ln.split("=", 1)[1] for ln in read(dev + "/uevent").splitlines()
+                    if ln.startswith("PCI_SLOT_NAME=")), "")
+        g = {"driver": drv, "name": read(dev + "/product_name") or pci or drv, "pci": pci}
+        busy = _num(read(dev + "/gpu_busy_percent"))
+        if busy is not None:
+            g["busy_pct"] = busy
+        used, total = _num(read(dev + "/mem_info_vram_used")), _num(read(dev + "/mem_info_vram_total"))
+        if used is not None and total:
+            g["vram_used_gb"], g["vram_total_gb"] = round(used / 2**30, 2), round(total / 2**30, 2)
+        out[f"{drv}:{os.path.basename(card)}"] = g
+    return out
+
+
+def nvidia_gpus():
+    """nvidia-smi gauges per GPU, or {} without the driver/CLI. ~50 ms per call: refresh at ~1 Hz, not per sample."""
+    try:
+        p = subprocess.run(NVIDIA_SMI, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if p.returncode:
+        return {}
+    out = {}
+    for i, ln in enumerate(p.stdout.splitlines()):
+        f = [x.strip() for x in ln.split(",")]
+        if len(f) < 9:
+            continue
+        idx, name = f[0] or str(i), f[1]
+        g = {"driver": "nvidia", "name": name or f"GPU {idx}", "index": int(idx) if idx.isdigit() else i}
+        for key, text in (("busy_pct", f[2]), ("util_mem_pct", f[3]), ("temp_c", f[6]),
+                          ("power_w", f[7]), ("sm_mhz", f[8])):
+            if (v := _num(text)) is not None:
+                g[key] = v
+        used, total = _num(f[4]), _num(f[5])
+        if used is not None and total:
+            g["vram_used_gb"], g["vram_total_gb"] = round(used / 1024, 2), round(total / 1024, 2)
+        out[f"nvidia:{idx}"] = g
+    return out
+
+
+def nvidia_refresher(period=1.0):
+    """Poll nvidia-smi on a daemon thread. A wedged CLI must never stall the sample loop,
+    and a failed poll publishes {} so a card that fell off the bus stops looking alive.
+    Returns (box, stop): box["gpus"] is the latest reading, stop ends the thread."""
+    box, stop = {}, threading.Event()
+
+    def work():
+        while not stop.is_set():
+            box["gpus"] = nvidia_gpus()
+            stop.wait(period)
+
+    threading.Thread(target=work, daemon=True).start()
+    return box, stop
 
 
 def engines():
@@ -202,6 +280,9 @@ def engine_delta(prev, cur, dt):
 def main():
     hz = float(sys.argv[sys.argv.index("--hz") + 1]) if "--hz" in sys.argv else 10.0
     cl, rails, want, eng = clusters(), hwmon(), irq_names(), engines()
+    gpus = {**drm_gpus(), **nvidia_gpus()}
+    nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
+    nvbox, _nvstop = nvidia_refresher()
     model = read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
@@ -212,13 +293,15 @@ def main():
         "ncpu": len(prev_cpu), "clusters": [{k: c[k] for k in ("name", "label", "cpus", "max_khz")} for c in cl],
         "rails": sorted(label for kind, label in rails if kind == "w"),
         "temps": sorted(label for kind, label in rails if kind == "c"),
-        "irq": sorted(prev_irq), "engines": sorted(eng), "started": started,
+        "irq": sorted(prev_irq), "engines": sorted(eng), "gpus": sorted(gpus), "started": started,
         "accel": sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")}),
     }}), flush=True)
     prev_t = t0
     while True:
         time.sleep(max(0.0, 1 / hz - (time.monotonic() - prev_t)))
         now, cpu, irq, sysc, proc = time.monotonic(), cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
+        if "gpus" in nvbox:
+            nv = nvbox["gpus"]
         cur_eng = {name: read_kv(p) for name, p in eng.items()}
         dt = now - prev_t
         sample = {
@@ -233,6 +316,9 @@ def main():
         }
         if eng:
             sample["eng"] = {name: engine_delta(prev_eng[name], cur_eng[name], dt) for name in eng}
+        gpu_now = {**drm_gpus(), **nv}
+        if gpu_now:
+            sample["gpu"] = gpu_now
         if (pd := proc_delta(prev_proc, proc, dt)) is not None:
             sample["proc"] = pd
         print(json.dumps(sample, separators=(",", ":")), flush=True)
