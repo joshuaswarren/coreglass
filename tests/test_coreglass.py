@@ -139,6 +139,23 @@ class Ingest(unittest.TestCase):
         self.assertIn("capture", frames)
         self.assertIn("driver busy time", frames["capture"])
 
+    def test_capture_reads_egpu_gpu_section(self):
+        meta = {"meta": {"host": "egpu", "kernel": "k", "hz": 1, "rails": [], "temps": [],
+                         "irq": [], "engines": [], "gpus": ["amdgpu:card1", "nvidia:0"],
+                         "clusters": [{"name": "p", "label": "C0", "cpus": [0], "max_khz": 1}]}}
+        samples = [{"t": float(i), "cpu": [0.5], "irq": {}, "khz": {"C0": 1}, "w": {}, "c": {},
+                    "gpu": {"amdgpu:card1": {"busy_pct": 40.0}, "nvidia:0": {"busy_pct": 80.0}}}
+                   for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cap.jsonl"
+            path.write_text("\n".join(json.dumps(x) for x in [meta, *samples]))
+            b = ingest.capture(path)
+        rows = {r["label"]: r for r in b["capture"]["rows"]}
+        self.assertIn("amdgpu:card1 busy", rows)
+        self.assertIn("nvidia:0 busy", rows)
+        self.assertEqual(max(rows["nvidia:0 busy"]["values"]), 0.8)
+        self.assertEqual(b["capture"]["stats"]["gpu_busy"], 0.8)
+
 
 class Sampler(unittest.TestCase):
     def test_engine_delta_turns_cumulative_counters_into_rates(self):

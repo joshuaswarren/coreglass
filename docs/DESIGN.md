@@ -144,6 +144,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 | `psi`, `mem_gb` | `/proc/pressure/*`, `/proc/meminfo` | pressure and free memory |
 | `sys` | `/proc/stat`, `/proc/vmstat`, `/proc/diskstats` | context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk read/write MB/s |
 | `eng{gpu,ane}` | `agx_stats`, `ane_stats` | driver busy fraction and jobs/s (see "Producer contract") |
+| `gpu{card}` | DRM sysfs (`gpu_busy_percent`, `mem_info_vram_*`) for amdgpu/xe/i915/nouveau; `nvidia-smi` gauges refreshed ~1 Hz | per-eGPU busy %, VRAM, temp, power, SM clock |
 | `proc` | the pid in `/tmp/coreglass-watch.pid`; `/proc/<pid>/stat`, `task/*/schedstat` | the workload's CPU cores busy and run-queue wait, top threads, faults/s, RSS |
 
 Lines that are not samples: `{"mark": …}` (a step boundary or a key press). There is also
