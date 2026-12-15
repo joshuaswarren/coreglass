@@ -423,10 +423,12 @@ def _hwxc_benchmark(d, path):
     end = ((d.get("endToEnd") or {}).get("medianSeconds") or 0) * 1e3
     for p in _dicts(d.get("programs")):
         name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
-        samples = (p.get("submitSeconds") or {}).get("samples") or []
-        if samples:
-            _latency_rows(out, _latency(f"{name} submit", [s * 1e3 for s in samples]), src,
-                          share=round(statistics.median(samples) * 1e3 / end, 4) if end else None)
+        submit = p.get("submitSeconds") or {}
+        if submit.get("samples"):
+            s = _latency(f"{name} submit", [v * 1e3 for v in submit["samples"]])
+            if submit.get("medianSeconds") is not None:  # the producer's own median, as for transfer and readback
+                s["median"] = round(submit["medianSeconds"] * 1e3, 4)
+            _latency_rows(out, s, src, share=round(s["median"] / end, 4) if end else None)
         for part, label in (("transferSeconds", "transfer"), ("readbackSeconds", "readback")):
             med = (p.get(part) or {}).get("medianSeconds")
             if med is not None:
@@ -477,8 +479,9 @@ def _cuda_profile(d, path):
             share=round(share / 100.0, 4) if share is not None else None,
             note=f"{k.get('calls')} calls, avg {k.get('avg_us')} us; share of the GPU trace span"))
     for m in _dicts(tl.get("memory_ops"))[:4]:
+        share = m.get("share_pct")
         out["attribution"].append(_att("gpu", m.get("name") or "memory op", round((m.get("total_us") or 0) / 1e3, 3),
-                                       "ms", src, share=round((m.get("share_pct") or 0) / 100.0, 4),
+                                       "ms", src, share=round(share / 100.0, 4) if share is not None else None,
                                        note=f"{m.get('calls')} calls"))
     if tl.get("wall_span_us"):
         out["timeline"].append({"track": "gpu", "label": None, "spans": sum(k.get("calls") or 0 for k in kernels),

@@ -514,6 +514,8 @@ class Timelines(unittest.TestCase):
         self.assertEqual((fa["value"], fa["share"]), (6.0, 0.6))
         self.assertEqual(row(rec["attribution"], "rmsnorm")["share"], 0.1)  # falls back to the raw share
         self.assertEqual(row(rec["attribution"], "memcpy HtoD")["share"], 0.05)
+        no_share = {**CUDA_PROFILE, "timeline": {"memory_ops": [{"name": "memset", "total_us": 9.0, "calls": 1}]}}
+        self.assertNotIn("share", row(parsed(no_share)["attribution"], "memset"))  # unknown, not a measured 0%
         (gpu,) = rec["timeline"]
         self.assertEqual((gpu["spans"], gpu["busy_ms"], gpu["wall_ms"], gpu["busy_pct"]), (60, 7.5, 10.0, 75.0))
         heads = {h["label"]: h for h in rec["headroom"]}
@@ -579,7 +581,7 @@ class Ane(unittest.TestCase):
         rec = parsed(HWXC_BENCH)
         self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "benchmark"))
         submit = row(rec["attribution"], "add (program-0.anec) submit")
-        self.assertEqual((submit["component"], submit["value"], submit["share"]), ("ane", 2.0, 0.75))
+        self.assertEqual((submit["component"], submit["value"], submit["share"]), ("ane", 1.5, 0.75))  # 1.5 of 2.0 ms
         transfer = row(rec["attribution"], "add (program-0.anec) transfer")
         self.assertEqual((transfer["component"], transfer["value"], transfer["share"]), ("host", 0.2, 0.1))
         self.assertEqual(row(rec["attribution"], "add (program-0.anec) readback")["share"], 0.05)
