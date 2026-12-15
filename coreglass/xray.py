@@ -106,6 +106,11 @@ def _head(label, value, ceiling, unit, src, prov="measured", note=None):
     return row
 
 
+def _dicts(value):
+    """The dict entries of a receipt's list field; a null field or a stray non-dict entry never sinks the receipt."""
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 def _comp(target, label, value, unit, src, note=None):
     row = {"target": target, "label": label, "value": value, "unit": unit, "prov": "measured", "src": src}
     if note:
@@ -153,10 +158,13 @@ def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
 
 def _spans_record(tool, kind, src, spans, top=12):
     """One timeline row per track, each track's top names as attribution (share of that track's span time), and
-    the busy share of the trace window as headroom for device tracks."""
+    the busy share of the trace window as headroom for device tracks. Busy is the time covered by spans, so two
+    overlapping spans count once and the share never passes 100%; a producer that sums durations reads the same
+    when its spans do not overlap."""
     out = {"tool": tool, "kind": kind, "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
     tracks = {}
     for track, name, start, dur in spans:
+        dur = max(dur, 0)
         t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
         t["durs"].append(dur)
         if dur > 0:
@@ -351,7 +359,7 @@ def _latency_rows(out, s, src, component="ane", share=None):
     out["attribution"].append(_att(component, label, s["median"], "ms/call", src, share=share,
                                    note=f"{s['samples']} samples, min {s['min']:g}, p99 {s['p99']:g}, "
                                         f"max {s['max']:g} ms"))
-    if s["samples"] >= 20 and s["p99"] > 1.5 * s["median"]:
+    if s["samples"] >= 20 and s["median"] and s["p99"] > 1.5 * s["median"]:
         out["flags"].append(f"{label}: p99 {s['p99']:g} ms is {s['p99'] / s['median']:.1f}x the median "
                             f"{s['median']:g} ms — tail latency")
     if s.get("mean") and s["min"] and s["samples"] > 1:
@@ -413,7 +421,7 @@ def _hwxc_benchmark(d, path):
            "meta": {"package": d.get("package"), "iterations": d.get("iterations"), "warmup": d.get("warmup"),
                     "kernel": (d.get("host") or {}).get("kernel")}}
     end = ((d.get("endToEnd") or {}).get("medianSeconds") or 0) * 1e3
-    for p in d.get("programs") or []:
+    for p in _dicts(d.get("programs")):
         name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
         samples = (p.get("submitSeconds") or {}).get("samples") or []
         if samples:
@@ -434,7 +442,7 @@ def _hwxc_benchmark(d, path):
 def _hwxc_plan(d, path):
     """mil-hwxc dispatch plan (`--dry-run`): what the compiler produced for each MIL operation."""
     src = _src(path)
-    programs = d.get("programs") or []
+    programs = _dicts(d.get("programs"))
     out = {"tool": "mil-hwxc", "kind": "plan", "attribution": [], "headroom": [], "flags": [], "compile": [],
            "meta": {"programs": len(programs), "schedule": d.get("schedule") or "per-op",
                     "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs)}}
@@ -456,11 +464,11 @@ def _hwxc_plan(d, path):
 def _cuda_profile(d, path):
     """cuda-xray `profile --out` (Nsight Systems timeline summary + Nsight Compute kernel metrics)."""
     src = _src(path)
-    tl = d.get("timeline") or {}
+    tl, chip = d.get("timeline") or {}, d.get("chip")
     out = {"tool": "cuda-xray", "kind": "profile", "attribution": [], "headroom": [], "timeline": [],
            "flags": [str(w) for w in d.get("warnings") or []],
-           "meta": {"chip": (d.get("chip") or {}).get("chip_id"), "ok": d.get("ok")}}
-    kernels = tl.get("top_kernels") or []
+           "meta": {"chip": chip.get("chip_id") if isinstance(chip, dict) else chip, "ok": d.get("ok")}}
+    kernels = _dicts(tl.get("top_kernels"))
     for k in kernels:
         share = k.get("exclusive_share_pct")
         share = k.get("raw_share_pct") if share is None else share
@@ -468,7 +476,7 @@ def _cuda_profile(d, path):
             "gpu", k.get("short_name") or k.get("kernel") or "?", round((k.get("total_us") or 0) / 1e3, 3), "ms", src,
             share=round(share / 100.0, 4) if share is not None else None,
             note=f"{k.get('calls')} calls, avg {k.get('avg_us')} us; share of the GPU trace span"))
-    for m in (tl.get("memory_ops") or [])[:4]:
+    for m in _dicts(tl.get("memory_ops"))[:4]:
         out["attribution"].append(_att("gpu", m.get("name") or "memory op", round((m.get("total_us") or 0) / 1e3, 3),
                                        "ms", src, share=round((m.get("share_pct") or 0) / 100.0, 4),
                                        note=f"{m.get('calls')} calls"))
@@ -483,7 +491,7 @@ def _cuda_profile(d, path):
                                               f"{tl.get('largest_gap_us')} us"))
     if tl.get("note"):
         out["flags"].append(str(tl["note"]))
-    for k in (d.get("kernel_metrics") or {}).get("kernels") or []:
+    for k in _dicts((d.get("kernel_metrics") or {}).get("kernels")):
         sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct") if k.get(key) is not None]
         if sol:
             out["headroom"].append(_head(f"SOL headroom {k.get('short_name') or k.get('kernel')}", max(sol), 100.0,
@@ -496,7 +504,7 @@ def _cuda_trace(d, path):
     src = _src(path)
     out = {"tool": "cuda-xray", "kind": "trace-analysis", "attribution": [], "headroom": [], "flags": [],
            "meta": {"chip": d.get("chip"), "arch": d.get("arch"), "share_scope": d.get("share_scope")}}
-    for h in d.get("hotspots") or []:
+    for h in _dicts(d.get("hotspots")):
         share = h.get("app_e2e_share_pct")
         share = h.get("gpu_span_share_pct") if share is None else share
         matched = (h.get("source_matches") or {}).get("matched")

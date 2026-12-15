@@ -614,6 +614,41 @@ class Compile(unittest.TestCase):
             "largest register count": 67, "largest scratch": 8192})
 
 
+class Malformed(unittest.TestCase):
+    """A recognized receipt with a stray field still reports; it does not fall into `skipped`."""
+
+    def test_cuda_profile_with_a_string_chip_and_no_timeline(self):
+        rec = parsed({"schema": "cuda-xray-profile/1", "chip": "rtx_5090", "timeline": None,
+                      "kernel_metrics": {"kernels": [None]}})
+        self.assertEqual((rec["kind"], rec["meta"]["chip"], rec["attribution"], rec["timeline"]),
+                         ("profile", "rtx_5090", [], []))
+        rec = parsed({**CUDA_PROFILE, "timeline": {"top_kernels": [None, {"short_name": "k", "total_us": None}]}})
+        self.assertEqual([(a["label"], a["value"]) for a in rec["attribution"]], [("k", 0.0)])
+
+    def test_a_null_program_entry_is_ignored(self):
+        plan = parsed({**HWXC_PLAN, "programs": [None, HWXC_PLAN["programs"][1]]})
+        self.assertEqual([c["label"] for c in plan["compile"]], ["conv (program-1.anec)"])
+        bench = parsed({**HWXC_BENCH, "programs": [None], "endToEnd": None})
+        self.assertEqual((bench["kind"], bench["attribution"]), ("benchmark", []))
+        self.assertEqual(parsed({**CUDA_TRACE, "hotspots": None})["attribution"], [])
+
+    def test_zero_exec_times_do_not_divide(self):
+        rec = parsed("\n".join(["0"] * 30 + ["5000000"]) + "\n", "raw.txt")
+        self.assertEqual((rec["timeline"][0]["median_us"], rec["timeline"][0]["p99_us"]), (0.0, 5000.0))
+        self.assertEqual(rec["headroom"], [])  # the fastest call took no time: no calls/s ceiling
+        self.assertEqual(rec["flags"], [])  # no tail ratio against a zero median, no drift from a zero first half
+
+    def test_a_negative_span_covers_no_time(self):
+        rec = parsed({"traceEvents": [{"ph": "X", "pid": 1, "cat": "gpu", "name": "k", "ts": 10.0, "dur": -4.0}]})
+        self.assertEqual((rec["timeline"][0]["spans"], rec["timeline"][0]["busy_ms"]), (1, 0.0))
+
+    def test_ingest_reports_these_instead_of_skipping_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = xray.ingest([write(tmp, "a.json", {"schema": "cuda-xray-profile/1", "chip": "x"}),
+                               write(tmp, "b.json", {**HWXC_PLAN, "programs": [None]})])
+        self.assertEqual((rep["tools"], rep["skipped"]), (["cuda-xray:profile", "mil-hwxc:plan"], []))
+
+
 class ReportV2(unittest.TestCase):
     def report(self, *files):
         with tempfile.TemporaryDirectory() as tmp:
