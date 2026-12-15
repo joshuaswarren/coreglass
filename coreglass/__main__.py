@@ -1,4 +1,4 @@
-"""coreglass app | build | compare | ingest-lab | live | hosts | run | phases   (python -m coreglass --help)"""
+"""coreglass app | build | compare | ingest-lab | xray | live | hosts | run | phases   (python -m coreglass --help)"""
 
 import argparse
 import json
@@ -7,7 +7,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, ingest, ledger, live, remote
+from . import app, build as builder, compare, ingest, ledger, live, remote, xray
 
 
 def build(args):
@@ -26,6 +26,19 @@ def ingest_lab(args):
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)
         print(f"{args.out}: {', '.join(bundle['sources']) or 'no receipts found'}")
+
+
+def _xray_cmd(args):
+    report = xray.ingest(args.paths)
+    if args.bundle:
+        Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
+    out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
+    if args.out:
+        Path(args.out).write_text(out)
+        print(f"{args.out}: {len(report['attribution'])} attribution rows, "
+              f"{len(report['headroom'])} headroom rows, {len(report['tools'])} receipts")
+    else:
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
 
 
 def duration(text):
@@ -96,6 +109,17 @@ def main(argv=None):
     i.add_argument("--ane-host", default="?")
     i.add_argument("--ane-id", help="record id; reuse a fixture id (e.g. ane.encoder.m2max) to replace that replay")
     i.set_defaults(fn=ingest_lab)
+
+    x = sub.add_parser("xray", help="unified cross-vendor profiler ingest: one summary of GPU/CPU bottleneck "
+                                    "attribution and roofline headroom from *-xray receipts "
+                                    "(cuda-xray analyze/dossier/world JSON, metal-xray analyze JSON, "
+                                    "cpu-xray receipts, AGX/Xe shaderdb dumps, omarchy-mlx census JSON)")
+    x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("--json", action="store_true", help="print the report dict instead of markdown")
+    x.add_argument("-o", "--out", help="write the markdown report to a file (default: stdout)")
+    x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
+                                                       "for `coreglass build`")
+    x.set_defaults(fn=lambda a: _xray_cmd(a))
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")
