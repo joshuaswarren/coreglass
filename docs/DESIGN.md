@@ -411,6 +411,15 @@ The HostProfile `perf` reports (`report-dso.txt`, `report-sym.txt`) hold host ti
 The last one is a macOS side of each paired run, parsed from its own receipt instead of
 `--ane-macos-ms`.
 
+## X-ray profiler receipts (`coreglass xray`)
+
+`coreglass xray <receipt> [...]` (`coreglass/xray.py`) is a separate path from bundle ingest: it reads the
+profiler receipts the fleet's `*-xray` tools emit and prints one bottleneck-attribution + roofline-headroom
+summary (`coreglass/xray-report/v1`; see README "X-ray receipts" for the receipt table). It does not go through
+`coreglass/v1`; `--bundle` converts only the headroom rows into `metrics` for `coreglass build`. The rules are
+the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
+`prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
+
 ## Shareable output
 
 The `--png --scale 2` flags write 3200×1800 PNG files through headless Chrome.

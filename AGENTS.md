@@ -21,6 +21,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Per-phase means of a run (acceptance check) | `coreglass phases captures/<file>.jsonl` (add `--json` for machines) |
 | Replay a capture in the dashboard | `coreglass live x --replay captures/<file>.jsonl --speed 4` |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
+| One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, omarchy-mlx census; see README "X-ray receipts") |
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
 | Same, safe to post publicly | add `--anonymize` |
 | Shareable comparison frame (engines, versions, before/after) | `coreglass compare 'captures/<a>.jsonl#STEP=LABEL' ... --png --anonymize` |

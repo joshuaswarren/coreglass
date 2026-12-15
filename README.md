@@ -170,6 +170,33 @@ or mark captures with `space` and press `c`.
 writes `bundles/local/lab.json` by default (`-o -` for stdout). `coreglass build` then merges it with the reference.
 [docs/DESIGN.md](docs/DESIGN.md) lists the receipt formats.
 
+## X-ray receipts
+
+`coreglass xray <receipt> [<receipt> ...]` is the fleet's one-stop profiler summary. Point it at the JSON/text
+receipts the x-ray tools already emit and it prints bottleneck attribution (GPU / CPU / host share) plus roofline
+headroom, largest factor first:
+
+```sh
+coreglass xray cuda-analyze.json metal-analyze.json cpu-receipt.json shaderdb.log census/analysis-ctx512.json
+```
+
+Recognized receipts (sniffed by content, any mix in one call):
+
+| Producer | Receipt | What it contributes |
+|---|---|---|
+| cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy, labeled heuristics |
+| cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
+| cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
+| metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split |
+| cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
+| Mesa AGX / Xe | driver stderr with `* shader:` stat lines | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure) |
+| omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
+
+`--json` prints the report dict (`coreglass/xray-report/v1`); `--bundle out.json` also writes a `coreglass/v1`
+bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the markdown report.
+Every row carries `prov` (`measured` for parsed counters, `modeled` for derived headroom with the rule stated) and
+`src`. Unrecognized files are listed under "Skipped", never guessed at.
+
 ## Output
 
 | File | Reader | Content |
