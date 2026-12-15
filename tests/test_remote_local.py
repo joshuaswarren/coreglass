@@ -88,6 +88,16 @@ class LocalInUse(unittest.TestCase):
         self.assertEqual(remote.cautions({**self.PF, "load1": 0.2}, self.LOCAL), [])
         self.assertEqual(remote.cautions({"reachable": False, "error": "timeout"}, self.LOCAL), [])
 
+    def test_hosts_lists_the_caution_and_keeps_the_gpu_turn_note(self):
+        import contextlib
+        host = {**self.LOCAL, "gpu_turn": "gpu-turn -m 6"}
+        pf = {**self.PF, "gpu_lock_held": True, "arch": "aarch64", "model": "M5 Max", "mlx_python": True, "stats": []}
+        out = io.StringIO()
+        with mock.patch.object(remote, "load_hosts", lambda: ({"m5": host}, Path("/nonexistent"))), \
+                mock.patch.object(remote, "preflight", lambda h: pf), contextlib.redirect_stdout(out):
+            remote.hosts_cmd([])
+        self.assertIn("ready (queues for a GPU turn); in use: load1 1.01", out.getvalue())
+
     def test_the_ledger_keeps_the_quiet_gate_on_a_local_target(self):
         from coreglass import ledger
         seen = {}

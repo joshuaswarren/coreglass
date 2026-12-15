@@ -229,9 +229,8 @@ def hosts_cmd(names):
     for name in names or list(hosts):
         h = resolve(name)
         pf = preflight(h)
-        state = "; ".join(blockers(pf, h)) or "; ".join(["ready", *cautions(pf, h)])
-        if pf.get("gpu_lock_held") and state == "ready":
-            state = "ready (queues for a GPU turn)"
+        ready = "ready (queues for a GPU turn)" if pf.get("gpu_lock_held") else "ready"
+        state = "; ".join(blockers(pf, h) or [ready, *cautions(pf, h)])
         tag = " (built-in)" if h.get("built_in") else ""
         if pf["reachable"]:
             print(f"{h['name']:<8} {h['ssh']:<14} {pf['arch']:<8} {pf['model'][:44]:<44} load1 {pf['load1']:.2f}  "
