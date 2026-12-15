@@ -1,9 +1,11 @@
 """Target hosts: preflight checks and scripted capture runs (`coreglass hosts`, `coreglass run`)."""
 
 import json
+import os
 import queue
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -13,6 +15,55 @@ from pathlib import Path
 from .live import Session, command
 
 HOSTS_FILE = Path.home() / ".config/coreglass/hosts.toml"
+LOCAL_GPU_LOCK = "/tmp/coreglass-local-gpu.lock"
+_LOCAL_PY = "unset"  # per-process cache for _local_python()
+
+
+def _local_python():
+    """Interpreter on this machine that can `import mlx.core`, or None.
+
+    Probes $COREGLASS_LOCAL_PYTHON, then sys.executable and python3 on PATH.
+    Result is cached for the process; a machine without MLX simply gets no
+    mlx_python and the GPU probe step stays off."""
+    global _LOCAL_PY
+    if _LOCAL_PY != "unset":
+        return _LOCAL_PY
+    import shutil
+    cands = [os.environ.get("COREGLASS_LOCAL_PYTHON"), sys.executable,
+             shutil.which("python3")]
+    seen = set()
+    for py in cands:
+        if not py or py in seen:
+            continue
+        seen.add(py)
+        try:
+            p = subprocess.run([py, "-c", "import mlx.core"], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if p.returncode == 0:
+            _LOCAL_PY = py
+            return py
+    _LOCAL_PY = None
+    return None
+
+
+def load_hosts():
+    """Targets live in the user's ~/.config/coreglass/hosts.toml (see hosts.example.toml).
+
+    A built-in `local` ("This machine") target is always present unless the
+    file already defines an `ssh = "local"` target, so a fresh install never
+    shows an empty host list. It probes this machine in place: no ssh, no
+    password prompts, gpu_lock under /tmp."""
+    if HOSTS_FILE.exists():
+        hosts = {name: {"name": name, **cfg}
+                 for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}
+    else:
+        hosts = {}
+    if not any(h.get("ssh") == "local" for h in hosts.values()):
+        key = "local" if "local" not in hosts else "this-machine"
+        hosts[key] = {"name": key, "ssh": "local", "gpu_lock": LOCAL_GPU_LOCK,
+                      "mlx_python": _local_python(), "built_in": True}
+    return hosts, HOSTS_FILE
 
 PREFLIGHT = r"""
 import fcntl, glob, json, os, platform, sys
@@ -84,13 +135,6 @@ SERVERS = {"mlx-lm": "{py} -m mlx_lm.server --model {model} --host 127.0.0.1 --p
 RESULT = '{"coreglass_result"'
 
 
-def load_hosts():
-    """Targets live only in the user's ~/.config/coreglass/hosts.toml (see hosts.example.toml)."""
-    if not HOSTS_FILE.exists():
-        return {}, HOSTS_FILE
-    return {name: {"name": name, **cfg} for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}, HOSTS_FILE
-
-
 def resolve(name):
     hosts, _ = load_hosts()
     return hosts.get(name) or next((h for h in hosts.values() if h["ssh"] == name), None) or {"name": name, "ssh": name}
@@ -135,20 +179,22 @@ def blockers(pf, host=None, in_turn=False):
 
 def hosts_cmd(names):
     hosts, path = load_hosts()
-    if not hosts and not names:
+    if not names and not any(not h.get("built_in") for h in hosts.values()):
         raise SystemExit(f"no targets: copy hosts.example.toml to {path} and edit it, or pass ssh aliases")
-    print(f"hosts from {path}" if hosts else "hosts: ssh aliases from the command line")
+    print(f"hosts from {path}" if HOSTS_FILE.exists() else
+          f"hosts: built-in local target only (no {path})")
     for name in names or list(hosts):
         h = resolve(name)
         pf = preflight(h)
         state = "; ".join(blockers(pf, h)) or "ready"
         if pf.get("gpu_lock_held") and state == "ready":
             state = "ready (queues for a GPU turn)"
+        tag = " (built-in)" if h.get("built_in") else ""
         if pf["reachable"]:
             print(f"{h['name']:<8} {h['ssh']:<14} {pf['arch']:<8} {pf['model'][:44]:<44} load1 {pf['load1']:.2f}  "
-                  f"mlx {'yes' if pf['mlx_python'] else 'no':<3}  stats {','.join(pf['stats']) or '-':<19}  {state}")
+                  f"mlx {'yes' if pf['mlx_python'] else 'no':<3}  stats {','.join(pf['stats']) or '-':<19}  {state}{tag}")
         else:
-            print(f"{h['name']:<8} {h['ssh']:<14} {state}")
+            print(f"{h['name']:<8} {h['ssh']:<14} {state}{tag}")
 
 
 def probe_steps(host, meta, secs):

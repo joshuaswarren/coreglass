@@ -40,6 +40,8 @@ coreglass install                     # adds Coreglass to the app launcher (Supe
 
 The viewer reaches each target by SSH alias. Targets need Python 3 only; nothing is installed on them.
 List your targets in `~/.config/coreglass/hosts.toml`. Start from [hosts.example.toml](hosts.example.toml).
+A built-in `local` target ("This machine") is always present unless your file defines its own
+`ssh = "local"` entry, so a fresh install can profile the machine Coreglass runs on.
 
 ## The app
 

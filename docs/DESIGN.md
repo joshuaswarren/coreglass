@@ -209,7 +209,9 @@ the user's theme too.
 
 The viewer (any x86_64 or arm64 Linux machine with Python 3.11+) drives the targets over SSH.
 Targets live in `~/.config/coreglass/hosts.toml` (copy `hosts.example.toml`). A bare SSH alias also
-works on the command line.
+works on the command line. A built-in `local` target (`ssh = "local"`, probed in place with no ssh)
+is always synthesized unless the file already defines an `ssh = "local"` entry, so the host list is
+never empty on a fresh install.
 
 ```toml
 [m2max]
