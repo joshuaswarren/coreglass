@@ -22,6 +22,8 @@
 #                the CPU spin steps.
 # env:           optional environment for every step, e.g. VK_DRIVER_FILES to pin the Vulkan driver MLX loads,
 #                so results do not depend on what else is installed on the target.
+# quiet:         optional, for an `ssh = "local"` target only. A run on the machine you work on starts over load
+#                (load1 at or above 0.5 is a caution in the manifest). Set quiet = true to refuse instead.
 
 [m2max]
 ssh = "m2max-linux"

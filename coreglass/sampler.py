@@ -126,17 +126,32 @@ def clusters():
     pols = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"), key=lambda p: int(p.rsplit("policy", 1)[1]))
     out = [{"name": os.path.basename(p), "cpus": [int(c) for c in read(p + "/related_cpus").split() if int(c) in have],
             "max_khz": int(read(p + "/cpuinfo_max_freq", "0") or 0), "path": p} for p in pols]
-    out = [c for c in out if c["cpus"]]
+    return label_clusters([c for c in out if c["cpus"]])
+
+
+def label_clusters(out):
+    """Name each cpufreq cluster. Labels key the `khz` map and every reader's cluster lookup, so they are unique:
+    one slowest cluster is "E"; several at the same lowest clock (M5 Max: two of six cores) are "E0", "E1"."""
     if len({c["max_khz"] for c in out}) > 1 and len(out) <= 4:
         low = min(c["max_khz"] for c in out)
-        p = 0
+        several = sum(c["max_khz"] == low for c in out) > 1
+        p = e = 0
         for c in out:
-            c["label"] = "E" if c["max_khz"] == low else f"P{p}"
-            p += c["max_khz"] != low
+            if c["max_khz"] == low:
+                c["label"] = f"E{e}" if several else "E"
+                e += 1
+            else:
+                c["label"] = f"P{p}"
+                p += 1
     else:
         for i, c in enumerate(out):
             c["label"] = f"C{i}"
     return out
+
+
+def slow_cluster(label):
+    """True for the labels `label_clusters` gives the slowest clusters ("E", "E0", "E1", ...)."""
+    return label[:1] == "E" and (len(label) == 1 or label[1:].isdigit())
 
 
 def hwmon():

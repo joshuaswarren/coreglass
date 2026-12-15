@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import theme
 from .model import findings, headlines
+from .sampler import slow_cluster
 
 W, H = 1600, 900
 SANS = "Inter, 'SF Pro Display', 'Helvetica Neue', 'Liberation Sans', Arial, sans-serif"
@@ -639,7 +640,7 @@ def view_capture(b, demo):
         body += t(770, 768 + i * 18, f"{p['label'].split(' · ')[0].replace(' Power', '')} {max(w for _, w in p['series']):.1f}",
                   12, pal[i], 700, "end", mono=True)
     for i, (lab, vals) in enumerate(cap["clocks"].items()):
-        c = PAL["e"] if lab == "E" else pal[(i + 1) % 4]
+        c = PAL["e"] if slow_cluster(lab) else pal[(i + 1) % 4]
         body += polyline(834, 764, 520, 66, vals, c, cap["max_ghz"])
         body += t(1520, 768 + i * 18, f"{lab} max {max(vals):.2f}", 12, c, 700, "end", mono=True)
     return frame("capture", f"Live capture · {cap['host']}",

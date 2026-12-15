@@ -136,7 +136,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 
 | Field | Source | Meaning |
 |---|---|---|
-| `meta` (line 1) | `/proc/device-tree/model`, cpufreq policies, hwmon, `/proc/interrupts` | host, clusters (E/P0/P1 by max clock), rails, IRQ names |
+| `meta` (line 1) | `/proc/device-tree/model`, cpufreq policies, hwmon, `/proc/interrupts` | host, clusters (E/P0/P1 by max clock; several clusters at the lowest clock are E0/E1), rails, IRQ names |
 | `cpu[i]` | `/proc/stat` | busy fraction of core `i` over the tick |
 | `khz{cluster}` | `scaling_cur_freq` | cluster clock |
 | `w{rail}`, `c{sensor}` | hwmon `power*_input`, `temp*_input` | SMC power rails (W), temperatures (°C) |
@@ -236,7 +236,9 @@ model, load1, whether the GPU lock is held (non-blocking `flock` test), and proc
 `ane_stats`) are readable.
 
 The `coreglass run <host>` command refuses when the preflight finds a held GPU lock, load1 ≥ 0.5, or a
-busy process, unless `--force`. The `--wait TIME` flag polls that preflight every 60 s and starts as soon
+busy process, unless `--force`. On a `local` target (`ssh = "local"`) load1 does not refuse: a machine in use
+never reads below 0.5, so the run starts and the manifest lists the load under `cautions`. `quiet = true` on
+that target keeps the gate, and the ledger sets it for every rep. The `--wait TIME` flag polls that preflight every 60 s and starts as soon
 as no blocker remains. At the deadline the run checks once more and refuses. On a host with `gpu_turn`, a
 held lock does not block. The run submits one ticket to that FIFO wrapper (`<gpu_turn> -- bash -s`). Its
 command is the GPU work itself: a short quiet baseline followed by every GPU step with start/end markers.

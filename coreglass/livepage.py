@@ -52,7 +52,7 @@ function wordmark(){g.save();g.letterSpacing='9px';font(900,21);const w=g.measur
   g.shadowColor=P.sun_mid;g.shadowBlur=14;g.fillStyle=gr;g.textAlign='left';g.fillText('COREGLASS',60,62);g.restore();return w}
 function rows(){if(!meta)return[];const out=[];
   const cl=[...meta.clusters].sort((a,b)=>b.max_khz-a.max_khz);
-  for(const c of cl)for(const cpu of c.cpus)out.push({label:`${c.label}·${cpu}`,group:c.label,color:c.label==='E'?C.e:C.cpu,get:s=>s.cpu[cpu]??0});
+  for(const c of cl)for(const cpu of c.cpus)out.push({label:`${c.label}·${cpu}`,group:c.label,color:isE(c.label)?C.e:C.cpu,get:s=>s.cpu[cpu]??0});
   const eng=meta.engines||[];
   for(const e of eng)out.push({label:`${e.toUpperCase()} busy`,group:`eng-${e}`,color:e==='gpu'?C.gpu:C.ane,get:s=>s.eng?.[e]?.busy??0});
   for(const n of meta.irq){if(n==='gpu_fw'&&eng.includes('gpu'))continue;
@@ -68,7 +68,8 @@ function aneWhy(){const a=meta.accel;if(!a)return 'no ANE busy data in this capt
   return a.some(d=>d.startsWith('ane'))?'ANE driver loaded · it exports no ane_stats yet':'no ANE driver bound on this host'}
 function pickRail(pref){if(!meta||!meta.rails.length)return null;for(const p of pref){const r=meta.rails.find(x=>x.toLowerCase().includes(p));if(r)return r}return null}
 function avg(a){return a.length?a.reduce((x,y)=>x+y,0)/a.length:0}
-function clusterBusy(s,label){const cs=meta.clusters.filter(c=>label==='E'?c.label==='E':c.label!=='E').flatMap(c=>c.cpus);return avg(cs.map(i=>s.cpu[i]??0))}
+const isE=l=>/^E\d*$/.test(l);
+function clusterBusy(s,label){const cs=meta.clusters.filter(c=>isE(c.label)===(label==='E')).flatMap(c=>c.cpus);return avg(cs.map(i=>s.cpu[i]??0))}
 function spark(x,y,w,h,vals,color,max){if(vals.length<2)return;const m=max||Math.max(...vals,1e-9);g.beginPath();
   vals.forEach((v,i)=>{const px=x+i/(vals.length-1)*w,py=y+h-Math.min(v/m,1)*h;i?g.lineTo(px,py):g.moveTo(px,py)});
   g.strokeStyle=color;g.lineWidth=2;g.stroke();g.lineTo(x+w,y+h);g.lineTo(x,y+h);g.closePath();g.globalAlpha=.12;g.fillStyle=color;g.fill();g.globalAlpha=1}
@@ -86,7 +87,7 @@ function draw(){
   if(!meta){requestAnimationFrame(draw);return}
   const recent=S.slice(-Math.max(1,Math.round(meta.hz)));
   const sys=pickRail(['total system','system']), soc=pickRail(['heatpipe','package','soc','cpu']);
-  const hasE=meta.clusters.some(c=>c.label==='E'), hasP=meta.clusters.some(c=>c.label!=='E');
+  const hasE=meta.clusters.some(c=>isE(c.label)), hasP=meta.clusters.some(c=>!isE(c.label));
   const tiles=[
     ['P cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'P'),C.cpu,1,hasP],
     ['E cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'E'),C.e,1,hasE],
@@ -128,8 +129,8 @@ function draw(){
   railsShown.forEach((r,i)=>{spark(84,752,540,74,view.map(s=>s.w[r]||0),pal[i],wmax);
     txt(`${r.replace(/ Power$/,'').slice(0,14)} ${last?(last.w[r]||0).toFixed(1):''}`,770,770+i*18,12,pal[i],700,'right',true)});
   const cls=[...meta.clusters].sort((a,b)=>b.max_khz-a.max_khz).slice(0,4), fmax=Math.max(...meta.clusters.map(c=>c.max_khz))/1e6;
-  cls.forEach((c,i)=>{spark(834,752,560,74,view.map(s=>(s.khz[c.label]||0)/1e6),c.label==='E'?C.e:pal[i+1],fmax);
-    txt(`${c.label} ${last?((last.khz[c.label]||0)/1e6).toFixed(2):''}`,1520,770+i*18,12,c.label==='E'?C.e:pal[i+1],700,'right',true)});
+  cls.forEach((c,i)=>{spark(834,752,560,74,view.map(s=>(s.khz[c.label]||0)/1e6),isE(c.label)?C.e:pal[i+1],fmax);
+    txt(`${c.label} ${last?((last.khz[c.label]||0)/1e6).toFixed(2):''}`,1520,770+i*18,12,isE(c.label)?C.e:pal[i+1],700,'right',true)});
   g.fillStyle=C.edge;g.fillRect(60,848,1480,1);
   chip(60,858,'MEASURED',P.measured);
   const en=meta.engines||[];

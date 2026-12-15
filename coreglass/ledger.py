@@ -211,7 +211,7 @@ def measure_linux(cfg, target, stack, log):
     if not info:
         log(f"{host['name']} {stack['label']}: stack missing ({python}, {driver}); skipped")
         return None
-    over = {"mlx_python": python, "llm_runs": llm_runs(cfg, base, stack), "cpu_steps": False,
+    over = {"mlx_python": python, "llm_runs": llm_runs(cfg, base, stack), "cpu_steps": False, "quiet": True,
             "env": {**host.get("env", {}), "VK_DRIVER_FILES": f"{driver}/honeykrisp_icd.aarch64.json"}}
     if host.get("gpu_turn") and cfg.get("turn_minutes"):
         over["gpu_turn"] = re.sub(r"-m \d+", f"-m {cfg['turn_minutes']}", host["gpu_turn"])

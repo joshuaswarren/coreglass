@@ -148,7 +148,7 @@ class App:
             return {"name": n, "ssh": h["ssh"], "chip": h.get("chip", ""), "mlx": bool(remote.mlx_python(h)),
                     "ane": bool(h.get("ane_cmd")), "turn": bool(h.get("gpu_turn")),
                     "preflight": pf,
-                    "blockers": remote.blockers(pf, h)}
+                    "blockers": remote.blockers(pf, h), "cautions": remote.cautions(pf, h)}
         with ThreadPoolExecutor(max_workers=8) as ex:
             return {"file": str(path), "hosts": list(ex.map(one, names))}
 
