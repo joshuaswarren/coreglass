@@ -17,6 +17,7 @@ from .live import Session, command
 HOSTS_FILE = Path.home() / ".config/coreglass/hosts.toml"
 LOCAL_GPU_LOCK = "/tmp/coreglass-local-gpu.lock"
 _LOCAL_PY = "unset"  # per-process cache for _local_python()
+_MLX_DEFER = "\x00mlx-defer"  # sentinel: probe _local_python() on first use, not at load_hosts()
 
 
 def _local_python():
@@ -47,6 +48,15 @@ def _local_python():
     return None
 
 
+def mlx_python(host):
+    """A host's MLX interpreter. The built-in target carries the _MLX_DEFER
+    sentinel so load_hosts()/resolve() stay cheap for remote-only lookups; the
+    probe runs the first time this host is actually preflighted or shown."""
+    if host.get("mlx_python") == _MLX_DEFER:
+        host["mlx_python"] = _local_python()
+    return host.get("mlx_python") or ""
+
+
 def load_hosts():
     """Targets live in the user's ~/.config/coreglass/hosts.toml (see hosts.example.toml).
 
@@ -61,8 +71,12 @@ def load_hosts():
         hosts = {}
     if not any(h.get("ssh") == "local" for h in hosts.values()):
         key = "local" if "local" not in hosts else "this-machine"
+        n = 2
+        while key in hosts:  # a user target already owns the name: never overwrite it
+            key = f"this-machine-{n}"
+            n += 1
         hosts[key] = {"name": key, "ssh": "local", "gpu_lock": LOCAL_GPU_LOCK,
-                      "mlx_python": _local_python(), "built_in": True}
+                      "mlx_python": _MLX_DEFER, "built_in": True}
     return hosts, HOSTS_FILE
 
 PREFLIGHT = r"""
@@ -149,7 +163,7 @@ def ssh(host, cmd, stdin="", timeout=120, text=True):
 
 
 def preflight(host):
-    args = " ".join(shlex.quote(host.get(k, "")) for k in ("gpu_lock", "mlx_python"))
+    args = " ".join(shlex.quote(v) for v in (host.get("gpu_lock", ""), mlx_python(host)))
     args += " " + shlex.quote(json.dumps(host.get("busy_patterns", [])))
     try:
         p = ssh(host, f"python3 - {args}", PREFLIGHT, timeout=30)
@@ -179,7 +193,7 @@ def blockers(pf, host=None, in_turn=False):
 
 def hosts_cmd(names):
     hosts, path = load_hosts()
-    if not names and not any(not h.get("built_in") for h in hosts.values()):
+    if not names and not hosts:
         raise SystemExit(f"no targets: copy hosts.example.toml to {path} and edit it, or pass ssh aliases")
     print(f"hosts from {path}" if HOSTS_FILE.exists() else
           f"hosts: built-in local target only (no {path})")
