@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, ingest, ledger, live, remote, xray
+from . import app, build as builder, compare, doctor, export, ingest, ledger, live, remote, xray
 
 
 def build(args):
@@ -88,6 +88,31 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+
+
+def _export_cmd(args):
+    """coreglass export --view ... --out FILE.png|svg"""
+    spec = {"view": args.view}
+    if args.view == "live":
+        spec["state"] = export.live_state(args.app)
+    elif args.view in ("run", "replay"):
+        if not args.name:
+            raise SystemExit("export --view run|replay needs --name")
+        spec["capture"] = args.name
+    elif args.view == "compare":
+        if not args.names:
+            raise SystemExit("export --view compare needs --names")
+        spec["names"] = args.names.split(",")
+    elif args.view == "xray":
+        if not args.name:
+            raise SystemExit("export --view xray needs --name")
+        spec["name"] = args.name
+    elif args.view == "diff":
+        if not (args.before and args.after):
+            raise SystemExit("export --view diff needs --before and --after")
+        spec.update(before=args.before, after=args.after, gate=args.gate, top=args.top)
+    written = export.export(spec, args.out, scale=args.scale, theme_name=args.theme)
+    print("\n".join(f"{k} {v}" for k, v in written.items()))
 
 
 def _positive_int(text):
@@ -264,6 +289,22 @@ def main(argv=None):
     lr.add_argument("--late", action="store_true", help="mark rows as measured after the day's 10:00 UTC run")
     lr.set_defaults(fn=lambda a: ledger.run_cmd(a.only, not a.no_reference, a.stack, cells_only=a.cells_only,
                                                 late=a.late))
+    ex = sub.add_parser("export", help="export any Coreglass view to a shareable PNG or SVG image")
+    ex.add_argument("--view", required=True, choices=export.VIEWS,
+                    help="live|run|replay|compare|xray|diff")
+    ex.add_argument("--name", help="run/replay capture or xray receipt (path or captures/ name)")
+    ex.add_argument("--names", help="compare view: comma-separated CAPTURE[#STEP][=LABEL] specs")
+    ex.add_argument("--before", help="diff view: before receipt")
+    ex.add_argument("--after", help="diff view: after receipt")
+    ex.add_argument("--gate", type=float, metavar="PCT", help="diff view: flag regressions over PCT%%")
+    ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
+    ex.add_argument("--app", default="http://127.0.0.1:8777",
+                    help="running app's URL (live view source, default %(default)s)")
+    ex.add_argument("-o", "--out", required=True, metavar="FILE.png|.svg")
+    ex.add_argument("--scale", type=float, default=2.0, help="PNG raster scale (default %(default)s)")
+    ex.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave")
+    ex.set_defaults(fn=_export_cmd)
+
     lm = lsub.add_parser("mark", help="mark one row contaminated (kept on the page, never a baseline or reference)")
     lm.add_argument("date", help="ledger day, e.g. 2026-10-06")
     lm.add_argument("chip", help="the row's Mac, as on the page (e.g. 'M1 Ultra')")

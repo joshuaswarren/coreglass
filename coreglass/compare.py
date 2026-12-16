@@ -63,6 +63,8 @@ NOISE_PCT = 3
 def headline(vs, rows):
     """The big claim: who wins decode, and by how much against the baseline (or the runner-up). One request
     per variant cannot show run-to-run noise, so a gap under NOISE_PCT is called a tie."""
+    if not rows:
+        return "no comparable metrics", "–"
     m = next((x for x in rows if x["metric"] == "decode_tok_s"), rows[0])
     vals, i = m["values"], m["best"]
     if i == 0:
@@ -101,7 +103,7 @@ def render(vs, title=None, palette=None):
         body += r(lx, 287, 14, 14, colors[i], 3) + t(lx + 22, 299, v["variant"], 15, views.DIM, 600)
         lx += 22 + len(v["variant"]) * 8.2 + 34
     n, gap = len(rows), 20
-    pw = (1480 - gap * (n - 1)) / n
+    pw = (1480 - gap * (n - 1)) / n if n else 0
     for j, m in enumerate(rows):
         x, y = 60 + j * (pw + gap), 334
         body += panel(x, y, pw, 492) + t(x + 22, y + 40, m["name"], 22, views.TEXT, 700)

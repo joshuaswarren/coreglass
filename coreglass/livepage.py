@@ -17,6 +17,7 @@ body.embed::after{display:none}
 </style></head><body>
 <header class="bar"><span class="mark">Coreglass</span><span class="hint">live · __TITLE__</span><span class="sp"></span>
 <button onclick="mark()">Mark<kbd>m</kbd></button><button onclick="snap()">PNG 2×<kbd>p</kbd></button>
+<button onclick="expSvg()">SVG</button>
 <button id="pz" onclick="pause()">Pause<kbd>space</kbd></button></header>
 <main><canvas id="c" width="3200" height="1800"></canvas></main>
 <script>
@@ -150,6 +151,7 @@ let markN=0;
 function mark(){fetch('/mark?label='+encodeURIComponent('mark '+(++markN)),{method:'POST'})}
 function snap(){cv.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download=`coreglass-live-${meta?meta.host:'host'}-${Date.now()}.png`;a.click()})}
+async function expSvg(){const r=await fetch('/api/export?view=live').then(r=>r.json());if(r.svg)open(r.svg,'_blank')}
 function pause(){paused=!paused;document.getElementById('pz').textContent=paused?'Resume':'Pause'}
 document.addEventListener('keydown',e=>{if(e.key==='m')mark();if(e.key==='p')snap();if(e.key===' '){e.preventDefault();pause()}});
 requestAnimationFrame(draw);

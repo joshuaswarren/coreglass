@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, livepage, remote, theme, xray
+from . import apppage, build, compare, export, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -255,6 +255,36 @@ class App:
                          "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
         return d
 
+    def export(self, view, p):
+        """Render one view to an image under DATA/out; returns its /out/ URL(s)."""
+        if view == "live":
+            spec = {"view": "live", "state": self.state()}
+        elif view in ("run", "replay"):
+            cap = DATA / "captures" / Path(p["name"]).name
+            if not cap.is_file() and not cap.suffix:
+                cap = cap.with_suffix(".jsonl")  # replay state carries the stem
+            if not cap.is_file():
+                raise SystemExit(f"no such capture: {p['name']}")
+            spec = {"view": view, "capture": str(cap)}
+        elif view == "compare":
+            spec = {"view": "compare",
+                    "names": [str(DATA / "captures" / Path(n).name) for n in p["names"].split(",")]}
+        elif view == "xray":
+            spec = {"view": "xray", "name": str(self._xray_path(p["name"]))}
+        elif view == "diff":
+            spec = {"view": "diff",
+                    "before": str(self._xray_path(p["before"])),
+                    "after": str(self._xray_path(p["after"])),
+                    "gate": float(p["gate"]) if p.get("gate") else None}
+        else:
+            raise SystemExit(f"export: unknown view {view!r}")
+        fmt = p.get("fmt", "svg")
+        if fmt not in ("svg", "png"):  # fmt lands in the output path: only real formats
+            raise SystemExit(f"export: unknown fmt {fmt!r}")
+        out = DATA / "out" / f"{view}-{datetime.now():%Y%m%d-%H%M%S}.{fmt}"
+        return {k: "/out/" + Path(v).name for k, v in
+                export.export(spec, out, theme_name=self.theme_name).items()}
+
 
 def _jsonable(o):
     """Strict-JSON copy: non-finite floats (a gate trip on a zero baseline is
@@ -318,6 +348,15 @@ def handler(app):
                     return self.json(app.xray_diff(q["before"], q["after"], top, gate))
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
+            if path == "/api/export":
+                if self._loopback_only():
+                    return self.send_error(403)
+                try:
+                    return self.json(app.export(q["view"], q))
+                except KeyError as e:
+                    return self.json({"error": f"missing query param: {e}"}, 400)
+                except (SystemExit, ValueError) as e:
+                    return self.json({"error": str(e)}, 400)
             if path.startswith("/out/"):
                 f = (DATA / unquote(path)[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
@@ -325,7 +364,7 @@ def handler(app):
             self.send_error(404)
 
         def _loopback_only(self):
-            """The app binds 127.0.0.1; reject cross-origin/DNS-rebind posts:
+            """The app binds 127.0.0.1; reject cross-origin/DNS-rebind calls:
             Host must be this server's loopback host:port, and a present Origin
             must be the same origin."""
             port = self.server.server_address[1]
