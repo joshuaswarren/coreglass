@@ -1,0 +1,15 @@
+{
+  "schema": "cuda-xray-trace-analysis/1",
+  "chip": "fixture-ad102",
+  "arch": "sm_89",
+  "share_scope": "gpu-span",
+  "host_gap_pct": 15.0,
+  "hotspots": [
+    {"short_name": "fa_fwd", "base_name": "flash_attn_fwd_kernel",
+     "total_us": 6000.0, "calls": 24, "app_e2e_share_pct": 50.0,
+     "source_matches": {"matched": true}},
+    {"short_name": "moe_router", "base_name": "moe_router_kernel",
+     "total_us": 3000.0, "calls": 24, "gpu_span_share_pct": 29.4,
+     "source_matches": {"matched": false}}
+  ]
+}

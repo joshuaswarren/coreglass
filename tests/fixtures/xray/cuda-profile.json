@@ -1,0 +1,31 @@
+{
+  "schema": "cuda-xray-profile/1",
+  "chip": {"chip_id": "fixture-ad102", "name": "fixture GPU"},
+  "ok": true,
+  "timeline": {
+    "wall_span_us": 12000.0,
+    "gpu_busy_us": 10200.0,
+    "gpu_busy_pct": 85.0,
+    "gap_count": 3,
+    "largest_gap_us": 400.0,
+    "top_kernels": [
+      {"kernel": "flash_attn_fwd_kernel", "short_name": "fa_fwd", "calls": 24,
+       "total_us": 6000.0, "avg_us": 250.0, "exclusive_share_pct": 58.8,
+       "raw_share_pct": 50.0},
+      {"kernel": "moe_router_kernel", "short_name": "moe_router", "calls": 24,
+       "total_us": 3000.0, "avg_us": 125.0, "exclusive_share_pct": 29.4,
+       "raw_share_pct": 25.0}
+    ],
+    "memory_ops": [
+      {"name": "dram read", "calls": 48, "total_us": 900.0, "share_pct": 8.8}
+    ],
+    "note": "trace window covers 2 decode steps"
+  },
+  "kernel_metrics": {
+    "kernels": [
+      {"short_name": "fa_fwd", "sol_bw_pct": 41.0, "sol_memory_pct": 55.0,
+       "sol_compute_pct": 22.0, "achieved_occupancy_pct": 24.5}
+    ]
+  },
+  "warnings": []
+}

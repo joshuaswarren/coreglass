@@ -17,6 +17,10 @@
   (`coreglass/xray-report/v2`) has a `timeline` section (spans, time covered,
   window, median and p99 per track) and a `compile` section (ANE programs and
   task descriptors, shader totals) (#47).
+- `coreglass xray --summary [N]`: the ranked bottleneck view of a report
+  (`coreglass/xray-summary/v1`) — top attribution shares, largest headroom
+  factors, busiest device tracks, and caveats, each row tagged with the
+  receipt that produced it.
 - A built-in `local` target ("This machine") is always in the target list
   unless the hosts file defines its own `ssh = "local"` entry, so a fresh
   install can watch and profile the machine it runs on (#40, #43).

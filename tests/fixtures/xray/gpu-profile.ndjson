@@ -1,0 +1,9 @@
+{"k":"meta","period_ns":1.0,"valid_bits":64,"host_t0":1000,"device":"fixture-ane","wheel":"fixture","label":"decode"}
+{"k":"kn","names":["gemv_q","softmax","argmax"]}
+{"k":"d","s":0,"t0":100,"t1":900,"e":0}
+{"k":"d","s":0,"t0":900,"t1":1900,"e":1}
+{"k":"d","s":1,"t0":2000,"t1":2600,"e":2}
+{"k":"b","s":0,"dur":5000000}
+{"k":"s","s":0,"dur":800000}
+{"k":"j","wait":300000}
+{"k":"end","t":5000,"dispatches":3,"submissions":2,"barriers":2,"barriers_skipped":0}

@@ -1,0 +1,5 @@
+{"lane":"gpu","ts_ns":0,"dur_ns":400000,"event":"gpu.dispatch","meta":{"kernel":"fixture_gemm"}}
+{"lane":"gpu","ts_ns":400000,"dur_ns":300000,"event":"gpu.dispatch","meta":{"kernel":"fixture_attn"}}
+{"lane":"gpu","ts_ns":700000,"dur_ns":50000,"event":"gpu.fence"}
+{"lane":"cpu","ts_ns":0,"dur_ns":900000,"event":"cpu.work"}
+{"lane":"ssd","ts_ns":100000,"dur_ns":200000,"event":"ssd.read"}

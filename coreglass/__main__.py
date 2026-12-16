@@ -32,7 +32,10 @@ def _xray_cmd(args):
     report = xray.ingest(args.paths)
     if args.bundle:
         Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
-    out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
+    if args.summary is not None:
+        out = json.dumps(xray.summarize(report, args.summary), indent=1)
+    else:
+        out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
     if args.out:
         Path(args.out).write_text(out)
         print(f"{args.out}: {len(report['attribution'])} attribution rows, {len(report['headroom'])} headroom rows, "
@@ -118,6 +121,9 @@ def main(argv=None):
                                     "timeline/compile-stat receipts, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown")
+    x.add_argument("--summary", nargs="?", const=10, type=int, metavar="N", default=None,
+                   help="print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the "
+                        "report; N bounds each ranked list (default 10)")
     x.add_argument("-o", "--out", help="write the markdown report to a file (default: stdout)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")

@@ -1,0 +1,25 @@
+{
+  "chip": "fixture-m5-max",
+  "backend": "metal",
+  "cost_estimate": {
+    "function_name": "fixture_gemm_kernel",
+    "family": "gemm",
+    "primary_bottleneck": "memory",
+    "geomean_est_us": 412.0,
+    "worst_workload_est_us": 980.0,
+    "eligible_for_ranking": true,
+    "bottleneck_flags": ["workload decode-s2048 is memory-bound at 3.1 TB/s modeled"],
+    "workload_costs": [
+      {"workload": "decode-s128", "est_total_us": 120.0, "est_mem_us": 80.0,
+       "est_compute_us": 30.0, "est_launch_us": 10.0},
+      {"workload": "decode-s2048", "est_total_us": 800.0, "est_mem_us": 620.0,
+       "est_compute_us": 150.0, "est_launch_us": 30.0}
+    ]
+  },
+  "air_profile": {
+    "function_name": "fixture_gemm_kernel",
+    "est_live_regs_32b": 96,
+    "static_tg_bytes": 4096,
+    "barriers_in_loop": 1
+  }
+}

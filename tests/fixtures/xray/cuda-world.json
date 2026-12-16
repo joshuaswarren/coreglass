@@ -1,0 +1,10 @@
+{
+  "schema": "cuda-xray-world-model/1",
+  "target": "flash_attn_fwd sm_89",
+  "arch": "sm_89",
+  "attempts": [
+    {"attempt_id": "a1", "status": "KEEP", "median_sol_headroom_pct": 45.0},
+    {"attempt_id": "a2", "status": "REJECT", "worst_case_sol_headroom_pct": 60.0},
+    {"attempt_id": "a3", "status": "KEEP", "median_sol_headroom_pct": 38.0}
+  ]
+}

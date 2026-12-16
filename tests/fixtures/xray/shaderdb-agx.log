@@ -1,0 +1,5 @@
+compiling fixture shaders
+CS shader: 3420 instrs, 3100 alu, 12:4 spills:fills, 88 gprs, 0 sends, scheduled with mode top-down
+VS shader: 900 instrs, 800 alu, 0:0 spills:fills, 32 gprs, 0 sends
+FS shader: 1500 instrs, 1200 alu, 0:2 spills:fills, 512 B scratch, 48 gprs, 1 sends
+CS shader: 3420 instrs, 3100 alu, 12:4 spills:fills, 88 gprs, 0 sends, scheduled with mode top-down

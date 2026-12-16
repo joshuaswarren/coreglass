@@ -1,0 +1,200 @@
+"""End-to-end ingest of the committed fixture receipts plus the ranked
+`coreglass xray --summary` bottleneck view (coreglass/xray-summary/v1)."""
+import contextlib
+import io
+import json
+import unittest
+from pathlib import Path
+
+from coreglass import __main__ as cli
+from coreglass import xray
+
+FIXTURES = Path(__file__).parent / "fixtures" / "xray"
+
+
+def fixture_paths():
+    return sorted(FIXTURES.iterdir())
+
+
+def ingest_all():
+    return xray.ingest([str(p) for p in fixture_paths()])
+
+
+class FixtureIngest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = ingest_all()
+
+    def test_every_fixture_family_is_recognized(self):
+        tools = set(self.report["tools"])
+        self.assertEqual(tools, {
+            "ane-run:exec-time", "ane-run:exec-time-raw", "chrome-trace:trace-events",
+            "cpu-xray:live-receipt", "cuda-xray:analyze", "cuda-xray:dossier",
+            "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
+            "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
+            "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
+            "metal-xray:timeline", "shaderdb:agx/xe-stats", "vulkan:compile-stats",
+            "vulkan:timeline"})
+        # only the deliberately unrecognized prose file is skipped
+        self.assertEqual(len(self.report["skipped"]), 1)
+        self.assertTrue(self.report["skipped"][0]["src"].endswith("unrecognized.txt"))
+
+    def test_cuda_analyze_spill_pressure(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "cuda-xray:analyze"]
+        self.assertEqual(len(rows), 2)  # fa_fwd (52 spill ops) and moe_router (512 B local)
+        fa = next(r for r in rows if r["label"] == "fa_fwd")
+        self.assertEqual(fa["value"], 52)
+        self.assertEqual(fa["unit"], "spill-ops")
+        self.assertIn("168 regs", fa["note"])
+
+    def test_cuda_profile_gpu_busy_headroom(self):
+        heads = [h for h in self.report["headroom"] if h.get("tool") == "cuda-xray:profile"]
+        self.assertTrue(any(h["label"] == "GPU busy in the trace span" and h["value"] == 85.0
+                            for h in heads))
+        sol = [h for h in self.report["headroom"] if h.get("tool") == "cuda-xray:profile"
+               and h["label"].startswith("SOL headroom")]
+        self.assertEqual(sol[0]["ceiling"], 100.0)
+
+    def test_metal_analyze_regime_split(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "metal-xray:analyze"]
+        mem = next(r for r in rows if r["label"] == "mem regime")
+        self.assertAlmostEqual(mem["share"], 700.0 / 920.0, places=3)
+        self.assertEqual(mem["prov"], "modeled")
+        regs = next(r for r in rows if r["label"] == "live registers (AIR proxy)")
+        self.assertEqual(regs["value"], 96)
+
+    def test_cpu_xray_hotspots_and_amdahl(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:live-receipt"]
+        hot = next(r for r in rows if "fixture_hot_loop" in r["label"])
+        self.assertAlmostEqual(hot["share"], 0.412, places=3)
+        amdahl = [h for h in self.report["headroom"] if h.get("tool") == "cpu-xray:live-receipt"]
+        self.assertTrue(any(h["ceiling"] == 1.7 and h["unit"] == "x program" for h in amdahl))
+
+    def test_omarchy_census_shares(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:op-census"]
+        top = next(r for r in rows if r["label"] == "fixture_gemm_bf16")
+        self.assertAlmostEqual(top["share"], 980.2 / 1820.5, places=3)
+        busy = [h for h in self.report["headroom"] if h.get("tool") == "omarchy-mlx:op-census"]
+        self.assertEqual(busy[0]["value"], 91.0)
+
+    def test_gpu_profile_dispatch_spans(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:gpu-profile"]
+        self.assertTrue(any(r["label"] == "gemv_q" and r["unit"] == "ms" for r in rows))
+        host = [r for r in rows if r["component"] == "host"]
+        self.assertTrue(any(r["label"] == "join wait" for r in host))
+
+    def test_vulkan_compile_and_trace(self):
+        comp = [c for c in self.report["compile"] if c.get("tool") == "vulkan"]
+        self.assertTrue(any(c["label"] == "comp compiles" and c["value"] == 2 for c in comp))
+        tracks = [t for t in self.report["timeline"] if t.get("tool") == "vulkan"]
+        self.assertTrue(any(t["track"] == "gpu" and t["spans"] == 3 for t in tracks))
+
+    def test_shaderdb_spill_pressure(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "shaderdb:agx/xe-stats"]
+        cs = next(r for r in rows if r["label"].startswith("CS shader"))
+        self.assertEqual(cs["value"], 16)  # 12 spills + 4 fills
+        self.assertEqual(cs["unit"], "spill-ops")
+        spill_free = [h for h in self.report["headroom"]
+                      if h.get("tool") == "shaderdb:agx/xe-stats"
+                      and h["label"] == "spill-free shader share"]
+        self.assertAlmostEqual(spill_free[0]["value"], 100.0 / 3, places=1)
+
+    def test_ane_and_hwxc_latencies(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "ane-run:exec-time"]
+        enc = next(r for r in rows if r["label"] == "encoder.m1")
+        self.assertAlmostEqual(enc["value"], 1.55, places=2)
+        comp = [c for c in self.report["compile"] if c.get("tool") == "mil-hwxc"]
+        self.assertTrue(any("conv2d" in c["label"] and c["value"] == 4 for c in comp))
+
+    def test_chrome_trace_spans(self):
+        tracks = [t for t in self.report["timeline"] if t.get("tool") == "chrome-trace"]
+        self.assertTrue(any(t["track"] == "fixture-server" for t in tracks))
+
+
+class Summary(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = ingest_all()
+        cls.summary = xray.summarize(cls.report)
+
+    def test_schema_and_counts(self):
+        s = self.summary
+        self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
+        self.assertEqual(s["counts"]["receipts"], 19)
+        self.assertEqual(s["counts"]["skipped"], 1)
+        self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
+        self.assertEqual(len(s["tools"]), 19)
+
+    def test_bottlenecks_ranked_by_share(self):
+        shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
+        self.assertEqual(shares, sorted(shares, reverse=True))
+        for i, b in enumerate(self.summary["bottlenecks"]):
+            self.assertEqual(b["rank"], i + 1)
+            self.assertIn("tool", b)
+            self.assertIn("src", b)
+        # the top measured share across the whole ingest leads the list
+        top = self.summary["bottlenecks"][0]
+        self.assertGreater(top["share"], 0.3)
+
+    def test_shareless_rows_sort_last(self):
+        bottlenecks = self.summary["bottlenecks"]
+        none_idx = [i for i, b in enumerate(bottlenecks) if b["share"] is None]
+        if none_idx:
+            first_none = none_idx[0]
+            self.assertTrue(all(b["share"] is None for b in bottlenecks[first_none:]))
+
+    def test_headroom_ranked_by_factor(self):
+        factors = [h["factor"] for h in self.summary["headroom"]]
+        self.assertEqual(factors, sorted(factors, reverse=True))
+        self.assertTrue(all(h["factor"] and h["factor"] > 1.0 for h in self.summary["headroom"]))
+
+    def test_tracks_ranked_by_busy_pct(self):
+        pcts = [t["busy_pct"] for t in self.summary["tracks"]]
+        self.assertEqual(pcts, sorted(pcts, reverse=True))
+        self.assertTrue(any(t["track"] == "gpu" for t in self.summary["tracks"]))
+
+    def test_top_bounds_each_list(self):
+        s = xray.summarize(self.report, top=3)
+        self.assertLessEqual(len(s["bottlenecks"]), 3)
+        self.assertLessEqual(len(s["headroom"]), 3)
+        self.assertLessEqual(len(s["tracks"]), 3)
+        s = xray.summarize(self.report, top=0)
+        self.assertEqual(len(s["bottlenecks"]), 1)  # top clamps to at least 1
+
+    def test_caveats_and_skipped_passthrough(self):
+        self.assertTrue(any("spill" in c for c in self.summary["caveats"]))
+        self.assertEqual(self.summary["skipped"], self.report["skipped"])
+
+    def test_empty_report(self):
+        s = xray.summarize(xray.build_report([], []))
+        self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
+        self.assertEqual(s["bottlenecks"], [])
+        self.assertEqual(s["headroom"], [])
+        self.assertEqual(s["tracks"], [])
+        self.assertEqual(s["counts"]["receipts"], 0)
+
+    def test_cli_summary_flag(self):
+        paths = [str(p) for p in fixture_paths()]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["xray", *paths, "--summary", "5"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
+        self.assertLessEqual(len(out["bottlenecks"]), 5)
+        self.assertEqual(out["counts"]["receipts"], 19)
+
+    def test_cli_summary_default_and_out_file(self):
+        with __import__("tempfile").TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "summary.json"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", str(FIXTURES / "cuda-analyze.json"),
+                          "--summary", "-o", str(out_file)])
+            out = json.loads(out_file.read_text())
+        self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
+        self.assertEqual(len(out["bottlenecks"]), 2)  # both spill/local rows
+        self.assertIn("attribution rows", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

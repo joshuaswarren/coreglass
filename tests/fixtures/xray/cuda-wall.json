@@ -1,0 +1,7 @@
+{
+  "schema": "cuda-xray-app-wall-receipt/1",
+  "wall_ms": 412.5,
+  "gpu_busy_ms": 350.0,
+  "gpu_span_ms": 380.0,
+  "kernel_ms": 340.0
+}
