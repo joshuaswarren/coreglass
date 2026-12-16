@@ -205,7 +205,7 @@ async function diffXray(){if(!xb||!xa)return;const g=$('#xgate')?.value.trim();
   const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';
   const dirTag=v=>v==='regression'?'<span class="tag hot">regression</span>':v==='improvement'?'<span class="tag">improvement</span>':esc(v||'');
   const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%');
-  const gate=d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct===Infinity?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:'';
+  const gate=d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:'';
   s.innerHTML=`<h2>${esc(xb)} → ${esc(xa)}</h2><div class="sub">before/after diff · ${esc(d.counts.matched)} matched · ${esc(d.counts.changed)} changed · ${esc(d.counts.new)} new · ${esc(d.counts.removed)} removed</div>${gate}
   ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
     (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),

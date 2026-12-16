@@ -77,8 +77,9 @@ def get(port, path):
         return e.code, e.read()
 
 
-def post(port, path):
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST")
+def post(port, path, headers=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST",
+                                 headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
@@ -196,6 +197,49 @@ class Xray(unittest.TestCase):
                 self.assertEqual(code, 400)
                 code, body = post(port, "/api/xray/ingest")
                 self.assertEqual(code, 400)
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_xray_diff_gate_body_is_strict_json(self):
+        """A gate trip on a zero baseline is an infinite percent; the API body
+        must never contain a bare `Infinity` token (JSON.parse rejects it)."""
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            write_xray(data / "xray" / "b.json", [row("k", 0.0)])
+            write_xray(data / "xray" / "a.json", [row("k", 5.0)])
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, body = get(port, "/api/xray/diff?before=b.json&after=a.json&gate=50")
+                self.assertEqual(code, 200)
+                self.assertNotIn(b"Infinity", body)
+                d = json.loads(body)
+                self.assertTrue(d["gate"]["tripped"])
+                self.assertIsNone(d["gate"]["worst"]["pct"])
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_xray_ingest_requires_same_origin_and_a_real_receipt(self):
+        """The POST surface is loopback-only (Host/Origin) and ingest only
+        accepts files that parse to attribution rows - not arbitrary copies."""
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            (data / "xray").mkdir(parents=True, exist_ok=True)
+            secret = data / "secret.txt"
+            secret.write_text("not a receipt")
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, _ = post(port, "/api/xray/ingest?path=x",
+                               headers={"Origin": "http://evil.example"})
+                self.assertEqual(code, 403)
+                code, _ = post(port, "/api/theme?name=omarchy",
+                               headers={"Host": "evil.example"})
+                self.assertEqual(code, 403)
+                code, body = post(port, "/api/theme?name=omarchy",
+                                  headers={"Origin": "http://127.0.0.1:%d" % port})
+                self.assertEqual(code, 200)
+                code, body = post(port, f"/api/xray/ingest?path={secret}")
+                self.assertEqual(code, 400)
+                self.assertFalse((data / "xray" / "secret.txt").exists())
             finally:
                 server.shutdown(); server.server_close()
 

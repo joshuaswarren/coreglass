@@ -5,6 +5,7 @@ Captures and rendered frames live under $XDG_DATA_HOME/coreglass.
 """
 
 import json
+import math
 import mimetypes
 import os
 import shutil
@@ -212,10 +213,20 @@ class App:
         return {"dir": str(DATA / "xray"), "files": files}
 
     def xray_ingest(self, src):
-        """Copy an existing receipt file into the xray drop dir and relist."""
+        """Copy an existing receipt file into the xray drop dir and relist.
+        Only files that parse to at least one attribution row are accepted -
+        the endpoint must not become an arbitrary file-copy primitive."""
         p = Path(src)
         if not p.is_file():
             raise SystemExit(f"no such file: {src}")
+        try:
+            rep = xray.load_report(p)
+        except SystemExit:
+            raise
+        except (ValueError, KeyError, OSError) as e:
+            raise SystemExit(f"not a parseable xray receipt: {e}") from e
+        if not rep.get("attribution"):
+            raise SystemExit(f"not a parseable xray receipt: {src}")
         dest = DATA / "xray" / p.name
         if p.resolve() != dest.resolve():
             shutil.copy2(p, dest)
@@ -245,6 +256,18 @@ class App:
         return d
 
 
+def _jsonable(o):
+    """Strict-JSON copy: non-finite floats (a gate trip on a zero baseline is
+    an infinite percent) become None so the body parses in a real browser."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    return o
+
+
 def handler(app):
     class Handler(LiveHandler):
         def hub(self):
@@ -254,7 +277,8 @@ def handler(app):
             return app.target or "coreglass"
 
         def json(self, obj, code=200):
-            self.send_body(json.dumps(obj), "application/json", code)
+            # allow_nan=False fails loud if anything non-finite survives _jsonable.
+            self.send_body(json.dumps(_jsonable(obj), allow_nan=False), "application/json", code)
 
         def do_GET(self):
             url = urlparse(self.path)
@@ -300,7 +324,20 @@ def handler(app):
                     return self.send_body(f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
             self.send_error(404)
 
+        def _loopback_only(self):
+            """The app binds 127.0.0.1; reject cross-origin/DNS-rebind posts:
+            Host must be this server's loopback host:port, and a present Origin
+            must be the same origin."""
+            port = self.server.server_address[1]
+            ok = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            if self.headers.get("Host") not in ok:
+                return True
+            origin = self.headers.get("Origin")
+            return origin is not None and urlparse(origin).netloc not in ok
+
         def do_POST(self):
+            if self._loopback_only():
+                return self.send_error(403)
             url = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             actions = {
