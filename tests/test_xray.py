@@ -849,7 +849,7 @@ class Diff(unittest.TestCase):
                          {"before": 7.0, "after": 6.0, "delta": -1.0})
 
 
-# Format-faithful synthetic RADV_DEBUG=shaders text: the real Mesa
+# Format-faithful synthetic RADV_DEBUG=shaderstats text: the real Mesa
 # src/amd/vulkan/radv_pipeline.c block (name line, "*** SHADER STATS ***",
 # "Name: value" rows, asterisk closer), not a real device capture.
 RADV_SHADERS = """radv: fullscreen triangle
@@ -922,7 +922,7 @@ ANE_ISLANDS = {
 
 class ShaderDbRadv(unittest.TestCase):
     def test_parse_radv_shader_stats(self):
-        # Format-faithful synthetic `RADV_DEBUG=shaders` text in the real Mesa
+        # Format-faithful synthetic `RADV_DEBUG=shaderstats` text in the real Mesa
         # radv_pipeline.c block format, not a real device capture.
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "radv.log", RADV_SHADERS)

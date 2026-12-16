@@ -195,7 +195,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split |
 | cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
-| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaders` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
+| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
@@ -212,10 +212,12 @@ last end, and the median and p99 span. The omarchy-mlx stream follows the rule o
 Honeykrisp a dispatch that follows another in its submission runs from that one's end to its own end.
 
 GPU ticks in an omarchy-mlx stream become time only through the stream's `period_ns` (Vulkan `timestampPeriod`),
-which differs per driver. A stream without a usable `period_ns` gets no GPU spans. Every stream with two or more
-timed submissions is checked against the host clock: the GPU time between the first ticks of two submissions must
-match the host time between their submits. Off by more than 2x, the first flag of the report names the period the
-host clock implies. GPU busy time longer than the profiled host window is flagged as impossible.
+which differs per driver. A stream without a usable `period_ns` gets no GPU spans. A stream with two or more joined
+submissions is checked against the host clock: the GPU time between the last ticks of the first and last joined
+submissions must fit what the host clock allows, from the later submit minus the earlier join return to the later
+join return minus the earlier submit. Queued or late-joined work only widens that window, so it never fails a
+correct period. More than 2x outside it, the first flag of the report names the period the host clock implies. GPU
+busy time longer than the profiled host window is flagged as impossible.
 
 `coreglass doctor [target]` (alias `probe`) lists each profiling backend as live, partial or absent on a target,
 the missing piece for a partial one, and the capture command for a live one. It runs the read-only `hosts`

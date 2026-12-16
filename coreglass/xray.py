@@ -230,7 +230,7 @@ def _unwrap(ticks, bits):
 
 
 def _mlx_gpu_spans(records, meta, names, period):
-    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, plus each submission's first tick in ns.
+    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, plus each submission's last tick in ns.
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
@@ -243,16 +243,16 @@ def _mlx_gpu_spans(records, meta, names, period):
         subs.setdefault(r.get("s", 0), []).append(r)
     ordered = [r for sid in sorted(subs) for r in subs[sid]]
     ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])], int(meta.get("valid_bits") or 64))
-    spans, prev, firsts = [], (None, None), {}
+    spans, prev, ends = [], (None, None), {}
     for r, t0, t1 in zip(ordered, ticks[0::2], ticks[1::2]):
-        firsts.setdefault(r.get("s", 0), t0 * period)
+        ends[r.get("s", 0)] = max(ends.get(r.get("s", 0), 0), t1 * period)
         start = min(prev[1] if chain_ends and prev[0] == r.get("s", 0) else t0, t1)
         e = r.get("e")
         name = "command buffer" if r["k"] == "b" else names[e] if isinstance(e, int) and 0 <= e < len(names) \
             else f"kernel {e}"
         spans.append(("gpu", name, start * period, (t1 - start) * period))
         prev = (r.get("s", 0), t1)
-    return spans, firsts
+    return spans, ends
 
 
 def _period(meta):
@@ -264,25 +264,45 @@ def _period(meta):
     return float(p) if ok else None
 
 
-def _gpu_clock(firsts, submits, period):
-    """GPU ticks checked against the host clock. Between the first and the last submission that carry timed
-    dispatches, the time from one's first GPU tick to the other's (ticks x period_ns) must match the time between
-    their submits on the host clock. A wrong tick unit is off by the period itself (10x for a 10 ns counter);
-    queueing jitter is far inside 2x once the window passes 1 ms. Returns None when the trace cannot tell."""
-    common = sorted(s for s in firsts if s in submits)
+def _host_bounds(records):
+    """Host-clock bounds on when each joined submission finished on the GPU: not before the host entered
+    vkQueueSubmit (k=q queue_t0, else the k=s submit start), not after its join returned (k=j t + wait; the join
+    completes the encoder's newest submission). A late join only widens the bound, it never moves it."""
+    start, out = {}, {}
+    for r in records:
+        if r.get("k") == "q" and r.get("queue_t0"):
+            start[r.get("s")] = r["queue_t0"]
+        elif r.get("k") == "s" and "t" in r:
+            start.setdefault(r.get("s"), r["t"] - (r.get("dur") or 0))
+    for r in records:
+        if r.get("k") == "j" and r.get("s") in start and "t" in r:
+            out.setdefault(r["s"], (start[r["s"]], r["t"] + (r.get("wait") or 0)))
+    return out
+
+
+def _gpu_clock(ends, bounds, period):
+    """GPU ticks checked against the host clock. Between the first and the last joined submission, the time between
+    their last GPU ticks (ticks x period_ns) must fall inside what the host clock allows: from the later one's submit
+    minus the earlier one's join return, to the later one's join return minus the earlier one's submit. Queued or
+    late-joined work only widens that window, so it never fails a correct period; a wrong tick unit is off by the
+    period itself (10x for a 10 ns counter) and fails once the window is tighter than 2x. Returns None when the trace
+    cannot tell."""
+    common = sorted(s for s in ends if s in bounds)
     if len(common) < 2:
         return None
     a, z = common[0], common[-1]
-    host, dev = submits[z] - submits[a], firsts[z] - firsts[a]
-    if host < 1e6:
+    lo, hi, dev = bounds[z][0] - bounds[a][1], bounds[z][1] - bounds[a][0], ends[z] - ends[a]
+    if hi < 1e6:
         return None
-    ratio = dev / host
-    return {"submissions": [a, z], "host_ms": round(host / 1e6, 3), "device_ms": round(dev / 1e6, 3),
-            "ratio": round(ratio, 4), "period_ns": period,
-            "implied_period_ns": round(period / ratio, 4) if ratio > 0 else None, "ok": 0.5 <= ratio <= 2.0}
+    mid = (max(lo, 0) + hi) / 2
+    ratio = dev / mid
+    return {"joined_submissions": [a, z], "host_min_ms": round(lo / 1e6, 3), "host_max_ms": round(hi / 1e6, 3),
+            "device_ms": round(dev / 1e6, 3), "ratio": round(ratio, 4), "period_ns": period,
+            "implied_period_ns": round(period / ratio, 4) if ratio > 0 else None,
+            "ok": 0.5 * lo <= dev <= 2.0 * hi}
 
 
-def _tick_flags(out, records, raw_period, period, firsts, host_wall):
+def _tick_flags(out, records, raw_period, period, ends, host_wall):
     """The tick-unit checks of a GPU profile, as flags a lane must read first; records the clock check in meta."""
     if not period:
         return [f"meta.period_ns is {raw_period!r}, not a positive number: GPU ticks cannot become time, so the GPU "
@@ -292,16 +312,17 @@ def _tick_flags(out, records, raw_period, period, firsts, host_wall):
     if gpu and host_wall and gpu["busy_ms"] * 1e6 > 1.05 * host_wall:
         flags.append(f"GPU busy {gpu['busy_ms']} ms exceeds the {host_wall / 1e6:.3f} ms the host profiled: "
                      f"impossible, so period_ns {period} is too large")
-    clock = _gpu_clock(firsts, {r["s"]: r["t"] for r in records if r.get("k") == "s" and "s" in r and "t" in r},
-                       period)
+    clock = _gpu_clock(ends, _host_bounds(records), period)
     if clock:
         out["meta"]["gpu_clock"] = clock
+        a, z = clock["joined_submissions"]
         if not clock["ok"]:
-            flags.append(
-                f"GPU clock check FAILED: {clock['device_ms']} ms of GPU ticks between submissions "
-                f"{clock['submissions'][0]} and {clock['submissions'][1]} against {clock['host_ms']} ms on the host "
-                f"clock (x{clock['ratio']}); period_ns {period} looks wrong, the host clock implies about "
-                f"{clock['implied_period_ns']} ns per tick, so every GPU time in this record is off by that factor")
+            implied = (f"the host clock implies about {clock['implied_period_ns']} ns per tick, so every GPU time "
+                       "in this record is off by that factor" if clock["implied_period_ns"]
+                       else "the GPU ticks did not advance with the host clock")
+            flags.append(f"GPU clock check FAILED: {clock['device_ms']} ms of GPU ticks between the ends of joined "
+                         f"submissions {a} and {z}, where the host clock allows {clock['host_min_ms']} to "
+                         f"{clock['host_max_ms']} ms (x{clock['ratio']}); period_ns {period} looks wrong, {implied}")
     return flags
 
 
@@ -312,7 +333,7 @@ def _mlx_gpu_profile(records, bad, path):
     meta = next((r for r in records if r.get("k") == "meta"), {})
     names = next((r.get("names") for r in records if r.get("k") == "kn"), None) or []
     period = _period(meta)
-    spans, firsts = _mlx_gpu_spans(records, meta, names, period) if period else ([], {})
+    spans, ends = _mlx_gpu_spans(records, meta, names, period) if period else ([], {})
     host, record, end, floor = {}, [], {}, None
     for r in records:
         k = r.get("k")
@@ -340,7 +361,7 @@ def _mlx_gpu_profile(records, bad, path):
                    "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
                    "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
                    "submit_floor_ns": floor, "period_ns": period}
-    out["flags"] = _tick_flags(out, records, meta.get("period_ns"), period, firsts, host_wall) + out["flags"]
+    out["flags"] = _tick_flags(out, records, meta.get("period_ns"), period, ends, host_wall) + out["flags"]
     if any(r.get("k") == "d" for r in records):
         out["flags"].append("per-dispatch profile: two timestamps and a barrier per dispatch perturb scheduling; "
                             "these timings are not release performance")
@@ -542,7 +563,7 @@ def _ane_call_rows(text):
             exec_ms = float(m.group(5))
         except ValueError:
             exec_ms = math.nan
-        if math.isnan(exec_ms):  # "None" or "nan": the run printed no exec time for this call
+        if not math.isfinite(exec_ms) or exec_ms < 0:  # "None", "nan", "inf": the run printed no usable exec time
             missing += 1
         else:
             calls.append(((m.group(1), int(m.group(2))), int(m.group(3)), float(m.group(4)), exec_ms))
@@ -924,7 +945,7 @@ def _cpu_xray(d, path):
 _SHADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
-# Mesa RADV (`RADV_DEBUG=shaders`, src/amd/vulkan/radv_pipeline.c): a shader-name
+# Mesa RADV (`RADV_DEBUG=shaderstats`, src/amd/vulkan/radv_pipeline.c): a shader-name
 # line ("<name>:"), then "*** SHADER STATS ***", then "Name: value" lines
 # (Driver pipeline hash, SGPRs, VGPRs, Spilled SGPRs, Spilled VGPRs, Code size,
 # LDS size, Scratch size, Subgroups per SIMD), closed by a line of asterisks.
@@ -975,7 +996,7 @@ def _brw_fields(rest):
 
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
-    Mesa RADV `RADV_DEBUG=shaders` stat blocks (radv_pipeline.c) into rows."""
+    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows."""
     src = _src(path)
     rows = []
     lines = text.splitlines()

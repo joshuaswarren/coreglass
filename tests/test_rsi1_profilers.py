@@ -32,17 +32,28 @@ def parsed(text, name):
         return xray.parse(write(tmp, name, text))
 
 
-def radv_profile(period, subs=11):
-    """omarchy-mlx gpu_profiler.h records of a decode on RADV: one submission per ms on the host clock, each with one
-    dispatch whose ticks start 100,000 ticks apart and run 90,000 ticks (1 ms and 0.9 ms at the true 10 ns)."""
+def mlx_stream(period, subs, end_t):
+    """omarchy-mlx gpu_profiler.h records of a run on RADV. `subs` holds (submit host ns, [(t0, t1) ticks], join wait
+    ns or None[, join start host ns]) per submission; a join starts 50 us after its submit unless given. Ticks are
+    10 ns each in truth."""
     recs = [{"k": "meta", "device": "AMD Radeon RX 9070 (RADV GFX1201)", "period_ns": period, "valid_bits": 64,
              "pool": 65536, "label": "decode", "host_t0": 0, "wheel": "w", "tag": "t"},
             {"k": "kn", "names": ["gemv_q4"]}]
-    for s in range(1, subs + 1):
-        recs.append({"k": "s", "s": s, "dur": 15_000, "t": s * 1_000_000})
-        recs.append({"k": "d", "s": s, "e": 0, "h": 1000, "t0": s * 100_000, "t1": s * 100_000 + 90_000})
-    recs.append({"k": "end", "t": (subs + 1) * 1_000_000, "dispatches": subs, "submissions": subs})
+    for s, (t, dispatches, wait, *join_t) in enumerate(subs, 1):
+        recs.append({"k": "s", "s": s, "dur": 15_000, "t": t})
+        recs += [{"k": "d", "s": s, "e": 0, "h": 1000, "t0": t0, "t1": t1} for t0, t1 in dispatches]
+        if wait is not None:
+            recs.append({"k": "j", "s": s, "wait": wait, "inval": 100, "t": (join_t or [t + 50_000])[0],
+                         "reason": "eval"})
+    recs.append({"k": "end", "t": end_t, "dispatches": sum(len(sub[1]) for sub in subs), "submissions": len(subs)})
     return "\n".join(json.dumps(r) for r in recs) + "\n"
+
+
+def radv_profile(period, subs=11):
+    """A decode: one submission per ms on the host clock, each one 0.9 ms dispatch (90,000 ticks) that starts as it
+    is submitted, then a join that waits for it."""
+    return mlx_stream(period, [(s * 1_000_000, [(s * 100_000, s * 100_000 + 90_000)], 850_000)
+                               for s in range(1, subs + 1)], (subs + 1) * 1_000_000)
 
 
 class GpuTickUnits(unittest.TestCase):
@@ -50,7 +61,8 @@ class GpuTickUnits(unittest.TestCase):
         rec = parsed(radv_profile(1.0), "gpu.ndjson")
         clock = rec["meta"]["gpu_clock"]
         self.assertEqual((clock["ratio"], clock["implied_period_ns"], clock["ok"]), (0.1, 10.0, False))
-        self.assertEqual((clock["submissions"], clock["host_ms"], clock["device_ms"]), ([1, 11], 10.0, 1.0))
+        self.assertEqual((clock["joined_submissions"], clock["host_min_ms"], clock["host_max_ms"], clock["device_ms"]),
+                         ([1, 11], 9.085, 10.915, 1.0))
         self.assertTrue(rec["flags"][0].startswith("GPU clock check FAILED"), rec["flags"])
         self.assertIn("about 10.0 ns per tick", rec["flags"][0])
 
@@ -80,8 +92,41 @@ class GpuTickUnits(unittest.TestCase):
     def test_one_submission_cannot_check_the_clock(self):
         self.assertNotIn("gpu_clock", parsed(radv_profile(1.0, subs=1), "gpu.ndjson")["meta"])
 
-    def test_two_submissions_one_ms_apart_are_enough(self):
-        self.assertEqual(parsed(radv_profile(1.0, subs=2), "gpu.ndjson")["meta"]["gpu_clock"]["submissions"], [1, 2])
+    def test_two_joins_one_ms_apart_are_enough(self):
+        clock = parsed(radv_profile(1.0, subs=2), "gpu.ndjson")["meta"]["gpu_clock"]
+        self.assertEqual(clock["joined_submissions"], [1, 2])
+
+    def test_a_queued_burst_with_the_right_period_passes(self):
+        """Prefill: 11 submissions 150 us apart on the host, each 1 ms on the GPU back to back, one join at the end
+        (reviewer repro on #59). Submit times say nothing about GPU start here, so no check is made."""
+        burst = [(s * 150_000, [((s - 1) * 100_000, s * 100_000)], None) for s in range(1, 11)]
+        burst.append((11 * 150_000, [(1_000_000, 1_100_000)], 11_000_000 - 11 * 150_000 - 50_000))
+        rec = parsed(mlx_stream(10.0, burst, 13_000_000), "gpu.ndjson")
+        self.assertNotIn("gpu_clock", rec["meta"])
+        self.assertFalse(any("clock" in f or "exceeds" in f for f in rec["flags"]), rec["flags"])
+
+    def test_two_queued_bursts_drained_by_joins_pass(self):
+        """Each burst queues 5 submissions of 2 ms behind host submits 50 us apart; a join drains each burst."""
+        def burst(t, tick):
+            subs = [(t + i * 50_000, [(tick + i * 200_000, tick + (i + 1) * 200_000)], None) for i in range(5)]
+            subs[-1] = (*subs[-1][:2], 10_000_000 - 4 * 50_000 - 50_000)
+            return subs
+        clock = parsed(mlx_stream(10.0, burst(0, 0) + burst(10_500_000, 1_050_000), 21_000_000),
+                       "gpu.ndjson")["meta"]["gpu_clock"]
+        self.assertEqual((clock["joined_submissions"], clock["ok"], clock["ratio"]), ([5, 10], True, 1.0))
+
+    def test_a_late_join_with_the_right_period_passes(self):
+        """async_eval then .item() 5 ms later (reviewer repro on #59): the GPU ended at 2.9 ms, the join started at
+        8.0 ms and waited 3 us. The join return bounds the end; it does not date it."""
+        subs = [(1_000_000, [(100_000, 190_000)], 850_000), (2_000_000, [(200_000, 290_000)], 3_000, 8_000_000)]
+        rec = parsed(mlx_stream(10.0, subs, 9_000_000), "gpu.ndjson")
+        self.assertTrue(rec["meta"]["gpu_clock"]["ok"])
+        self.assertFalse(any("clock" in f for f in rec["flags"]), rec["flags"])
+
+    def test_submit_bounds_prefer_the_queue_entry_time(self):
+        bounds = xray._host_bounds([{"k": "s", "s": 1, "dur": 10, "t": 100}, {"k": "q", "s": 1, "queue_t0": 95},
+                                    {"k": "j", "s": 1, "wait": 7, "t": 120}, {"k": "j", "s": 1, "wait": 0, "t": 200}])
+        self.assertEqual(bounds, {1: (95, 127)})
 
     def test_a_factor_of_two_is_still_inside_the_check(self):
         for period, ratio in ((5.0, 0.5), (20.0, 2.0)):
@@ -203,11 +248,11 @@ class AneCalls(unittest.TestCase):
         self.assertEqual(rec["flags"], [])
 
     def test_ipc_bound_impossible_and_missing_calls_are_flagged(self):
-        text = "p\t0\t0\t5.0\t1.0\np\t0\t1\t1.0\t1.5\np\t0\t2\t1.0\t1.04\np\t1\t0\t3.0\tNone\n"
+        text = "p\t0\t0\t5.0\t1.0\np\t0\t1\t1.0\t1.5\np\t0\t2\t1.0\t1.04\np\t1\t0\t3.0\tNone\np\t1\t1\t1.0\tinf\n"
         flags = " | ".join(parsed(text, "timings.tsv")["flags"])
         self.assertIn("1 calls report device exec above the host round-trip", flags)  # 1.04 over 1.0 is timer slack
         self.assertIn("host round-trip outside exec is 57% of CALL wall: session IPC", flags)
-        self.assertIn("1 calls carry no exec time", flags)
+        self.assertIn("2 calls carry no exec time", flags)
 
     def test_a_mostly_foreign_tab_file_is_not_an_ane_receipt(self):
         self.assertIsNone(xray._ane_calls("p\t0\t0\t1.0\t0.5\n" + "x\ty\n" * 9, "t.tsv"))
@@ -255,7 +300,7 @@ class Doctor(unittest.TestCase):
     def test_x86_box_with_radv_xe_without_anv_and_cuda(self):
         rows = {r["backend"]: r for r in doctor.backends(X86_BOX)}
         self.assertEqual(rows["RADV (AMD)"]["state"], "live")
-        self.assertIn("RADV_DEBUG=shaders", rows["RADV (AMD)"]["next"])
+        self.assertIn("RADV_DEBUG=shaderstats", rows["RADV (AMD)"]["next"])
         self.assertEqual(rows["Intel Xe (ANV)"]["state"], "partial")
         self.assertIn("no intel_icd*.json Vulkan ICD", rows["Intel Xe (ANV)"]["why"])
         self.assertEqual((rows["CUDA (NVIDIA)"]["state"], rows["CPU"]["state"]), ("live", "live"))

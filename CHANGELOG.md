@@ -26,8 +26,8 @@
   attribution rows ranked by absolute value delta with a regression/improvement
   tag, share shifts, rows new or removed between the runs, and per-unit value
   totals. `--compare` prints the diff as a markdown table instead of JSON.
-- `coreglass xray` also ingests Mesa RADV `RADV_DEBUG=shaders` radv_pipeline.c
-  blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows: SGPRs,
+- `coreglass xray` also ingests Mesa RADV `RADV_DEBUG=shaderstats`
+  radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows: SGPRs,
   VGPRs, spilled counts, code/LDS/scratch size, Subgroups per SIMD as waves,
   folded into the shaderdb spill and register-pressure rows) and
   `omarchy-ane.parakeet-encoder-islands.v1` receipts (per-variant encoder wall
@@ -76,13 +76,16 @@
 ### Fixed
 
 - omarchy-mlx GPU profiles: GPU ticks are checked against the host clock. The
-  time between two submissions' first GPU ticks must match the time between
-  their submits; off by more than 2x, the report's first flag names the
-  period the host clock implies (10 ns ticks read as ns undercount GPU time
-  tenfold, the error reported for omarchy-mlx#2486). A missing or
-  non-positive `period_ns` no longer defaults to 1 ns: the GPU spans are left
-  out and flagged. GPU busy time longer than the profiled host window is
-  flagged as impossible.
+  time between the last GPU ticks of two joined submissions must fit the host
+  window those submissions allow (from submit to join return), so queued or
+  late-joined work cannot fail a correct period. More than 2x outside it, the
+  report's first flag names the period the host clock implies (10 ns ticks
+  read as ns undercount GPU time tenfold, the error reported for
+  omarchy-mlx#2486). A missing or non-positive `period_ns` no longer defaults
+  to 1 ns: the GPU spans are left out and flagged. GPU busy time longer than
+  the profiled host window is flagged as impossible.
+- The docs and `doctor` name `RADV_DEBUG=shaderstats` for RADV stat blocks.
+  `RADV_DEBUG=shaders` dumps shader code without the SHADER STATS blocks.
 - RADV SGPRs and VGPRs are no longer summed into one register count (they are
   separate register files). The AGX occupancy flag no longer fires on RADV
   shaders, and RADV spills count spilled registers, not spill instructions.

@@ -95,8 +95,8 @@ def _cpu(pf, stats, mac):
 
 
 CHECKS = (_agx, _ane,
-          _vulkan_gpu("RADV (AMD)", ("amdgpu",), "radeon_icd", "Mesa's RADV (vulkan-radeon)", "RADV_DEBUG=shaders",
-                      "radv.log"),
+          _vulkan_gpu("RADV (AMD)", ("amdgpu",), "radeon_icd", "Mesa's RADV (vulkan-radeon)",
+                      "RADV_DEBUG=shaderstats", "radv.log"),
           _vulkan_gpu("Intel Xe (ANV)", ("xe", "i915"), "intel_icd", "Mesa's ANV (vulkan-intel)", "INTEL_DEBUG=cs",
                       "xe.log"),
           _cuda, _metal, _cpu)
