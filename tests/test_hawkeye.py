@@ -113,6 +113,25 @@ class Evaluate(unittest.TestCase):
                                                  naive_metrics={m["name"]: 0.9}))
         self.assertEqual(r["checks"][0]["got"], 0.9)
 
+    def test_non_numeric_metric_fails_cleanly(self):
+        for bad in ("lots", True, None, float("nan"), float("inf"), [0.4]):
+            r = hawkeye.evaluate_check(self._cfg(), receipt(
+                metrics={"sm__inst_executed_pipe_tensor": bad,
+                         "sm__inst_executed_pipe_fma": 0.2,
+                         "sm__warps_active.avg.pct_of_peak_sustained_active": 0.3}))
+            self.assertEqual(r["verdict"], "fail", bad)
+            self.assertTrue(any("finite number" in p or "absent" in p
+                                for p in r["problems"]), bad)
+
+    def test_non_string_chip_strategy_do_not_crash(self):
+        for bad in (["x"], 5, {"chip": "x"}):
+            _d, cfg, probs = hawkeye._load_cell(bad, STRAT)
+            self.assertIsNone(cfg, bad)
+            self.assertTrue(probs, bad)
+            _d, cfg, probs = hawkeye._load_cell(CELL, bad)
+            self.assertIsNone(cfg, bad)
+            self.assertTrue(probs, bad)
+
 
 class CliAndXray(unittest.TestCase):
     def test_check_cmd_exit_codes(self):
@@ -125,6 +144,22 @@ class CliAndXray(unittest.TestCase):
             self.assertEqual(hawkeye.check_cmd(CELL, STRAT, bad), 1)
             with self.assertRaises(SystemExit):
                 hawkeye.check_cmd(CELL, "no-such-strategy", good)
+            malformed = Path(tmp) / "malformed.json"
+            malformed.write_text(json.dumps(receipt(
+                metrics={"sm__inst_executed_pipe_tensor": "lots",
+                         "sm__inst_executed_pipe_fma": 0.2,
+                         "sm__warps_active.avg.pct_of_peak_sustained_active": 0.3})))
+            self.assertEqual(hawkeye.check_cmd(CELL, STRAT, malformed), 1)
+
+    def test_xray_malformed_receipt_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "check.json"
+            p.write_text(json.dumps(receipt(
+                chip=["x"], strategy=5,
+                metrics={"sm__inst_executed_pipe_tensor": "lots"})))
+            rec = xray.parse(p)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["kind"], "check")
 
     def test_xray_ingests_hawkeye_check_and_recomputes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -172,6 +207,16 @@ class AppEndpoints(unittest.TestCase):
             self.assertEqual(r["verdict"], "pass")
             with self.assertRaises(SystemExit):
                 a.hawkeye_check(CELL, STRAT, Path(tmp) / "missing.json")
+            malformed = Path(tmp) / "malformed.json"
+            malformed.write_text(json.dumps(receipt(
+                metrics={"sm__inst_executed_pipe_tensor": "lots"})))
+            r = a.hawkeye_check(CELL, STRAT, malformed)
+            self.assertEqual(r["verdict"], "fail")
+            self.assertTrue(any("finite number" in p for p in r["problems"]))
+            with self.assertRaises(SystemExit):
+                a.hawkeye_check(["x"], STRAT, receipt_path)
+            with self.assertRaises(SystemExit):
+                a.hawkeye_check(CELL, 5, receipt_path)
 
 
 if __name__ == "__main__":

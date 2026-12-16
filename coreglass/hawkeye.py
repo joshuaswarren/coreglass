@@ -15,6 +15,7 @@ config.json says how far they were taken ("unverified", "compile-checked" or
 """
 
 import json
+import math
 from pathlib import Path
 
 MATRIX = Path(__file__).parent / "hawkeye" / "matrix"
@@ -158,7 +159,15 @@ def cell_dir(chip, strategy, root=MATRIX_ROOT):
     return Path(root) / chip / strategy
 
 
+def _num(v):
+    """A real finite number; bool and non-finite values do not count."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
+
+
 def _load_cell(chip, strategy, root=MATRIX_ROOT):
+    if not isinstance(chip, str) or not isinstance(strategy, str):
+        return Path(root), None, "chip and strategy must be strings"
     d = cell_dir(chip, strategy, root)
     cfg_path = d / "config.json"
     try:
@@ -251,8 +260,12 @@ def cell_detail(chip, strategy, root=MATRIX_ROOT):
 
 def _metric_value(receipt, name):
     """The optimized run's value for a metric; naive side under naive_metrics."""
-    metrics = receipt.get("metrics") or {}
-    naive = receipt.get("naive_metrics") or {}
+    metrics = receipt.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+    naive = receipt.get("naive_metrics")
+    if not isinstance(naive, dict):
+        naive = {}
     for table in (metrics, naive):
         if name in table:
             return table[name]
@@ -265,6 +278,10 @@ def evaluate_check(cfg, receipt):
     Returns {"verdict", "speedup", "checks": [{metric, op, want, got, ok}],
     "problems": [...]}. The receipt must name the same chip/strategy/workload.
     """
+    if not isinstance(cfg, dict) or not isinstance(receipt, dict):
+        return {"verdict": "fail", "speedup": None, "checks": [],
+                "expected_gain_min": None,
+                "problems": ["cell config and receipt must both be objects"]}
     problems = []
     if receipt.get("schema") != CHECK_SCHEMA:
         problems.append(f"schema must be {CHECK_SCHEMA!r}")
@@ -273,29 +290,41 @@ def evaluate_check(cfg, receipt):
             problems.append(f"{key} {receipt.get(key)!r} != cell {cfg.get(key)!r}")
     naive_us = receipt.get("naive_us")
     opt_us = receipt.get("optimized_us")
-    if not (isinstance(naive_us, (int, float)) and naive_us > 0):
-        problems.append("naive_us must be a positive number")
-    if not (isinstance(opt_us, (int, float)) and opt_us > 0):
-        problems.append("optimized_us must be a positive number")
-    speedup = naive_us / opt_us if isinstance(naive_us, (int, float)) and \
-        isinstance(opt_us, (int, float)) and opt_us else None
+    if not (_num(naive_us) and naive_us > 0):
+        problems.append("naive_us must be a positive finite number")
+    if not (_num(opt_us) and opt_us > 0):
+        problems.append("optimized_us must be a positive finite number")
+    speedup = naive_us / opt_us if _num(naive_us) and _num(opt_us) \
+        and opt_us > 0 and math.isfinite(naive_us / opt_us) else None
 
+    check_cfg = cfg.get("check")
+    if not isinstance(check_cfg, dict):
+        check_cfg = {}
     checks = []
-    for m in (cfg.get("check") or {}).get("metrics") or []:
-        got = _metric_value(receipt, m["name"])
-        want, op = m["value"], m["op"]
-        ok = got is not None and (
+    for m in check_cfg.get("metrics") or []:
+        if not isinstance(m, dict):
+            problems.append(f"check metric entry {m!r} is not an object")
+            continue
+        name = m.get("name")
+        got = _metric_value(receipt, name)
+        want, op = m.get("value"), m.get("op")
+        numeric = _num(got)
+        ok = numeric and _num(want) and (
             got >= want if op == ">=" else got <= want if op == "<=" else
             got > want if op == ">" else got < want if op == "<" else got == want)
-        checks.append({"metric": m["name"], "backend": m.get("backend",
-                     (cfg.get("check") or {}).get("backend")),
+        checks.append({"metric": name, "backend": m.get("backend",
+                     check_cfg.get("backend")),
                        "op": op, "want": want, "got": got, "ok": ok})
         if got is None:
-            problems.append(f"metric {m['name']!r} absent from the receipt")
+            problems.append(f"metric {name!r} absent from the receipt")
+        elif not numeric:
+            problems.append(f"metric {name!r} value {got!r} is not a "
+                            "finite number")
 
-    gain_min = ((cfg.get("check") or {}).get("expected_gain") or {}).get("min")
-    gain_ok = speedup is not None and gain_min is not None and speedup >= gain_min
-    if speedup is not None and gain_min is not None and not gain_ok:
+    gain = check_cfg.get("expected_gain")
+    gain_min = gain.get("min") if isinstance(gain, dict) else None
+    gain_ok = speedup is not None and _num(gain_min) and speedup >= gain_min
+    if speedup is not None and _num(gain_min) and not gain_ok:
         problems.append(f"speedup {speedup:.3f}x below expected {gain_min}x")
     verdict = "pass" if not problems and all(c["ok"] for c in checks) else "fail"
     return {"verdict": verdict, "speedup": speedup, "checks": checks,

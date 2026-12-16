@@ -295,9 +295,9 @@ class App:
                 "problems": ms["problems"]}
 
     def _hawkeye_cell_args(self, chip, strategy):
-        if chip not in hawkeye.CHIPS:
+        if not isinstance(chip, str) or chip not in hawkeye.CHIPS:
             raise SystemExit(f"unknown chip: {chip}")
-        if strategy not in hawkeye.strategy_ids():
+        if not isinstance(strategy, str) or strategy not in hawkeye.strategy_ids():
             raise SystemExit(f"unknown strategy: {strategy}")
         return chip, strategy
 
