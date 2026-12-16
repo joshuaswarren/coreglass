@@ -848,6 +848,119 @@ class Diff(unittest.TestCase):
                          {"before": 7.0, "after": 6.0, "delta": -1.0})
 
 
+# Format-faithful synthetic RADV_DEBUG=shaders text: the real Mesa
+# src/amd/vulkan/radv_pipeline.c block (name line, "*** SHADER STATS ***",
+# "Name: value" rows, asterisk closer), not a real device capture.
+RADV_SHADERS = """radv: fullscreen triangle
+vs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x9f31be72
+SGPRs: 36
+VGPRs: 20
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 6400
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 16
+********************
+cs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x11a4c0de
+SGPRs: 80
+VGPRs: 44
+Spilled SGPRs: 2
+Spilled VGPRs: 12
+Code size: 16840
+LDS size: 0
+Scratch size: 128
+Subgroups per SIMD: 4
+********************
+"""
+
+# Schema-faithful fixture shaped on the real emitter,
+# omarchy-ane/tools/parakeet_encoder_islands.py (report dict at the
+# "omarchy-ane.parakeet-encoder-islands.v1" schema: variants carry
+# elapsed_s / island_counts / ane_calls[{layer,island,exec_ms}] /
+# hidden_vs_golden{rel_l2,max_abs,bit_exact} / token+transcript fields).
+# receipts/ in that repo carries no committed report.json of this schema;
+# the emitter is the spec. Synthetic values, not a real ANE capture.
+ANE_ISLANDS = {
+    "schema": "omarchy-ane.parakeet-encoder-islands.v1",
+    "host": "m2-linux",
+    "model": {"repo": "mweinbach1/parakeet-tdt-0.6b-v3-coreml",
+              "revision": "b650695c", "mil_sha256": "deadbeef"},
+    "fixture": {"name": "LibriSpeech test-clean 1089-134686-0000",
+                "frames": 1660, "encoder_hidden_sha256": "cafe"},
+    "golden": {"tokens": 42, "transcript": "hello"},
+    "golden_replay": {"tokens": [1, 2], "token_count": 2,
+                      "tokens_equal_golden": True, "transcript": "hello"},
+    "variants": {
+        "baseline": {"elapsed_s": 4.0, "island_counts": {"attn": 3},
+                     "ane_calls": [{"layer": 0, "island": "attn", "exec_ms": 5.0},
+                                   {"layer": 1, "island": "attn", "exec_ms": 5.0},
+                                   {"layer": 2, "island": "attn", "exec_ms": 5.0}],
+                     "hidden_vs_baseline": None,
+                     "hidden_vs_golden": {"rel_l2": 0.0, "max_abs": 0.0, "bit_exact": True},
+                     "token_count": 42, "tokens_equal_golden": True,
+                     "transcript": "hello", "transcript_equal_golden": True,
+                     "wer_vs_golden_transcript": 0.0},
+        "h13-ane": {"elapsed_s": 2.0, "island_counts": {"attn": 3},
+                    "ane_calls": [{"layer": 0, "island": "attn", "exec_ms": 1.0},
+                                  {"layer": 1, "island": "attn", "exec_ms": 1.5},
+                                  {"layer": 2, "island": "attn", "exec_ms": 1.5}],
+                    "hidden_vs_baseline": {"rel_l2": 1e-5, "max_abs": 1e-4},
+                    "hidden_vs_golden": {"rel_l2": 1e-5, "max_abs": 1e-4, "bit_exact": False},
+                    "token_count": 41, "tokens_equal_golden": False,
+                    "transcript": "helo", "transcript_equal_golden": False,
+                    "wer_vs_golden_transcript": 0.1},
+        "broken": {"elapsed_s": "oops"},
+    },
+}
+
+
+class ShaderDbRadv(unittest.TestCase):
+    def test_parse_radv_shader_stats(self):
+        # Format-faithful synthetic `RADV_DEBUG=shaders` text in the real Mesa
+        # radv_pipeline.c block format, not a real device capture.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "shaderdb")
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("cs_main" in lbl and "16840" in lbl for lbl in labels), labels)
+        self.assertTrue(any("vs_main" in lbl for lbl in labels), labels)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("4 max waves", notes)  # Subgroups per SIMD -> max_waves
+        flags = " ".join(rec["flags"])
+        self.assertIn("14 spills", flags)  # 2 spilled SGPR + 12 spilled VGPR
+        compile_labels = [c["label"] for c in rec["compile"]]
+        self.assertIn("spill-free shaders", compile_labels)
+
+
+class AneIslands(unittest.TestCase):
+    def test_parse_ane_islands_receipt(self):
+        # Synthetic omarchy-ane encoder-islands receipt (schema-faithful shape,
+        # not a real ANE capture).
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "islands.json", ANE_ISLANDS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "omarchy-ane")
+        self.assertEqual(rec["kind"], "encoder-islands")
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertEqual(labels[0], "baseline encoder wall")
+        self.assertIn("h13-ane encoder wall", labels)
+        self.assertIn("h13-ane ANE exec", labels)
+        # malformed variant (non-numeric elapsed_s) skips cleanly
+        self.assertFalse(any("broken" in lbl for lbl in labels), labels)
+        # no share is emitted - alternative variants are not partitions of a run
+        self.assertTrue(all(a.get("share") is None for a in rec["attribution"]))
+        flags = " ".join(rec["flags"])
+        self.assertIn("diverged", flags)
+        self.assertIn("bit-exact", flags)
+        self.assertTrue(any(c["unit"] == "calls" for c in rec["compile"]))
+
+
 class Cli(unittest.TestCase):
     def test_xray_reads_a_trace_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -967,6 +1080,8 @@ class Cli(unittest.TestCase):
                     cli.main(["xray", str(b), "--diff", str(b), str(a)])
                 with self.assertRaises(SystemExit):
                     cli.main(["xray"])
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(b), "--compare"])
 
     def test_xray_subcommand_diff_rejects_incompatible_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -992,6 +1107,22 @@ class Cli(unittest.TestCase):
                 # An unreadable receipt side is an error, not a silent all-removed diff.
                 with self.assertRaises(SystemExit):
                     cli.main(["xray", "--diff", str(garbage), str(a)])
+
+    def test_xray_subcommand_diff_compare_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "before.json", CENSUS_BEFORE)
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", "--diff", str(b), str(a), "--compare"])
+            md = buf.getvalue()
+        self.assertIn("| delta | direction |", md)
+        self.assertIn("matmul_bf16", md)
+        self.assertIn("regression", md)
+        self.assertIn("## Value totals", md)
+        self.assertIn("counts:", md)
+        self.assertNotIn("\"schema\"", md)
 
     def test_xray_subcommand_diff_carries_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

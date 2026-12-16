@@ -33,6 +33,8 @@ def _xray_cmd(args, parser):
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
         parser.error("receipt paths or --diff BEFORE AFTER required")
+    if args.compare and not args.diff:
+        parser.error("--compare only applies to --diff")
     if args.diff:
         report = None
         if args.bundle or args.summary or args.json:
@@ -46,7 +48,8 @@ def _xray_cmd(args, parser):
             if not report_d["attribution"] and report_d.get("skipped"):
                 reasons = "; ".join(s.get("error", "?") for s in report_d["skipped"])
                 parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
-        out = json.dumps(xray.diff(before, after, args.top), indent=1)
+        d = xray.diff(before, after, args.top)
+        out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
     else:
         report = xray.ingest(args.paths)
         if args.bundle:
@@ -162,6 +165,8 @@ def main(argv=None):
                    help="diff two receipts or saved --json reports side by side "
                         "(coreglass/xray-diff/v1 JSON): ranked value deltas, share shifts, "
                         "new and removed attribution rows")
+    x.add_argument("--compare", action="store_true",
+                   help="with --diff: print the diff as a markdown table instead of JSON")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
