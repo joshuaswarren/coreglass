@@ -25,6 +25,9 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        on Honeykrisp; the same stats framework on ANV/Xe)
   omarchy-mlx census   analysis-*.json ({"steady", "top_kernels_by_gpu_ms"}):
                        per-kernel GPU-time shares and gpu busy fraction
+  vulkan trace         schema "vulkan-trace/1": spans already decoded by a VK_LAYER
+                       trace or a Honeykrisp instrumented build
+                       ({track, name, ts_ns, dur_ns} per API call)
 
 Timeline traces (one span model: track, name, start, duration):
 
@@ -51,6 +54,9 @@ Compile statistics:
   mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
                        task descriptors per MIL operation
   mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
+  vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
+                       timed by the driver (Honeykrisp on Apple Silicon Linux),
+                       with pipeline-cache hit share
   shaderdb             the AGX/Xe lines above, summarized per file
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -328,6 +334,61 @@ def _chrome_trace(events, path):
     unclosed = sum(len(v) for v in stack.values())
     if unclosed:
         out["flags"].append(f"{unclosed} begin events without an end: those spans are not counted")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Vulkan (Honeykrisp on Apple Silicon Linux, any ICD elsewhere): timeline + compile stats
+# ---------------------------------------------------------------------------
+
+def _vulkan_trace(d, path):
+    """Vulkan timeline receipt (schema "vulkan-trace/1"): the capturing layer (a VK_LAYER trace or a
+    Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
+    src = _src(path)
+    spans = []
+    for s in _dicts(d.get("spans")):
+        if "ts_ns" in s and "dur_ns" in s:
+            spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
+                          int(s["ts_ns"]), int(s["dur_ns"])))
+    out = _spans_record("vulkan", "timeline", src, spans)
+    out["meta"] = {"device": d.get("device"), "layer": d.get("layer"), "api_version": d.get("api_version")}
+    drops = d.get("dropped_spans")
+    if drops:
+        out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
+    return out
+
+
+def _vulkan_compile(d, path):
+    """Vulkan compile statistics (schema "vulkan-compile-stats/1"): per-pipeline stage compiles as timed by the
+    driver (Honeykrisp shader compile, cache hit/miss via VK_EXT_pipeline_creation_cache_control)."""
+    src = _src(path)
+    out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
+           "flags": [], "meta": {}}
+    rows = _dicts(d.get("pipelines"))
+    total_ms = sum(float(p.get("compile_ms") or 0) for p in rows)
+    hits = sum(1 for p in rows if p.get("cache_hit"))
+    per_stage = {}
+    for p in sorted(rows, key=lambda p: -float(p.get("compile_ms") or 0)):
+        stage = str(p.get("stage") or "shader")
+        ms = float(p.get("compile_ms") or 0)
+        per_stage.setdefault(stage, [0.0, 0])
+        per_stage[stage][0] += ms
+        per_stage[stage][1] += 1
+        if ms:
+            out["attribution"].append(_att(
+                "gpu", f"{stage} compile {p.get('module') or ''}".strip(), round(ms, 3), "ms", src,
+                share=round(ms / total_ms, 4) if total_ms else None,
+                note="cache hit" if p.get("cache_hit") else None))
+    out["attribution"] = out["attribution"][:12]
+    out["compile"] = [_comp("gpu", f"{stage} compiles", n, "pipelines", src, note=f"{round(ms, 3)} ms total")
+                      for stage, (ms, n) in sorted(per_stage.items(), key=lambda kv: -kv[1][0])]
+    if rows:
+        out["headroom"].append(_head("pipeline cache hit share", round(100.0 * hits / len(rows), 1), 100.0, "%", src,
+                                     prov="modeled", note="share of pipeline compiles served from the cache"))
+    else:
+        out["flags"].append("no pipeline rows in the receipt")
+    out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
+                   "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
     return out
 
 
@@ -906,6 +967,10 @@ def _detect_json(d):
         return "hwxc-benchmark"
     if schema == "mil-hwxc.h13-linux-plan.v1":
         return "hwxc-plan"
+    if schema == "vulkan-trace/1":
+        return "vulkan-trace"
+    if schema == "vulkan-compile-stats/1":
+        return "vulkan-compile"
     return None
 
 
@@ -943,7 +1008,8 @@ def parse(path):
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
-                      "omarchy-census": _omarchy_census}[kind]
+                      "omarchy-census": _omarchy_census,
+                      "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
