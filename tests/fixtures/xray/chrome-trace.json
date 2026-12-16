@@ -1,0 +1,10 @@
+{
+  "traceEvents": [
+    {"ph": "M", "name": "process_name", "pid": 1, "args": {"name": "fixture-server"}},
+    {"ph": "X", "name": "prefill", "cat": "gpu", "pid": 1, "tid": 1, "ts": 1000, "dur": 4000},
+    {"ph": "X", "name": "decode", "cat": "gpu", "pid": 1, "tid": 1, "ts": 5000, "dur": 6000},
+    {"ph": "X", "name": "tokenize", "cat": "cpu", "pid": 1, "tid": 2, "ts": 900, "dur": 80},
+    {"ph": "B", "name": "stream-open", "cat": "io", "pid": 1, "tid": 2, "ts": 200},
+    {"ph": "E", "name": "stream-open", "cat": "io", "pid": 1, "tid": 2, "ts": 320}
+  ]
+}

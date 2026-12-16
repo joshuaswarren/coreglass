@@ -1,0 +1,18 @@
+{
+  "host": {"brand": "fixture-x86"},
+  "memory_probe": {
+    "stream_read_gbs": 48.2,
+    "mlp_probe": {"mlp8_speedup": 5.9}
+  },
+  "static_discovery": {
+    "static_weight": 0.87,
+    "hotspots": [
+      {"bare_name": "fixture_hot_loop", "exclusive_pct": 41.2,
+       "amdahl_max_ceiling": 1.7, "source_location": "src/fixture.c:118"},
+      {"bare_name": "fixture_hash", "exclusive_pct": 12.5,
+       "amdahl_max_ceiling": 1.14, "source_location": "src/hash.c:44"},
+      {"bare_name": "fixture_io_wait", "exclusive_pct": 3.1,
+       "source_location": "src/io.c:9"}
+    ]
+  }
+}

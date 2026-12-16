@@ -1,0 +1,4 @@
+encoder.m1 exec ms over 200 calls (200 samples): min 1.20 p10 1.31 p25 1.40 median 1.55 p75 1.70 p90 1.90 p99 2.60 max 3.10 mean 1.58
+decoder.m1 exec ms over 200 calls (200 samples): min 0.80 p10 0.85 p25 0.90 median 0.98 p75 1.10 p90 1.30 p99 1.80 max 2.20 mean 1.01
+pipeline wall 412.0 ms for 200 calls = 2.06 ms/call throughput (485.4 calls/s)
+compiled target=ane-encoder artifacts=3 format=hwx output=/fixture/out/enc.hwxc

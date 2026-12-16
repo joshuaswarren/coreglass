@@ -1,0 +1,41 @@
+{
+  "schema": "cuda-xray-analyze/1",
+  "arch": "sm_89",
+  "chip": "fixture-ad102",
+  "kernel_count": 3,
+  "kernels": [
+    {
+      "name": "flash_attn_fwd_kernel",
+      "short_name": "fa_fwd",
+      "registers": 168,
+      "spill_stores": 12,
+      "spill_loads": 40,
+      "local_mem_bytes": 2048,
+      "occupancy": {"theoretical_occupancy_pct": 25.0},
+      "heuristics": [
+        {"name": "register_pressure", "severity": "high", "message": "168 registers cap occupancy at 25%"},
+        {"name": "local_memory", "severity": "medium", "message": "2048 B local memory per thread"}
+      ]
+    },
+    {
+      "name": "rmsnorm_kernel",
+      "short_name": "rmsnorm",
+      "registers": 40,
+      "spill_stores": 0,
+      "spill_loads": 0,
+      "local_mem_bytes": 0,
+      "occupancy": {"theoretical_occupancy_pct": 100.0},
+      "heuristics": []
+    },
+    {
+      "name": "moe_router_kernel",
+      "short_name": "moe_router",
+      "registers": 96,
+      "spill_stores": 0,
+      "spill_loads": 0,
+      "local_mem_bytes": 512,
+      "occupancy": {"theoretical_occupancy_pct": 62.0},
+      "heuristics": [{"name": "roofline", "severity": "low", "message": "compute-leaning"}]
+    }
+  ]
+}

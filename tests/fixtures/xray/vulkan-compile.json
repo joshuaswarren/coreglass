@@ -1,0 +1,10 @@
+{
+  "schema": "vulkan-compile-stats/1",
+  "device": "fixture-adreno",
+  "pipelines": [
+    {"stage": "vert", "module": "vs.spv", "compile_ms": 12.5, "cache_hit": false},
+    {"stage": "frag", "module": "fs.spv", "compile_ms": 30.0, "cache_hit": true},
+    {"stage": "comp", "module": "cs.spv", "compile_ms": 8.0, "cache_hit": true},
+    {"stage": "comp", "module": "cs_attn.spv", "compile_ms": 45.0, "cache_hit": false}
+  ]
+}

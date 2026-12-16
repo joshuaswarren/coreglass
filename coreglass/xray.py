@@ -1054,7 +1054,10 @@ def build_report(records, skipped):
         tools.append(f"{rec['tool']}:{rec['kind']}")
         for row in rec["attribution"]:
             row.setdefault("prov", "measured")
+            row.setdefault("tool", f"{rec['tool']}:{rec['kind']}")
             attribution.append(row)
+        for row in rec["headroom"]:
+            row.setdefault("tool", f"{rec['tool']}:{rec['kind']}")
         headroom.extend(rec["headroom"])
         timeline.extend({"tool": rec["tool"], **row} for row in rec.get("timeline", []))
         compiled.extend({"tool": rec["tool"], **row} for row in rec.get("compile", []))
@@ -1070,6 +1073,51 @@ def build_report(records, skipped):
     return {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
             "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
             "flags": flags_u, "skipped": skipped}
+
+
+SUMMARY_SCHEMA = "coreglass/xray-summary/v1"
+
+
+def summarize(report, top=10):
+    """The ranked bottleneck view of an xray report (`coreglass/xray-summary/v1`):
+    top attribution shares, largest headroom factors, busiest device tracks, and
+    the caveats. `top` bounds each ranked list; rows without a share or factor
+    sort last so measured rankings stay honest."""
+    top = 10 if top is None else max(int(top), 1)
+
+    def _num(v):
+        return v if isinstance(v, (int, float)) else None
+
+    bottlenecks = []
+    for a in sorted(report["attribution"],
+                    key=lambda r: (-(r["share"] if _num(r.get("share")) is not None else -1.0),
+                                   str(r.get("label"))))[:top]:
+        bottlenecks.append({"component": a.get("component"), "label": a.get("label"),
+                            "share": a.get("share"), "value": a.get("value"), "unit": a.get("unit"),
+                            "prov": a.get("prov"), "tool": a.get("tool"), "src": a.get("src"),
+                            "note": a.get("note")})
+    headroom = []
+    for h in sorted((h for h in report["headroom"] if _num(h.get("factor")) is not None),
+                    key=lambda h: -h["factor"])[:top]:
+        headroom.append({"label": h.get("label"), "factor": h.get("factor"),
+                         "headroom_pct": h.get("headroom_pct"), "value": h.get("value"),
+                         "ceiling": h.get("ceiling"), "unit": h.get("unit"), "prov": h.get("prov"),
+                         "tool": h.get("tool"), "src": h.get("src"), "note": h.get("note")})
+    tracks = []
+    for t in sorted((t for t in report["timeline"] if _num(t.get("busy_pct")) is not None),
+                    key=lambda t: -t["busy_pct"])[:top]:
+        tracks.append({"track": t.get("track"), "label": t.get("label"), "spans": t.get("spans"),
+                       "busy_pct": t.get("busy_pct"), "busy_ms": t.get("busy_ms"),
+                       "wall_ms": t.get("wall_ms"), "median_us": t.get("median_us"),
+                       "p99_us": t.get("p99_us"), "tool": t.get("tool"), "src": t.get("src")})
+    return {"schema": SUMMARY_SCHEMA, "tools": report["tools"], "sources": report["sources"],
+            "counts": {"receipts": len(report["tools"]), "attribution": len(report["attribution"]),
+                       "headroom": len(report["headroom"]), "timeline": len(report["timeline"]),
+                       "compile": len(report["compile"]), "skipped": len(report["skipped"])},
+            "bottlenecks": [{"rank": i + 1, **b} for i, b in enumerate(bottlenecks)],
+            "headroom": [{"rank": i + 1, **h} for i, h in enumerate(headroom)],
+            "tracks": [{"rank": i + 1, **t} for i, t in enumerate(tracks)],
+            "caveats": report["flags"], "skipped": report["skipped"]}
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,16 @@
+{
+  "schema": "cuda-xray-dossier/1",
+  "kernel": "flash_attn_fwd_kernel",
+  "arch": "sm_89",
+  "authorized": true,
+  "gate": {
+    "status": "PASS",
+    "sol_bw_pct": 41.0,
+    "sol_memory_pct": 55.0,
+    "sol_compute_pct": 22.0,
+    "max_sol_pct": 55.0,
+    "e2e_share_pct": 34.2,
+    "eligibility_policy": "memory-bound kernels only",
+    "warnings": []
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "mil-hwxc.h13-linux-plan.v1",
+  "schedule": "per-op",
+  "deviceCalls": false,
+  "programs": [
+    {"operation": "conv2d", "file": "conv.mil", "encoder": "h13",
+     "taskDescriptors": 4,
+     "inputs": [{"allocationBytes": 1024}, {"allocationBytes": 2048}],
+     "outputs": [{"allocationBytes": 4096}]},
+    {"operation": "matmul", "file": "mm.mil", "encoder": "h13",
+     "taskDescriptors": 2,
+     "inputs": [{"allocationBytes": 8192}],
+     "outputs": [{"allocationBytes": 8192}]}
+  ]
+}

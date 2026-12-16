@@ -1,0 +1,17 @@
+{
+  "tokens": 4096,
+  "steady": {
+    "gpu_ms_total": 1820.5,
+    "gpu_busy_fraction": 0.91,
+    "tok_s_from_wall": 38.4,
+    "dispatches_per_token_median": 14,
+    "wall_ms_median": 26.4,
+    "gpu_ms_median": 22.1
+  },
+  "top_kernels_by_gpu_ms": [
+    ["fixture_gemm_bf16", 980.2, 512],
+    ["fixture_flash_attn", 610.4, 256],
+    ["fixture_rmsnorm", 120.8, 512],
+    ["fixture_router_topk", 60.1, 512]
+  ]
+}

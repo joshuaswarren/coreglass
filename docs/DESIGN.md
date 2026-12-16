@@ -436,7 +436,9 @@ summary (`coreglass/xray-report/v2`; see README "X-ray receipts" for the receipt
 (omarchy-mlx GPU profile streams, `sushi.timeline.v1`, Chrome traces) decode to one span shape (track, name,
 start, duration); one aggregator turns spans into a `timeline` row per track, attribution rows per span name,
 and a busy-share headroom row for device tracks. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
-compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. It does not go through
+compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. `--summary [N]`
+adds the ranked bottleneck view (`coreglass/xray-summary/v1`): top attribution shares, largest headroom factors,
+and busiest device tracks, each tagged with the receipt that produced it. It does not go through
 `coreglass/v1`; `--bundle` converts only the headroom rows into `metrics` for `coreglass build`. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.

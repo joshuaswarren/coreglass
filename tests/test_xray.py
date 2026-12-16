@@ -698,6 +698,58 @@ class ReportV2(unittest.TestCase):
         self.assertEqual((rep["tools"], len(rep["skipped"])), ([], 1))
 
 
+class Summarize(unittest.TestCase):
+    def report(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            return xray.ingest([write(tmp, name, obj) for name, obj in files])
+
+    def test_schema_and_ranked_bottlenecks(self):
+        s = xray.summarize(self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME)))
+        self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
+        shares = [b["share"] for b in s["bottlenecks"] if b["share"] is not None]
+        self.assertEqual(shares, sorted(shares, reverse=True))
+        scored = len(shares)
+        self.assertTrue(all(b["share"] is None for b in s["bottlenecks"][scored:]))  # unscored sort last
+        self.assertEqual([b["rank"] for b in s["bottlenecks"]],
+                         list(range(1, len(s["bottlenecks"]) + 1)))
+
+    def test_top_bounds_every_ranked_list(self):
+        s = xray.summarize(self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME)),
+                           top=1)
+        for key in ("bottlenecks", "headroom", "tracks"):
+            self.assertLessEqual(len(s[key]), 1)
+
+    def test_counts_report_the_full_report_not_the_window(self):
+        rep = self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME))
+        s = xray.summarize(rep, 1)
+        self.assertEqual(s["counts"]["attribution"], len(rep["attribution"]))
+        self.assertEqual(s["counts"]["headroom"], len(rep["headroom"]))
+        self.assertEqual(s["counts"]["timeline"], len(rep["timeline"]))
+        self.assertEqual(s["counts"]["skipped"], len(rep["skipped"]))
+
+    def test_rows_without_a_share_sort_last(self):
+        rep = self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))))
+        rep["attribution"].append({"component": "host", "label": "unscored"})
+        s = xray.summarize(rep)
+        self.assertEqual(s["bottlenecks"][-1]["label"], "unscored")
+        self.assertEqual([b["rank"] for b in s["bottlenecks"]],
+                         list(range(1, len(s["bottlenecks"]) + 1)))
+
+    def test_tracks_rank_by_busiest_first(self):
+        rep = self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("run.log", ANE_TIME))
+        s = xray.summarize(rep)
+        busy = [t["busy_pct"] for t in s["tracks"]]
+        self.assertEqual(busy, sorted(busy, reverse=True))
+        self.assertLess(len(s["tracks"]), len(rep["timeline"]))  # the ane track has no busy_pct: unranked
+        self.assertEqual({t["tool"] for t in s["tracks"]}, {"omarchy-mlx"})
+
+    def test_skipped_receipts_surface_in_the_summary(self):
+        rep = self.report(("p.jsonl", mlx_profile(tail=(MLX_END,))), ("x.jsonl", ndjson({"a": 1})))
+        s = xray.summarize(rep)
+        self.assertEqual(len(s["skipped"]), 1)
+        self.assertEqual(s["counts"]["skipped"], 1)
+
+
 class Cli(unittest.TestCase):
     def test_xray_reads_a_trace_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -731,6 +783,49 @@ class Cli(unittest.TestCase):
                 cli.main(["xray", str(p), "--bundle", str(bundle)])
             data = json.loads(bundle.read_text())
         self.assertEqual(data["schema"], "coreglass/v1")
+
+    def test_xray_subcommand_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "t.jsonl", SUSHI_TIMELINE)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", str(p), "--summary", "--top", "1"])
+            out = json.loads(buf.getvalue())
+        self.assertEqual(out["schema"], xray.SUMMARY_SCHEMA)
+        self.assertEqual(len(out["tracks"]), 1)
+        self.assertIn("bottlenecks", out)
+
+    def test_xray_subcommand_summary_flag_before_path(self):
+        # `--summary RECEIPT` must work too: the flag takes no argument.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "t.jsonl", SUSHI_TIMELINE)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", "--summary", str(p)])
+            out = json.loads(buf.getvalue())
+        self.assertEqual(out["schema"], xray.SUMMARY_SCHEMA)
+
+    def test_xray_subcommand_top_rejects_non_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "t.jsonl", SUSHI_TIMELINE)
+            import contextlib
+            with contextlib.redirect_stderr(__import__("io").StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(p), "--summary", "--top", "0"])
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(p), "--summary", "--top", "-3"])
+
+    def test_summary_keeps_zero_factor_headroom(self):
+        # A numeric factor of 0 is a measurement, not a missing score.
+        report = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                  "sources", "flags", "skipped")}
+        report["headroom"] = [{"label": "at ceiling", "factor": 0, "headroom_pct": 0.0,
+                               "value": 1.0, "ceiling": 1.0, "unit": "x", "tool": "t", "src": "s"},
+                              {"label": "unscored", "factor": None, "tool": "t", "src": "s"}]
+        s = xray.summarize(report)
+        self.assertEqual([h["label"] for h in s["headroom"]], ["at ceiling"])
 
 
 if __name__ == "__main__":

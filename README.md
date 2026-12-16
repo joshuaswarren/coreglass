@@ -211,7 +211,11 @@ Honeykrisp a dispatch that follows another in its submission runs from that one'
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`); `--bundle out.json` also writes a `coreglass/v1`
-bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the markdown report.
+bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the report to a file.
+`--summary` prints the ranked bottleneck view instead (`coreglass/xray-summary/v1`), bounded by `--top N`
+(default 10): the top attribution
+shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced
+it — the shape an agent or script asks "what is the bottleneck" in.
 Every row carries `prov` (`measured` for parsed counters, `modeled` for derived headroom with the rule stated) and
 `src`. Unrecognized files are listed under "Skipped", never guessed at.
 
