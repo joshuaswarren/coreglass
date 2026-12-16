@@ -143,6 +143,21 @@ def main(argv=None):
                                                             "(for frames posted in public)")
     b.set_defaults(fn=build)
 
+    e = sub.add_parser("export", help="export any view/screen as a shareable image (PNG or SVG) — the same "
+                                      "frames the app gallery and `build` produce")
+    e.add_argument("inputs", nargs="+", help="`reference`, coreglass/v1 JSON bundles, and *.jsonl captures, merged in order")
+    e.add_argument("--view", help="one view to export (default: every view). "
+                                  "hero, time, bandwidth, util, flow, gaps, capture, ...")
+    e.add_argument("--format", choices=("png", "svg", "both"), default="png",
+                   help="image format (default png; 'both' writes .png and .svg)")
+    e.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave")
+    e.add_argument("-o", "--out", default="out/export", help="output directory")
+    e.add_argument("--scale", type=float, default=2, help="PNG device scale (2 = 3200x1800)")
+    e.add_argument("--demo", action="store_true", help="add synthetic per-core texture; every frame is stamped DEMO")
+    e.add_argument("--anonymize", action="store_true", help="drop host names and kernels (for images posted in public)")
+    e.set_defaults(fn=lambda a: print("\n".join(
+        builder.export_frames(a.inputs, a.view, a.format, a.out, a.scale, a.demo, a.anonymize, a.theme))))
+
     c = sub.add_parser("compare", help="one shareable frame comparing 2-4 LLM results: engines in one run, or the "
                                        "same step across runs (versions, before/after a code change)")
     c.add_argument("specs", nargs="+", metavar="CAPTURE[#STEP][=LABEL]",

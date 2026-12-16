@@ -1103,5 +1103,49 @@ class Render(unittest.TestCase):
             theme.THEME_FILES = saved
 
 
+
+
+class TestExportFrames(unittest.TestCase):
+    """`coreglass export` + the shared export_frames path: every rendered
+    view writes a shareable image, on every surface it feeds (CLI, and the
+    app/TUI parity via the same frames build produces)."""
+
+    def test_export_all_views_svg(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = build.export_frames([str(FIXTURE)], fmt="svg", out=d)
+            names = {Path(p).name for p in out}
+            self.assertEqual(names, {f"coreglass-{n}.svg" for n, _ in views.VIEWS})
+            for p in out:
+                ET.fromstring(Path(p).read_text())  # each is a parseable SVG
+
+    def test_export_single_view(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = build.export_frames([str(FIXTURE)], view="hero", fmt="svg", out=d)
+            self.assertEqual([Path(p).name for p in out], ["coreglass-hero.svg"])
+
+    def test_export_unknown_view_fails_with_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit) as ctx:
+                build.export_frames([str(FIXTURE)], view="nope", fmt="svg", out=d)
+            self.assertIn("hero", str(ctx.exception))
+
+    def test_export_both_writes_svg_and_png(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(build, "shoot") as shoot:
+                out = build.export_frames([str(FIXTURE)], view="hero", fmt="both", out=d)
+            names = {Path(p).name for p in out}
+            self.assertEqual(names, {"coreglass-hero.svg", "coreglass-hero.png"})
+            self.assertTrue(shoot.called)
+
+    def test_cli_export_svg(self):
+        with tempfile.TemporaryDirectory() as d:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(["export", str(FIXTURE), "--view", "util",
+                               "--format", "svg", "-o", d])
+            self.assertIsNone(rc)
+            self.assertTrue((Path(d) / "coreglass-util.svg").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

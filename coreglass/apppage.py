@@ -59,6 +59,8 @@ th{color:var(--dim);font-weight:600}td.hot{color:var(--sun-top);text-shadow:0 0 
 .gallery a{display:block;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--edge);transition:transform .15s,box-shadow .15s}
 .gallery a:hover{transform:translateY(-2px);box-shadow:0 0 0 1px var(--glow1),0 0 30px color-mix(in srgb,var(--glow1) 30%,transparent)}
 .gallery img{width:100%;display:block}.gallery .wide,.gallery>.hx{grid-column:1/-1}
+.gallery a.exdl{display:inline-block;margin-top:4px;font-size:12px;color:var(--dim);text-decoration:none}
+.gallery a.exdl:hover{color:var(--glow1)}
 .tag.hot{color:var(--sun-top);border-color:var(--sun-top)}
 .welcome{height:100%;display:grid;place-items:center;text-align:center}
 .sun{width:240px;height:240px;margin:0 auto 26px;border-radius:50%;
@@ -159,7 +161,8 @@ async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)retur
   ${ph?`<div class="tw"><table><tr><th>phase</th><th>n</th>${keys.map(k=>`<th>${esc(k)}</th>`).join('')}</tr>${ph.phases.map(p=>`<tr><td>${esc(p.phase)}</td><td>${p.n}</td>${keys.map(k=>{const v=p[k];
     const hot=(k.endsWith('busy')&&v>=0.9)||(k==='gpu_fw_irq_s'&&v>=3*(ph.phases[0][k]||1));return `<td class="${hot?'hot':''}">${v===null?'–':v}</td>`}).join('')}</tr>`).join('')}</table></div>`:''}
   ${ph?(ph.results.length>1?compareTable(ph.results):ph.results.map(resultCards).join('')):''}
-  <div class="gallery" id="gallery">${r?r.frames.map(f=>`<a href="/out/${encodeURIComponent(stem)}/index.html#${f}" target="_blank"><img loading="lazy" src="/out/${encodeURIComponent(stem)}/frames/${f}.svg?${Date.now()}"></a>`).join(''):'<div class="hx">Press <kbd>b</kbd> to render shareable 1600×900 frames.</div>'}</div>`}
+  <div class="gallery" id="gallery">${r?r.frames.map(f=>`<a href="/out/${encodeURIComponent(stem)}/index.html#${f}" target="_blank"><img loading="lazy" src="/out/${encodeURIComponent(stem)}/frames/${f}.svg?${Date.now()}"></a>
+  <a class="exdl" href="/out/${encodeURIComponent(stem)}/frames/${f}.svg" download="coreglass-${stem}-${f}.svg">⬇ SVG</a>`).join(''):'<div class="hx">Press <kbd>b</kbd> to render shareable 1600×900 frames.</div>'}</div>`}
 const RESULT_CARDS=[['decode_tok_s','decode tok/s'],['ttft_ms','time to first token, ms'],['prefill_tok_s','prefill tok/s'],
   ['j_per_token','J per token'],['host_cpu_ms_per_token','host CPU ms per token'],['weights_gb_s_modeled','weight reads GB/s (modeled)'],
   ['token_gap_ms_p50_p99','token gap ms p50 / p99'],['peak_mem_gb','peak MLX memory GB'],['load_s','model load s'],['kernel_warnings','kernel warnings']];
