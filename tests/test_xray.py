@@ -1185,6 +1185,85 @@ class Cli(unittest.TestCase):
         self.assertEqual(worst[0], float("inf"))
         self.assertEqual(worst[1]["label"], "new")
 
+    def test_ci_gate_sees_regressions_beyond_top(self):
+        import contextlib
+        # 10 small +10% rows have bigger absolute deltas than one +900% row;
+        # --top truncates it out of the printed list, but the gate must still
+        # trip on it.
+        def rep(rows):
+            r = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                 "sources", "flags", "skipped")}
+            r["attribution"] = rows
+            return r
+        small = [{"component": "gpu", "label": f"k{i}", "value": 100.0 + i,
+                  "unit": "ms", "tool": "t", "src": "s"} for i in range(10)]
+        small_a = [{**r, "value": r["value"] * 1.10} for r in small]
+        big_b = [{"component": "gpu", "label": "huge", "value": 1.0,
+                  "unit": "ms", "tool": "t", "src": "s"}]
+        big_a = [{"component": "gpu", "label": "huge", "value": 10.0,
+                  "unit": "ms", "tool": "t", "src": "s"}]
+        d = xray.diff(rep(small + big_b), rep(small_a + big_a), top=10)
+        self.assertEqual(len(d["deltas"]), 10)  # truncated
+        self.assertFalse(any(r["label"] == "huge" for r in d["deltas"]))
+        worst = xray.diff_gate(d)
+        self.assertEqual(worst[1]["label"], "huge")
+        self.assertAlmostEqual(worst[0], 900.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            schema = {"schema": xray.REPORT_SCHEMA}
+            b = write(tmp, "before.json", {**rep(small + big_b), **schema})
+            a = write(tmp, "after.json", {**rep(small_a + big_a), **schema})
+            err_buf = __import__("io").StringIO()
+            with contextlib.redirect_stdout(__import__("io").StringIO()), \
+                    contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(["xray", "--diff", str(b), str(a), "--top", "10",
+                              "--ci-gate", "500"])
+            self.assertEqual(cm.exception.code, 3)
+            self.assertIn("huge", err_buf.getvalue())
+
+    def test_ci_gate_rejects_non_finite_or_negative(self):
+        import contextlib
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "b.json", CENSUS_BEFORE)
+            a = write(tmp, "a.json", CENSUS_AFTER)
+            for bad in ("nan", "inf", "-5"):
+                with contextlib.redirect_stderr(__import__("io").StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        cli.main(["xray", "--diff", str(b), str(a), "--ci-gate", bad])
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_gate_scope_new_and_removed_rows(self):
+        # New and removed rows have no matched baseline: they are listed in the
+        # diff for review but never trip the gate (a kernel rename would
+        # otherwise read as an infinite regression).
+        def rep(rows):
+            r = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                 "sources", "flags", "skipped")}
+            r["attribution"] = rows
+            return r
+        b = rep([{"component": "gpu", "label": "old", "value": 1.0, "unit": "ms",
+                  "tool": "t", "src": "s"}])
+        a = rep([{"component": "gpu", "label": "old", "value": 1.0, "unit": "ms",
+                  "tool": "t", "src": "s"},
+                 {"component": "gpu", "label": "fresh", "value": 9.0, "unit": "ms",
+                  "tool": "t", "src": "s"},
+                 {"component": "gpu", "label": "n", "value": 5, "unit": "count",
+                  "tool": "t", "src": "s"}])
+        self.assertIsNone(xray.diff_gate(xray.diff(b, a)))
+        b2 = rep([{"component": "gpu", "label": "rate", "value": 9.0, "unit": "tok/s",
+                   "tool": "t", "src": "s"},
+                  {"component": "gpu", "label": "gone", "value": 3.0, "unit": "ms",
+                   "tool": "t", "src": "s"}])
+        self.assertIsNone(xray.diff_gate(xray.diff(b2, rep([]))))
+        # But a matched row that loses throughput still trips (direction-aware).
+        c = rep([{"component": "gpu", "label": "rate", "value": 9.0, "unit": "tok/s",
+                  "tool": "t", "src": "s"}])
+        c2 = rep([{"component": "gpu", "label": "rate", "value": 4.5, "unit": "tok/s",
+                   "tool": "t", "src": "s"}])
+        worst = xray.diff_gate(xray.diff(c, c2))
+        self.assertEqual(worst[0], 50.0)
+        self.assertEqual(worst[1]["label"], "rate")
+
     def test_xray_subcommand_diff_carries_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             b = write(tmp, "before.json", CENSUS_BEFORE)

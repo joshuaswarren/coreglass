@@ -90,14 +90,25 @@ class FixtureIngest(unittest.TestCase):
         self.assertTrue(any(t["track"] == "gpu" and t["spans"] == 3 for t in tracks))
 
     def test_shaderdb_spill_pressure(self):
+        # Real Honeykrisp AGX capture (omarchy-mlx receipt ns2397
+        # 2026-10-07-bf16-direct-gemm/jw16/nnprobe-shaderdb-venv-c1.txt): all six
+        # unique CS shaders are spill-free, so rows surface register counts.
         rows = [a for a in self.report["attribution"] if a.get("tool") == "shaderdb:agx/xe-stats"]
-        cs = next(r for r in rows if r["label"].startswith("CS shader"))
-        self.assertEqual(cs["value"], 16)  # 12 spills + 4 fills
-        self.assertEqual(cs["unit"], "spill-ops")
+        self.assertEqual(len(rows), 6)
+        cs = rows[0]
+        self.assertEqual(cs["label"], "CS shader (337 instrs)")
+        self.assertEqual(cs["value"], 111)
+        self.assertEqual(cs["unit"], "gprs")
+        self.assertIn("259 alu", cs["note"])
+        self.assertIn("60 preamble inst", cs["note"])
         spill_free = [h for h in self.report["headroom"]
                       if h.get("tool") == "shaderdb:agx/xe-stats"
                       and h["label"] == "spill-free shader share"]
-        self.assertAlmostEqual(spill_free[0]["value"], 100.0 / 3, places=1)
+        self.assertAlmostEqual(spill_free[0]["value"], 100.0, places=1)
+        alu = [h for h in self.report["headroom"]
+               if h.get("tool") == "shaderdb:agx/xe-stats"
+               and h["label"] == "ALU instruction share"]
+        self.assertAlmostEqual(alu[0]["value"], 90.0, places=1)
 
     def test_ane_and_hwxc_latencies(self):
         rows = [a for a in self.report["attribution"] if a.get("tool") == "ane-run:exec-time"]

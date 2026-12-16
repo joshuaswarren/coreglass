@@ -217,7 +217,12 @@ bundle of the headroom rows so `coreglass build` renders them as findings. `-o f
 direction tag, share shifts, rows new or removed between the runs, and per-unit value totals. `--top N`
 bounds each list; `--compare` prints the diff as a markdown table instead of JSON.
 `--ci-gate PCT` exits 3 when the worst `regression` row grew more than PCT percent of its
-before value (a 0→nonzero move counts as infinite) — the RSI-1/CI red flag on a speedup loop.
+before value — the RSI-1/CI red flag on a speedup loop. The gate is evaluated over all diff
+rows before `--top` truncation. A matched row counts by the adverse move as a percent of its
+baseline (a 0→nonzero move counts as infinite, direction-aware so rate drops trip it too).
+`new`/`removed` rows are listed in the diff for review but never trip the gate: they have no
+matched baseline to measure a percent against, and kernel renames would read as infinite
+regressions. `changed` and `improvement` rows never trip the gate either.
 `--summary` prints the ranked bottleneck view instead (`coreglass/xray-summary/v1`), bounded by `--top N`
 (default 10): the top attribution
 shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced

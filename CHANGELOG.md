@@ -34,8 +34,13 @@
   and summed ANE exec_ms, submission counts, hidden/transcript divergence
   flags).
 - `coreglass xray --diff A B --ci-gate PCT` exits 3 when the worst
-  `regression` row grew more than PCT percent of its before value (a
-  0-to-nonzero move counts as infinite) - the CI/RSI-1 regression tripwire.
+  `regression` row grew more than PCT percent of its before value - the
+  CI/RSI-1 regression tripwire. The gate is evaluated over all diff rows
+  before `--top` truncation (see `gate_worst` in the diff JSON): matched
+  regressions count by the adverse percent (0-to-nonzero is infinite,
+  direction-aware for rate units); `new`/`removed` rows are listed in the
+  diff but out of gate scope (no matched baseline for a percent). Non-finite
+  or negative thresholds are rejected as usage errors.
 - Honeykrisp AGX `* shader:` stat lines now surface alu/uniforms/threads/
   preamble-inst in row notes, an 'ALU instructions, all shaders' compile
   row, and an 'ALU instruction share' headroom row.

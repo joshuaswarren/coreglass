@@ -1261,11 +1261,20 @@ _TIME_DIFF_UNITS = {"ns", "us", "ms", "s", "gpu-ms", "cpu-ms",
                     "ms/call", "us/call", "ns/call", "ms/token", "us/token"}
 
 
-def _diff_direction(unit, delta):
+def _is_time_unit(unit):
     u = str(unit or "").lower()
-    if u in _TIME_DIFF_UNITS or u.endswith("-ms") or u.startswith(("ms/", "us/", "ns/", "s/")):
+    return u in _TIME_DIFF_UNITS or u.endswith("-ms") or u.startswith(("ms/", "us/", "ns/", "s/"))
+
+
+def _is_rate_unit(unit):
+    u = str(unit or "").lower()
+    return u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}
+
+
+def _diff_direction(unit, delta):
+    if _is_time_unit(unit):
         return "regression" if delta > 0 else "improvement"
-    if u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}:
+    if _is_rate_unit(unit):
         return "improvement" if delta > 0 else "regression"
     return "changed"
 
@@ -1351,6 +1360,10 @@ def diff(before, after, top=10):
         totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),
                              "delta": round(at - bt, 6)}
 
+    # The gate verdict is computed over the FULL row sets, before --top
+    # truncates the emitted lists: a regression must trip the gate even when
+    # it does not rank into the top N printed rows.
+    worst = _gate_worst(deltas)
     return {"schema": DIFF_SCHEMA,
             "before": {"tools": before.get("tools", []), "sources": before.get("sources", []),
                        "skipped": before.get("skipped", [])},
@@ -1359,29 +1372,44 @@ def diff(before, after, top=10):
             "counts": {"matched": len([k for k in bmap if k in amap]),
                        "changed": len(deltas), "unchanged": unchanged,
                        "new": len(new_rows), "removed": len(removed)},
+            "gate_worst": None if worst is None else
+            {"pct_over_before": worst[0],
+             "row": {k: v for k, v in worst[1].items() if k != "rank"}},
             "deltas": [{"rank": i + 1, **d} for i, d in enumerate(deltas[:top])],
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             "value_totals": totals}
 
 
-def diff_gate(d):
-    """The worst regression in a --diff report, as (percent_over_before, row).
+def _gate_worst(deltas):
+    """The worst regression over ALL matched deltas (untruncated by --top), as
+    (percent_over_before, row) or None when nothing trips.
 
-    Percent is measured against the before value; a row that grew from zero is
-    an infinite regression. Rows whose direction is not `regression` and rows
-    without numeric before/after never trip the gate. None means pass."""
-    worst = None
-    for r in d.get("deltas", []):
+    A `regression` delta (time up, or rate down) counts by the adverse move as
+    a percent of its baseline; 0 -> nonzero is infinite. `changed` and
+    `improvement` rows, non-numeric values, and `new`/`removed` rows never
+    trip the gate: a new or removed row has no matched baseline to measure a
+    percent against, and kernel renames would read as infinite regressions
+    (new/removed pairs are listed in the diff for review instead)."""
+    candidates = []
+    for r in deltas:
         if r.get("direction") != "regression":
             continue
         b, a = r.get("before"), r.get("after")
         if not isinstance(b, (int, float)) or not isinstance(a, (int, float)):
             continue
-        pct = float("inf") if b == 0 else 100.0 * (a - b) / abs(b)
-        if worst is None or pct > worst[0]:
-            worst = (pct, r)
-    return worst
+        pct = float("inf") if b == 0 else 100.0 * abs(a - b) / abs(b)
+        candidates.append((pct, r))
+    return max(candidates, key=lambda c: c[0], default=None)
+
+
+def diff_gate(d):
+    """The worst regression in a --diff report, as (percent_over_before, row).
+
+    Evaluated over every row of the diff (`_gate_worst`), independent of the
+    `--top` bound that truncates the emitted lists. None means pass."""
+    g = d.get("gate_worst")
+    return None if g is None else (g["pct_over_before"], g["row"])
 
 
 def diff_markdown(d, title="xray diff"):
