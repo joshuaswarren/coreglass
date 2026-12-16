@@ -29,7 +29,8 @@ class FixtureIngest(unittest.TestCase):
         tools = set(self.report["tools"])
         self.assertEqual(tools, {
             "ane-run:exec-time", "ane-run:exec-time-raw", "chrome-trace:trace-events",
-            "cpu-xray:live-receipt", "cuda-xray:analyze", "cuda-xray:dossier",
+            "cpu-xray:live-receipt", "cpu-xray:pprof-text",
+            "cuda-xray:analyze", "cuda-xray:dossier", "cuda-xray:ptxas-sass",
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
             "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
@@ -69,6 +70,54 @@ class FixtureIngest(unittest.TestCase):
         self.assertAlmostEqual(hot["share"], 0.412, places=3)
         amdahl = [h for h in self.report["headroom"] if h.get("tool") == "cpu-xray:live-receipt"]
         self.assertTrue(any(h["ceiling"] == 1.7 and h["unit"] == "x program" for h in amdahl))
+
+    def test_cuda_ptxas_resource_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] != "instrs"]
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel")
+        self.assertEqual(gemm["value"], 20)  # 8 spill stores + 12 spill loads
+        self.assertEqual(gemm["unit"], "spill-B")
+        self.assertIn("168 regs", gemm["note"])
+        self.assertIn("12288 B smem", gemm["note"])
+        rms = next(r for r in rows if r["label"] == "rmsnorm_kernel")
+        self.assertEqual(rms["value"], 40)
+        self.assertEqual(rms["unit"], "registers")
+        comp = [c for c in self.report["compile"]
+                if c["label"] == "ptxas compile time"]
+        self.assertAlmostEqual(comp[0]["value"], 14.55)
+        flags = " ".join(self.report["flags"])
+        self.assertIn("register spilling", flags)
+        self.assertIn("occupancy cliff", flags)
+
+    def test_cuda_sass_instruction_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] == "instrs"]
+        self.assertEqual(len(rows), 2)
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel")
+        self.assertEqual(gemm["value"], 6)
+        self.assertIn("2 local mem ops", gemm["note"])
+        self.assertIn("1 BAR ops", gemm["note"])
+        flags = " ".join(self.report["flags"])
+        self.assertIn("LDL/STL", flags)
+
+    def test_cpu_xray_pprof_rows(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:pprof-text"]
+        self.assertEqual(len(rows), 3)
+        top = rows[0]
+        self.assertEqual(top["label"], "matmul")
+        self.assertAlmostEqual(top["value"], 38.5)
+        self.assertAlmostEqual(top["share"], 100.0 * 38.5 / 49.1, places=1)
+        self.assertIn("src/mm.c:88", top["note"])
+
+    def test_metal_tgsram_occupancy_rows(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "metal-xray:analyze"]
+        peak = next(r for r in rows if r["label"] == "peak threadgroup (disjoint)")
+        self.assertEqual(peak["value"], 16840)
+        cap = next(r for r in rows if r["label"] == "PSO max threads/TG")
+        self.assertEqual(cap["value"], 576)
+        self.assertEqual(cap["prov"], "reflection")
+        flags = " ".join(self.report["flags"])
+        self.assertIn("bank conflicts", flags)
 
     def test_omarchy_census_shares(self):
         rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:op-census"]
@@ -131,10 +180,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 19)
+        self.assertEqual(s["counts"]["receipts"], 22)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 19)
+        self.assertEqual(len(s["tools"]), 22)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -192,7 +241,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 19)
+        self.assertEqual(out["counts"]["receipts"], 22)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

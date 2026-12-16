@@ -16,10 +16,18 @@
        "est_compute_us": 150.0, "est_launch_us": 30.0}
     ]
   },
-  "air_profile": {
-    "function_name": "fixture_gemm_kernel",
-    "est_live_regs_32b": 96,
-    "static_tg_bytes": 4096,
-    "barriers_in_loop": 1
-  }
+    "air_profile": {
+        "function_name": "fixture_gemm_kernel",
+        "est_live_regs_32b": 96,
+        "static_tg_bytes": 4096,
+        "disjoint_tg_peak_bytes": 16840,
+        "disjoint_tg_reclaimable_bytes": 2048,
+        "private_alloca_bytes": 512,
+        "pso_static_tg_bytes": 16840,
+        "pso_max_threads_per_tg": 576,
+        "bank_conflict_arrays": 1,
+        "mma_ops": 32,
+        "simd_collectives": 7,
+        "barriers_in_loop": 1
+    }
 }

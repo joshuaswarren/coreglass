@@ -681,6 +681,99 @@ def _hwxc_plan(d, path):
 # cuda-xray
 # ---------------------------------------------------------------------------
 
+# `ptxas -v` / `nvcc -Xptxas=-v` stderr resource blocks (same regexes the
+# cuda-xray analyzer feeds on) and `cuobjdump --dump-sass` Function sections.
+_CU_COMPILING = re.compile(r"Compiling entry function\s+'([^']+)'(?:\s+for\s+'([^']+)')?",
+                           re.IGNORECASE)
+_CU_PROPS = re.compile(r"Function properties for\s+(\S+)", re.IGNORECASE)
+_CU_REGS = re.compile(r"Used\s+(\d+)\s+registers", re.IGNORECASE)
+_CU_BARRIERS = re.compile(r"used\s+(\d+)\s+barriers", re.IGNORECASE)
+_CU_BYTES = re.compile(r"(\d+)\s+bytes\s+(smem|lmem|stack frame|spill stores|spill loads)",
+                       re.IGNORECASE)
+_CU_CMEM = re.compile(r"(\d+)\s+bytes\s+cmem(?:\[\d+\])?", re.IGNORECASE)
+_CU_CTIME = re.compile(r"Compile time\s*=\s*([0-9.]+)\s*ms", re.IGNORECASE)
+_CU_SASS_FN = re.compile(r"^\s*Function\s*:\s*(\S+)")
+_CU_SASS_LINE = re.compile(r"^\s*/\*[0-9a-fA-F]+\*/\s+(?:@!?U?P\d+\s+)?([A-Z][A-Z0-9_.]+)")
+
+
+def _cuda_ptxas_sass_text(text, path):
+    """`ptxas -v` resource usage and/or `cuobjdump --dump-sass` instruction
+    sections for CUDA kernels — the text interfaces cuda-xray's offline
+    SASS/PTX forensics consumes."""
+    src = _src(path)
+    kernels, order = {}, []
+    cur = None
+    for line in text.splitlines():
+        m = _CU_COMPILING.search(line) or _CU_PROPS.search(line) or _CU_SASS_FN.match(line)
+        if m:
+            cur = m.group(1)
+            if cur not in kernels:
+                kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
+                order.append(cur)
+            continue
+        if cur is None:
+            continue
+        k = kernels[cur]
+        m = _CU_REGS.search(line)
+        if m:
+            k["registers"] = max(k.get("registers", 0), int(m.group(1)))
+        m = _CU_BARRIERS.search(line)
+        if m:
+            k["barriers"] = max(k.get("barriers", 0), int(m.group(1)))
+        for num, key in _CU_BYTES.findall(line):
+            key = key.lower().replace(" ", "_")
+            k[key] = max(k.get(key, 0), int(num))
+        for num in _CU_CMEM.findall(line):
+            k["cmem"] = max(k.get("cmem", 0), int(num))
+        m = _CU_CTIME.search(line)
+        if m:
+            k["compile_ms"] = float(m.group(1))
+        m = _CU_SASS_LINE.match(line)
+        if m:
+            op = m.group(1)
+            k["sass_instrs"] += 1
+            if op.startswith("LDL") or op.startswith("STL"):
+                k["sass_local_ops"] += 1
+            if op.startswith("BAR"):
+                k["sass_barriers"] += 1
+    if not order:
+        return None
+    out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"kernels": len(order)}, "timeline": [], "compile": []}
+    compile_ms_total = 0.0
+    for name in order:
+        k = kernels[name]
+        spills = k.get("spill_stores", 0) + k.get("spill_loads", 0)
+        regs = k.get("registers", 0)
+        note_bits = []
+        for key, label in (("registers", "regs"), ("smem", "B smem"), ("cmem", "B cmem"),
+                           ("lmem", "B lmem"), ("stack_frame", "B stack"),
+                           ("barriers", "barriers"), ("sass_instrs", "SASS instrs"),
+                           ("sass_local_ops", "local mem ops"), ("sass_barriers", "BAR ops")):
+            if k.get(key):
+                note_bits.append(f"{k[key]} {label}" if label != "regs" else f"{k[key]} regs")
+        if spills:
+            out["flags"].append(f"{name}: {spills} B spill stores+loads "
+                                f"({k.get('lmem', 0)} B lmem) — register spilling")
+        if regs >= 128:
+            out["flags"].append(f"{name}: {regs} registers — occupancy cliff risk")
+        if k["sass_local_ops"]:
+            out["flags"].append(f"{name}: {k['sass_local_ops']} LDL/STL ops in SASS — "
+                                "local-memory traffic")
+        value = spills or regs or k["sass_instrs"]
+        out["attribution"].append(_att(
+            "gpu", name, value,
+            "spill-B" if spills else ("registers" if regs else "instrs"), src,
+            share=None, note="; ".join(note_bits) or None))
+        if k.get("compile_ms"):
+            compile_ms_total += k["compile_ms"]
+    if compile_ms_total:
+        out["compile"].append(_comp("gpu", "ptxas compile time", round(compile_ms_total, 3),
+                                    "ms", src))
+    out["compile"].append(_comp("gpu", "kernels with resource stats", len(order), "kernels", src))
+    return out
+
+
 def _cuda_profile(d, path):
     """cuda-xray `profile --out` (Nsight Systems timeline summary + Nsight Compute kernel metrics)."""
     src = _src(path)
@@ -866,6 +959,37 @@ def _metal_analyze(d, path):
     if air.get("static_tg_bytes"):
         out["attribution"].append(_att("gpu", "static threadgroup", air["static_tg_bytes"],
                                        "B", src))
+    if air.get("disjoint_tg_peak_bytes") is not None:
+        out["attribution"].append(_att(
+            "gpu", "peak threadgroup (disjoint)", air["disjoint_tg_peak_bytes"], "B", src,
+            note="disjoint-regions TG-SRAM peak; occupancy hinges on this"))
+    if air.get("disjoint_tg_reclaimable_bytes") is not None:
+        out["attribution"].append(_att(
+            "gpu", "reclaimable threadgroup (disjoint)",
+            air["disjoint_tg_reclaimable_bytes"], "B", src,
+            note="TG-SRAM recoverable by reordering/rescheduling"))
+    if air.get("private_alloca_bytes") is not None:
+        out["attribution"].append(_att("gpu", "private alloca", air["private_alloca_bytes"],
+                                       "B", src))
+    if air.get("pso_static_tg_bytes") is not None:
+        out["attribution"].append(_att(
+            "gpu", "PSO static threadgroup", air["pso_static_tg_bytes"], "B", src,
+            prov="reflection", note="driver-reported PSO threadgroup memory"))
+    if air.get("pso_max_threads_per_tg") is not None:
+        out["attribution"].append(_att(
+            "gpu", "PSO max threads/TG", air["pso_max_threads_per_tg"], "threads", src,
+            prov="reflection", note="occupancy cap from PSO reflection; "
+                                    "TG-SRAM/register pressure lowers residency"))
+    if air.get("bank_conflict_arrays"):
+        out["attribution"].append(_att("gpu", "bank-conflict arrays",
+                                       air["bank_conflict_arrays"], "arrays", src))
+        out["flags"].append("TG-SRAM bank conflicts present — pad or reorder the "
+                            "flagged arrays")
+    if air.get("mma_ops"):
+        out["attribution"].append(_att("gpu", "MMA ops", air["mma_ops"], "ops", src))
+    if air.get("simd_collectives"):
+        out["attribution"].append(_att("gpu", "SIMD collectives", air["simd_collectives"],
+                                       "ops", src))
     if air.get("barriers_in_loop"):
         out["attribution"].append(_att("gpu", "barriers in loop", air["barriers_in_loop"],
                                        "count", src))
@@ -1282,6 +1406,45 @@ def _hawkeye_check(d, path):
 
 
 # ---------------------------------------------------------------------------
+# cpu-xray CLI text (`pprof` markdown report)
+# ---------------------------------------------------------------------------
+
+# cpu_xray.pprof.render_pprof: "# pprof: `src`" header, a sample-count line,
+# then "| # | Function | Attributed % | Flat % | Cumulative % | Hot line |".
+_PPROF_ROW = re.compile(
+    r"^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+)\s*\|"
+    r"\s*([0-9.]+)\s*\|\s*`([^`]*)`\s*\|")
+
+
+def _cpuxray_pprof_text(text, path):
+    """cpu-xray `pprof` markdown output: per-function attributed/flat/cumulative
+    sample-percent table (discovery evidence, sampled)."""
+    src = _src(path)
+    rows = []
+    for line in text.splitlines():
+        m = _PPROF_ROW.match(line.strip())
+        if not m:
+            continue
+        rows.append({"function": m.group(2), "attributed_pct": float(m.group(3)),
+                     "flat_pct": float(m.group(4)), "cumulative_pct": float(m.group(5)),
+                     "where": m.group(6)})
+    if not rows:
+        return None
+    out = {"tool": "cpu-xray", "kind": "pprof-text", "attribution": [], "headroom": [],
+           "flags": ["sampled profile — discovery evidence only; confirm with abba"],
+           "meta": {"functions": len(rows)}, "timeline": [], "compile": []}
+    total_flat = sum(r["flat_pct"] for r in rows)
+    for r in rows[:16]:
+        out["attribution"].append(_att(
+            "cpu", r["function"], r["flat_pct"], "%", src,
+            share=round(100.0 * r["flat_pct"] / total_flat, 3) if total_flat else None,
+            note=(f"{r['where']}; attributed {r['attributed_pct']}%, "
+                  f"cumulative {r['cumulative_pct']}%") if r["where"] else
+                 f"attributed {r['attributed_pct']}%, cumulative {r['cumulative_pct']}%"))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Detection and ingestion
 # ---------------------------------------------------------------------------
 
@@ -1372,6 +1535,12 @@ def parse(path):
     ane = _ane_text(text, path)
     if ane:
         return ane
+    cuda = _cuda_ptxas_sass_text(text, path)
+    if cuda:
+        return cuda
+    pprof = _cpuxray_pprof_text(text, path)
+    if pprof:
+        return pprof
     lines = text.split()
     if len(lines) > 1 and all(ln.isdigit() for ln in lines):
         return _ane_raw([int(ln) for ln in lines], path)
