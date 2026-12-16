@@ -1,5 +1,9 @@
 cuobjdump --dump-sass gemm.o
 
+Fatbin elf code:
+================
+arch = sm_89
+
 	Function : gemm_tiled_kernel
 		/*0000*/                   S2R R0, SR_TID.X ;
 		/*0010*/                   IMAD.MOV.U32 R2, RZ, RZ, R0 ;

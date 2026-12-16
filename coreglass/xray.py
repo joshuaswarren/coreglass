@@ -694,22 +694,41 @@ _CU_CMEM = re.compile(r"(\d+)\s+bytes\s+cmem(?:\[\d+\])?", re.IGNORECASE)
 _CU_CTIME = re.compile(r"Compile time\s*=\s*([0-9.]+)\s*ms", re.IGNORECASE)
 _CU_SASS_FN = re.compile(r"^\s*Function\s*:\s*(\S+)")
 _CU_SASS_LINE = re.compile(r"^\s*/\*[0-9a-fA-F]+\*/\s+(?:@!?U?P\d+\s+)?([A-Z][A-Z0-9_.]+)")
+_CU_SASS_ARCH = re.compile(r"\barch\s*=\s*(sm_\S+)", re.IGNORECASE)
 
 
 def _cuda_ptxas_sass_text(text, path):
     """`ptxas -v` resource usage and/or `cuobjdump --dump-sass` instruction
     sections for CUDA kernels — the text interfaces cuda-xray's offline
-    SASS/PTX forensics consumes."""
+    SASS/PTX forensics consumes.
+
+    Kernels are keyed by (name, arch): one cuobjdump/ptxas run can list the
+    same function once per target SM, and a single key would let the second
+    arch overwrite the first's compile time and flags."""
     src = _src(path)
     kernels, order = {}, []
     cur = None
+    cur_arch = None
     for line in text.splitlines():
+        a = _CU_SASS_ARCH.search(line)
+        if a:
+            cur_arch = a.group(1)
         m = _CU_COMPILING.search(line) or _CU_PROPS.search(line) or _CU_SASS_FN.match(line)
         if m:
-            cur = m.group(1)
+            name = m.group(1)
+            arch = (m.group(2) if m.re is _CU_COMPILING else None) or cur_arch
+            cur = (name, arch)
             if cur not in kernels:
-                kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
-                order.append(cur)
+                # "Function properties for X" / SASS headers repeat the name
+                # without the arch; fold them into the existing same-name
+                # kernel unless the arch really differs (multi-SM dumps).
+                same = [kk for kk in kernels if kk[0] == name]
+                if len(same) == 1 and (arch is None or same[0][1] in (None, arch)):
+                    cur = same[0]
+                else:
+                    kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0,
+                                    "sass_barriers": 0}
+                    order.append(cur)
             continue
         if cur is None:
             continue
@@ -741,30 +760,37 @@ def _cuda_ptxas_sass_text(text, path):
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
            "flags": [], "meta": {"kernels": len(order)}, "timeline": [], "compile": []}
     compile_ms_total = 0.0
-    for name in order:
-        k = kernels[name]
+    for name, arch in order:
+        label = f"{name} [{arch}]" if arch else name
+        k = kernels[(name, arch)]
         spills = k.get("spill_stores", 0) + k.get("spill_loads", 0)
         regs = k.get("registers", 0)
         note_bits = []
-        for key, label in (("registers", "regs"), ("smem", "B smem"), ("cmem", "B cmem"),
-                           ("lmem", "B lmem"), ("stack_frame", "B stack"),
-                           ("barriers", "barriers"), ("sass_instrs", "SASS instrs"),
-                           ("sass_local_ops", "local mem ops"), ("sass_barriers", "BAR ops")):
+        for key, lab in (("registers", "regs"), ("smem", "B smem"), ("cmem", "B cmem"),
+                         ("lmem", "B lmem"), ("stack_frame", "B stack"),
+                         ("barriers", "barriers"), ("sass_instrs", "SASS instrs"),
+                         ("sass_local_ops", "local mem ops"), ("sass_barriers", "BAR ops")):
             if k.get(key):
-                note_bits.append(f"{k[key]} {label}" if label != "regs" else f"{k[key]} regs")
+                note_bits.append(f"{k[key]} {lab}")
         if spills:
-            out["flags"].append(f"{name}: {spills} B spill stores+loads "
+            out["flags"].append(f"{label}: {spills} B spill stores+loads "
                                 f"({k.get('lmem', 0)} B lmem) — register spilling")
         if regs >= 128:
-            out["flags"].append(f"{name}: {regs} registers — occupancy cliff risk")
+            out["flags"].append(f"{label}: {regs} registers — occupancy cliff risk")
         if k["sass_local_ops"]:
-            out["flags"].append(f"{name}: {k['sass_local_ops']} LDL/STL ops in SASS — "
+            out["flags"].append(f"{label}: {k['sass_local_ops']} LDL/STL ops in SASS — "
                                 "local-memory traffic")
-        value = spills or regs or k["sass_instrs"]
-        out["attribution"].append(_att(
-            "gpu", name, value,
-            "spill-B" if spills else ("registers" if regs else "instrs"), src,
-            share=None, note="; ".join(note_bits) or None))
+        # One stable unit per metric so --diff never hides a spill drop behind
+        # a unit flip: registers always, spill bytes always, SASS instrs only
+        # when a dump-sass section was actually seen.
+        note = "; ".join(note_bits) or None
+        out["attribution"].append(_att("gpu", label, regs, "registers", src,
+                                       share=None, note=note))
+        out["attribution"].append(_att("gpu", f"{label} spill bytes", spills,
+                                       "spill-B", src, share=None))
+        if k["sass_instrs"]:
+            out["attribution"].append(_att("gpu", f"{label} SASS instrs",
+                                           k["sass_instrs"], "instrs", src, share=None))
         if k.get("compile_ms"):
             compile_ms_total += k["compile_ms"]
     if compile_ms_total:
@@ -944,6 +970,7 @@ def _metal_analyze(d, path):
     src = _src(path)
     est = d.get("cost_estimate") or {}
     air = d.get("air_profile") or {}
+    fe = air.get("field_evidence") or {}
     out = {"tool": "metal-xray", "kind": "analyze", "attribution": [], "headroom": [],
            "flags": [], "meta": {"chip": d.get("chip"),
                                  "kernel": est.get("function_name") or air.get("function_name"),
@@ -955,36 +982,58 @@ def _metal_analyze(d, path):
     if regs:
         out["attribution"].append(_att(
             "gpu", "live registers (AIR proxy)", regs, "regs32", src,
-            note="backward-liveness estimate, not allocated GPU registers"))
+            prov="modeled",
+            note=fe.get("est_live_regs_32b") or
+            "backward-liveness estimate, not allocated GPU registers"))
     if air.get("static_tg_bytes"):
         out["attribution"].append(_att("gpu", "static threadgroup", air["static_tg_bytes"],
-                                       "B", src))
+                                       "B", src, prov="modeled",
+                                       note=fe.get("static_tg_bytes") or
+                                       "static layout hypothesis, not measured"))
     if air.get("disjoint_tg_peak_bytes") is not None:
         out["attribution"].append(_att(
             "gpu", "peak threadgroup (disjoint)", air["disjoint_tg_peak_bytes"], "B", src,
-            note="disjoint-regions TG-SRAM peak; occupancy hinges on this"))
+            prov="modeled",
+            note=(fe.get("disjoint_tg_peak_bytes") or
+                  "modeled_from_static_air_cfg_branch_exclusivity") +
+            "; occupancy hinges on this"))
     if air.get("disjoint_tg_reclaimable_bytes") is not None:
         out["attribution"].append(_att(
             "gpu", "reclaimable threadgroup (disjoint)",
-            air["disjoint_tg_reclaimable_bytes"], "B", src,
-            note="TG-SRAM recoverable by reordering/rescheduling"))
+            air["disjoint_tg_reclaimable_bytes"], "B", src, prov="modeled",
+            note=(fe.get("disjoint_tg_reclaimable_bytes") or
+                  "modeled_from_static_air_cfg_branch_exclusivity") +
+            "; recoverable by reordering/rescheduling"))
     if air.get("private_alloca_bytes") is not None:
         out["attribution"].append(_att("gpu", "private alloca", air["private_alloca_bytes"],
-                                       "B", src))
+                                       "B", src, prov="modeled",
+                                       note=fe.get("private_alloca_bytes") or
+                                       "static layout hypothesis, not measured"))
     if air.get("pso_static_tg_bytes") is not None:
         out["attribution"].append(_att(
             "gpu", "PSO static threadgroup", air["pso_static_tg_bytes"], "B", src,
-            prov="reflection", note="driver-reported PSO threadgroup memory"))
+            prov="reflection", note=fe.get("pso_static_tg_bytes") or
+            "driver-reported PSO threadgroup memory"))
     if air.get("pso_max_threads_per_tg") is not None:
         out["attribution"].append(_att(
             "gpu", "PSO max threads/TG", air["pso_max_threads_per_tg"], "threads", src,
-            prov="reflection", note="occupancy cap from PSO reflection; "
-                                    "TG-SRAM/register pressure lowers residency"))
-    if air.get("bank_conflict_arrays"):
-        out["attribution"].append(_att("gpu", "bank-conflict arrays",
-                                       air["bank_conflict_arrays"], "arrays", src))
-        out["flags"].append("TG-SRAM bank conflicts present — pad or reorder the "
-                            "flagged arrays")
+            prov="reflection", note=fe.get("pso_max_threads_per_tg") or
+            "reflection if supplied, not occupancy: TG-SRAM/register pressure "
+            "lowers residency"))
+    # Real metal-xray shape: bank_conflict_arrays is a list of TG-SRAM array
+    # names ("name[dim]"), flagged by a static layout hypothesis, not measured
+    # hardware conflicts.
+    bca = air.get("bank_conflict_arrays")
+    if bca:
+        names = bca if isinstance(bca, list) else [bca]
+        out["attribution"].append(_att("gpu", "bank-conflict arrays", len(names),
+                                       "arrays", src, prov="modeled",
+                                       note=(fe.get("bank_conflict_arrays") or
+                                             "static layout hypothesis, not measured conflicts")
+                                          + ("; " + ", ".join(str(n) for n in names)
+                                             if names else "")))
+        out["flags"].append("TG-SRAM bank conflicts suspected (static layout hypothesis) "
+                            "— pad or reorder: " + ", ".join(str(n) for n in names))
     if air.get("mma_ops"):
         out["attribution"].append(_att("gpu", "MMA ops", air["mma_ops"], "ops", src))
     if air.get("simd_collectives"):
@@ -1433,11 +1482,12 @@ def _cpuxray_pprof_text(text, path):
     out = {"tool": "cpu-xray", "kind": "pprof-text", "attribution": [], "headroom": [],
            "flags": ["sampled profile — discovery evidence only; confirm with abba"],
            "meta": {"functions": len(rows)}, "timeline": [], "compile": []}
-    total_flat = sum(r["flat_pct"] for r in rows)
     for r in rows[:16]:
+        # flat% in the report is already the real share of all samples; do not
+        # renormalize over the listed subset.
         out["attribution"].append(_att(
             "cpu", r["function"], r["flat_pct"], "%", src,
-            share=round(100.0 * r["flat_pct"] / total_flat, 3) if total_flat else None,
+            share=round(r["flat_pct"] / 100.0, 4),
             note=(f"{r['where']}; attributed {r['attributed_pct']}%, "
                   f"cumulative {r['cumulative_pct']}%") if r["where"] else
                  f"attributed {r['attributed_pct']}%, cumulative {r['cumulative_pct']}%"))

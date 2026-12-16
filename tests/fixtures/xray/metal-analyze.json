@@ -1,33 +1,56 @@
 {
-  "chip": "fixture-m5-max",
-  "backend": "metal",
-  "cost_estimate": {
-    "function_name": "fixture_gemm_kernel",
-    "family": "gemm",
-    "primary_bottleneck": "memory",
-    "geomean_est_us": 412.0,
-    "worst_workload_est_us": 980.0,
-    "eligible_for_ranking": true,
-    "bottleneck_flags": ["workload decode-s2048 is memory-bound at 3.1 TB/s modeled"],
-    "workload_costs": [
-      {"workload": "decode-s128", "est_total_us": 120.0, "est_mem_us": 80.0,
-       "est_compute_us": 30.0, "est_launch_us": 10.0},
-      {"workload": "decode-s2048", "est_total_us": 800.0, "est_mem_us": 620.0,
-       "est_compute_us": 150.0, "est_launch_us": 30.0}
-    ]
-  },
-    "air_profile": {
-        "function_name": "fixture_gemm_kernel",
-        "est_live_regs_32b": 96,
-        "static_tg_bytes": 4096,
-        "disjoint_tg_peak_bytes": 16840,
-        "disjoint_tg_reclaimable_bytes": 2048,
-        "private_alloca_bytes": 512,
-        "pso_static_tg_bytes": 16840,
-        "pso_max_threads_per_tg": 576,
-        "bank_conflict_arrays": 1,
-        "mma_ops": 32,
-        "simd_collectives": 7,
-        "barriers_in_loop": 1
-    }
+ "chip": "fixture-m5-max",
+ "backend": "metal",
+ "cost_estimate": {
+  "function_name": "fixture_gemm_kernel",
+  "family": "gemm",
+  "primary_bottleneck": "memory",
+  "geomean_est_us": 412.0,
+  "worst_workload_est_us": 980.0,
+  "eligible_for_ranking": true,
+  "bottleneck_flags": [
+   "workload decode-s2048 is memory-bound at 3.1 TB/s modeled"
+  ],
+  "workload_costs": [
+   {
+    "workload": "decode-s128",
+    "est_total_us": 120.0,
+    "est_mem_us": 80.0,
+    "est_compute_us": 30.0,
+    "est_launch_us": 10.0
+   },
+   {
+    "workload": "decode-s2048",
+    "est_total_us": 800.0,
+    "est_mem_us": 620.0,
+    "est_compute_us": 150.0,
+    "est_launch_us": 30.0
+   }
+  ]
+ },
+ "air_profile": {
+  "function_name": "fixture_gemm_kernel",
+  "est_live_regs_32b": 96,
+  "static_tg_bytes": 4096,
+  "disjoint_tg_peak_bytes": 16840,
+  "disjoint_tg_reclaimable_bytes": 2048,
+  "private_alloca_bytes": 512,
+  "pso_static_tg_bytes": 16840,
+  "pso_max_threads_per_tg": 576,
+  "bank_conflict_arrays": [
+   "tileA[32x64]",
+   "tileB[64x16]"
+  ],
+  "mma_ops": 32,
+  "simd_collectives": 7,
+  "barriers_in_loop": 1,
+  "field_evidence": {
+   "est_live_regs_32b": "modeled_from_air_liveness_not_hardware_registers",
+   "bank_conflict_arrays": "static_layout_hypothesis_not_measured_conflicts",
+   "pso_max_threads_per_tg": "reflection_if_supplied_not_occupancy",
+   "pso_static_tg_bytes": "reflection_if_supplied_not_runtime_usage",
+   "disjoint_tg_peak_bytes": "modeled_from_static_air_cfg_branch_exclusivity",
+   "disjoint_tg_reclaimable_bytes": "modeled_from_static_air_cfg_branch_exclusivity"
+  }
+ }
 }

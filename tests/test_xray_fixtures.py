@@ -74,14 +74,22 @@ class FixtureIngest(unittest.TestCase):
     def test_cuda_ptxas_resource_rows(self):
         rows = [a for a in self.report["attribution"]
                 if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] != "instrs"]
-        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel")
-        self.assertEqual(gemm["value"], 20)  # 8 spill stores + 12 spill loads
-        self.assertEqual(gemm["unit"], "spill-B")
+        # One stable unit per metric: a registers row and a spill-bytes row
+        # per kernel (arch-suffixed labels keep multi-SM dumps distinct).
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89]")
+        self.assertEqual(gemm["value"], 168)
+        self.assertEqual(gemm["unit"], "registers")
         self.assertIn("168 regs", gemm["note"])
         self.assertIn("12288 B smem", gemm["note"])
-        rms = next(r for r in rows if r["label"] == "rmsnorm_kernel")
+        spill = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89] spill bytes")
+        self.assertEqual(spill["value"], 20)  # 8 spill stores + 12 spill loads
+        self.assertEqual(spill["unit"], "spill-B")
+        rms = next(r for r in rows if r["label"] == "rmsnorm_kernel [sm_89]")
         self.assertEqual(rms["value"], 40)
         self.assertEqual(rms["unit"], "registers")
+        self.assertEqual(
+            next(r for r in rows
+                 if r["label"] == "rmsnorm_kernel [sm_89] spill bytes")["value"], 0)
         comp = [c for c in self.report["compile"]
                 if c["label"] == "ptxas compile time"]
         self.assertAlmostEqual(comp[0]["value"], 14.55)
@@ -93,10 +101,12 @@ class FixtureIngest(unittest.TestCase):
         rows = [a for a in self.report["attribution"]
                 if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] == "instrs"]
         self.assertEqual(len(rows), 2)
-        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel")
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89] SASS instrs")
         self.assertEqual(gemm["value"], 6)
-        self.assertIn("2 local mem ops", gemm["note"])
-        self.assertIn("1 BAR ops", gemm["note"])
+        notes = " ".join(str(a.get("note")) for a in self.report["attribution"]
+                         if a.get("tool") == "cuda-xray:ptxas-sass")
+        self.assertIn("2 local mem ops", notes)
+        self.assertIn("1 BAR ops", notes)
         flags = " ".join(self.report["flags"])
         self.assertIn("LDL/STL", flags)
 
@@ -106,7 +116,7 @@ class FixtureIngest(unittest.TestCase):
         top = rows[0]
         self.assertEqual(top["label"], "matmul")
         self.assertAlmostEqual(top["value"], 38.5)
-        self.assertAlmostEqual(top["share"], 100.0 * 38.5 / 49.1, places=1)
+        self.assertAlmostEqual(top["share"], 0.385, places=3)  # real flat%, not renormalized
         self.assertIn("src/mm.c:88", top["note"])
 
     def test_metal_tgsram_occupancy_rows(self):
@@ -116,8 +126,15 @@ class FixtureIngest(unittest.TestCase):
         cap = next(r for r in rows if r["label"] == "PSO max threads/TG")
         self.assertEqual(cap["value"], 576)
         self.assertEqual(cap["prov"], "reflection")
+        self.assertIn("not_occupancy", cap["note"])
+        bca = next(r for r in rows if r["label"] == "bank-conflict arrays")
+        self.assertEqual(bca["value"], 2)
+        self.assertEqual(bca["unit"], "arrays")
+        self.assertIn("tileA[32x64]", bca["note"])
+        self.assertIn("static_layout_hypothesis", bca["note"])
         flags = " ".join(self.report["flags"])
         self.assertIn("bank conflicts", flags)
+        self.assertIn("tileB[64x16]", flags)
 
     def test_omarchy_census_shares(self):
         rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:op-census"]

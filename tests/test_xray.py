@@ -132,7 +132,7 @@ class Parse(unittest.TestCase):
             rec = xray.parse(p)
         self.assertEqual(rec["tool"], "metal-xray")
         shares = {a["label"]: a["share"] for a in rec["attribution"]
-                  if a["prov"] == "modeled"}
+                  if a.get("prov") == "modeled" and a.get("share") is not None}
         self.assertAlmostEqual(shares["mem regime"], 0.8)
         self.assertAlmostEqual(shares["compute regime"], 0.1)
         self.assertTrue(any("HIGH_LIVE_REGISTERS" in f for f in rec["flags"]))
