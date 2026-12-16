@@ -29,20 +29,22 @@ def write_capture(folder):
     capture = Path(folder) / "run.jsonl"
     samples = []
     for i in range(12):
-        samples.append({"t": float(i), "cpu": [0.1, 0.1, 0.9, 0.9],
-                        "w": {"power4 heatpipe": 5.0 + i},
+        samples.append({"t": float(i), "cpu": [0.1, 0.1, 0.9, 0.9], "c": {},
+                        "w": {"power4 heatpipe": 5.0 + i}, "irq": {}, "gpu": {},
+                        "khz": {"P": 2400000, "E": 1600000},
                         "eng": {"ane": {"busy": 0.5, "jobs_s": 2.0}}})
-    meta = {"meta": {"host": "lab", "rails": ["power4 heatpipe"],
+    meta = {"meta": {"host": "lab", "model": "lab-soc", "kernel": "lab", "hz": 2,
+                     "rails": ["power4 heatpipe"],
                      "irq": [], "engines": ["ane"],
-                     "clusters": [{"label": "P", "cpus": [0, 1]},
-                                  {"label": "E", "cpus": [2, 3]}]}}
+                     "clusters": [{"label": "P", "cpus": [0, 1], "max_khz": 3000000},
+                                  {"label": "E", "cpus": [2, 3], "max_khz": 2000000}]}}
     capture.write_text("\n".join(json.dumps(m) for m in [meta] + samples) + "\n")
     manifest = {
         "steps": [
             {"label": "ANE", "t_start": 2.0, "t_end": 4.0, "rc": 0, "kernel": []},
             {"label": "Q8 · mlx", "t_start": 5.0, "t_end": 8.0, "rc": 0,
              "kernel": ["warn1"],
-             "result": {"prefill_tok_s": 100.0, "ttft_ms": 50.0,
+             "result": {"prefill_tok_s": 100.0, "ttft_ms": 50.0, "model": "lab-q8",
                         "decode_tok_s": 20.0, "tokens_sha": "aa"}},
             {"label": "GPU matmul", "t_start": 8.5, "t_end": 9.5, "rc": 0,
              "kernel": [], "stdout_tail": "done tflops=12.5 ok"},

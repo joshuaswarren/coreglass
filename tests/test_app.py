@@ -69,9 +69,10 @@ def serve(a):
     return server
 
 
-def get(port, path):
+def get(port, path, headers=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {})
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -242,6 +243,50 @@ class Xray(unittest.TestCase):
                 self.assertFalse((data / "xray" / "secret.txt").exists())
             finally:
                 server.shutdown(); server.server_close()
+
+
+class Export(unittest.TestCase):
+    def test_export_views_to_svg_and_serve_them_back(self):
+        from test_ledger_and_build import write_capture
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            write_capture(data / "captures")
+            write_xray(data / "xray" / "b.json", [row("k", 1.0)])
+            write_xray(data / "xray" / "a.json", [row("k", 2.0)])
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                for view, extra in (("live", ""), ("run", "&name=run.jsonl"),
+                                    ("compare", "&names=run.jsonl"),
+                                    ("xray", "&name=b.json"),
+                                    ("diff", "&before=b.json&after=a.json")):
+                    code, body = get(port, f"/api/export?view={view}{extra}")
+                    self.assertEqual((view, code), (view, 200), body[:200])
+                    url = json.loads(body)["svg"]
+                    self.assertTrue(url.startswith(f"/out/{view}-"), url)
+                    self.assertTrue((data / "out" / url.split("/")[-1]).is_file())
+                    self.assertEqual(get(port, url)[0], 200)
+                code, _ = get(port, "/api/export?view=xray&name=nope.json")
+                self.assertEqual(code, 400)
+                code, _ = get(port, "/api/export?view=nope")
+                self.assertEqual(code, 400)
+                code, _ = get(port, "/api/export")
+                self.assertEqual(code, 400)
+                code, _ = get(port, "/api/export?view=live",
+                              headers={"Origin": "http://evil.example"})
+                self.assertEqual(code, 403)
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_cli_export_xray(self):
+        from coreglass.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "r.json"
+            write_xray(f, [row("k", 1.0)])
+            out = Path(tmp) / "shot.svg"
+            main(["export", "--view", "xray", "--name", str(f), "-o", str(out)])
+            self.assertIn("<svg", out.read_text())
+            self.assertRaises(SystemExit, main,
+                              ["export", "--view", "xray", "-o", str(out)])
 
 
 class Handler(unittest.TestCase):

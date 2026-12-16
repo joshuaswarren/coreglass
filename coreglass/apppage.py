@@ -86,7 +86,8 @@ th{color:var(--dim);font-weight:600}td.hot{color:var(--sun-top);text-shadow:0 0 
 
 BODY = """
 <header class="bar"><img src="/icon.svg" alt=""><span class="mark">Coreglass</span><span id="status" class="pill">idle</span>
-<span class="sp"></span><button id="themeBtn" onclick="toggleTheme()">theme<kbd>t</kbd></button>
+<span class="sp"></span><button onclick="exportView()">export<kbd>e</kbd></button>
+<button id="themeBtn" onclick="toggleTheme()">theme<kbd>t</kbd></button>
 <button onclick="toggleHelp()">Keys<kbd>?</kbd></button></header>
 <div id="app"><aside>
 <div class="sec"><h3>Targets</h3><button class="mini" onclick="loadHosts()">refresh<kbd>h</kbd></button></div><div id="hosts"><div class="hx">checking targets…</div></div>
@@ -100,7 +101,7 @@ BODY = """
 <dt><kbd>m</kbd></dt><dd>drop a mark on the timeline</dd><dt><kbd>f</kbd></dt><dd>full-screen the live screen</dd>
 <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>pick a capture</dd><dt><kbd>enter</kbd></dt><dd>replay it</dd>
 <dt><kbd>b</kbd></dt><dd>build shareable frames</dd><dt><kbd>space</kbd></dt><dd>mark a capture for comparison</dd>
-<dt><kbd>c</kbd></dt><dd>share a comparison: marked captures, or this run's engines</dd><dt><kbd>t</kbd></dt><dd>synthwave ⇄ your Omarchy theme</dd>
+<dt><kbd>c</kbd></dt><dd>share a comparison: marked captures, or this run's engines</dd><dt><kbd>e</kbd></dt><dd>export the current view as an image</dd><dt><kbd>t</kbd></dt><dd>synthwave ⇄ your Omarchy theme</dd>
 <dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>x</kbd></dt><dd>refresh x-ray receipts</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
 <div id="toast"></div>
 """
@@ -140,6 +141,16 @@ async function buildFrames(){const c=caps[ci];if(!c)return;const ref=$('#ref')?.
   $('#gallery').innerHTML='<div class="hx">rendering frames…</div>';
   const r=await post(`/api/build?name=${encodeURIComponent(c.name)}&reference=${ref}&anonymize=${anon}`);if(r.error)return;
   built[c.name]=r;c.built=true;renderCaps();showCap()}
+async function exportImg(view,params){const d=await api(`/api/export?view=${view}${params||''}`);
+  if(d.error)return toast(d.error);window.open(d.png||d.svg,'_blank')}
+function exportView(){
+  if(screenKey==='xdiff'&&xb&&xa){const g=$('#xgate')?.value.trim();
+    return exportImg('diff',`&before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}${g?'&gate='+encodeURIComponent(g):''}`)}
+  if(screenKey.startsWith('xray|'))return exportImg('xray','&name='+encodeURIComponent(screenKey.slice(5)));
+  if(st.mode==='live')return exportImg('live');
+  if(st.mode==='replay'&&st.capture)return exportImg('replay','&name='+encodeURIComponent(st.capture));
+  const c=caps[ci];if(c)return exportImg('run','&name='+encodeURIComponent(c.name));
+  toast('nothing to export')}
 const picked=new Set();
 function pick(){const c=caps[ci];if(!c)return;picked.has(c.name)?picked.delete(c.name):picked.add(c.name);renderCaps()}
 async function compareNow(){const c=caps[ci],names=picked.size>1?[...picked]:c?[c.name]:[];if(!names.length)return;
@@ -154,6 +165,7 @@ async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)retur
   s.innerHTML=`<h2>${esc(stem)}</h2><div class="sub">${esc(c.model||c.host)} · ${c.seconds||'?'} s · ${c.kind}</div>
   <div class="actions"><button class="primary" onclick="replay()">Replay<kbd>enter</kbd></button><button onclick="buildFrames()">Build frames<kbd>b</kbd></button>
   <button onclick="compareNow()">Share comparison<kbd>c</kbd></button>
+  <button onclick="exportView()">Export<kbd>e</kbd></button>
   <label><input type="checkbox" id="ref" checked>add reference measurements</label><label><input type="checkbox" id="anon">anonymize for posting</label>
   ${r?`<button onclick="window.open('/out/${encodeURIComponent(stem)}/index.html')">Open report</button>`:''}</div>
   ${ph?`<div class="tw"><table><tr><th>phase</th><th>n</th>${keys.map(k=>`<th>${esc(k)}</th>`).join('')}</tr>${ph.phases.map(p=>`<tr><td>${esc(p.phase)}</td><td>${p.n}</td>${keys.map(k=>{const v=p[k];
@@ -235,7 +247,7 @@ function toggleTheme(){post('/api/theme?name='+(st.theme==='omarchy'?'synthwave'
 function toggleHelp(){$('#help').hidden=!$('#help').hidden}
 document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;
   if($('#splash')&&!$('#splash').classList.contains('gone'))return $('#splash').classList.add('gone');
-  if(k==='?')return toggleHelp();if(k==='Escape'){if(!$('#help').hidden)return toggleHelp();return st.mode!=='idle'&&stop()}
+  if(k==='?')return toggleHelp();if(k==='e')return exportView();if(k==='Escape'){if(!$('#help').hidden)return toggleHelp();return st.mode!=='idle'&&stop()}
   if(/^[1-9]$/.test(k)&&hosts[+k-1]){hi=+k-1;renderHosts()}
   else if(k==='l')live();else if(k==='r')run();else if(k==='m')mark();else if(k==='t')toggleTheme();else if(k==='h')loadHosts();
   else if(k==='x')loadXray();
