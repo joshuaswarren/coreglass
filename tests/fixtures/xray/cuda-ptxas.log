@@ -1,0 +1,12 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function 'gemm_tiled_kernel' for 'sm_89'
+ptxas info    : Function properties for gemm_tiled_kernel
+ptxas         .byte 4
+ptxas info    : Used 168 registers, 12288 bytes smem, 360 bytes cmem[0], used 2 barriers
+ptxas info    : 24 bytes stack frame, 8 bytes spill stores, 12 bytes spill loads
+ptxas info    : Compile time = 12.45 ms
+ptxas info    : Compiling entry function 'rmsnorm_kernel' for 'sm_89'
+ptxas info    : Function properties for rmsnorm_kernel
+ptxas         .byte 4
+ptxas info    : Used 40 registers, 512 bytes smem
+ptxas info    : Compile time = 2.10 ms

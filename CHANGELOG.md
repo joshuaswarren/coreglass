@@ -64,6 +64,14 @@
 - Honeykrisp AGX `* shader:` stat lines now surface alu/uniforms/threads/
   preamble-inst in row notes, an 'ALU instructions, all shaders' compile
   row, and an 'ALU instruction share' headroom row.
+- `coreglass xray` ingests cuda-xray `ptxas -v` stderr and `cuobjdump
+  --dump-sass` text (`cuda-xray:ptxas-sass`: per-kernel registers,
+  smem/cmem/lmem/stack, barriers, spill bytes, SASS instruction and
+  local-op counts with spill/occupancy/local-memory flags), cpu-xray
+  `pprof` markdown reports (`cpu-xray:pprof-text`: attributed/flat/
+  cumulative sample-% table), and metal-xray `analyze` TG-SRAM/occupancy
+  fields (disjoint threadgroup peak/reclaimable, private alloca, PSO
+  threads/TG cap as reflection rows, bank-conflict array counts).
 - A built-in `local` target ("This machine") is always in the target list
   unless the hosts file defines its own `ssh = "local"` entry, so a fresh
   install can watch and profile the machine it runs on (#40, #43).

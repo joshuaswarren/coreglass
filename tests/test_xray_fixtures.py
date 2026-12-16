@@ -29,7 +29,8 @@ class FixtureIngest(unittest.TestCase):
         tools = set(self.report["tools"])
         self.assertEqual(tools, {
             "ane-run:exec-time", "ane-run:exec-time-raw", "chrome-trace:trace-events",
-            "cpu-xray:live-receipt", "cuda-xray:analyze", "cuda-xray:dossier",
+            "cpu-xray:live-receipt", "cpu-xray:pprof-text",
+            "cuda-xray:analyze", "cuda-xray:dossier", "cuda-xray:ptxas-sass",
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
             "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
@@ -69,6 +70,94 @@ class FixtureIngest(unittest.TestCase):
         self.assertAlmostEqual(hot["share"], 0.412, places=3)
         amdahl = [h for h in self.report["headroom"] if h.get("tool") == "cpu-xray:live-receipt"]
         self.assertTrue(any(h["ceiling"] == 1.7 and h["unit"] == "x program" for h in amdahl))
+
+    def test_cuda_ptxas_resource_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] != "instrs"]
+        # One stable unit per metric: a registers row and a spill-bytes row
+        # per kernel (arch-suffixed labels keep multi-SM dumps distinct).
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89]")
+        self.assertEqual(gemm["value"], 168)
+        self.assertEqual(gemm["unit"], "registers")
+        self.assertIn("168 regs", gemm["note"])
+        self.assertIn("12288 B smem", gemm["note"])
+        spill = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89] spill bytes")
+        self.assertEqual(spill["value"], 20)  # 8 spill stores + 12 spill loads
+        self.assertEqual(spill["unit"], "spill-B")
+        rms = next(r for r in rows if r["label"] == "rmsnorm_kernel [sm_89]")
+        self.assertEqual(rms["value"], 40)
+        self.assertEqual(rms["unit"], "registers")
+        self.assertEqual(
+            next(r for r in rows
+                 if r["label"] == "rmsnorm_kernel [sm_89] spill bytes")["value"], 0)
+        comp = [c for c in self.report["compile"]
+                if c["label"] == "ptxas compile time"]
+        self.assertAlmostEqual(comp[0]["value"], 14.55)
+        flags = " ".join(self.report["flags"])
+        self.assertIn("register spilling", flags)
+        self.assertIn("occupancy cliff", flags)
+
+    def test_cuda_sass_instruction_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] == "instrs"]
+        self.assertEqual(len(rows), 2)
+        gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89] SASS instrs")
+        self.assertEqual(gemm["value"], 6)
+        notes = " ".join(str(a.get("note")) for a in self.report["attribution"]
+                         if a.get("tool") == "cuda-xray:ptxas-sass")
+        self.assertIn("2 local mem ops", notes)
+        self.assertIn("1 BAR ops", notes)
+        flags = " ".join(self.report["flags"])
+        self.assertIn("LDL/STL", flags)
+
+    def test_ptxas_multi_arch_no_phantom_rows(self):
+        # One kernel name under two target SMs: one row per arch, zero
+        # arch-less phantom rows, and arch-less "Function properties"
+        # headers fold onto the kernel in flight.
+        text = (
+            "ptxas info    : Compiling entry function 'kern' for 'sm_80'\n"
+            "ptxas info    : Function properties for kern\n"
+            "    Used 20 registers, 8 bytes spill stores, 4 bytes spill loads\n"
+            "ptxas info    : Compiling entry function 'kern' for 'sm_90'\n"
+            "ptxas info    : Function properties for kern\n"
+            "    Used 30 registers, 16 bytes spill stores, 4 bytes spill loads\n"
+        )
+        rec = xray._cuda_ptxas_sass_text(text, "mem:<two-arch>")
+        rows = [a for a in rec["attribution"] if a["unit"] in ("registers", "spill-B")]
+        labels = {r["label"]: r for r in rows}
+        self.assertEqual(sorted(labels), [
+            "kern [sm_80]", "kern [sm_80] spill bytes",
+            "kern [sm_90]", "kern [sm_90] spill bytes"])
+        self.assertEqual(labels["kern [sm_80]"]["value"], 20)
+        self.assertEqual(labels["kern [sm_80] spill bytes"]["value"], 12)
+        self.assertEqual(labels["kern [sm_90]"]["value"], 30)
+        self.assertEqual(labels["kern [sm_90] spill bytes"]["value"], 20)
+
+    def test_cpu_xray_pprof_rows(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:pprof-text"]
+        self.assertEqual(len(rows), 3)
+        top = rows[0]
+        self.assertEqual(top["label"], "matmul")
+        self.assertAlmostEqual(top["value"], 38.5)
+        self.assertAlmostEqual(top["share"], 0.385, places=3)  # real flat%, not renormalized
+        self.assertIn("src/mm.c:88", top["note"])
+
+    def test_metal_tgsram_occupancy_rows(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool") == "metal-xray:analyze"]
+        peak = next(r for r in rows if r["label"] == "peak threadgroup (disjoint)")
+        self.assertEqual(peak["value"], 16840)
+        cap = next(r for r in rows if r["label"] == "PSO max threads/TG")
+        self.assertEqual(cap["value"], 576)
+        self.assertEqual(cap["prov"], "reflection")
+        self.assertIn("not_occupancy", cap["note"])
+        bca = next(r for r in rows if r["label"] == "bank-conflict arrays")
+        self.assertEqual(bca["value"], 2)
+        self.assertEqual(bca["unit"], "arrays")
+        self.assertIn("tileA[32x64]", bca["note"])
+        self.assertIn("static_layout_hypothesis", bca["note"])
+        flags = " ".join(self.report["flags"])
+        self.assertIn("bank conflicts", flags)
+        self.assertIn("tileB[64x16]", flags)
 
     def test_omarchy_census_shares(self):
         rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:op-census"]
@@ -131,10 +220,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 19)
+        self.assertEqual(s["counts"]["receipts"], 22)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 19)
+        self.assertEqual(len(s["tools"]), 22)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -192,7 +281,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 19)
+        self.assertEqual(out["counts"]["receipts"], 22)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:
