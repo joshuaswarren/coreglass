@@ -849,7 +849,7 @@ class Diff(unittest.TestCase):
                          {"before": 7.0, "after": 6.0, "delta": -1.0})
 
 
-# Format-faithful synthetic RADV_DEBUG=shaders text: the real Mesa
+# Format-faithful synthetic RADV_DEBUG=shaderstats text: the real Mesa
 # src/amd/vulkan/radv_pipeline.c block (name line, "*** SHADER STATS ***",
 # "Name: value" rows, asterisk closer), not a real device capture.
 RADV_SHADERS = """radv: fullscreen triangle
@@ -922,7 +922,7 @@ ANE_ISLANDS = {
 
 class ShaderDbRadv(unittest.TestCase):
     def test_parse_radv_shader_stats(self):
-        # Format-faithful synthetic `RADV_DEBUG=shaders` text in the real Mesa
+        # Format-faithful synthetic `RADV_DEBUG=shaderstats` text in the real Mesa
         # radv_pipeline.c block format, not a real device capture.
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "radv.log", RADV_SHADERS)
@@ -934,7 +934,7 @@ class ShaderDbRadv(unittest.TestCase):
         notes = " ".join(a["note"] or "" for a in rec["attribution"])
         self.assertIn("4 max waves", notes)  # Subgroups per SIMD -> max_waves
         flags = " ".join(rec["flags"])
-        self.assertIn("14 spills", flags)  # 2 spilled SGPR + 12 spilled VGPR
+        self.assertIn("12 spilled VGPRs / 2 spilled SGPRs", flags)  # register files stay apart
         compile_labels = [c["label"] for c in rec["compile"]]
         self.assertIn("spill-free shaders", compile_labels)
 

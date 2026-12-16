@@ -1,4 +1,4 @@
-"""coreglass app | build | compare | ingest-lab | xray | live | hosts | run | phases   (python -m coreglass --help)"""
+"""coreglass app | build | compare | ingest-lab | xray | live | hosts | doctor | run | phases   (python -m coreglass --help)"""
 
 import argparse
 import json
@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, ingest, ledger, live, remote, xray
+from . import app, build as builder, compare, doctor, ingest, ledger, live, remote, xray
 
 
 def build(args):
@@ -214,6 +214,13 @@ def main(argv=None):
     hs = sub.add_parser("hosts", help="preflight each target: reachable, arch, model, quiet, GPU lock, MLX")
     hs.add_argument("names", nargs="*", help="hosts.toml names or ssh aliases (default: every configured host)")
     hs.set_defaults(fn=lambda a: remote.hosts_cmd(a.names))
+
+    dr = sub.add_parser("doctor", aliases=["probe"],
+                        help="which profiling backends are live on a target (Honeykrisp AGX, ANE, RADV, Xe, CUDA, "
+                             "Metal, CPU), why the others are not, and the capture command `xray` reads")
+    dr.add_argument("target", nargs="?", default="local", help="hosts.toml name, ssh alias, or 'local' (default)")
+    dr.add_argument("--json", action="store_true", help="print the backend table as JSON")
+    dr.set_defaults(fn=lambda a: doctor.doctor_cmd(a.target, a.json))
 
     rn = sub.add_parser("run", help="capture a host while running steps on it; refuses unless the host is quiet")
     rn.add_argument("host", help="hosts.toml name or ssh alias")
