@@ -32,8 +32,8 @@ def _xray_cmd(args):
     report = xray.ingest(args.paths)
     if args.bundle:
         Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
-    if args.summary is not None:
-        out = json.dumps(xray.summarize(report, args.summary), indent=1)
+    if args.summary:
+        out = json.dumps(xray.summarize(report, args.top), indent=1)
     else:
         out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
     if args.out:
@@ -43,6 +43,13 @@ def _xray_cmd(args):
               f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+
+
+def _positive_int(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return n
 
 
 def duration(text):
@@ -120,11 +127,15 @@ def main(argv=None):
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
-    x.add_argument("--json", action="store_true", help="print the report dict instead of markdown")
-    x.add_argument("--summary", nargs="?", const=10, type=int, metavar="N", default=None,
+    x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
+                                                       "(implied by --summary)")
+    x.add_argument("--summary", action="store_true",
                    help="print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the "
-                        "report; N bounds each ranked list (default 10)")
-    x.add_argument("-o", "--out", help="write the markdown report to a file (default: stdout)")
+                        "report; pair with --top")
+    x.add_argument("--top", type=_positive_int, metavar="N", default=10,
+                   help="bound each ranked list in --summary output (default 10; must be >= 1)")
+    x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
+                                       "(markdown, or summary JSON with --summary)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")
     x.set_defaults(fn=lambda a: _xray_cmd(a))

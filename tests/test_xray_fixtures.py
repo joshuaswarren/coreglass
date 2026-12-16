@@ -177,7 +177,7 @@ class Summary(unittest.TestCase):
         paths = [str(p) for p in fixture_paths()]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            cli.main(["xray", *paths, "--summary", "5"])
+            cli.main(["xray", *paths, "--summary", "--top", "5"])
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)

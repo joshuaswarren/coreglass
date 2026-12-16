@@ -1097,7 +1097,7 @@ def summarize(report, top=10):
                             "prov": a.get("prov"), "tool": a.get("tool"), "src": a.get("src"),
                             "note": a.get("note")})
     headroom = []
-    for h in sorted((h for h in report["headroom"] if _num(h.get("factor"))),
+    for h in sorted((h for h in report["headroom"] if _num(h.get("factor")) is not None),
                     key=lambda h: -h["factor"])[:top]:
         headroom.append({"label": h.get("label"), "factor": h.get("factor"),
                          "headroom_pct": h.get("headroom_pct"), "value": h.get("value"),

@@ -790,11 +790,42 @@ class Cli(unittest.TestCase):
             buf = __import__("io").StringIO()
             import contextlib
             with contextlib.redirect_stdout(buf):
-                cli.main(["xray", str(p), "--summary", "1"])
+                cli.main(["xray", str(p), "--summary", "--top", "1"])
             out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], xray.SUMMARY_SCHEMA)
         self.assertEqual(len(out["tracks"]), 1)
         self.assertIn("bottlenecks", out)
+
+    def test_xray_subcommand_summary_flag_before_path(self):
+        # `--summary RECEIPT` must work too: the flag takes no argument.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "t.jsonl", SUSHI_TIMELINE)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", "--summary", str(p)])
+            out = json.loads(buf.getvalue())
+        self.assertEqual(out["schema"], xray.SUMMARY_SCHEMA)
+
+    def test_xray_subcommand_top_rejects_non_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "t.jsonl", SUSHI_TIMELINE)
+            import contextlib
+            with contextlib.redirect_stderr(__import__("io").StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(p), "--summary", "--top", "0"])
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(p), "--summary", "--top", "-3"])
+
+    def test_summary_keeps_zero_factor_headroom(self):
+        # A numeric factor of 0 is a measurement, not a missing score.
+        report = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                  "sources", "flags", "skipped")}
+        report["headroom"] = [{"label": "at ceiling", "factor": 0, "headroom_pct": 0.0,
+                               "value": 1.0, "ceiling": 1.0, "unit": "x", "tool": "t", "src": "s"},
+                              {"label": "unscored", "factor": None, "tool": "t", "src": "s"}]
+        s = xray.summarize(report)
+        self.assertEqual([h["label"] for h in s["headroom"]], ["at ceiling"])
 
 
 if __name__ == "__main__":
