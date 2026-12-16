@@ -917,6 +917,14 @@ def _shaderdb(path, rows):
             note_bits.append(f"{scratch} B scratch")
         if gprs:
             note_bits.append(f"{gprs} gprs")
+        if f.get("alu"):
+            note_bits.append(f"{f['alu']} alu")
+        if f.get("uniforms"):
+            note_bits.append(f"{f['uniforms']} uniforms")
+        if f.get("threads"):
+            note_bits.append(f"{f['threads']} threads")
+        if f.get("preamble_inst"):
+            note_bits.append(f"{f['preamble_inst']} preamble inst")
         if f.get("max_waves"):
             note_bits.append(f"{f['max_waves']} max waves")
         if r.get("count", 1) > 1:
@@ -936,14 +944,25 @@ def _shaderdb(path, rows):
                          if not (r["fields"].get("spills", 0) + r["fields"].get("fills", 0)))
         out["meta"].update({"max_gprs": gpr_max, "max_scratch_bytes": scratch_max,
                             "total_spill_ops": spill_total})
+        alu_total = sum(r["fields"].get("alu", 0) for r in dedup.values())
+        instr_total = sum(r["fields"].get("instrs", r["fields"].get("instructions", 0))
+                          for r in dedup.values())
         out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit in (
             ("unique shaders", unique, "shaders"), ("spill-free shaders", spill_free, "shaders"),
             ("spill and fill ops, all shaders", spill_total, "ops"), ("largest register count", gpr_max, "gprs"),
             ("largest scratch", scratch_max, "B"))]
+        if alu_total:
+            out["compile"].append(_comp("shader", "ALU instructions, all shaders",
+                                        alu_total, "instrs", src))
         out["headroom"].append(_head(
             "spill-free shader share", 100.0 * spill_free / unique,
             100.0, "%", src, prov="modeled",
             note="share of unique captured shaders with zero spill/fill ops"))
+        if alu_total and instr_total:
+            out["headroom"].append(_head(
+                "ALU instruction share", 100.0 * alu_total / instr_total,
+                100.0, "%", src, prov="measured",
+                note="ALU ops as a share of all instructions across captured shaders"))
     return out
 
 
@@ -1344,6 +1363,25 @@ def diff(before, after, top=10):
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             "value_totals": totals}
+
+
+def diff_gate(d):
+    """The worst regression in a --diff report, as (percent_over_before, row).
+
+    Percent is measured against the before value; a row that grew from zero is
+    an infinite regression. Rows whose direction is not `regression` and rows
+    without numeric before/after never trip the gate. None means pass."""
+    worst = None
+    for r in d.get("deltas", []):
+        if r.get("direction") != "regression":
+            continue
+        b, a = r.get("before"), r.get("after")
+        if not isinstance(b, (int, float)) or not isinstance(a, (int, float)):
+            continue
+        pct = float("inf") if b == 0 else 100.0 * (a - b) / abs(b)
+        if worst is None or pct > worst[0]:
+            worst = (pct, r)
+    return worst
 
 
 def diff_markdown(d, title="xray diff"):

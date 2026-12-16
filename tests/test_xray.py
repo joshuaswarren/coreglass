@@ -613,7 +613,8 @@ class Compile(unittest.TestCase):
         rec = parsed(SHADERDB_TEXT, "shaderdb.log")
         self.assertEqual({c["label"]: c["value"] for c in rec["compile"]}, {
             "unique shaders": 2, "spill-free shaders": 1, "spill and fill ops, all shaders": 13,
-            "largest register count": 67, "largest scratch": 8192})
+            "largest register count": 67, "largest scratch": 8192,
+            "ALU instructions, all shaders": 3410})
 
 
 class Malformed(unittest.TestCase):
@@ -938,6 +939,24 @@ class ShaderDbRadv(unittest.TestCase):
         self.assertIn("spill-free shaders", compile_labels)
 
 
+class AgxAluStats(unittest.TestCase):
+    def test_agx_fields_reach_notes_and_compile(self):
+        # Format-faithful synthetic Honeykrisp AGX stderr (src/util/shader_stats.xml
+        # AGX2 field order), not a real device capture.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "agx.log", SHADERDB_TEXT)
+            rec = xray.parse(p)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("2610 alu", notes)
+        self.assertIn("432 uniforms", notes)
+        self.assertIn("1024 threads", notes)
+        self.assertIn("12 preamble inst", notes)
+        compile_labels = [c["label"] for c in rec["compile"]]
+        self.assertIn("ALU instructions, all shaders", compile_labels)
+        headroom_labels = [h["label"] for h in rec["headroom"]]
+        self.assertIn("ALU instruction share", headroom_labels)
+
+
 class AneIslands(unittest.TestCase):
     def test_parse_ane_islands_receipt(self):
         # Synthetic omarchy-ane encoder-islands receipt (schema-faithful shape,
@@ -1123,6 +1142,48 @@ class Cli(unittest.TestCase):
         self.assertIn("## Value totals", md)
         self.assertIn("counts:", md)
         self.assertNotIn("\"schema\"", md)
+
+    def test_xray_subcommand_diff_ci_gate(self):
+        # CENSUS: rms_norm gpu-ms goes 4.0 -> 5.0 = +25%; matmul_bf16 drops
+        # (improvement) and must never trip the gate.
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "before.json", CENSUS_BEFORE)
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            out_buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(out_buf):
+                cli.main(["xray", "--diff", str(b), str(a), "--ci-gate", "50"])
+            err_buf = __import__("io").StringIO()
+            with contextlib.redirect_stdout(__import__("io").StringIO()), \
+                    contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(["xray", "--diff", str(b), str(a), "--ci-gate", "10"])
+            self.assertEqual(cm.exception.code, 3)
+            self.assertIn("rms_norm", err_buf.getvalue())
+            self.assertIn("25.0%", err_buf.getvalue())
+            # Gate only applies to --diff
+            with contextlib.redirect_stderr(__import__("io").StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(b), "--ci-gate", "10"])
+
+    def test_diff_gate_ignores_improvements_and_non_numeric(self):
+        def rep(rows):
+            r = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                 "sources", "flags", "skipped")}
+            r["attribution"] = rows
+            return r
+        b = rep([{"component": "gpu", "label": "down", "value": 10.0, "unit": "ms",
+                  "tool": "t", "src": "s"},
+                 {"component": "gpu", "label": "new", "value": 0.0, "unit": "ms",
+                  "tool": "t", "src": "s"}])
+        a = rep([{"component": "gpu", "label": "down", "value": 5.0, "unit": "ms",
+                  "tool": "t", "src": "s"},
+                 {"component": "gpu", "label": "new", "value": 2.0, "unit": "ms",
+                  "tool": "t", "src": "s"}])
+        worst = xray.diff_gate(xray.diff(b, a))
+        # 0 -> 2 is an infinite regression and wins over any finite pct.
+        self.assertEqual(worst[0], float("inf"))
+        self.assertEqual(worst[1]["label"], "new")
 
     def test_xray_subcommand_diff_carries_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -33,6 +33,12 @@
   `omarchy-ane.parakeet-encoder-islands.v1` receipts (per-variant encoder wall
   and summed ANE exec_ms, submission counts, hidden/transcript divergence
   flags).
+- `coreglass xray --diff A B --ci-gate PCT` exits 3 when the worst
+  `regression` row grew more than PCT percent of its before value (a
+  0-to-nonzero move counts as infinite) - the CI/RSI-1 regression tripwire.
+- Honeykrisp AGX `* shader:` stat lines now surface alu/uniforms/threads/
+  preamble-inst in row notes, an 'ALU instructions, all shaders' compile
+  row, and an 'ALU instruction share' headroom row.
 - A built-in `local` target ("This machine") is always in the target list
   unless the hosts file defines its own `ssh = "local"` entry, so a fresh
   install can watch and profile the machine it runs on (#40, #43).
