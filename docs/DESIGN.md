@@ -374,8 +374,8 @@ Acceptance for each producer:
    command lists it under `stats` (`agx_stats`, `ane_stats`, plus `drm:<driver>` for the card's DRM
    driver — `asahi`/`apple` on Apple Silicon under Asahi Linux, `aurora` under the Aurora kernel the
    m5 runs — and `vulkan:honeykrisp` when the Honeykrisp ICD is installed, by name or as Mesa's
-   `libvulkan_asahi.so` behind `asahi_icd.<arch>.json`, so local profiling on an m5 shows its GPU
-   instead of hiding it).
+   `libvulkan_asahi.so` behind `asahi_icd.<arch>.json` beside an Apple GPU (distro Mesa ships that file
+   on every host), so local profiling on an m5 shows its GPU instead of hiding it).
 2. Run `coreglass run <host>` with the built-in probe (set `ane_cmd` for the ANE step). Then run
    `coreglass phases captures/<file>.jsonl`. `gpu_busy` (or `ane_busy`) reads ≥ 0.9 in the matmul (or
    ANE encoder) phase and ≤ 0.05 in the idle phase.

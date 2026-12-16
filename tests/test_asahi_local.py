@@ -144,6 +144,27 @@ class PreflightProbe(unittest.TestCase):
         self.assertIn("agx_stats", pf["stats"])
         self.assertIn("vulkan:honeykrisp", pf["stats"])
 
+    def test_distro_mesa_asahi_icd_without_an_apple_gpu_is_not_honeykrisp(self):
+        """spark and jarvis-ml as found 2026-12-15: distro Mesa ships asahi_icd.json (libvulkan_asahi) next to
+        every other Mesa ICD on NVIDIA hosts with no Apple GPU (DRM driver nvidia, no agx_stats)."""
+        with TemporaryDirectory() as tmp:
+            icd = Path(tmp) / "icd.d"
+            icd.mkdir()
+            (icd / "asahi_icd.json").write_text('{"ICD": {"library_path": "libvulkan_asahi.so"}}')
+            (icd / "nvidia_icd.json").write_text('{"ICD": {"library_path": "libGLX_nvidia.so.0"}}')
+            sysroot = Path(tmp) / "sysroot"
+            card(str(sysroot / "class" / "drm"), "card0", "nvidia", {})
+            pf = self.preflight(sysroot, icd)
+        self.assertNotIn("vulkan:honeykrisp", pf["stats"])
+
+    def test_preflight_apple_gpu_signals_match_the_sampler(self):
+        """Drift guard: the library-named Honeykrisp ICD counts only beside an Apple GPU, and the probe's list
+        of Apple GPU signals must cover every Apple DRM driver the sampler knows."""
+        m = re.search(r"apple_gpu = any\(stats\[k\] for k in \(([^)]*)\)\)", remote.PREFLIGHT)
+        self.assertIsNotNone(m, "preflight no longer derives apple_gpu from a literal tuple")
+        self.assertEqual(set(ast.literal_eval("(" + m.group(1) + ")")),
+                         {"agx_stats"} | {f"drm:{d}" for d in sampler.APPLE_DRM})
+
     def test_llvmpipe_alone_is_not_honeykrisp(self):
         with TemporaryDirectory() as tmp:
             icd = Path(tmp) / "icd.d"
