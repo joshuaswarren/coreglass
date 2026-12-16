@@ -212,6 +212,10 @@ Honeykrisp a dispatch that follows another in its submission runs from that one'
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`); `--bundle out.json` also writes a `coreglass/v1`
 bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the report to a file.
+`--diff BEFORE AFTER` diffs two receipts — or two saved `--json` reports — as an ABBA pair
+(`coreglass/xray-diff/v1`): attribution rows ranked by absolute value delta with a regression/improvement
+direction tag, share shifts, rows new or removed between the runs, and per-unit value totals. `--top N`
+bounds each list.
 `--summary` prints the ranked bottleneck view instead (`coreglass/xray-summary/v1`), bounded by `--top N`
 (default 10): the top attribution
 shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced
