@@ -194,7 +194,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split |
 | cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
-| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines; `RADV_DEBUG=shaders` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure); RADV SGPRs/VGPRs/spilled/Code size/LDS/Scratch/Subgroups-per-SIMD (mapped to max waves) in notes |
+| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines; `RADV_DEBUG=shaders` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure); AGX alu/uniforms/threads/preamble, RADV SGPRs/VGPRs/spilled/Code size/LDS/Scratch/Subgroups-per-SIMD (as max waves) in notes; ALU instruction share in headroom |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
@@ -216,6 +216,13 @@ bundle of the headroom rows so `coreglass build` renders them as findings. `-o f
 (`coreglass/xray-diff/v1`): attribution rows ranked by absolute value delta with a regression/improvement
 direction tag, share shifts, rows new or removed between the runs, and per-unit value totals. `--top N`
 bounds each list; `--compare` prints the diff as a markdown table instead of JSON.
+`--ci-gate PCT` exits 3 when the worst `regression` row grew more than PCT percent of its
+before value — the RSI-1/CI red flag on a speedup loop. The gate is evaluated over all diff
+rows before `--top` truncation. A matched row counts by the adverse move as a percent of its
+baseline (a 0→nonzero move counts as infinite, direction-aware so rate drops trip it too).
+`new`/`removed` rows are listed in the diff for review but never trip the gate: they have no
+matched baseline to measure a percent against, and kernel renames would read as infinite
+regressions. `changed` and `improvement` rows never trip the gate either.
 `--summary` prints the ranked bottleneck view instead (`coreglass/xray-summary/v1`), bounded by `--top N`
 (default 10): the top attribution
 shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced

@@ -1,5 +1,8 @@
-compiling fixture shaders
-CS shader: 3420 instrs, 3100 alu, 12:4 spills:fills, 88 gprs, 0 sends, scheduled with mode top-down
-VS shader: 900 instrs, 800 alu, 0:0 spills:fills, 32 gprs, 0 sends
-FS shader: 1500 instrs, 1200 alu, 0:2 spills:fills, 512 B scratch, 48 gprs, 1 sends
-CS shader: 3420 instrs, 3100 alu, 12:4 spills:fills, 88 gprs, 0 sends, scheduled with mode top-down
+# Real Honeykrisp AGX stderr capture (not synthetic):
+# joshuaswarren/omarchy-mlx receipt ns2397/receipts/2026-10-07-bf16-direct-gemm/jw16/nnprobe-shaderdb-venv-c1.txt
+CS shader: 165 instrs, 150 alu, 150 fscib, 120 ic, 1338 code size, 25 gprs, 58 uniforms, 0 scratch, 1024 threads, 2 loops, 0:0 spills:fills, 129 preamble inst
+CS shader: 17 instrs, 8 alu, 8 fscib, 0 ic, 116 code size, 7 gprs, 28 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 24 preamble inst
+CS shader: 17 instrs, 9 alu, 9 fscib, 0 ic, 116 code size, 7 gprs, 28 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 24 preamble inst
+CS shader: 214 instrs, 162 alu, 162 fscib, 120 ic, 1674 code size, 27 gprs, 116 uniforms, 0 scratch, 1024 threads, 2 loops, 0:0 spills:fills, 136 preamble inst
+CS shader: 2999 instrs, 2787 alu, 2787 fscib, 1404 ic, 22600 code size, 71 gprs, 432 uniforms, 0 scratch, 1024 threads, 3 loops, 0:0 spills:fills, 261 preamble inst
+CS shader: 337 instrs, 259 alu, 259 fscib, 110 ic, 2526 code size, 111 gprs, 78 uniforms, 0 scratch, 896 threads, 2 loops, 0:0 spills:fills, 60 preamble inst

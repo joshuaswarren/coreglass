@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 import tomllib
 from datetime import datetime, timezone
@@ -35,6 +36,11 @@ def _xray_cmd(args, parser):
         parser.error("receipt paths or --diff BEFORE AFTER required")
     if args.compare and not args.diff:
         parser.error("--compare only applies to --diff")
+    if args.ci_gate is not None and not args.diff:
+        parser.error("--ci-gate only applies to --diff")
+    if args.ci_gate is not None and \
+            not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
+        parser.error("--ci-gate must be a finite non-negative percent")
     if args.diff:
         report = None
         if args.bundle or args.summary or args.json:
@@ -50,6 +56,18 @@ def _xray_cmd(args, parser):
                 parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
         d = xray.diff(before, after, args.top)
         out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
+        if args.ci_gate is not None:
+            worst = xray.diff_gate(d)
+            if worst and worst[0] > args.ci_gate:
+                pct, row = worst
+                if args.out:
+                    Path(args.out).write_text(out)
+                print(out)
+                sys.stderr.write(
+                    f"ci-gate: '{row.get('label')}' regressed "
+                    f"{pct:.1f}% of its {row.get('unit')} baseline "
+                    f"(threshold {args.ci_gate}%)\n")
+                raise SystemExit(3)
     else:
         report = xray.ingest(args.paths)
         if args.bundle:
@@ -167,6 +185,12 @@ def main(argv=None):
                         "new and removed attribution rows")
     x.add_argument("--compare", action="store_true",
                    help="with --diff: print the diff as a markdown table instead of JSON")
+    x.add_argument("--ci-gate", type=float, metavar="PCT", default=None,
+                   help="with --diff: exit 3 when the worst 'regression' row grew "
+                        "more than PCT percent of its before value (CI/RSI-1 gate). "
+                        "Evaluated over all matched deltas before --top truncation; "
+                        "'new'/'removed' rows are listed in the diff but out of "
+                        "gate scope (no baseline for a percent)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
