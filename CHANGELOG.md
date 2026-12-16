@@ -1,17 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### Added
 
-- `coreglass xray` reads timeline traces and compile statistics next to the
-  static profiler receipts: omarchy-mlx GPU profile streams (one span per
-  Vulkan dispatch), metal-xray `sushi.timeline.v1` files, Chrome and Perfetto
-  trace JSON, cuda-xray `profile` and `analyze-trace` output, `ane-run --time`
-  and `--time-raw` timings, and mil-hwxc benchmark and plan JSON. The report
-  (`coreglass/xray-report/v2`) gains a `timeline` section (spans, time
-  covered, window, median and p99 per track) and a `compile` section (ANE
-  programs and task descriptors, shader totals).
+- `coreglass xray <receipt> [...]`: one report from the receipts profiler
+  tools already write. It reads cuda-xray analyze, dossier and world-model
+  JSON, metal-xray analyze JSON, cpu-xray receipts, AGX and Xe shaderdb logs
+  and the omarchy-mlx op census, and prints bottleneck attribution and
+  roofline headroom (#39).
+- `coreglass xray` also reads timeline traces and compile statistics:
+  omarchy-mlx GPU profile streams (one span per Vulkan dispatch), metal-xray
+  `sushi.timeline.v1` files, Chrome and Perfetto trace JSON, cuda-xray
+  `profile` and `analyze-trace` output, `ane-run --time` and `--time-raw`
+  timings, and mil-hwxc benchmark and plan JSON. The report
+  (`coreglass/xray-report/v2`) has a `timeline` section (spans, time covered,
+  window, median and p99 per track) and a `compile` section (ANE programs and
+  task descriptors, shader totals) (#47).
+- A built-in `local` target ("This machine") is always in the target list
+  unless the hosts file defines its own `ssh = "local"` entry, so a fresh
+  install can watch and profile the machine it runs on (#40, #43).
+- Discrete GPUs on Linux appear in live captures and in `coreglass hosts`:
+  NVIDIA cards through `nvidia-smi`, AMD and Intel cards through the counters
+  their DRM drivers export (#41).
+- macOS targets: the sampler and the preflight run on Apple Silicon Macs under
+  macOS (#42, #44, #45).
 
 ### Fixed
 
