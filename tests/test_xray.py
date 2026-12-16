@@ -825,6 +825,28 @@ class Diff(unittest.TestCase):
         d = xray.diff(rep(90.0, "%"), rep(80.0, "%"))
         self.assertEqual(d["deltas"][0]["direction"], "changed")
 
+    def test_diff_repeated_keys_sum_before_matching(self):
+        # Two rows sharing (component, label, tool) fold into one summed value,
+        # so the ranked delta agrees with the per-unit totals.
+        def rep(rows):
+            r = {k: [] for k in ("attribution", "headroom", "timeline", "compile", "tools",
+                                 "sources", "flags", "skipped")}
+            r["attribution"] = rows
+            return r
+        b = rep([{"component": "gpu", "label": "k", "value": 4.0, "unit": "gpu-ms",
+                  "tool": "omarchy-mlx", "src": "s"},
+                 {"component": "gpu", "label": "k", "value": 3.0, "unit": "gpu-ms",
+                  "tool": "omarchy-mlx", "src": "s"}])
+        a = rep([{"component": "gpu", "label": "k", "value": 6.0, "unit": "gpu-ms",
+                  "tool": "omarchy-mlx", "src": "s"}])
+        d = xray.diff(b, a)
+        self.assertEqual(d["deltas"][0]["before"], 7.0)
+        self.assertEqual(d["deltas"][0]["after"], 6.0)
+        self.assertEqual(d["deltas"][0]["delta"], -1.0)
+        self.assertIn("summed", d["deltas"][0]["note"])
+        self.assertEqual(d["value_totals"]["gpu-ms"],
+                         {"before": 7.0, "after": 6.0, "delta": -1.0})
+
 
 class Cli(unittest.TestCase):
     def test_xray_reads_a_trace_end_to_end(self):
@@ -945,6 +967,43 @@ class Cli(unittest.TestCase):
                     cli.main(["xray", str(b), "--diff", str(b), str(a)])
                 with self.assertRaises(SystemExit):
                     cli.main(["xray"])
+
+    def test_xray_subcommand_diff_rejects_incompatible_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "before.json", CENSUS_BEFORE)
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            import contextlib
+            with contextlib.redirect_stderr(__import__("io").StringIO()):
+                for extra in ("--json", "--summary", "--bundle"):
+                    args = ["xray", "--diff", str(b), str(a), extra]
+                    if extra == "--bundle":
+                        args.append(str(Path(tmp) / "out.json"))
+                    with self.assertRaises(SystemExit, msg=extra):
+                        cli.main(args)
+
+    def test_xray_subcommand_diff_missing_or_unreadable_side(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            garbage = write(tmp, "notes.txt", "not a receipt at all")
+            import contextlib
+            with contextlib.redirect_stderr(__import__("io").StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", "--diff", str(Path(tmp) / "gone.json"), str(a)])
+                # An unreadable receipt side is an error, not a silent all-removed diff.
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", "--diff", str(garbage), str(a)])
+
+    def test_xray_subcommand_diff_carries_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "before.json", CENSUS_BEFORE)
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", "--diff", str(b), str(a)])
+            out = json.loads(buf.getvalue())
+        self.assertIn("skipped", out["before"])
+        self.assertIn("skipped", out["after"])
 
 
 if __name__ == "__main__":

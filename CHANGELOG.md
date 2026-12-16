@@ -21,7 +21,7 @@
   (`coreglass/xray-summary/v1`) — top attribution shares, largest headroom
   factors, busiest device tracks, and caveats, each row tagged with the
   receipt that produced it.
-- `coreglass xray --diff BEFORE AFTER [--top N]`: ABBA comparison of two
+- `coreglass xray --diff BEFORE AFTER [--top N]`: before/after diff of two
   receipts or saved `--json` reports (`coreglass/xray-diff/v1`) — attribution
   rows ranked by absolute value delta with a regression/improvement tag,
   share shifts, rows new or removed between the runs, and per-unit value

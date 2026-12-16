@@ -35,8 +35,17 @@ def _xray_cmd(args, parser):
         parser.error("receipt paths or --diff BEFORE AFTER required")
     if args.diff:
         report = None
+        if args.bundle or args.summary or args.json:
+            parser.error("--diff cannot be combined with --bundle, --summary or --json")
+        for side in args.diff:
+            if not Path(side).is_file():
+                parser.error(f"--diff: no such file: {side}")
         before = xray.load_report(args.diff[0])
         after = xray.load_report(args.diff[1])
+        for side, report_d in (("before", before), ("after", after)):
+            if not report_d["attribution"] and report_d.get("skipped"):
+                reasons = "; ".join(s.get("error", "?") for s in report_d["skipped"])
+                parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
         out = json.dumps(xray.diff(before, after, args.top), indent=1)
     else:
         report = xray.ingest(args.paths)
@@ -150,7 +159,7 @@ def main(argv=None):
     x.add_argument("--top", type=_positive_int, metavar="N", default=10,
                    help="bound each ranked list in --summary/--diff output (default 10; must be >= 1)")
     x.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"),
-                   help="diff two receipts or saved --json reports as an ABBA comparison "
+                   help="diff two receipts or saved --json reports side by side "
                         "(coreglass/xray-diff/v1 JSON): ranked value deltas, share shifts, "
                         "new and removed attribution rows")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "

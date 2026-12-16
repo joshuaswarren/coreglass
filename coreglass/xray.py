@@ -1161,8 +1161,23 @@ def _diff_row(row, prefix):
             "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note")}
 
 
+def _diff_fold(rows):
+    """One row per match key: repeated (component, label, tool) rows sum their
+    values and shares so the ranked delta agrees with the per-unit totals."""
+    if len(rows) == 1:
+        return rows[0]
+    row = dict(rows[0])
+    vals = [r.get("value") for r in rows]
+    row["value"] = sum(vals) if all(isinstance(v, (int, float)) for v in vals) else None
+    shares = [r.get("share") for r in rows]
+    row["share"] = sum(shares) if all(isinstance(s, (int, float)) for s in shares) else None
+    note = row.get("note")
+    row["note"] = (note + "; " if note else "") + f"{len(rows)} same-key rows summed"
+    return row
+
+
 def diff(before, after, top=10):
-    """ABBA view of two xray reports (`coreglass/xray-diff/v1`): matched
+    """Before/after view of two xray reports (`coreglass/xray-diff/v1`): matched
     attribution rows ranked by absolute value delta with a direction tag
     (regression for time going up, improvement for rates going up), rows only
     in `after` as `new`, rows only in `before` as `removed`, and per-unit value
@@ -1173,12 +1188,13 @@ def diff(before, after, top=10):
     def _num(v):
         return v if isinstance(v, (int, float)) else None
 
-    bmap = {}
+    bmap, amap = {}, {}
     for r in before.get("attribution", []):
-        bmap.setdefault(_diff_key(r), r)
-    amap = {}
+        bmap.setdefault(_diff_key(r), []).append(r)
     for r in after.get("attribution", []):
-        amap.setdefault(_diff_key(r), r)
+        amap.setdefault(_diff_key(r), []).append(r)
+    bmap = {k: _diff_fold(v) for k, v in bmap.items()}
+    amap = {k: _diff_fold(v) for k, v in amap.items()}
 
     deltas, new_rows, removed, unchanged = [], [], [], 0
     for key, b in bmap.items():
@@ -1216,8 +1232,10 @@ def diff(before, after, top=10):
                              "delta": round(at - bt, 6)}
 
     return {"schema": DIFF_SCHEMA,
-            "before": {"tools": before.get("tools", []), "sources": before.get("sources", [])},
-            "after": {"tools": after.get("tools", []), "sources": after.get("sources", [])},
+            "before": {"tools": before.get("tools", []), "sources": before.get("sources", []),
+                       "skipped": before.get("skipped", [])},
+            "after": {"tools": after.get("tools", []), "sources": after.get("sources", []),
+                      "skipped": after.get("skipped", [])},
             "counts": {"matched": len([k for k in bmap if k in amap]),
                        "changed": len(deltas), "unchanged": unchanged,
                        "new": len(new_rows), "removed": len(removed)},
