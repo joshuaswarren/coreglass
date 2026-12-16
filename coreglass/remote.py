@@ -129,12 +129,23 @@ stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat 
           ("ane_stats", SYS + "/class/accel/accel*/device/ane_stats"))}
 stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))
 # Keep in sync with sampler.DRM_GPUS (tests/test_asahi_local.py guards the drift). `asahi`/`apple`
-# is the Apple Silicon GPU under Asahi Linux, where Honeykrisp is the userspace Vulkan driver.
-for drv in ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple"):
+# is the Apple Silicon GPU under Asahi Linux, where Honeykrisp is the userspace Vulkan driver;
+# `aurora` is the same GPU under the Aurora kernel the m5 runs.
+for drv in ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple", "aurora"):
     stats[f"drm:{drv}"] = any(os.path.basename(os.path.realpath(d + "/driver")) == drv
                               for d in glob.glob(SYS + "/class/drm/card*/device") if os.path.exists(d + "/driver"))
+def honeykrisp(icd):
+    # Mesa ships Honeykrisp as libvulkan_asahi.so behind asahi_icd.<arch>.json (the m5's Borealis fork keeps both
+    # names), so the file name alone misses the system install
+    if "honeykrisp" in os.path.basename(icd):
+        return True
+    try:
+        with open(icd) as f:
+            return "libvulkan_asahi" in f.read()
+    except OSError:
+        return False
 stats["vulkan:honeykrisp"] = ("honeykrisp" in os.environ.get("VK_ICD_FILENAMES", "")
-                             or any("honeykrisp" in os.path.basename(p) for p in glob.glob(ICD + "/*.json")))
+                             or any(honeykrisp(p) for p in glob.glob(ICD + "/*.json")))
 stats["vulkaninfo"] = bool(shutil.which("vulkaninfo"))
 accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []

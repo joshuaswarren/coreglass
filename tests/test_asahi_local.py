@@ -1,7 +1,8 @@
 """Apple Silicon under Asahi Linux (the m5): the local GPU must be first-class, not hidden.
 
 Regression tests for JOSHUA #12826: on m5-linux the Apple GPU is bound to the `asahi` DRM
-driver (older kernels: `apple`) and Vulkan runs through the Honeykrisp ICD, so the
+driver (older kernels: `apple`; the Aurora kernel: `aurora`) and Vulkan runs through the
+Honeykrisp ICD (libvulkan_asahi.so behind asahi_icd.<arch>.json), so the
 sampler's GPU list and the preflight probe must know both, or `coreglass hosts`/`live`/`run`
 on the m5 show no GPU at all.
 """
@@ -61,6 +62,17 @@ class AsahiDrmGpus(unittest.TestCase):
             card(tmp, "card1", "agx", {"gpu_busy_percent": "9\n"})
             self.assertEqual(sampler.drm_gpus(tmp), {})
 
+    def test_m5_aurora_kernel_gpu_is_sampled_and_its_display_card_is_not(self):
+        """The m5 as found 2026-12-15: the Aurora kernel binds the GPU (apple,agx-g17s) to `aurora` on card1;
+        card2 is the display controller (`apple-drm`), not a GPU."""
+        model = "Apple MacBook Pro (14-inch PROLED XDR, M5 Max, 2026)"
+        with TemporaryDirectory() as tmp:
+            card(tmp, "card1", "aurora", {"agx_stats": "busy_ns 900\njobs 3\n", "uevent": "DRIVER=aurora\n"})
+            card(tmp, "card2", "apple-drm", {"uevent": "DRIVER=apple-drm\n"})
+            gpus = sampler.drm_gpus(tmp, model=model)
+        self.assertEqual(list(gpus), ["aurora:card1"])
+        self.assertEqual(gpus["aurora:card1"]["name"], model)
+
 
 class PreflightProbe(unittest.TestCase):
     def test_preflight_driver_list_matches_the_sampler(self):
@@ -104,6 +116,43 @@ class PreflightProbe(unittest.TestCase):
             pf = json.loads(p.stdout)
         self.assertIn("vulkan:honeykrisp", pf["stats"])
         self.assertNotIn("drm:asahi", pf["stats"])
+
+    def preflight(self, sysroot, icd):
+        env = {**os.environ, "COREGLASS_SYSFS": str(sysroot), "COREGLASS_VK_ICD_DIR": str(icd)}
+        env.pop("VK_ICD_FILENAMES", None)
+        p = subprocess.run([sys.executable, "-", "", "", "[]"], input=remote.PREFLIGHT,
+                           text=True, capture_output=True, timeout=30, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_m5_aurora_gpu_and_honeykrisp_behind_the_asahi_icd(self):
+        """The m5 as found 2026-12-15: GPU driver `aurora`, and Honeykrisp (Mesa's libvulkan_asahi.so; on the m5
+        the Borealis fork, "derived from Honeykrisp") behind asahi_icd.aarch64.json. No ICD file there is named
+        honeykrisp and VK_ICD_FILENAMES is unset."""
+        with TemporaryDirectory() as tmp:
+            icd = Path(tmp) / "icd.d"
+            icd.mkdir()
+            (icd / "asahi_icd.aarch64.json").write_text(
+                '{"ICD": {"api_version": "1.4.335", "library_path": "/usr/lib/libvulkan_asahi.so"}, '
+                '"file_format_version": "1.0.1"}')
+            (icd / "lvp_icd.json").write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+            sysroot = Path(tmp) / "sysroot"
+            card(str(sysroot / "class" / "drm"), "card1", "aurora", {"agx_stats": "busy_ns 900\njobs 3\n"})
+            card(str(sysroot / "class" / "drm"), "card2", "apple-drm", {})
+            pf = self.preflight(sysroot, icd)
+        self.assertIn("drm:aurora", pf["stats"])
+        self.assertIn("agx_stats", pf["stats"])
+        self.assertIn("vulkan:honeykrisp", pf["stats"])
+
+    def test_llvmpipe_alone_is_not_honeykrisp(self):
+        with TemporaryDirectory() as tmp:
+            icd = Path(tmp) / "icd.d"
+            icd.mkdir()
+            (icd / "lvp_icd.json").write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+            sysroot = Path(tmp) / "sysroot"
+            sysroot.mkdir()
+            pf = self.preflight(sysroot, icd)
+        self.assertNotIn("vulkan:honeykrisp", pf["stats"])
 
 
 if __name__ == "__main__":
