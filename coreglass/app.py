@@ -5,6 +5,7 @@ Captures and rendered frames live under $XDG_DATA_HOME/coreglass.
 """
 
 import json
+import math
 import mimetypes
 import os
 import shutil
@@ -19,7 +20,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, livepage, remote, theme
+from . import apppage, build, compare, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -31,6 +32,7 @@ class App:
     def __init__(self):
         (DATA / "captures").mkdir(parents=True, exist_ok=True)
         (DATA / "out").mkdir(parents=True, exist_ok=True)
+        (DATA / "xray").mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.session, self.mode, self.target, self.capture = None, "idle", None, None
         self.log, self.error, self.cancel = [], None, threading.Event()
@@ -195,6 +197,76 @@ class App:
         rel = out.relative_to(DATA)
         return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None}
 
+    # -- x-ray receipts ----------------------------------------------------------------------
+    def _xray_path(self, name):
+        """Resolve a receipt name inside the drop dir; Path(name).name also blocks traversal."""
+        p = DATA / "xray" / Path(name).name
+        if not p.is_file():
+            raise SystemExit(f"no such xray receipt: {name}")
+        return p
+
+    def xray_receipts(self):
+        files = [{"name": p.name, "bytes": p.stat().st_size,
+                  "when": datetime.fromtimestamp(p.stat().st_mtime).strftime("%b %d %H:%M")}
+                 for p in sorted((DATA / "xray").glob("*"), key=lambda p: p.stat().st_mtime,
+                                 reverse=True) if p.is_file()]
+        return {"dir": str(DATA / "xray"), "files": files}
+
+    def xray_ingest(self, src):
+        """Copy an existing receipt file into the xray drop dir and relist.
+        Only files that parse to at least one attribution row are accepted -
+        the endpoint must not become an arbitrary file-copy primitive."""
+        p = Path(src)
+        if not p.is_file():
+            raise SystemExit(f"no such file: {src}")
+        try:
+            rep = xray.load_report(p)
+        except SystemExit:
+            raise
+        except (ValueError, KeyError, OSError) as e:
+            raise SystemExit(f"not a parseable xray receipt: {e}") from e
+        if not rep.get("attribution"):
+            raise SystemExit(f"not a parseable xray receipt: {src}")
+        dest = DATA / "xray" / p.name
+        if p.resolve() != dest.resolve():
+            shutil.copy2(p, dest)
+        return self.xray_receipts()
+
+    def xray_report(self, name):
+        """The normalized xray report for one receipt (coreglass/xray-report/v2)."""
+        return xray.load_report(self._xray_path(name))
+
+    def xray_diff(self, before, after, top=None, gate=None):
+        """The before/after diff of two receipts (coreglass/xray-diff/v1), with
+        the optional gate verdict evaluated over every diff row."""
+        b_path = self._xray_path(before)
+        a_path = self._xray_path(after)
+        sides = {"before": xray.load_report(b_path), "after": xray.load_report(a_path)}
+        for side, rep in sides.items():
+            if not rep["attribution"] and rep.get("skipped"):
+                reasons = "; ".join(s.get("error", "?") for s in rep["skipped"])
+                raise SystemExit(f"{side}: no attribution rows parsed ({reasons})")
+        d = xray.diff(sides["before"], sides["after"], top)
+        if gate is not None:
+            if not (gate == gate and 0 <= gate < float("inf")):
+                raise SystemExit("--gate must be a finite non-negative percent")
+            worst = xray.diff_gate(d)
+            d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
+                         "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
+        return d
+
+
+def _jsonable(o):
+    """Strict-JSON copy: non-finite floats (a gate trip on a zero baseline is
+    an infinite percent) become None so the body parses in a real browser."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    return o
+
 
 def handler(app):
     class Handler(LiveHandler):
@@ -205,7 +277,8 @@ def handler(app):
             return app.target or "coreglass"
 
         def json(self, obj, code=200):
-            self.send_body(json.dumps(obj), "application/json", code)
+            # allow_nan=False fails loud if anything non-finite survives _jsonable.
+            self.send_body(json.dumps(_jsonable(obj), allow_nan=False), "application/json", code)
 
         def do_GET(self):
             url = urlparse(self.path)
@@ -227,13 +300,44 @@ def handler(app):
                 return self.json(app.captures())
             if path == "/api/phases":
                 return self.json(app.phases(q["name"]))
+            if path == "/api/xray":
+                return self.json(app.xray_receipts())
+            if path == "/api/xray/report":
+                if q.get("name") is None:
+                    return self.json({"error": "missing query param: name"}, 400)
+                try:
+                    return self.json(app.xray_report(q["name"]))
+                except SystemExit as e:
+                    return self.json({"error": str(e)}, 400)
+            if path == "/api/xray/diff":
+                if q.get("before") is None or q.get("after") is None:
+                    return self.json({"error": "missing query params: before, after"}, 400)
+                try:
+                    top = int(q["top"]) if q.get("top") else None
+                    gate = float(q["gate"]) if q.get("gate") else None
+                    return self.json(app.xray_diff(q["before"], q["after"], top, gate))
+                except (SystemExit, ValueError) as e:
+                    return self.json({"error": str(e)}, 400)
             if path.startswith("/out/"):
                 f = (DATA / unquote(path)[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
                     return self.send_body(f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
             self.send_error(404)
 
+        def _loopback_only(self):
+            """The app binds 127.0.0.1; reject cross-origin/DNS-rebind posts:
+            Host must be this server's loopback host:port, and a present Origin
+            must be the same origin."""
+            port = self.server.server_address[1]
+            ok = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            if self.headers.get("Host") not in ok:
+                return True
+            origin = self.headers.get("Origin")
+            return origin is not None and urlparse(origin).netloc not in ok
+
         def do_POST(self):
+            if self._loopback_only():
+                return self.send_error(403)
             url = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             actions = {
@@ -246,6 +350,7 @@ def handler(app):
                 "/api/build": lambda: self.json(app.build(q["name"], q.get("reference", "1") == "1",
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
+                "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
             }
             if url.path not in actions:
                 return self.send_error(404)
@@ -253,6 +358,8 @@ def handler(app):
                 actions[url.path]()
             except SystemExit as e:
                 self.json({"error": str(e)}, 400)
+            except KeyError as e:
+                self.json({"error": f"missing query param: {e}"}, 400)
 
     return Handler
 

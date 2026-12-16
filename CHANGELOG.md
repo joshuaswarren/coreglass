@@ -41,6 +41,12 @@
   direction-aware for rate units); `new`/`removed` rows are listed in the
   diff but out of gate scope (no matched baseline for a percent). Non-finite
   or negative thresholds are rejected as usage errors.
+- The desktop app (`coreglass app`) gained an X-Ray sidebar: receipts dropped
+  into `~/.local/share/coreglass/xray/` (or ingested via `POST
+  /api/xray/ingest`) render the full v2 report - tools, flags, attribution,
+  headroom, compile rows and skips - and any two receipts can be tagged
+  BEFORE/AFTER and diffed (`GET /api/xray/diff`) with an optional ci-gate
+  percent, showing ranked deltas, new/removed rows and the gate verdict.
 - Honeykrisp AGX `* shader:` stat lines now surface alu/uniforms/threads/
   preamble-inst in row notes, an 'ALU instructions, all shaders' compile
   row, and an 'ALU instruction share' headroom row.

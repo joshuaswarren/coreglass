@@ -2,6 +2,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -76,8 +77,9 @@ def get(port, path):
         return e.code, e.read()
 
 
-def post(port, path):
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST")
+def post(port, path, headers=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST",
+                                 headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
@@ -120,6 +122,126 @@ class Sessions(unittest.TestCase):
             until(lambda: made[0].stopped)
             self.assertTrue(made[0].stopped)
             self.assertIs(a.session, made[1])
+
+
+def write_xray(path, rows):
+    """A previously written xray-report/v2 dict -> verbatim through load_report."""
+    path.write_text(json.dumps({
+        "schema": "coreglass/xray-report/v2", "tools": ["t"], "sources": [],
+        "flags": [], "skipped": [], "timeline": [], "compile": [], "meta": {},
+        "headroom": [], "attribution": rows}))
+
+
+def row(label, value, unit="ms"):
+    return {"component": "gpu", "label": label, "value": value, "unit": unit,
+            "tool": "t", "src": "s"}
+
+
+class Xray(unittest.TestCase):
+    def test_xray_endpoints_list_ingest_report_diff_and_gate(self):
+        before = {"kernel_a": row("kernel_a", 10.0), "kernel_b": row("kernel_b", 5.0)}
+        after = {"kernel_a": row("kernel_a", 20.0), "kernel_b": row("kernel_b", 2.5),
+                 "kernel_new": row("kernel_new", 1.0)}
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            src = Path(tmp) / "src"
+            src.mkdir()
+            write_xray(src / "before.json", list(before.values()))
+            write_xray(src / "after.json", list(after.values()))
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, body = post(port, f"/api/xray/ingest?path={urllib.parse.quote(str(src / 'before.json'))}")
+                self.assertEqual(code, 200)
+                self.assertEqual([f["name"] for f in json.loads(body)["files"]], ["before.json"])
+                post(port, f"/api/xray/ingest?path={urllib.parse.quote(str(src / 'after.json'))}")
+                code, body = get(port, "/api/xray")
+                self.assertEqual(code, 200)
+                names = {f["name"] for f in json.loads(body)["files"]}
+                self.assertEqual(names, {"before.json", "after.json"})
+                code, body = get(port, "/api/xray/report?name=before.json")
+                self.assertEqual(code, 200)
+                self.assertEqual([(r["label"], r["value"]) for r in json.loads(body)["attribution"]],
+                                 [("kernel_a", 10.0), ("kernel_b", 5.0)])
+                code, body = get(port, "/api/xray/diff?before=before.json&after=after.json&gate=50")
+                d = json.loads(body)
+                self.assertEqual(code, 200)
+                worst = {r["label"]: r for r in d["deltas"]}
+                self.assertEqual(worst["kernel_a"]["direction"], "regression")
+                self.assertEqual(worst["kernel_b"]["direction"], "improvement")
+                self.assertEqual([r["label"] for r in d["new"]], ["kernel_new"])
+                self.assertTrue(d["gate"]["tripped"])
+                self.assertEqual(d["gate"]["worst"]["row"]["label"], "kernel_a")
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_xray_rejects_traversal_bad_names_and_bad_gates(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            (data / "xray" / "one.json").write_text("{}")
+            write_xray(data / "xray" / "b.json", [row("k", 1.0)])
+            write_xray(data / "xray" / "a.json", [row("k", 2.0)])
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, body = get(port, "/api/xray/report?name=..%2F..%2Fetc%2Fpasswd")
+                self.assertEqual(code, 400)
+                self.assertIn("no such", body.decode())
+                code, body = get(port, "/api/xray/diff?before=one.json&after=nope.json")
+                self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/diff?before=one.json&after=a.json")
+                self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/diff?before=b.json&after=a.json&gate=nan")
+                self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/report")
+                self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/diff?before=b.json")
+                self.assertEqual(code, 400)
+                code, body = post(port, "/api/xray/ingest")
+                self.assertEqual(code, 400)
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_xray_diff_gate_body_is_strict_json(self):
+        """A gate trip on a zero baseline is an infinite percent; the API body
+        must never contain a bare `Infinity` token (JSON.parse rejects it)."""
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            write_xray(data / "xray" / "b.json", [row("k", 0.0)])
+            write_xray(data / "xray" / "a.json", [row("k", 5.0)])
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, body = get(port, "/api/xray/diff?before=b.json&after=a.json&gate=50")
+                self.assertEqual(code, 200)
+                self.assertNotIn(b"Infinity", body)
+                d = json.loads(body)
+                self.assertTrue(d["gate"]["tripped"])
+                self.assertIsNone(d["gate"]["worst"]["pct"])
+            finally:
+                server.shutdown(); server.server_close()
+
+    def test_xray_ingest_requires_same_origin_and_a_real_receipt(self):
+        """The POST surface is loopback-only (Host/Origin) and ingest only
+        accepts files that parse to attribution rows - not arbitrary copies."""
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
+            (data / "xray").mkdir(parents=True, exist_ok=True)
+            secret = data / "secret.txt"
+            secret.write_text("not a receipt")
+            server = serve(a)
+            try:
+                port = server.server_address[1]
+                code, _ = post(port, "/api/xray/ingest?path=x",
+                               headers={"Origin": "http://evil.example"})
+                self.assertEqual(code, 403)
+                code, _ = post(port, "/api/theme?name=omarchy",
+                               headers={"Host": "evil.example"})
+                self.assertEqual(code, 403)
+                code, body = post(port, "/api/theme?name=omarchy",
+                                  headers={"Origin": "http://127.0.0.1:%d" % port})
+                self.assertEqual(code, 200)
+                code, body = post(port, f"/api/xray/ingest?path={secret}")
+                self.assertEqual(code, 400)
+                self.assertFalse((data / "xray" / "secret.txt").exists())
+            finally:
+                server.shutdown(); server.server_close()
 
 
 class Handler(unittest.TestCase):
