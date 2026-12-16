@@ -1,0 +1,20 @@
+// Hawkeye cell: quantized-precision on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Optimized: int8 operands loaded 4-per-uint, integer dot, fp32 scale fixup.
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : enable
+#extension GL_EXT_shader_8bit_storage : enable
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer X { int8_t x[]; };
+layout(set = 0, binding = 1) readonly buffer W { int8_t w[]; };
+layout(set = 0, binding = 2) readonly buffer XS { float xs[]; };
+layout(set = 0, binding = 3) readonly buffer WS { float ws[]; };
+layout(set = 0, binding = 4) writeonly buffer Out { float outv[]; };
+uniform int N;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(N)) return;
+    int acc = 0;
+    for (int k = 0; k < 4; ++k)
+        acc += int(x[i * 4 + k]) * int(w[i * 4 + k]);
+    outv[i] = float(acc) * xs[i] * ws[i];
+}

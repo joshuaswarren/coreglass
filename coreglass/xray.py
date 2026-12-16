@@ -48,6 +48,9 @@ Timeline traces (one span model: track, name, start, duration):
   ane-run --time-raw   one integer per line: per-call exec time in ns, call order
   mil-hwxc benchmark   schema "mil-hwxc.h13-linux-benchmark.v1": per-program
                        transfer / submit / readback samples on the ANE
+  hawkeye check        schema "coreglass/hawkeye-check/v1": a Hawkeye matrix
+                       cell check — naive vs optimized kernel times plus
+                       the profiler metrics that prove the strategy engaged
 
 Compile statistics:
 
@@ -1228,6 +1231,56 @@ def _ane_islands(d, path):
     return out
 
 
+def _hawkeye_check(d, path):
+    """A coreglass/hawkeye-check/v1 receipt: naive vs optimized kernel times
+    plus the profiler counters that prove the strategy engaged. When the
+    named cell exists in the matrix the verdict is recomputed from the
+    receipt's numbers — the receipt's own flags are never trusted."""
+    src = _src(path)
+    out = {"tool": "hawkeye", "kind": "check", "attribution": [], "headroom": [],
+           "flags": [], "meta": {}, "timeline": []}
+    chip, strategy = d.get("chip"), d.get("strategy")
+    out["meta"] = {"chip": chip, "strategy": strategy, "workload": d.get("workload"),
+                   "naive_us": d.get("naive_us"), "optimized_us": d.get("optimized_us")}
+
+    # Recompute the cell check when the matrix has the cell; fall back to the
+    # receipt's own verdict fields otherwise.
+    evald = None
+    try:
+        from . import hawkeye
+        _dir, cfg, problems = hawkeye._load_cell(chip, strategy)
+        if cfg is not None:
+            evald = hawkeye.evaluate_check(cfg, d)
+    except (ImportError, SystemExit, OSError, ValueError):
+        evald = None
+    if evald is not None:
+        out["meta"]["verdict"] = evald["verdict"]
+        out["meta"]["speedup"] = evald["speedup"]
+        out["meta"]["expected_gain_min"] = evald["expected_gain_min"]
+        out["meta"]["checks"] = evald["checks"]
+        out["flags"] += [f"check: {p}" for p in evald["problems"]]
+        for c in evald["checks"]:
+            if c["got"] is not None:
+                out["attribution"].append(_att(
+                    "gpu", f"{chip}/{strategy} {c['metric']}", c["got"], "counter", src,
+                    note=f"{c['backend']}: want {c['op']} {c['want']}; "
+                         f"{'ok' if c['ok'] else 'FAILED'}"))
+    else:
+        out["flags"].append(f"no matrix cell for {chip}/{strategy}; "
+                            "receipt verdict taken as reported")
+        out["meta"]["verdict"] = d.get("verdict")
+        out["meta"]["speedup"] = d.get("speedup")
+
+    naive_us, opt_us = d.get("naive_us"), d.get("optimized_us")
+    if isinstance(naive_us, (int, float)) and isinstance(opt_us, (int, float)) \
+            and naive_us > 0 and opt_us > 0:
+        out["meta"]["speedup"] = round(naive_us / opt_us, 3)
+        out["headroom"].append(_head(
+            f"{chip}/{strategy} optimized kernel time vs naive", opt_us, naive_us, "us", src,
+            note="headroom = share of naive kernel time eliminated"))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Detection and ingestion
 # ---------------------------------------------------------------------------
@@ -1264,6 +1317,8 @@ def _detect_json(d):
         return "vulkan-compile"
     if schema == "omarchy-ane.parakeet-encoder-islands.v1":
         return "ane-islands"
+    if schema == "coreglass/hawkeye-check/v1":
+        return "hawkeye-check"
     return None
 
 
@@ -1303,7 +1358,8 @@ def parse(path):
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
-                      "ane-islands": _ane_islands}[kind]
+                      "ane-islands": _ane_islands,
+                      "hawkeye-check": _hawkeye_check}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None

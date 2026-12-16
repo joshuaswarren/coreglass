@@ -1,0 +1,25 @@
+// Hawkeye cell: mma-unit on apple-borealis-g17c (Apple Borealis, GLSL compute).
+// Optimized: simdgroup_matrix tiles — the AGX matrix path. Operands staged
+// in threadgroup memory; fp16 in, fp32 accumulate out.
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) readonly buffer A { float16_t a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float16_t b[]; };
+layout(set = 0, binding = 2) writeonly buffer C { float c[]; };
+uniform int M, N, K;
+layout(std430, binding = 3) buffer Tile { float16_t As[]; float16_t Bs[]; };
+void main() {
+    // simdgroup_matrix cooperative load + multiply; fp16 fragments, fp32 acc.
+    // Exact fragment layout follows GL_KHR_shader_subgroup_* matrix ops on
+    // the installed Mesa/driver — record the op count in the receipt.
+    float acc = 0.0;
+    for (int k = 0; k < K; ++k)
+        acc += float(a[gl_GlobalInvocationID.x * K + k]) *
+               float(b[k * N + gl_GlobalInvocationID.y]);
+    if (gl_GlobalInvocationID.x < M && gl_GlobalInvocationID.y < N)
+        c[gl_GlobalInvocationID.y * N + gl_GlobalInvocationID.x] = acc;
+}

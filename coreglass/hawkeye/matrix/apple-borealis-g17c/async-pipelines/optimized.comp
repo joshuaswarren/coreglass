@@ -1,0 +1,36 @@
+// Hawkeye cell: async-pipelines on apple-borealis-g17c (Apple Borealis, GLSL compute).
+// Optimized: double-buffered threadgroup tile — stage k+1 while computing k.
+// AGX has no cp.async; the pipeline rides barrier() + memoryBarrier() ordering.
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) writeonly buffer C { float c[]; };
+layout(std430, binding = 2) buffer Tile { float t[]; };
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    // prologue: stage 0
+    for (uint i = tid; i < 64u * 8u; i += 64u) {
+        uint r = i / 8u, cc = i % 8u;
+        t[r * 72u + cc * 8u] = a[r * 64u + cc * 8u];
+    }
+    barrier();
+    float acc = 0.0;
+    for (int t = 0; t < 8; ++t) {
+        // issue next stage into the upper half of the buffer (no wait)
+        if (t + 1 < 8) {
+            for (uint i = tid; i < 64u * 8u; i += 64u) {
+                uint r = i / 8u, cc = i % 8u;
+                t[64u * 8u + r * 72u + cc * 8u] =
+                    a[((t + 1) * 8u + r) * 64u + cc * 8u];
+            }
+            barrier();
+        }
+        for (int k = 0; k < 8; ++k)
+            acc += t[t * 512u + gl_LocalInvocationID.y * 72u + uint(k)];
+        barrier();
+        if (t == 7) {
+            uint ty = gl_WorkGroupID.y * 16u + gl_LocalInvocationID.y;
+            c[ty * 64u + gl_LocalInvocationID.x] = acc;
+        }
+    }
+}

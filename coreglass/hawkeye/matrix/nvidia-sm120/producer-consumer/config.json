@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "producer-consumer",
+ "workload": "pipe_pc_128",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.35
+  },
+  "metrics": [
+   {
+    "name": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "op": ">=",
+    "value": 0.4,
+    "backend": "ncu",
+    "note": "producer/consumer overlap keeps warps resident through both phases"
+   },
+   {
+    "name": "sm__inst_executed_pipe_lsu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "LSU stays busy on copies while tensor/FP pipes compute"
+   }
+  ]
+ },
+ "notes": "Named barriers (bar.sync/bar.arrive with explicit barrier ids) are the mechanism; mbarrier is the sm_90+ object-passing alternative."
+}

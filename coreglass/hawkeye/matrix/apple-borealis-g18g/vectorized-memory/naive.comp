@@ -1,0 +1,12 @@
+// Hawkeye cell: vectorized-memory on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Naive: one float per invocation — 4 B transactions, one FMA of ILP per issue.
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Y { float y[]; };
+layout(set = 0, binding = 1) readonly buffer X { float x[]; };
+uniform float a;
+uniform int N;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < uint(N)) y[i] = a * x[i] + y[i];
+}

@@ -1,0 +1,21 @@
+// Hawkeye cell: shared-memory-layout on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Optimized: padded row stride (64+1) rotates each row off the same bank
+// phase; threadgroup loads go through wider access where alignment allows.
+#version 450
+layout(local_size_x = 64, local_size_y = 1) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) writeonly buffer C { float c[]; };
+layout(std430, binding = 2) buffer Tile { float t[]; };
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    for (uint i = tid; i < 64u * 64u; i += 64u) {
+        uint r = i / 64u, cc = i % 64u;
+        t[r * 65u + cc] = a[r * 64u + cc];
+    }
+    barrier();
+    uint ty = gl_LocalInvocationID.y, tx = gl_LocalInvocationID.x;
+    float acc = 0.0;
+    for (int k = 0; k < 64; ++k)
+        acc += t[ty * 65u + uint(k)] * t[uint(k) * 65u + tx];
+    if (tx < 64u && ty < 64u) c[ty * 64u + tx] = acc;
+}

@@ -1,0 +1,21 @@
+// Hawkeye cell: multi-unit-coordination on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Optimized: 4 independent accumulators + unrolled k — four FMA chains in
+// flight per invocation; ALU stays issued.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(set = 0, binding = 2) writeonly buffer C { float c[]; };
+uniform int M, N, K;
+void main() {
+    ivec2 ij = ivec2(gl_GlobalInvocationID.xy);
+    if (ij.x >= M || ij.y >= N) return;
+    vec4 acc = vec4(0.0);
+    for (int k = 0; k + 3 < K; k += 4) {
+        acc.x += a[ij.y * K + k]     * b[(k) * N + ij.x];
+        acc.y += a[ij.y * K + k + 1] * b[(k + 1) * N + ij.x];
+        acc.z += a[ij.y * K + k + 2] * b[(k + 2) * N + ij.x];
+        acc.w += a[ij.y * K + k + 3] * b[(k + 3) * N + ij.x];
+    }
+    c[ij.y * N + ij.x] = acc.x + acc.y + acc.z + acc.w;
+}

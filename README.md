@@ -206,6 +206,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant encoder wall + summed ANE exec_ms, submission counts, hidden/transcript divergence flags |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
 | mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
+| coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
 last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on
@@ -243,6 +244,30 @@ shares, the largest headroom factors, and the busiest device tracks, each tagged
 it — the shape an agent or script asks "what is the bottleneck" in.
 Every row carries `prov` (`measured` for parsed counters, `modeled` for derived headroom with the rule stated) and
 `src`. Unrecognized files are listed under "Skipped", never guessed at.
+
+A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the profiler counters that prove a
+strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
+its numbers, never taken from the receipt's own flags.
+
+## Hawkeye matrix
+
+`coreglass/hawkeye` ships the Hawkeye unit-test matrix (after Tschand et al., "Hawkeye: Hardware-Aware GPU Kernel
+Optimization with Minimal Supervision", NeurIPS 2026): ten recurring kernel-optimization strategies crossed with
+the chips the fleet profiles — NVIDIA SM120, AMD RX 9070 (RDNA4), Intel Arc Pro B60 (Xe2), and two Apple Borealis
+SKUs. Each cell under `coreglass/hawkeye/matrix/<chip>/<strategy>/` pairs a naive kernel (the strategy's floor)
+with an expert reference kernel, a `config.json` naming the profiler metric that proves engagement plus the
+expected gain, and a `guide.md` on the protocol.
+
+```sh
+coreglass hawkeye list                     # chips x strategies coverage table
+coreglass hawkeye show nvidia-sm120 mma-unit
+coreglass hawkeye validate                 # every cell's config + files
+coreglass hawkeye check nvidia-sm120 mma-unit check.json   # score a receipt
+```
+
+Cells are `status: reference`, `verification: unverified` until someone runs them on the chip — the matrix never
+claims a run it did not have. The app shows the same grid under **Hawkeye** (`k`), including a receipt scorer per
+cell. `coreglass xray` ingests the same `hawkeye-check` receipts.
 
 ## Output
 

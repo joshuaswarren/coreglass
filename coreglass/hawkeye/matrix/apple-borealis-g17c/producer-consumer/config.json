@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g17c",
+ "strategy": "producer-consumer",
+ "workload": "pipe_pc_128",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.35
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "producer/consumer overlap keeps ALU issued through both phases"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "subgroup split must not cost occupancy"
+   }
+  ]
+ },
+ "notes": "Decoupling on AGX uses threadgroup flag words + barrier for visibility; simdgroup roles map to producer/consumer partitions. G17C column: baseline Borealis envelope."
+}

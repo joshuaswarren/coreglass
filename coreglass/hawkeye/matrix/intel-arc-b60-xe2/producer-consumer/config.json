@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "producer-consumer",
+ "workload": "pipe_pc_128",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.35
+  },
+  "metrics": [
+   {
+    "name": "gpu_engines_xe_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "producer/consumer overlap keeps the engine busy through both phases"
+   },
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "flag-spin cost is the EU price of decoupling; watch it"
+   }
+  ]
+ },
+ "notes": "Decoupling on Xe uses local-memory flag words + group_barrier for visibility; sub-group roles (producer vs consumer) map to SYCL sub_group partitions."
+}

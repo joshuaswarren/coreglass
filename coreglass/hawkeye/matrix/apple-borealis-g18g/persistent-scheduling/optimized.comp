@@ -1,0 +1,22 @@
+// Hawkeye cell: persistent-scheduling on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Optimized: persistent grid-stride over tiles — fixed work-group count
+// fills the device; prologue amortized, tail imbalance gone.
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(set = 0, binding = 2) writeonly buffer C { float c[]; };
+uniform int M, N, K, tiles_x, tiles_y, tiles_total;
+void main() {
+    uint tx = gl_LocalInvocationID.x;
+    uint ty = gl_LocalInvocationID.y;
+    for (uint tile = gl_WorkGroupID.x; tile < uint(tiles_total);
+         tile += gl_NumWorkGroups.x) {
+        uint txi = tile % uint(tiles_x), tyi = tile / uint(tiles_x);
+        uint row = tyi * 16u + ty, col = txi * 16u + tx;
+        float acc = 0.0;
+        for (int k = 0; k < K; ++k)
+            acc += a[row * uint(K) + uint(k)] * b[uint(k) * uint(N) + col];
+        if (row < uint(M) && col < uint(N)) c[row * uint(N) + col] = acc;
+    }
+}

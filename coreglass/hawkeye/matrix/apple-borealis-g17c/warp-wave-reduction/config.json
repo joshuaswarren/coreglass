@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g17c",
+ "strategy": "warp-wave-reduction",
+ "workload": "reduce_blk_1m",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.6
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "subgroup ops replace barrier+threadgroup round trips"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "occupancy must hold through the reduction"
+   }
+  ]
+ },
+ "notes": "AGX simdgroups are 32 wide; `subgroupAdd`/`subgroupBroadcast` cover the reduction without threadgroup memory or barriers. G17C column: baseline Borealis envelope."
+}

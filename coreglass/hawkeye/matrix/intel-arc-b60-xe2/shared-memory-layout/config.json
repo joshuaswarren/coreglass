@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "shared-memory-layout",
+ "workload": "sgemm_tile_64",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.35
+  },
+  "metrics": [
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "bank-conflict stalls drop EU stall cycles; keep as reference"
+   },
+   {
+    "name": "compute_units_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "CU occupancy must hold through the staging phase"
+   }
+  ]
+ },
+ "notes": "Xe local memory banks conflict when a wave's lanes hit the same bank phase; pad the row stride (64+1) or swizzle indices."
+}

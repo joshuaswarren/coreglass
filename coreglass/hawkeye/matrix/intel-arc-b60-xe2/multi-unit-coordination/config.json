@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "multi-unit-coordination",
+ "workload": "gemm_ilp_128",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "same instruction count; the win is issue density, not count"
+   },
+   {
+    "name": "gpu_engines_xe_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "fewer stalls per EU = higher sustained issue"
+   }
+  ]
+ },
+ "notes": "ILP via independent accumulators is the cheapest multi-unit trick on Xe too; combine with joint_matrix or wider loads for the full effect."
+}

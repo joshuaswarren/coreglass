@@ -1,0 +1,48 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "mma-unit",
+ "workload": "gemm_bf16_128x128x64",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "sm__inst_executed_pipe_tensor",
+    "op": ">=",
+    "value": 0.3,
+    "backend": "ncu",
+    "note": "tensor-pipe instruction share of issued math"
+   },
+   {
+    "name": "sm__inst_executed_pipe_fma",
+    "op": "<=",
+    "value": 0.35,
+    "backend": "ncu",
+    "note": "scalar FMA share collapses once mma.sync owns the multiply"
+   },
+   {
+    "name": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "op": ">=",
+    "value": 0.25,
+    "backend": "ncu"
+   }
+  ]
+ },
+ "notes": "SM120 supports mma.sync m16n8k16 bf16 on every SKU; tcgen05/TMEM is SM100/SM120a-class \u2014 do not cite it here without a capability check."
+}

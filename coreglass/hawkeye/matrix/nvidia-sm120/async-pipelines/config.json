@@ -1,0 +1,49 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "async-pipelines",
+ "workload": "gemm_async_128",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.4
+  },
+  "metrics": [
+   {
+    "name": "sm__inst_executed_pipe_tensor",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "async copy frees the LSU/L1 path for math; informational"
+   },
+   {
+    "name": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "op": ">=",
+    "value": 0.3,
+    "backend": "ncu",
+    "note": "occupancy during the copy phase is the signal"
+   },
+   {
+    "name": "launch__registers_per_thread",
+    "op": "<=",
+    "value": 128,
+    "backend": "ncu",
+    "note": "cp.async state must not blow the register budget"
+   }
+  ]
+ },
+ "notes": "cp.async is sm_80+; SM120 also has TMA for bulk tile moves \u2014 the mbarrier arrive/wait form is the Hopper-style upgrade path."
+}

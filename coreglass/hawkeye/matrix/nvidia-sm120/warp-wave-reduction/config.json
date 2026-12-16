@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "warp-wave-reduction",
+ "workload": "reduce_blk_1m",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.6
+  },
+  "metrics": [
+   {
+    "name": "smsp__inst_executed_op_shared_ld.sum",
+    "op": "<=",
+    "value": 0.2,
+    "backend": "ncu",
+    "note": "shared-memory ops in the reduction path ~0"
+   },
+   {
+    "name": "sm__inst_executed_pipe_xu",
+    "op": "<=",
+    "value": 0.5,
+    "backend": "ncu",
+    "note": "shuffle/match-pipe instructions are cheap vs barrier+shared round trips"
+   }
+  ]
+ },
+ "notes": "__shfl_xor_sync is a butterfly \u2014 every lane ends with the sum; __shfl_down_sync leaves it in lane 0. Both avoid shared entirely."
+}

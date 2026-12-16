@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "quantized-precision",
+ "workload": "quant_dot_i8_4k",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.9
+  },
+  "metrics": [
+   {
+    "name": "eu_active",
+    "op": "<=",
+    "value": 0.4,
+    "backend": "ze-metrics",
+    "note": "EU busy share drops with narrow loads + integer dot"
+   },
+   {
+    "name": "threads_in_flight",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "occupancy must not regress; informational"
+   }
+  ]
+ },
+ "notes": "Xe2 exposes dpas/dot-product class ops on some SKUs; on B60 the honest narrow path is int8 loads + integer MAC + fp32 scale fixup. Check EU activity and memory bytes moved."
+}

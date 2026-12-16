@@ -1,0 +1,19 @@
+// Hawkeye cell: persistent-scheduling on apple-borealis-g17c (Apple Borealis, GLSL compute).
+// Naive: one work-group per output tile; grid sized to tiles. Prologue cost
+// per tile, no work stealing on tail imbalance.
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(set = 0, binding = 2) writeonly buffer C { float c[]; };
+uniform int M, N, K, tiles_x, tiles_y;
+void main() {
+    uint tx = gl_WorkGroupID.x % uint(tiles_x);
+    uint ty = gl_WorkGroupID.y % uint(tiles_y);
+    uint row = ty * 16u + gl_LocalInvocationID.y;
+    uint col = tx * 16u + gl_LocalInvocationID.x;
+    float acc = 0.0;
+    for (int k = 0; k < K; ++k)
+        acc += a[row * uint(K) + uint(k)] * b[uint(k) * uint(N) + col];
+    if (row < uint(M) && col < uint(N)) c[row * uint(N) + col] = acc;
+}

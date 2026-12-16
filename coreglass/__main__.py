@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, ingest, ledger, live, remote, xray
+from . import app, build as builder, compare, doctor, export, hawkeye, ingest, ledger, live, remote, xray
 
 
 def build(args):
@@ -318,6 +318,20 @@ def main(argv=None):
     la.set_defaults(fn=lambda a: ledger.add_cmd(a.host, a.stack, a.captures))
     lsub.add_parser("render", help="rewrite docs/LEDGER.md from docs/ledger.json").set_defaults(
         fn=lambda a: ledger.render_cmd())
+
+    hk = sub.add_parser("hawkeye", help="the Hawkeye 10-strategy x per-chip unit-test matrix: "
+                                        "naive + optimized kernels, profiler checks, guides")
+    hsub = hk.add_subparsers(dest="hawkeye_cmd", required=True)
+    hsub.add_parser("list", help="chips x strategies coverage table").set_defaults(
+        fn=lambda a: hawkeye.list_cmd())
+    hs = hsub.add_parser("show", help="one cell's config, check contract and guide")
+    hs.add_argument("chip"); hs.add_argument("strategy")
+    hs.set_defaults(fn=lambda a: hawkeye.show_cmd(a.chip, a.strategy))
+    hsub.add_parser("validate", help="validate every cell's config.json and files").set_defaults(
+        fn=lambda a: hawkeye.validate_cmd())
+    hc = hsub.add_parser("check", help="score a hawkeye-check receipt against a cell")
+    hc.add_argument("chip"); hc.add_argument("strategy"); hc.add_argument("receipt")
+    hc.set_defaults(fn=lambda a: hawkeye.check_cmd(a.chip, a.strategy, a.receipt))
 
     args = ap.parse_args(argv)
     args.fn(args)

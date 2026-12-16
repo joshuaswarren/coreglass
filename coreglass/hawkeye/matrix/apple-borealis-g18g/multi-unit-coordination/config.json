@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g18g",
+ "strategy": "multi-unit-coordination",
+ "workload": "gemm_ilp_128",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "same instruction count; the win is issue density, not count"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "fewer stalls per thread = higher sustained issue"
+   }
+  ]
+ },
+ "notes": "ILP via independent accumulators is the cheapest multi-unit trick on AGX too; combine with matrix ops or wider loads for the full effect. G18G column: same backend, different register/occupancy envelope \u2014 keep cells separate so per-SKU counter drift stays visible."
+}

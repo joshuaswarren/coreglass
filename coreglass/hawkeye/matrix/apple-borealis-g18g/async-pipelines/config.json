@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g18g",
+ "strategy": "async-pipelines",
+ "workload": "gemm_async_128",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.4
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "overlapped staging keeps ALU issue density up"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "occupancy must hold through the pipeline"
+   }
+  ]
+ },
+ "notes": "AGX has no async-copy instruction; double-buffered threadgroup memory + barrier ordering is the pipeline. controlBarrier/memoryBarrier scope the sync when only memory ordering is needed. G18G column: same backend, different register/occupancy envelope \u2014 keep cells separate so per-SKU counter drift stays visible."
+}
