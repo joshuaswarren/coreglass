@@ -110,6 +110,29 @@ class FixtureIngest(unittest.TestCase):
         flags = " ".join(self.report["flags"])
         self.assertIn("LDL/STL", flags)
 
+    def test_ptxas_multi_arch_no_phantom_rows(self):
+        # One kernel name under two target SMs: one row per arch, zero
+        # arch-less phantom rows, and arch-less "Function properties"
+        # headers fold onto the kernel in flight.
+        text = (
+            "ptxas info    : Compiling entry function 'kern' for 'sm_80'\n"
+            "ptxas info    : Function properties for kern\n"
+            "    Used 20 registers, 8 bytes spill stores, 4 bytes spill loads\n"
+            "ptxas info    : Compiling entry function 'kern' for 'sm_90'\n"
+            "ptxas info    : Function properties for kern\n"
+            "    Used 30 registers, 16 bytes spill stores, 4 bytes spill loads\n"
+        )
+        rec = xray._cuda_ptxas_sass_text(text, "mem:<two-arch>")
+        rows = [a for a in rec["attribution"] if a["unit"] in ("registers", "spill-B")]
+        labels = {r["label"]: r for r in rows}
+        self.assertEqual(sorted(labels), [
+            "kern [sm_80]", "kern [sm_80] spill bytes",
+            "kern [sm_90]", "kern [sm_90] spill bytes"])
+        self.assertEqual(labels["kern [sm_80]"]["value"], 20)
+        self.assertEqual(labels["kern [sm_80] spill bytes"]["value"], 12)
+        self.assertEqual(labels["kern [sm_90]"]["value"], 30)
+        self.assertEqual(labels["kern [sm_90] spill bytes"]["value"], 20)
+
     def test_cpu_xray_pprof_rows(self):
         rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:pprof-text"]
         self.assertEqual(len(rows), 3)

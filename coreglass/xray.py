@@ -717,18 +717,21 @@ def _cuda_ptxas_sass_text(text, path):
         if m:
             name = m.group(1)
             arch = (m.group(2) if m.re is _CU_COMPILING else None) or cur_arch
-            cur = (name, arch)
-            if cur not in kernels:
+            if arch is None:
                 # "Function properties for X" / SASS headers repeat the name
-                # without the arch; fold them into the existing same-name
-                # kernel unless the arch really differs (multi-SM dumps).
-                same = [kk for kk in kernels if kk[0] == name]
-                if len(same) == 1 and (arch is None or same[0][1] in (None, arch)):
-                    cur = same[0]
-                else:
-                    kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0,
-                                    "sass_barriers": 0}
-                    order.append(cur)
+                # without an arch: keep the kernel in flight when it is the
+                # same name, else fold onto the most recent same-name kernel —
+                # never a phantom (name, None) row.
+                if cur is not None and cur[0] == name:
+                    continue
+                cur = next((kk for kk in reversed(order) if kk[0] == name),
+                           (name, None))
+            else:
+                cur = (name, arch)
+            if cur not in kernels:
+                kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0,
+                                "sass_barriers": 0}
+                order.append(cur)
             continue
         if cur is None:
             continue
