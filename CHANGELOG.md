@@ -21,11 +21,16 @@
   (`coreglass/xray-summary/v1`) — top attribution shares, largest headroom
   factors, busiest device tracks, and caveats, each row tagged with the
   receipt that produced it.
-- `coreglass xray --diff BEFORE AFTER [--top N]`: before/after diff of two
-  receipts or saved `--json` reports (`coreglass/xray-diff/v1`) — attribution
-  rows ranked by absolute value delta with a regression/improvement tag,
-  share shifts, rows new or removed between the runs, and per-unit value
-  totals.
+- `coreglass xray --diff BEFORE AFTER [--top N] [--compare]`: before/after diff
+  of two receipts or saved `--json` reports (`coreglass/xray-diff/v1`) -
+  attribution rows ranked by absolute value delta with a regression/improvement
+  tag, share shifts, rows new or removed between the runs, and per-unit value
+  totals. `--compare` prints the diff as a markdown table instead of JSON.
+- `coreglass xray` also ingests Mesa RADV `RADV_DEBUG=shaders` `Shader Stats:`
+  blocks (per-stage SGPR/VGPR/code-size/scratch/max-waves/spill fields, folded
+  into the shaderdb spill and register-pressure rows) and
+  `omarchy-ane.parakeet-encoder-islands.v1` receipts (per-variant encoder wall
+  time with share, ANE submission counts, transcript-divergence flags).
 - A built-in `local` target ("This machine") is always in the target list
   unless the hosts file defines its own `ssh = "local"` entry, so a fresh
   install can watch and profile the machine it runs on (#40, #43).

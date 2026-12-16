@@ -848,6 +848,58 @@ class Diff(unittest.TestCase):
                          {"before": 7.0, "after": 6.0, "delta": -1.0})
 
 
+RADV_SHADERS = """Generating shader for cs_main
+Stage: CS
+Shader Stats: SGPRS: 80, VGPRS: 44, Code Size: 16840, LDS: 0, Scratch: 128, Max Waves: 4, Spilled SGPRs: 2, Spilled VGPRs: 12, PrivMem VGPRs: 0
+==== Vertex shader ====
+Shader Stats: SGPRS: 36, VGPRS: 20, Code Size: 6400, LDS: 0, Scratch: 0, Max Waves: 16, Spilled SGPRs: 0, Spilled VGPRs: 0, PrivMem VGPRs: 0
+"""
+
+ANE_ISLANDS = {
+    "schema": "omarchy-ane.parakeet-encoder-islands.v1",
+    "host": "m2-linux", "model": {"repo": "test/model"}, "fixture": {"name": "fx"},
+    "variants": {
+        "baseline": {"elapsed_s": 4.0, "island_counts": {"attn": 3},
+                     "ane_calls": [], "tokens_equal_golden": True},
+        "h13-ane": {"elapsed_s": 2.0, "island_counts": {"attn": 3},
+                    "ane_calls": [1, 2, 3], "tokens_equal_golden": False,
+                    "wer_vs_golden_transcript": 0.1},
+    },
+}
+
+
+class ShaderDbRadv(unittest.TestCase):
+    def test_parse_radv_shader_stats(self):
+        # Format-faithful synthetic `RADV_DEBUG=shaders` text (Mesa RADV per-stage
+        # statistics), not a real device capture.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "shaderdb")
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("cs" in lbl and "16840" in lbl for lbl in labels), labels)
+        self.assertTrue(any("vertex" in lbl for lbl in labels), labels)
+        flags = " ".join(rec["flags"])
+        self.assertIn("14 spills", flags)  # 2 spilled SGPR + 12 spilled VGPR
+        compile_labels = [c["label"] for c in rec["compile"]]
+        self.assertIn("spill-free shaders", compile_labels)
+
+
+class AneIslands(unittest.TestCase):
+    def test_parse_ane_islands_receipt(self):
+        # Synthetic omarchy-ane encoder-islands receipt (schema-faithful shape,
+        # not a real ANE capture).
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "islands.json", ANE_ISLANDS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "omarchy-ane")
+        self.assertEqual(rec["kind"], "encoder-islands")
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertEqual(labels, ["baseline encoder wall", "h13-ane encoder wall"])
+        self.assertTrue(any("diverged" in f for f in rec["flags"]))
+        self.assertTrue(any(c["unit"] == "calls" for c in rec["compile"]))
+
+
 class Cli(unittest.TestCase):
     def test_xray_reads_a_trace_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -967,6 +1019,8 @@ class Cli(unittest.TestCase):
                     cli.main(["xray", str(b), "--diff", str(b), str(a)])
                 with self.assertRaises(SystemExit):
                     cli.main(["xray"])
+                with self.assertRaises(SystemExit):
+                    cli.main(["xray", str(b), "--compare"])
 
     def test_xray_subcommand_diff_rejects_incompatible_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -992,6 +1046,22 @@ class Cli(unittest.TestCase):
                 # An unreadable receipt side is an error, not a silent all-removed diff.
                 with self.assertRaises(SystemExit):
                     cli.main(["xray", "--diff", str(garbage), str(a)])
+
+    def test_xray_subcommand_diff_compare_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "before.json", CENSUS_BEFORE)
+            a = write(tmp, "after.json", CENSUS_AFTER)
+            buf = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(buf):
+                cli.main(["xray", "--diff", str(b), str(a), "--compare"])
+            md = buf.getvalue()
+        self.assertIn("| delta | direction |", md)
+        self.assertIn("matmul_bf16", md)
+        self.assertIn("regression", md)
+        self.assertIn("## Value totals", md)
+        self.assertIn("counts:", md)
+        self.assertNotIn("\"schema\"", md)
 
     def test_xray_subcommand_diff_carries_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

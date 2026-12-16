@@ -791,6 +791,11 @@ def _cpu_xray(d, path):
 _SHADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
+# Mesa RADV (`RADV_DEBUG=shaders`): "Shader Stats: SGPRS: 80, VGPRS: 36, ..." per
+# pipeline stage, optionally preceded by a "Stage:" or "===== X shader =====" header.
+_RADV_STATS = re.compile(r"^Shader Stats:\s*(.*)$")
+_RADV_STAGE = re.compile(r"^(?:Stage:\s*(\w+)|=+\s*(\w[\w -]*?)\s+shader\s*=+)", re.I)
+_RADV_FIELD = re.compile(r"([A-Za-z][A-Za-z_ ]*?):\s*(\d[\d,]*)")
 _BRW_SEG = re.compile(r"^\s*(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _-]*?)\s*$")
 
 
@@ -812,11 +817,27 @@ def _brw_fields(rest):
 
 
 def parse_shaderdb_text(text, path):
-    """Parse `* shader:` statistics lines (AGX and Intel/brw) into rows."""
+    """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
+    `Shader Stats:` lines (Mesa RADV `RADV_DEBUG=shaders`) into rows."""
     src = _src(path)
     rows = []
+    radv_stage = "radv"
     for line in text.splitlines():
-        m = _SHADER_LINE.match(line.strip())
+        stripped = line.strip()
+        st = _RADV_STAGE.match(stripped)
+        if st:
+            radv_stage = (st.group(1) or st.group(2)).strip().lower()
+            continue
+        rm = _RADV_STATS.match(stripped)
+        if rm:
+            fields = {label.strip().lower().replace(" ", "_"): int(num.replace(",", ""))
+                      for label, num in _RADV_FIELD.findall(rm.group(1))}
+            if fields:
+                fields["spills"] = fields.get("spilled_sgprs", 0) + fields.get("spilled_vgprs", 0)
+                fields["gprs"] = fields.get("sgprs", 0) + fields.get("vgprs", 0)
+                rows.append({"stage": radv_stage, "fields": fields, "raw": stripped})
+            continue
+        m = _SHADER_LINE.match(stripped)
         if not m:
             continue
         stage, rest = m.group(1), m.group(2)
@@ -833,7 +854,7 @@ def parse_shaderdb_text(text, path):
                 fields = bf
         if not fields:
             continue
-        rows.append({"stage": stage, "fields": fields, "raw": line.strip()})
+        rows.append({"stage": stage, "fields": fields, "raw": stripped})
     return rows
 
 
@@ -865,7 +886,9 @@ def _shaderdb(path, rows):
         fills = f.get("fills", 0)
         gprs = f.get("gprs", f.get("registers", 0))
         scratch = f.get("scratch", 0)
-        label = f"{r['stage']} shader ({f.get('instrs', f.get('instructions', '?'))} instrs)"
+        instrs = f.get("instrs", f.get("instructions"))
+        label = (f"{r['stage']} shader ({instrs} instrs)" if instrs
+                 else f"{r['stage']} shader ({f.get('code_size', '?')} B)")
         note_bits = []
         if spills or fills:
             note_bits.append(f"{spills} spills / {fills} fills")
@@ -873,6 +896,8 @@ def _shaderdb(path, rows):
             note_bits.append(f"{scratch} B scratch")
         if gprs:
             note_bits.append(f"{gprs} gprs")
+        if f.get("max_waves"):
+            note_bits.append(f"{f['max_waves']} max waves")
         if r.get("count", 1) > 1:
             note_bits.append(f"x{r['count']} compiles")
         out["attribution"].append(_att(
@@ -937,6 +962,40 @@ def _omarchy_census(d, path):
     return out
 
 
+def _ane_islands(d, path):
+    """omarchy-ane.parakeet-encoder-islands.v1: per-variant wall time and ANE
+    call counts from an attention-islands encoder run."""
+    src = _src(path)
+    out = {"tool": "omarchy-ane", "kind": "encoder-islands", "attribution": [], "headroom": [],
+           "flags": [], "meta": {}, "timeline": [], "compile": []}
+    variants = d.get("variants") if isinstance(d.get("variants"), dict) else {}
+    total_s = sum(float(v.get("elapsed_s") or 0) for v in variants.values() if isinstance(v, dict))
+    for name, v in sorted((kv for kv in variants.items() if isinstance(kv[1], dict)),
+                          key=lambda kv: -float(kv[1].get("elapsed_s") or 0)):
+        elapsed = v.get("elapsed_s")
+        if not isinstance(elapsed, (int, float)):
+            continue
+        calls = v.get("ane_calls")
+        n_calls = len(calls) if isinstance(calls, list) else None
+        counts = v.get("island_counts") or {}
+        note = (f"{n_calls} ane calls, islands " +
+                "/".join(f"{k}={n}" for k, n in sorted(counts.items()))).rstrip(", islands ")
+        out["attribution"].append(_att(
+            "ane", f"{name} encoder wall", round(elapsed, 3), "s", src,
+            share=round(elapsed / total_s, 4) if total_s else None, note=note or None))
+        if n_calls:
+            out["compile"].append(_comp("ane", f"{name} ane submissions", n_calls, "calls", src))
+        if v.get("tokens_equal_golden") is False or v.get("transcript_equal_golden") is False:
+            out["flags"].append(f"{name}: output diverged from the golden transcript "
+                                f"(wer={v.get('wer_vs_golden_transcript')})")
+    model = d.get("model") or {}
+    out["meta"] = {"host": d.get("host"), "model": model.get("repo"),
+                   "fixture": (d.get("fixture") or {}).get("name"), "variants": len(variants)}
+    if not variants:
+        out["flags"].append("no variant rows in the receipt")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Detection and ingestion
 # ---------------------------------------------------------------------------
@@ -971,6 +1030,8 @@ def _detect_json(d):
         return "vulkan-trace"
     if schema == "vulkan-compile-stats/1":
         return "vulkan-compile"
+    if schema == "omarchy-ane.parakeet-encoder-islands.v1":
+        return "ane-islands"
     return None
 
 
@@ -1009,7 +1070,8 @@ def parse(path):
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
-                      "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile}[kind]
+                      "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
+                      "ane-islands": _ane_islands}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
@@ -1243,6 +1305,43 @@ def diff(before, after, top=10):
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             "value_totals": totals}
+
+
+def diff_markdown(d, title="xray diff"):
+    """The before/after diff as a markdown table: ranked value deltas with
+    their direction tag, then the new and removed rows and the per-unit totals."""
+    lines = [f"# {title}", ""]
+    tools_b = ", ".join(d["before"].get("tools") or []) or "?"
+    tools_a = ", ".join(d["after"].get("tools") or []) or "?"
+    lines.append(f"before: {tools_b}  |  after: {tools_a}")
+    lines.append("")
+    lines.append("| delta | direction | unit | component | label | before | after | share delta |")
+    lines.append("|---|---|---|---|---|---|---|---|")
+    for r in d.get("deltas", []):
+        share = r.get("share_delta")
+        lines.append("| {delta} | {direction} | {unit} | {component} | {label} | {before} | {after} | {share} |"
+                     .format(delta=_fmt(r.get("delta"), r.get("unit")), direction=r.get("direction", ""),
+                             unit=r.get("unit") or "", component=r.get("component") or "",
+                             label=_cell(r.get("label")), before=r.get("before"), after=r.get("after"),
+                             share=f"{share:+.4f}" if isinstance(share, (int, float)) else "–"))
+    if not d.get("deltas"):
+        lines.append("| – | – | – | – | no matched rows moved | – | – | – |")
+    for key, heading in (("new", "New in after"), ("removed", "Removed from after")):
+        rows = d.get(key) or []
+        if not rows:
+            continue
+        lines += ["", f"## {heading}", "", "| label | unit | value |", "|---|---|---|"]
+        for r in rows:
+            lines.append("| {label} | {unit} | {value} |".format(
+                label=_cell(r.get("label")), unit=r.get("unit") or "", value=r.get("after", r.get("before"))))
+    if d.get("value_totals"):
+        lines += ["", "## Value totals", "", "| unit | before | after | delta |", "|---|---|---|---|"]
+        for unit, t in sorted(d["value_totals"].items()):
+            lines.append(f"| {unit} | {t['before']} | {t['after']} | {t['delta']} |")
+    c = d.get("counts") or {}
+    lines += ["", f"counts: {c.get('matched', 0)} matched, {c.get('changed', 0)} changed, "
+                  f"{c.get('unchanged', 0)} unchanged, {c.get('new', 0)} new, {c.get('removed', 0)} removed"]
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
