@@ -19,7 +19,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, livepage, remote, theme
+from . import apppage, build, compare, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -31,6 +31,7 @@ class App:
     def __init__(self):
         (DATA / "captures").mkdir(parents=True, exist_ok=True)
         (DATA / "out").mkdir(parents=True, exist_ok=True)
+        (DATA / "xray").mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.session, self.mode, self.target, self.capture = None, "idle", None, None
         self.log, self.error, self.cancel = [], None, threading.Event()
@@ -195,6 +196,54 @@ class App:
         rel = out.relative_to(DATA)
         return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None}
 
+    # -- x-ray receipts ----------------------------------------------------------------------
+    def _xray_path(self, name):
+        """Resolve a receipt name inside the drop dir; Path(name).name also blocks traversal."""
+        p = DATA / "xray" / Path(name).name
+        if not p.is_file():
+            raise SystemExit(f"no such xray receipt: {name}")
+        return p
+
+    def xray_receipts(self):
+        files = [{"name": p.name, "bytes": p.stat().st_size,
+                  "when": datetime.fromtimestamp(p.stat().st_mtime).strftime("%b %d %H:%M")}
+                 for p in sorted((DATA / "xray").glob("*"), key=lambda p: p.stat().st_mtime,
+                                 reverse=True) if p.is_file()]
+        return {"dir": str(DATA / "xray"), "files": files}
+
+    def xray_ingest(self, src):
+        """Copy an existing receipt file into the xray drop dir and relist."""
+        p = Path(src)
+        if not p.is_file():
+            raise SystemExit(f"no such file: {src}")
+        dest = DATA / "xray" / p.name
+        if p.resolve() != dest.resolve():
+            shutil.copy2(p, dest)
+        return self.xray_receipts()
+
+    def xray_report(self, name):
+        """The normalized xray report for one receipt (coreglass/xray-report/v2)."""
+        return xray.load_report(self._xray_path(name))
+
+    def xray_diff(self, before, after, top=None, gate=None):
+        """The before/after diff of two receipts (coreglass/xray-diff/v1), with
+        the optional gate verdict evaluated over every diff row."""
+        b_path = self._xray_path(before)
+        a_path = self._xray_path(after)
+        sides = {"before": xray.load_report(b_path), "after": xray.load_report(a_path)}
+        for side, rep in sides.items():
+            if not rep["attribution"] and rep.get("skipped"):
+                reasons = "; ".join(s.get("error", "?") for s in rep["skipped"])
+                raise SystemExit(f"{side}: no attribution rows parsed ({reasons})")
+        d = xray.diff(sides["before"], sides["after"], top)
+        if gate is not None:
+            if not (gate == gate and 0 <= gate < float("inf")):
+                raise SystemExit("--gate must be a finite non-negative percent")
+            worst = xray.diff_gate(d)
+            d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
+                         "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
+        return d
+
 
 def handler(app):
     class Handler(LiveHandler):
@@ -227,6 +276,20 @@ def handler(app):
                 return self.json(app.captures())
             if path == "/api/phases":
                 return self.json(app.phases(q["name"]))
+            if path == "/api/xray":
+                return self.json(app.xray_receipts())
+            if path == "/api/xray/report":
+                try:
+                    return self.json(app.xray_report(q["name"]))
+                except SystemExit as e:
+                    return self.json({"error": str(e)}, 400)
+            if path == "/api/xray/diff":
+                try:
+                    top = int(q["top"]) if q.get("top") else None
+                    gate = float(q["gate"]) if q.get("gate") else None
+                    return self.json(app.xray_diff(q["before"], q["after"], top, gate))
+                except (SystemExit, ValueError) as e:
+                    return self.json({"error": str(e)}, 400)
             if path.startswith("/out/"):
                 f = (DATA / unquote(path)[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
@@ -246,6 +309,7 @@ def handler(app):
                 "/api/build": lambda: self.json(app.build(q["name"], q.get("reference", "1") == "1",
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
+                "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
             }
             if url.path not in actions:
                 return self.send_error(404)

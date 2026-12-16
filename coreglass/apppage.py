@@ -91,6 +91,7 @@ BODY = """
 <div id="app"><aside>
 <div class="sec"><h3>Targets</h3><button class="mini" onclick="loadHosts()">refresh<kbd>h</kbd></button></div><div id="hosts"><div class="hx">checking targets…</div></div>
 <div class="sec"><h3>Captures</h3><span class="hint">↑ ↓</span></div><div id="caps"></div>
+<div class="sec"><h3>X-Ray</h3><button class="mini" onclick="loadXray()">refresh<kbd>x</kbd></button></div><div id="xrays"></div>
 </aside><section id="stage"></section></div>
 <div id="splash"><div><div class="sun"></div><div class="mark">Coreglass</div></div></div>
 <div id="help" hidden onclick="toggleHelp()"><div class="card"><span class="mark">Keys</span><dl>
@@ -100,7 +101,7 @@ BODY = """
 <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>pick a capture</dd><dt><kbd>enter</kbd></dt><dd>replay it</dd>
 <dt><kbd>b</kbd></dt><dd>build shareable frames</dd><dt><kbd>space</kbd></dt><dd>mark a capture for comparison</dd>
 <dt><kbd>c</kbd></dt><dd>share a comparison: marked captures, or this run's engines</dd><dt><kbd>t</kbd></dt><dd>synthwave ⇄ your Omarchy theme</dd>
-<dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
+<dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>x</kbd></dt><dd>refresh x-ray receipts</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
 <div id="toast"></div>
 """
 
@@ -170,6 +171,50 @@ function compareTable(rs){const fmt=v=>v===null||v===undefined?'–':esc(Array.i
   return `<div class="hx">${esc(rs[0].model)} · same prompt through each engine</div><div class="tw"><table><tr><th>metric</th>${rs.map(r=>`<th>${esc(r.label)}</th>`).join('')}</tr>
   ${RESULT_CARDS.map(([k,l])=>{const vs=rs.map(r=>r[k]),nums=vs.filter(v=>typeof v==='number'),pick=best[k]&&nums.length>1?Math[best[k]](...nums):null;
     return `<tr><td>${esc(l)}</td>${vs.map(v=>`<td class="${typeof v==='number'&&v===pick?'hot':''}">${fmt(v)}</td>`).join('')}</tr>`}).join('')}</table></div>`}
+// -- x-ray receipts -------------------------------------------------------------------------
+let xrays=[], xi=-1, xb=null, xa=null, xrayDir='';
+function xSet(side,i){const n=xrays[i]&&xrays[i].name;if(!n)return;if(side==='b')xb=(xb===n?null:n);else xa=(xa===n?null:n);renderXrays()}
+async function loadXray(){const d=await api('/api/xray');xrayDir=d.dir;xrays=d.files;renderXrays()}
+function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" onclick="xi=${i};renderXrays();showXray()">
+  <div class="cn">${esc(f.name)}</div><div class="cm">${esc(f.when)} · ${(f.bytes/1024).toFixed(1)} KiB</div>
+  <div>${xb===f.name?'<span class="tag hot">BEFORE</span>':''}${xa===f.name?'<span class="tag hot">AFTER</span>':''}</div></div>`).join('')
+  :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>
+  <input id="xpath" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" onclick="xIngest()">ingest</button>`}
+async function xIngest(){const p=$('#xpath')?.value?.trim();if(!p)return;const r=await post('/api/xray/ingest?path='+encodeURIComponent(p));
+  if(r.files){xrays=r.files;renderXrays()}}
+const xfmt=v=>v===null||v===undefined?'–':(typeof v==='number'?esc(v):esc(v));
+function xTable(title,cols,rows,cls){if(!rows||!rows.length)return'';
+  return `<div class="hx">${esc(title)}</div><div class="tw"><table><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>
+  ${rows.map(r=>`<tr>${r.map((c,j)=>`<td class="${cls&&cls(r,j)||''}">${c===null||c===undefined?'–':c}</td>`).join('')}</tr>`).join('')}</table></div>`}
+async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle')return;screenKey='xray|'+f.name;
+  const r=await api('/api/xray/report?name='+encodeURIComponent(f.name)).catch(()=>null);
+  if(!r)return toast('xray parse failed');
+  s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
+  ${(r.flags||[]).map(fl=>`<div class="why">${esc(fl)}</div>`).join('')}
+  <div class="actions"><button onclick="xSet('b',${xi})">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button onclick="xSet('a',${xi})">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
+  ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em">`:''}</div>
+  ${xTable('attribution',['component','label','value','unit','share','prov','note'],
+    (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||'')]))}
+  ${xTable('headroom',['label','value','ceiling','unit','prov','note'],
+    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),esc(h.prov||''),esc(h.note||'')]))}
+  ${xTable('compile',['target','label','value','unit','note'],
+    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.note||'')]))}
+  ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}`}
+async function diffXray(){if(!xb||!xa)return;const g=$('#xgate')?.value.trim();
+  const u=`/api/xray/diff?before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+(g?`&gate=${encodeURIComponent(g)}`:'');
+  const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';
+  const dirTag=v=>v==='regression'?'<span class="tag hot">regression</span>':v==='improvement'?'<span class="tag">improvement</span>':esc(v||'');
+  const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%');
+  const gate=d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct===Infinity?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:'';
+  s.innerHTML=`<h2>${esc(xb)} → ${esc(xa)}</h2><div class="sub">before/after diff · ${esc(d.counts.matched)} matched · ${esc(d.counts.changed)} changed · ${esc(d.counts.new)} new · ${esc(d.counts.removed)} removed</div>${gate}
+  ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
+    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),
+    (r,j)=>j===6&&r.direction==='regression'?'hot':'')}
+  ${xTable('new in after',['component','label','value','unit'],
+    (d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.value),esc(r.unit||'')]))}
+  ${xTable('removed in after',['component','label','value','unit'],
+    (d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.value),esc(r.unit||'')]))}
+  ${d.value_totals?`<div class="log">${esc(JSON.stringify(d.value_totals,null,1))}</div>`:''}`}
 function welcome(){screenKey='';$('#stage').innerHTML=`<div class="welcome"><div><div class="sun"></div><div class="mark">Coreglass</div>
   <p>See where local inference loses speed on Apple Silicon under Linux.<br>Pick a target with <kbd>1</kbd>–<kbd>9</kbd>, then <kbd>l</kbd> to watch it live or <kbd>r</kbd> to run the probe.</p></div></div>`}
 function stage(){const s=$('#stage'),key=st.mode+'|'+st.target;
@@ -193,12 +238,13 @@ document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||e.ctrlKey
   if(k==='?')return toggleHelp();if(k==='Escape'){if(!$('#help').hidden)return toggleHelp();return st.mode!=='idle'&&stop()}
   if(/^[1-9]$/.test(k)&&hosts[+k-1]){hi=+k-1;renderHosts()}
   else if(k==='l')live();else if(k==='r')run();else if(k==='m')mark();else if(k==='t')toggleTheme();else if(k==='h')loadHosts();
+  else if(k==='x')loadXray();
   else if(k==='f')$('.screen')?.requestFullscreen();else if(k==='b')buildFrames();else if(k==='Enter')replay();
   else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();
   else if(k==='ArrowDown'){e.preventDefault();pickCap(ci+1)}else if(k==='ArrowUp'){e.preventDefault();pickCap(ci-1)}});
 if(sessionStorage.cgSplash||matchMedia('(prefers-reduced-motion: reduce)').matches)$('#splash').classList.add('gone');
 else{sessionStorage.cgSplash=1;setTimeout(()=>$('#splash').classList.add('gone'),1700)}
-welcome();loadHosts();loadCaps();poll();setInterval(poll,1000);
+welcome();loadHosts();loadCaps();loadXray();poll();setInterval(poll,1000);
 """
 
 
