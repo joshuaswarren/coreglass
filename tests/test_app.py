@@ -271,6 +271,10 @@ class Export(unittest.TestCase):
                 self.assertEqual(code, 400)
                 code, _ = get(port, "/api/export")
                 self.assertEqual(code, 400)
+                for fmt in ("svg/../../x.txt", "html", "svg%2f..%2fescape.txt"):
+                    code, _ = get(port, f"/api/export?view=live&fmt={fmt}")
+                    self.assertEqual((fmt, code), (fmt, 400))
+                self.assertFalse((Path(tmp) / "escape.txt").exists())
                 code, _ = get(port, "/api/export?view=live",
                               headers={"Origin": "http://evil.example"})
                 self.assertEqual(code, 403)
@@ -287,6 +291,21 @@ class Export(unittest.TestCase):
             self.assertIn("<svg", out.read_text())
             self.assertRaises(SystemExit, main,
                               ["export", "--view", "xray", "-o", str(out)])
+
+    def test_diff_export_escapes_labels_once(self):
+        from coreglass import export
+        from coreglass.theme import SYNTHWAVE
+        with tempfile.TemporaryDirectory() as tmp:
+            b, a = Path(tmp) / "b.json", Path(tmp) / "a.json"
+            write_xray(b, [row('k<float>&"x"', 1.0)])
+            write_xray(a, [row('k<float>&"x"', 2.0)])
+            out = Path(tmp) / "d.svg"
+            export.export({"view": "diff", "before": str(b), "after": str(a)},
+                          out, theme_name=SYNTHWAVE)
+            svg = out.read_text()
+            self.assertIn("&lt;float&gt;", svg)
+            self.assertNotIn("&amp;lt;", svg)
+            self.assertIn("&quot;x&quot;", svg)
 
 
 class Handler(unittest.TestCase):

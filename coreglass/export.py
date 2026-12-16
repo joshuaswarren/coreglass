@@ -12,7 +12,6 @@ headless-Chrome path). `spec` is a dict keyed on `view`:
            "gate": optional percent}
 """
 
-import html
 import math
 import json
 import urllib.request
@@ -50,7 +49,7 @@ def _table(palette, title, subtitle, cols, rows, hot=None, note=None):
         y = top + 34 + i * ROW + 16
         fill = palette["sun_top"] if hot and hot(row) else palette["text"]
         for val, (_, cw), cx in zip(row, cols, col_x):
-            s = html.escape("" if val is None else str(val))
+            s = "" if val is None else str(val)  # views.t escapes once
             if len(s) > cw:
                 s = s[:cw - 1] + "…"
             b += views.t(cx, y, s, 14, fill, 400, mono=True)

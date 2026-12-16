@@ -278,7 +278,10 @@ class App:
                     "gate": float(p["gate"]) if p.get("gate") else None}
         else:
             raise SystemExit(f"export: unknown view {view!r}")
-        out = DATA / "out" / f"{view}-{datetime.now():%Y%m%d-%H%M%S}.{p.get('fmt', 'svg')}"
+        fmt = p.get("fmt", "svg")
+        if fmt not in ("svg", "png"):  # fmt lands in the output path: only real formats
+            raise SystemExit(f"export: unknown fmt {fmt!r}")
+        out = DATA / "out" / f"{view}-{datetime.now():%Y%m%d-%H%M%S}.{fmt}"
         return {k: "/out/" + Path(v).name for k, v in
                 export.export(spec, out, theme_name=self.theme_name).items()}
 
