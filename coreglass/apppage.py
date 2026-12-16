@@ -118,7 +118,7 @@ function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflig
   const busy=h.blockers.length>0;return `<div class="host ${i===hi?'sel':''}" onclick="hi=${i};renderHosts()">
   <div class="hn"><kbd>${i+1}</kbd><b>${esc(h.name)}</b><span class="badge ${cls}">${txt}</span></div>
   <div class="hm">${esc(p.reachable?p.model.replace(/^Apple /,''):h.ssh)}</div>
-  ${p.reachable?`<div class="hx">${esc(p.arch)} · load ${p.load1.toFixed(2)} · GPU ${p.stats.includes('agx_stats')?'stats':'irq'} · MLX ${p.mlx_python?'✓':'–'}</div>
+  ${p.reachable?`<div class="hx">${esc(p.arch)} · load ${p.load1.toFixed(2)} · GPU ${p.stats.some(s=>s==='agx_stats'||s.startsWith('drm:'))?'stats':'irq'}${p.stats.includes('vulkan:honeykrisp')?' · Honeykrisp':''} · MLX ${p.mlx_python?'✓':'–'}</div>
   <div class="hx">ANE ${p.stats.includes('ane_stats')?'stats ✓':(p.accel||[]).some(d=>d.startsWith('ane'))?'driver, no stats':'–'} · ANE probe ${h.ane?'✓':'–'}</div>`:''}
   ${busy?`<div class="why">${esc(h.blockers[0])}</div>`:h.turn&&p.gpu_lock_held?`<div class="hx">GPU in use; Run waits for its turn</div>`:h.cautions.length?`<div class="hx">${esc(h.cautions[0])}</div>`:''}
   <div class="hb"><button onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>

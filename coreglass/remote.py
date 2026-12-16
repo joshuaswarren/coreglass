@@ -122,12 +122,20 @@ if not model and platform.system() == "Darwin":
         model = subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
+SYS = os.environ.get("COREGLASS_SYSFS", "/sys")  # test override; production always /sys
+ICD = os.environ.get("COREGLASS_VK_ICD_DIR", "/usr/share/vulkan/icd.d")
 stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat in
-         (("agx_stats", "/sys/class/drm/card*/device/agx_stats"), ("ane_stats", "/sys/class/accel/accel*/device/ane_stats"))}
+         (("agx_stats", SYS + "/class/drm/card*/device/agx_stats"),
+          ("ane_stats", SYS + "/class/accel/accel*/device/ane_stats"))}
 stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))
-for drv in ("amdgpu", "xe", "i915", "nouveau"):
+# Keep in sync with sampler.DRM_GPUS (tests/test_asahi_local.py guards the drift). `asahi`/`apple`
+# is the Apple Silicon GPU under Asahi Linux, where Honeykrisp is the userspace Vulkan driver.
+for drv in ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple"):
     stats[f"drm:{drv}"] = any(os.path.basename(os.path.realpath(d + "/driver")) == drv
-                              for d in glob.glob("/sys/class/drm/card*/device") if os.path.exists(d + "/driver"))
+                              for d in glob.glob(SYS + "/class/drm/card*/device") if os.path.exists(d + "/driver"))
+stats["vulkan:honeykrisp"] = ("honeykrisp" in os.environ.get("VK_ICD_FILENAMES", "")
+                             or any("honeykrisp" in os.path.basename(p) for p in glob.glob(ICD + "/*.json")))
+stats["vulkaninfo"] = bool(shutil.which("vulkaninfo"))
 accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []
 print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "model": model,

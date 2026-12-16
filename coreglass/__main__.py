@@ -114,8 +114,8 @@ def main(argv=None):
     x = sub.add_parser("xray", help="unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck "
                                     "attribution, roofline headroom, timelines and compile statistics from "
                                     "profiler receipts (cuda-xray, metal-xray and cpu-xray JSON, AGX/Xe shaderdb "
-                                    "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, "
-                                    "ane-run timings, mil-hwxc plans and benchmarks)")
+                                    "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
+                                    "timeline/compile-stat receipts, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown")
     x.add_argument("-o", "--out", help="write the markdown report to a file (default: stdout)")

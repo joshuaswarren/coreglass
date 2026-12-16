@@ -10,8 +10,9 @@ Sources (Linux procfs/sysfs plus a Darwin branch, no root):
   sys    context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk MB/s
   proc   the process whose pid is in /tmp/coreglass-watch.pid (a workload writes it): CPU cores busy and
          run-queue wait per thread (schedstat), faults/s, RSS (Linux only)
-  gpu    discrete GPUs (Linux eGPU work): per-card busy % and VRAM from DRM sysfs
-         (amdgpu/xe/i915/nouveau), plus nvidia-smi gauges refreshed ~1 Hz
+  gpu    GPUs from DRM sysfs: per-card busy % and VRAM where the driver exports them.
+         Discrete Linux eGPUs (amdgpu/xe/i915/nouveau), nvidia-smi gauges refreshed ~1 Hz,
+         and the Apple Silicon GPU under Asahi Linux (the `asahi`/`apple` DRM driver)
 """
 
 import glob
@@ -287,7 +288,9 @@ def proc_delta(a, b, dt):
 
 
 ENGINE_FILES = {"gpu": "/sys/class/drm/card*/device/agx_stats", "ane": "/sys/class/accel/accel*/device/ane_stats"}
-DRM_GPUS = ("amdgpu", "xe", "i915", "nouveau")
+# `asahi`/`apple` is the Apple GPU on Apple Silicon under Asahi Linux (Honeykrisp is the
+# userspace Vulkan driver; the kernel DRM card is what shows the machine's GPU here).
+DRM_GPUS = ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple")
 NVIDIA_SMI = ["nvidia-smi",
               "--query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,"
               "temperature.gpu,power.draw,clocks.sm",
@@ -301,8 +304,9 @@ def _num(text):
         return None
 
 
-def drm_gpus(root="/sys/class/drm"):
-    """Discrete GPUs under a DRM sysfs root: whatever busy/VRAM counters the driver exports, nothing invented."""
+def drm_gpus(root="/sys/class/drm", model=""):
+    """GPUs under a DRM sysfs root: whatever busy/VRAM counters the driver exports, nothing invented.
+    The Asahi/Apple card is not PCI and has no product_name, so it falls back to the device-tree model."""
     out = {}
     for card in sorted(glob.glob(root + "/card[0-9]*")):
         dev = card + "/device"
@@ -311,7 +315,8 @@ def drm_gpus(root="/sys/class/drm"):
             continue
         pci = next((ln.split("=", 1)[1] for ln in read(dev + "/uevent").splitlines()
                     if ln.startswith("PCI_SLOT_NAME=")), "")
-        g = {"driver": drv, "name": read(dev + "/product_name") or pci or drv, "pci": pci}
+        name = read(dev + "/product_name") or pci or (model if drv in ("asahi", "apple") else "") or drv
+        g = {"driver": drv, "name": name, "pci": pci}
         busy = _num(read(dev + "/gpu_busy_percent"))
         if busy is not None:
             g["busy_pct"] = busy
@@ -390,12 +395,12 @@ def engine_delta(prev, cur, dt):
 def main():
     hz = float(sys.argv[sys.argv.index("--hz") + 1]) if "--hz" in sys.argv else 10.0
     cl, rails, want, eng = clusters(), hwmon(), irq_names(), engines()
-    gpus = {**drm_gpus(), **nvidia_gpus()}
-    nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
-    nvbox, _nvstop = nvidia_refresher()
     model = (read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
              or (subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True,
                                 timeout=5).stdout.strip() if DARWIN else ""))
+    gpus = {**drm_gpus(model=model), **nvidia_gpus()}
+    nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
+    nvbox, _nvstop = nvidia_refresher()
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
     width = max([*prev_cpu, *(i for c in cl for i in c["cpus"])], default=-1) + 1  # readers index `cpu` by these ids
@@ -429,7 +434,7 @@ def main():
         }
         if eng:
             sample["eng"] = {name: engine_delta(prev_eng[name], cur_eng[name], dt) for name in eng}
-        gpu_now = {**drm_gpus(), **nv}
+        gpu_now = {**drm_gpus(model=model), **nv}
         if gpu_now:
             sample["gpu"] = gpu_now
         if (pd := proc_delta(prev_proc, proc, dt)) is not None:
