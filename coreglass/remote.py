@@ -134,11 +134,15 @@ stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))
 for drv in ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple", "aurora"):
     stats[f"drm:{drv}"] = any(os.path.basename(os.path.realpath(d + "/driver")) == drv
                               for d in glob.glob(SYS + "/class/drm/card*/device") if os.path.exists(d + "/driver"))
+apple_gpu = any(stats[k] for k in ("agx_stats", "drm:asahi", "drm:apple", "drm:aurora"))
 def honeykrisp(icd):
-    # Mesa ships Honeykrisp as libvulkan_asahi.so behind asahi_icd.<arch>.json (the m5's Borealis fork keeps both
-    # names), so the file name alone misses the system install
+    # A honeykrisp-named ICD is a deliberate install. Mesa ships Honeykrisp as libvulkan_asahi.so behind
+    # asahi_icd.<arch>.json (the m5's Borealis fork keeps both names), but distro Mesa puts that file on every host,
+    # NVIDIA boxes included, so by its library it counts only beside an Apple GPU
     if "honeykrisp" in os.path.basename(icd):
         return True
+    if not apple_gpu:
+        return False
     try:
         with open(icd) as f:
             return "libvulkan_asahi" in f.read()
