@@ -290,7 +290,9 @@ def proc_delta(a, b, dt):
 ENGINE_FILES = {"gpu": "/sys/class/drm/card*/device/agx_stats", "ane": "/sys/class/accel/accel*/device/ane_stats"}
 # `asahi`/`apple` is the Apple GPU on Apple Silicon under Asahi Linux (Honeykrisp is the
 # userspace Vulkan driver; the kernel DRM card is what shows the machine's GPU here).
-DRM_GPUS = ("amdgpu", "xe", "i915", "nouveau", "asahi", "apple")
+# `aurora` is the same GPU (apple,agx-g17s) under the Aurora kernel the m5 runs.
+APPLE_DRM = ("asahi", "apple", "aurora")
+DRM_GPUS = ("amdgpu", "xe", "i915", "nouveau") + APPLE_DRM
 NVIDIA_SMI = ["nvidia-smi",
               "--query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,"
               "temperature.gpu,power.draw,clocks.sm",
@@ -315,7 +317,7 @@ def drm_gpus(root="/sys/class/drm", model=""):
             continue
         pci = next((ln.split("=", 1)[1] for ln in read(dev + "/uevent").splitlines()
                     if ln.startswith("PCI_SLOT_NAME=")), "")
-        name = read(dev + "/product_name") or pci or (model if drv in ("asahi", "apple") else "") or drv
+        name = read(dev + "/product_name") or pci or (model if drv in APPLE_DRM else "") or drv
         g = {"driver": drv, "name": name, "pci": pci}
         busy = _num(read(dev + "/gpu_busy_percent"))
         if busy is not None:
