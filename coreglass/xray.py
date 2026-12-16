@@ -1120,6 +1120,131 @@ def summarize(report, top=10):
             "caveats": report["flags"], "skipped": report["skipped"]}
 
 
+DIFF_SCHEMA = "coreglass/xray-diff/v1"
+
+
+def load_report(path):
+    """One receipt, or a previously written xray-report/v2 JSON, -> a report
+    dict; anything else goes through the normal ingest path."""
+    p = Path(path)
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError):
+        d = None
+    if isinstance(d, dict) and d.get("schema") == REPORT_SCHEMA:
+        return d
+    return ingest([p])
+
+# Time-ish units where an increase is a regression; rate units where an
+# increase is an improvement. Anything else gets the neutral "changed".
+_TIME_DIFF_UNITS = {"ns", "us", "ms", "s", "gpu-ms", "cpu-ms",
+                    "ms/call", "us/call", "ns/call", "ms/token", "us/token"}
+
+
+def _diff_direction(unit, delta):
+    u = str(unit or "").lower()
+    if u in _TIME_DIFF_UNITS or u.endswith("-ms") or u.startswith(("ms/", "us/", "ns/", "s/")):
+        return "regression" if delta > 0 else "improvement"
+    if u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}:
+        return "improvement" if delta > 0 else "regression"
+    return "changed"
+
+
+def _diff_key(row):
+    return (str(row.get("component")), str(row.get("label")), str(row.get("tool")))
+
+
+def _diff_row(row, prefix):
+    return {"component": row.get("component"), "label": row.get("label"),
+            "tool": row.get("tool"), "unit": row.get("unit"),
+            prefix: row.get("value"), "share": row.get("share"),
+            "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note")}
+
+
+def _diff_fold(rows):
+    """One row per match key: repeated (component, label, tool) rows sum their
+    values and shares so the ranked delta agrees with the per-unit totals."""
+    if len(rows) == 1:
+        return rows[0]
+    row = dict(rows[0])
+    vals = [r.get("value") for r in rows]
+    row["value"] = sum(vals) if all(isinstance(v, (int, float)) for v in vals) else None
+    shares = [r.get("share") for r in rows]
+    row["share"] = sum(shares) if all(isinstance(s, (int, float)) for s in shares) else None
+    note = row.get("note")
+    row["note"] = (note + "; " if note else "") + f"{len(rows)} same-key rows summed"
+    return row
+
+
+def diff(before, after, top=10):
+    """Before/after view of two xray reports (`coreglass/xray-diff/v1`): matched
+    attribution rows ranked by absolute value delta with a direction tag
+    (regression for time going up, improvement for rates going up), rows only
+    in `after` as `new`, rows only in `before` as `removed`, and per-unit value
+    totals. Rows whose value did not move count under `unchanged` and stay out
+    of the ranked list; `top` bounds each emitted list."""
+    top = 10 if top is None else max(int(top), 1)
+
+    def _num(v):
+        return v if isinstance(v, (int, float)) else None
+
+    bmap, amap = {}, {}
+    for r in before.get("attribution", []):
+        bmap.setdefault(_diff_key(r), []).append(r)
+    for r in after.get("attribution", []):
+        amap.setdefault(_diff_key(r), []).append(r)
+    bmap = {k: _diff_fold(v) for k, v in bmap.items()}
+    amap = {k: _diff_fold(v) for k, v in amap.items()}
+
+    deltas, new_rows, removed, unchanged = [], [], [], 0
+    for key, b in bmap.items():
+        a = amap.get(key)
+        if a is None:
+            removed.append(_diff_row(b, "before"))
+            continue
+        bv, av = _num(b.get("value")), _num(a.get("value"))
+        if bv is None or av is None or av - bv == 0:
+            unchanged += 1
+            continue
+        row = {"component": a.get("component"), "label": a.get("label"),
+               "tool": a.get("tool"), "unit": a.get("unit") or b.get("unit"),
+               "before": bv, "after": av, "delta": round(av - bv, 6),
+               "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
+               "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv),
+               "src_before": b.get("src"), "src_after": a.get("src"),
+               "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
+        bs, a_s = _num(b.get("share")), _num(a.get("share"))
+        if bs is not None and a_s is not None:
+            row["share_before"], row["share_after"] = bs, a_s
+            row["share_delta"] = round(a_s - bs, 6)
+        deltas.append(row)
+    for key, a in amap.items():
+        if key not in bmap:
+            new_rows.append(_diff_row(a, "after"))
+    deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
+
+    totals = {}
+    for unit in {r.get("unit") for r in before.get("attribution", [])} | \
+                {r.get("unit") for r in after.get("attribution", [])}:
+        bt = sum(_num(r.get("value")) or 0 for r in before.get("attribution", []) if r.get("unit") == unit)
+        at = sum(_num(r.get("value")) or 0 for r in after.get("attribution", []) if r.get("unit") == unit)
+        totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),
+                             "delta": round(at - bt, 6)}
+
+    return {"schema": DIFF_SCHEMA,
+            "before": {"tools": before.get("tools", []), "sources": before.get("sources", []),
+                       "skipped": before.get("skipped", [])},
+            "after": {"tools": after.get("tools", []), "sources": after.get("sources", []),
+                      "skipped": after.get("skipped", [])},
+            "counts": {"matched": len([k for k in bmap if k in amap]),
+                       "changed": len(deltas), "unchanged": unchanged,
+                       "new": len(new_rows), "removed": len(removed)},
+            "deltas": [{"rank": i + 1, **d} for i, d in enumerate(deltas[:top])],
+            "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
+            "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
+            "value_totals": totals}
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------

@@ -28,19 +28,43 @@ def ingest_lab(args):
         print(f"{args.out}: {', '.join(bundle['sources']) or 'no receipts found'}")
 
 
-def _xray_cmd(args):
-    report = xray.ingest(args.paths)
-    if args.bundle:
-        Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
-    if args.summary:
-        out = json.dumps(xray.summarize(report, args.top), indent=1)
+def _xray_cmd(args, parser):
+    if args.diff and args.paths:
+        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
+    if not args.diff and not args.paths:
+        parser.error("receipt paths or --diff BEFORE AFTER required")
+    if args.diff:
+        report = None
+        if args.bundle or args.summary or args.json:
+            parser.error("--diff cannot be combined with --bundle, --summary or --json")
+        for side in args.diff:
+            if not Path(side).is_file():
+                parser.error(f"--diff: no such file: {side}")
+        before = xray.load_report(args.diff[0])
+        after = xray.load_report(args.diff[1])
+        for side, report_d in (("before", before), ("after", after)):
+            if not report_d["attribution"] and report_d.get("skipped"):
+                reasons = "; ".join(s.get("error", "?") for s in report_d["skipped"])
+                parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
+        out = json.dumps(xray.diff(before, after, args.top), indent=1)
     else:
-        out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
+        report = xray.ingest(args.paths)
+        if args.bundle:
+            Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
+        if args.summary:
+            out = json.dumps(xray.summarize(report, args.top), indent=1)
+        else:
+            out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
     if args.out:
         Path(args.out).write_text(out)
-        print(f"{args.out}: {len(report['attribution'])} attribution rows, {len(report['headroom'])} headroom rows, "
-              f"{len(report['timeline'])} timeline rows, {len(report['compile'])} compile rows, "
-              f"{len(report['tools'])} receipts")
+        if report is None:
+            print(f"{args.out}: diff of {len(before['attribution'])} x {len(after['attribution'])} "
+                  f"attribution rows")
+        else:
+            print(f"{args.out}: {len(report['attribution'])} attribution rows, "
+                  f"{len(report['headroom'])} headroom rows, "
+                  f"{len(report['timeline'])} timeline rows, {len(report['compile'])} compile rows, "
+                  f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
 
@@ -126,19 +150,23 @@ def main(argv=None):
                                     "profiler receipts (cuda-xray, metal-xray and cpu-xray JSON, AGX/Xe shaderdb "
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="+", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")
     x.add_argument("--summary", action="store_true",
                    help="print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the "
                         "report; pair with --top")
     x.add_argument("--top", type=_positive_int, metavar="N", default=10,
-                   help="bound each ranked list in --summary output (default 10; must be >= 1)")
+                   help="bound each ranked list in --summary/--diff output (default 10; must be >= 1)")
+    x.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"),
+                   help="diff two receipts or saved --json reports side by side "
+                        "(coreglass/xray-diff/v1 JSON): ranked value deltas, share shifts, "
+                        "new and removed attribution rows")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
-                                       "(markdown, or summary JSON with --summary)")
+                                       "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")
-    x.set_defaults(fn=lambda a: _xray_cmd(a))
+    x.set_defaults(fn=lambda a: _xray_cmd(a, x))
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")
