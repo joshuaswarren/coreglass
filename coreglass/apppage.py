@@ -182,7 +182,7 @@ function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div
   <input id="xpath" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" onclick="xIngest()">ingest</button>`}
 async function xIngest(){const p=$('#xpath')?.value?.trim();if(!p)return;const r=await post('/api/xray/ingest?path='+encodeURIComponent(p));
   if(r.files){xrays=r.files;renderXrays()}}
-const xfmt=v=>v===null||v===undefined?'–':(typeof v==='number'?esc(v):esc(v));
+const xfmt=v=>v===null||v===undefined?'–':esc(v);
 function xTable(title,cols,rows,cls){if(!rows||!rows.length)return'';
   return `<div class="hx">${esc(title)}</div><div class="tw"><table><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>
   ${rows.map(r=>`<tr>${r.map((c,j)=>`<td class="${cls&&cls(r,j)||''}">${c===null||c===undefined?'–':c}</td>`).join('')}</tr>`).join('')}</table></div>`}

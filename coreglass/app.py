@@ -279,11 +279,15 @@ def handler(app):
             if path == "/api/xray":
                 return self.json(app.xray_receipts())
             if path == "/api/xray/report":
+                if q.get("name") is None:
+                    return self.json({"error": "missing query param: name"}, 400)
                 try:
                     return self.json(app.xray_report(q["name"]))
                 except SystemExit as e:
                     return self.json({"error": str(e)}, 400)
             if path == "/api/xray/diff":
+                if q.get("before") is None or q.get("after") is None:
+                    return self.json({"error": "missing query params: before, after"}, 400)
                 try:
                     top = int(q["top"]) if q.get("top") else None
                     gate = float(q["gate"]) if q.get("gate") else None
@@ -317,6 +321,8 @@ def handler(app):
                 actions[url.path]()
             except SystemExit as e:
                 self.json({"error": str(e)}, 400)
+            except KeyError as e:
+                self.json({"error": f"missing query param: {e}"}, 400)
 
     return Handler
 

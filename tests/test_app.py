@@ -190,6 +190,12 @@ class Xray(unittest.TestCase):
                 self.assertEqual(code, 400)
                 code, body = get(port, "/api/xray/diff?before=b.json&after=a.json&gate=nan")
                 self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/report")
+                self.assertEqual(code, 400)
+                code, body = get(port, "/api/xray/diff?before=b.json")
+                self.assertEqual(code, 400)
+                code, body = post(port, "/api/xray/ingest")
+                self.assertEqual(code, 400)
             finally:
                 server.shutdown(); server.server_close()
 
