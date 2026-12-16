@@ -1,0 +1,49 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "amd-rx9070-rdna4",
+ "strategy": "mma-unit",
+ "workload": "gemm_f16_128x128x64",
+ "language": "hip",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.hip",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.hip",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "rocprof",
+  "tool": "rocprof --stats -d <kernel>; RADV_DEBUG=shaderstats <app> 2> radv.log; coreglass xray radv.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.8
+  },
+  "metrics": [
+   {
+    "name": "SQ_INSTS",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "rocprof",
+    "note": "total shader instructions; WMMA replaces FMA issue"
+   },
+   {
+    "name": "VALU_INSTS",
+    "op": "<=",
+    "value": 0.4,
+    "backend": "rocprof",
+    "note": "vector-ALU instruction share collapses when WMMA owns the multiply"
+   },
+   {
+    "name": "vgprs",
+    "op": "<=",
+    "value": 128,
+    "backend": "shaderdb",
+    "note": "RADV shaderstats VGPR count; WMMA fragments must fit the register budget"
+   }
+  ]
+ },
+ "notes": "gfx12 WMMA covers f16 and bf16 accumulator paths; verify the exact builtin name against the LLVM version before citing in production."
+}

@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "amd-rx9070-rdna4",
+ "strategy": "quantized-precision",
+ "workload": "quant_dot_i8_4k",
+ "language": "hip",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.hip",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.hip",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "rocprof",
+  "tool": "rocprof --stats -d <kernel>; RADV_DEBUG=shaderstats <app> 2> radv.log; coreglass xray radv.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 2.0
+  },
+  "metrics": [
+   {
+    "name": "VALU_INSTS",
+    "op": "<=",
+    "value": 0.3,
+    "backend": "rocprof",
+    "note": "fp32 FMA/VALU issue share collapses to the scale fixup"
+   },
+   {
+    "name": "VMEM_INSTS",
+    "op": "<=",
+    "value": 0.5,
+    "backend": "rocprof",
+    "note": "load instructions per element drop with 4-byte packed operands"
+   }
+  ]
+ },
+ "notes": "RDNA4 has dot-product assists in places (v_dot via WMMA); for pure int8 the integer pipe + LDS staging is the honest path today."
+}

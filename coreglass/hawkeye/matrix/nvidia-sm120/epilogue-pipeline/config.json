@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "epilogue-pipeline",
+ "workload": "gemm_epi_128",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "eliminating the second pass halves DRAM bytes for the tail"
+   },
+   {
+    "name": "sm__inst_executed_pipe_fma",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "epilogue math is ~3 ops/element; informational"
+   }
+  ]
+ },
+ "notes": "The fused epilogue is where most of the 'free' GEMM speedup hides: bias+activation+convert+vector store in one pass."
+}

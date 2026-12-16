@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "epilogue-pipeline",
+ "workload": "gemm_epi_128",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "fusing the epilogue removes a second full-memory pass"
+   },
+   {
+    "name": "gpu_engines_xe_busy",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "memory-pipe busy share drops with the eliminated read pass"
+   }
+  ]
+ },
+ "notes": "Same contract as every backend: accumulate -> bias/activation/convert -> one vector store. The second pass is pure DRAM waste."
+}

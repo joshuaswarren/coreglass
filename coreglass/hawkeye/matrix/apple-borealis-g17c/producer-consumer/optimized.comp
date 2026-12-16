@@ -1,0 +1,42 @@
+// Hawkeye cell: producer-consumer on apple-borealis-g17c (Apple Borealis, GLSL compute).
+// Optimized: simdgroup split — producer simdgroups stage into a rotating
+// threadgroup ring while consumer simdgroups compute; flag words replace
+// the group barrier on the hot path.
+#version 450
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) writeonly buffer C { float c[]; };
+layout(std430, binding = 2) buffer Shared { float t[]; uint flags[]; };
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint sg = gl_SubgroupID;
+    bool producer = (sg == 0);
+    if (tid == 0u) { flags[0] = 0u; flags[1] = 0u; }
+    barrier();
+    for (int t = 0; t < 8; ++t) {
+        uint stage = uint(t) & 1u;
+        if (producer) {
+            for (uint i = tid; i < 64u * 8u; i += 32u) {
+                uint r = i / 8u, cc = i % 8u;
+                t[stage * 512u + r * 72u + cc * 8u] =
+                    a[((uint(t) * 8u + r) % 64u) * 64u + cc * 8u];
+            }
+            barrier();
+            if (tid < 32u) atomicAdd(flags[stage], 1u);
+            barrier();
+        } else {
+            barrier();
+            while (flags[stage] == 0u) { }
+            float acc = 0.0;
+            for (int k = 0; k < 8; ++k)
+                acc += t[stage * 512u + gl_LocalInvocationID.y * 72u + uint(k)];
+            if (t == 7) {
+                c[(gl_WorkGroupID.y * 16u + gl_LocalInvocationID.y) * 64u +
+                  gl_LocalInvocationID.x] = acc;
+            }
+            if (tid < 32u) atomicAdd(flags[stage], 0xffffffffu);
+            barrier();
+        }
+        barrier();
+    }
+}

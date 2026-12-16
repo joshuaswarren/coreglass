@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "mma-unit",
+ "workload": "gemm_f16_128x128x64",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.8
+  },
+  "metrics": [
+   {
+    "name": "xmx_pipe_active",
+    "op": ">=",
+    "value": 0.3,
+    "backend": "ze-metrics",
+    "note": "XMX pipe activity \u2014 joint_matrix must reach the matrix engines"
+   },
+   {
+    "name": "eu_active",
+    "op": "<=",
+    "value": 0.6,
+    "backend": "ze-metrics",
+    "note": "SIMD EU busy share drops when XMX owns the multiply"
+   }
+  ]
+ },
+ "notes": "Xe2 XMX accepts fp16/bf16 joint_matrix tiles (16x16x16 family) with fp32 accumulate. If the matrix extension is unavailable on the installed oneAPI, the fallback is explicit SIMD vector ops \u2014 record which path ran in the receipt."
+}

@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g17c",
+ "strategy": "epilogue-pipeline",
+ "workload": "gemm_epi_128",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "vmem",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "fusing the epilogue removes a full global read+write pass"
+   },
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "scalar fixup ops are the epilogue's only ALU cost"
+   }
+  ]
+ },
+ "notes": "Same contract as every backend: accumulate -> bias/activation/convert -> one vector store. The second pass is pure DRAM waste. G17C column: baseline Borealis envelope."
+}

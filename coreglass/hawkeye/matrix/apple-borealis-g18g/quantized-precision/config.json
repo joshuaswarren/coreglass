@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g18g",
+ "strategy": "quantized-precision",
+ "workload": "quant_dot_i8_4k",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.9
+  },
+  "metrics": [
+   {
+    "name": "valu",
+    "op": "<=",
+    "value": 0.4,
+    "backend": "shaderdb",
+    "note": "vector-ALU op share collapses to the scale fixup"
+   },
+   {
+    "name": "vmem",
+    "op": "<=",
+    "value": 0.5,
+    "backend": "shaderdb",
+    "note": "load ops per element drop with packed 1-byte operands"
+   }
+  ]
+ },
+ "notes": "AGX consumes int8/fp16 storage natively; widen only inside the accumulate. Loads shrink proportionally to operand width. G18G column: same backend, different register/occupancy envelope \u2014 keep cells separate so per-SKU counter drift stays visible."
+}

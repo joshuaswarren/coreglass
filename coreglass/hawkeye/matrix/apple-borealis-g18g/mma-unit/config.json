@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g18g",
+ "strategy": "mma-unit",
+ "workload": "gemm_f16_128x128x64",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.7
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": "<=",
+    "value": 0.5,
+    "backend": "shaderdb",
+    "note": "shaderdb ALU op count drops when matrix ops own the multiply"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "occupancy must hold; informational"
+   }
+  ]
+ },
+ "notes": "AGX matrix ops are exposed through the simdgroup/matrix shader extensions on recent Mesa; availability differs per Borealis SKU \u2014 record which extension path the driver accepted. G18G column: same backend, different register/occupancy envelope \u2014 keep cells separate so per-SKU counter drift stays visible."
+}

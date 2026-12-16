@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "vectorized-memory",
+ "workload": "saxpy_vec_1m",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 2.4
+  },
+  "metrics": [
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "vectorized accesses raise bytes-per-instruction"
+   },
+   {
+    "name": "gpu_engines_xe_busy",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "memory-pipe busy share is the vectorization signal"
+   }
+  ]
+ },
+ "notes": "float4 gives 16 B per lane per transaction on Xe; pair with aligned buffers and read-only hints where available."
+}

@@ -1,0 +1,48 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "vectorized-memory",
+ "workload": "saxpy_vec_1m",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 2.5
+  },
+  "metrics": [
+   {
+    "name": "l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "sectors/element falls ~4x; compare per-byte not absolute"
+   },
+   {
+    "name": "sm__inst_executed_pipe_fma",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "FMA count per element is unchanged \u2014 vectorization cuts issue count"
+   },
+   {
+    "name": "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu"
+   }
+  ]
+ },
+ "notes": "Vectorization helps issue-bound and latency-bound kernels most; a pure DRAM-streaming kernel gains less \u2014 check sectors/byte, not time."
+}

@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "multi-unit-coordination",
+ "workload": "gemm_ilp_128",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.5
+  },
+  "metrics": [
+   {
+    "name": "sm__inst_executed_pipe_fma",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "same FMA count; the win is issue density not instruction count"
+   },
+   {
+    "name": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "op": ">=",
+    "value": 0.35,
+    "backend": "ncu",
+    "note": "fewer stalls per warp = higher sustained active share"
+   }
+  ]
+ },
+ "notes": "ILP is the cheapest 'multi-unit' trick: N independent accumulator chains keep N FMA pipes fed. Combine with vectorized loads or the tensor path for the full effect."
+}

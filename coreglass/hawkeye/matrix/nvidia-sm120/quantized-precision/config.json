@@ -1,0 +1,49 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "nvidia-sm120",
+ "strategy": "quantized-precision",
+ "workload": "quant_dot_i8_4k",
+ "language": "cuda",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cu",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cu",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ncu",
+  "tool": "cuda-xray profile --out cuda-profile.json <kernel>; coreglass xray cuda-profile.json",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 2.0
+  },
+  "metrics": [
+   {
+    "name": "sm__inst_executed_pipe_fma",
+    "op": "<=",
+    "value": 0.1,
+    "backend": "ncu",
+    "note": "scalar FMA share collapses to the scale fixup"
+   },
+   {
+    "name": "sm__inst_executed_pipe_tensor",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ncu",
+    "note": "dp4a issues on the IMAD/ALU pipe, not tensor; floor is informational"
+   },
+   {
+    "name": "l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum",
+    "op": "<=",
+    "value": 0.5,
+    "backend": "ncu",
+    "note": "load sectors per element drop ~4x vs fp32"
+   }
+  ]
+ },
+ "notes": "INT8 dp4a is the honest narrow path on SM120; FP8 (e4m3/e5m2) tensor paths exist but need the FP8 conversion + scale recipe in the guide."
+}

@@ -1,0 +1,16 @@
+// Hawkeye cell: warp-wave-reduction on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Optimized: the reduction never leaves the simdgroup — subgroupAdd gives
+// every lane the sum; one atomicAdd per simdgroup. No threadgroup, no barrier.
+#version 450
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer Out { float outv[]; };
+uniform int N;
+void main() {
+    float acc = 0.0;
+    for (uint i = gl_WorkGroupID.x * 128u + gl_LocalInvocationIndex;
+         i < uint(N); i += 128u * 8u)
+        acc += x[i];
+    acc = subgroupAdd(acc);
+    if (gl_LocalInvocationIndex % 32u == 0u) atomicAdd(outv[0], acc);
+}

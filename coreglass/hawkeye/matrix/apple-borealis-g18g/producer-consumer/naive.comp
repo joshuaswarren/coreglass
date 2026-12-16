@@ -1,0 +1,20 @@
+// Hawkeye cell: producer-consumer on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Naive: every invocation both stages its slice and computes — copy and math
+// phases serialize behind one barrier per stage.
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) writeonly buffer C { float c[]; };
+layout(std430, binding = 2) buffer Tile { float t[]; };
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    for (uint i = tid; i < 64u * 64u; i += 64u) {
+        uint r = i / 64u, cc = i % 64u;
+        t[r * 64u + cc] = a[r * 64u + cc];
+    }
+    barrier();
+    float acc = 0.0;
+    for (int k = 0; k < 64; ++k) acc += t[gl_LocalInvocationID.y * 64u + uint(k)];
+    c[(gl_WorkGroupID.y * 16u + gl_LocalInvocationID.y) * 64u +
+      gl_LocalInvocationID.x] = acc;
+}

@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g17c",
+ "strategy": "shared-memory-layout",
+ "workload": "sgemm_tile_64",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.35
+  },
+  "metrics": [
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "bank-conflict stalls drop ALU issue density; keep as reference"
+   },
+   {
+    "name": "threads",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "occupancy must hold through the staging phase"
+   }
+  ]
+ },
+ "notes": "AGX threadgroup memory is banked; padding the row stride by one element (64+1) rotates bank phase per row. shaderdb does not expose a bank-conflict counter \u2014 the honest check is issue density plus the layout itself. G17C column: baseline Borealis envelope."
+}

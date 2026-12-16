@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "apple-borealis-g17c",
+ "strategy": "vectorized-memory",
+ "workload": "saxpy_vec_1m",
+ "language": "glsl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.comp",
+  "entry": "main"
+ },
+ "optimized": {
+  "file": "optimized.comp",
+  "entry": "main"
+ },
+ "check": {
+  "backend": "shaderdb",
+  "tool": "AGX_MESA_DEBUG=shaderdb <app> 2> shaderdb.log; coreglass xray shaderdb.log",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 2.4
+  },
+  "metrics": [
+   {
+    "name": "vmem",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "vector loads drop memory-op count per element"
+   },
+   {
+    "name": "alu",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "shaderdb",
+    "note": "vector ALU issue count drops with wider ops"
+   }
+  ]
+ },
+ "notes": "vec4 gives 16 B per lane per transaction on AGX; align buffers and keep access contiguous. G17C column: baseline Borealis envelope."
+}

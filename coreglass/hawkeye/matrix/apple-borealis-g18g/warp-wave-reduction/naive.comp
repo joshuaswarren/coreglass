@@ -1,0 +1,28 @@
+// Hawkeye cell: warp-wave-reduction on apple-borealis-g18g (Apple Borealis, GLSL compute).
+// Naive block reduce: simdgroup sums go through threadgroup memory +
+// barrier tree — every level pays a barrier and a threadgroup round trip.
+#version 450
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer Out { float outv[]; };
+uniform int N;
+layout(std430, binding = 2) buffer Shared { float partial[]; };
+void main() {
+    uint sg = gl_SubgroupID;
+    float acc = 0.0;
+    for (uint i = gl_WorkGroupID.x * 128u + gl_LocalInvocationIndex;
+         i < uint(N); i += 128u * 8u)
+        acc += x[i];
+    // simdgroup reduce (butterfly via subgroup ops)
+    for (uint o = 16u; o > 0u; o >>= 1)
+        acc += subgroupAdd(acc);   // placeholder: use real subgroup op below
+    if (gl_LocalInvocationIndex % 32u == 0u) partial[sg] = acc;
+    barrier();
+    if (sg == 0u) {
+        float v = (gl_LocalInvocationIndex / 32u < 8u) ?
+                  partial[gl_LocalInvocationIndex / 32u] : 0.0;
+        for (uint o = 16u; o > 0u; o >>= 1)
+            v += subgroupAdd(v);
+        if (gl_LocalInvocationIndex == 0u) atomicAdd(outv[0], v);
+    }
+}

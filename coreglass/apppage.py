@@ -93,6 +93,7 @@ BODY = """
 <div class="sec"><h3>Targets</h3><button class="mini" onclick="loadHosts()">refresh<kbd>h</kbd></button></div><div id="hosts"><div class="hx">checking targets…</div></div>
 <div class="sec"><h3>Captures</h3><span class="hint">↑ ↓</span></div><div id="caps"></div>
 <div class="sec"><h3>X-Ray</h3><button class="mini" onclick="loadXray()">refresh<kbd>x</kbd></button></div><div id="xrays"></div>
+<div class="sec"><h3>Hawkeye</h3><button class="mini" onclick="loadHawkeye()">refresh<kbd>k</kbd></button></div><div id="hawkeyes"></div>
 </aside><section id="stage"></section></div>
 <div id="splash"><div><div class="sun"></div><div class="mark">Coreglass</div></div></div>
 <div id="help" hidden onclick="toggleHelp()"><div class="card"><span class="mark">Keys</span><dl>
@@ -102,7 +103,7 @@ BODY = """
 <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>pick a capture</dd><dt><kbd>enter</kbd></dt><dd>replay it</dd>
 <dt><kbd>b</kbd></dt><dd>build shareable frames</dd><dt><kbd>space</kbd></dt><dd>mark a capture for comparison</dd>
 <dt><kbd>c</kbd></dt><dd>share a comparison: marked captures, or this run's engines</dd><dt><kbd>e</kbd></dt><dd>export the current view as an image</dd><dt><kbd>t</kbd></dt><dd>synthwave ⇄ your Omarchy theme</dd>
-<dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>x</kbd></dt><dd>refresh x-ray receipts</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
+<dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>x</kbd></dt><dd>refresh x-ray receipts</dd><dt><kbd>k</kbd></dt><dd>open the Hawkeye kernel matrix</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
 <div id="toast"></div>
 """
 
@@ -227,6 +228,51 @@ async function diffXray(){if(!xb||!xa)return;const g=$('#xgate')?.value.trim();
   ${xTable('removed in after',['component','label','value','unit'],
     (d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.value),esc(r.unit||'')]))}
   ${d.value_totals?`<div class="log">${esc(JSON.stringify(d.value_totals,null,1))}</div>`:''}`}
+// -- hawkeye matrix -------------------------------------------------------------------------
+let hk=null, hkc=null, hki=-1;
+async function loadHawkeye(){const d=await api('/api/hawkeye');hk=d;renderHawkeyes()}
+function renderHawkeyes(){$('#hawkeyes').innerHTML=hk&&hk.chips.length?hk.chips.map((c,i)=>{
+  const cells=hk.cells[c.id]||{}, n=Object.keys(cells).length, bad=Object.values(cells).filter(x=>x.problems&&x.problems.length).length;
+  return `<div class="cap ${i===hki?'sel':''}" onclick="hki=${i};hkc=null;renderHawkeyes();showHawkeye()">
+  <div class="cn">${esc(c.id)}</div><div class="cm">${esc(c.name)}</div>
+  <div><span class="tag">${n} cells</span>${bad?`<span class="tag hot">${bad} problems</span>`:''}</div></div>`}).join('')
+  :'<div class="hx">Hawkeye matrix unavailable.</div>'}
+const hShort=s=>(s||'').replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+async function showHawkeye(){const s=$('#stage');if(!hk||st.mode!=='idle')return;screenKey='hawkeye';
+  if(!hkc){const c=hk.chips[hki];if(!c)return welcome();
+    s.innerHTML=`<h2>${esc(c.name)}</h2><div class="sub">${esc(c.id)} · ${esc(c.vendor)} · ${esc(c.language)} · ${esc(c.backend)} — ${esc(c.notes||'')}</div>
+    <div class="actions"><button class="primary" onclick="hkc=null;showHawkeye()">← all chips</button></div>
+    ${xTable('strategies',['strategy','status','verification'],
+      hk.strategies.map(st2=>{const cell=(hk.cells[c.id]||{})[st2.id];
+        return [esc(st2.title),esc(cell?cell.status:'missing'),esc(cell?cell.verification:'–')]}))}
+    <div class="hx">Click a strategy row in the matrix below, or pick another chip on the left.</div>
+    ${hkMatrixTable()}`;return}
+  const d=await api('/api/hawkeye/cell?chip='+encodeURIComponent(hkc.chip)+'&strategy='+encodeURIComponent(hkc.strategy)).catch(()=>null);
+  if(!d)return toast('hawkeye cell failed');const cfg=d.config||{},check=cfg.check||{};
+  s.innerHTML=`<h2>${esc(hkc.chip)} / ${esc(hkc.strategy)}</h2>
+  <div class="sub">${esc(cfg.workload||'')} · ${esc(cfg.language||'')} · ${esc(cfg.status||'')} · ${esc(cfg.verification||'')}</div>
+  ${(d.problems||[]).map(p=>`<div class="why">${esc(p)}</div>`).join('')}
+  <div class="actions"><button onclick="hkc=null;showHawkeye()">← ${esc(hkc.chip)}</button></div>
+  ${xTable('kernel pair',['side','file','entry'],
+    [['naive',cfg.naive],['optimized',cfg.optimized]].map(([side,sp])=>[side,esc((sp||{}).file||'–'),esc((sp||{}).entry||'–')]))}
+  ${xTable('check contract',['metric','op','want','backend','note'],
+    (check.metrics||[]).map(m=>[esc(m.name),esc(m.op),esc(m.value),esc(m.backend||check.backend||''),esc(m.note||'')]))}
+  ${cfg.notes?`<div class="hx">${esc(cfg.notes)}</div>`:''}
+  <div class="hx">check tool: ${esc(check.tool||'–')} · expected speedup ≥ ${esc((check.expected_gain||{}).min??'–')}x</div>
+  <div class="actions"><input id="hkpath" placeholder="/abs/path/to/hawkeye-check receipt.json" style="width:26em">
+    <button class="primary" onclick="hawkeyeCheck()">score receipt</button></div>
+  <div id="hkresult"></div>
+  ${d.guide?`<div class="log">${esc(d.guide)}</div>`:''}`}
+function hkMatrixTable(){return `<div class="tw"><table><tr><th>chip \\ strategy</th>${hk.strategies.map(st2=>`<th>${esc(st2.id)}</th>`).join('')}</tr>
+  ${hk.chips.map(c=>`<tr><td>${esc(c.id)}</td>${hk.strategies.map(st2=>{const cell=(hk.cells[c.id]||{})[st2.id];
+    if(!cell)return'<td>–</td>';const bad=cell.problems&&cell.problems.length;
+    return `<td class="${bad?'hot':''}" style="cursor:pointer" onclick="hkc={chip:'${esc(c.id)}',strategy:'${esc(st2.id)}'};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
+async function hawkeyeCheck(){const p=$('#hkpath')?.value?.trim();if(!p||!hkc)return;
+  const r=await post(`/api/hawkeye/check?chip=${encodeURIComponent(hkc.chip)}&strategy=${encodeURIComponent(hkc.strategy)}&path=${encodeURIComponent(p)}`);
+  const el=$('#hkresult');if(!el)return;if(r.error){el.innerHTML=`<div class="why">${esc(r.error)}</div>`;return}
+  el.innerHTML=`<div class="${r.verdict==='pass'?'':'why'}" style="font-size:16px">${esc(r.verdict.toUpperCase())} — speedup ${r.speedup===null||r.speedup===undefined?'–':esc(r.speedup+'x')} (expected ≥ ${esc(r.expected_gain_min)}x)</div>
+  ${xTable('metrics',['metric','op','want','got','ok'],(r.checks||[]).map(c=>[esc(c.metric),esc(c.op),esc(c.want),c.got===null||c.got===undefined?'–':esc(c.got),c.ok?'ok':'FAIL']))}
+  ${(r.problems||[]).map(pr=>`<div class="why">${esc(pr)}</div>`).join('')}`}
 function welcome(){screenKey='';$('#stage').innerHTML=`<div class="welcome"><div><div class="sun"></div><div class="mark">Coreglass</div>
   <p>See where local inference loses speed on Apple Silicon under Linux.<br>Pick a target with <kbd>1</kbd>–<kbd>9</kbd>, then <kbd>l</kbd> to watch it live or <kbd>r</kbd> to run the probe.</p></div></div>`}
 function stage(){const s=$('#stage'),key=st.mode+'|'+st.target;
@@ -250,13 +296,13 @@ document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||e.ctrlKey
   if(k==='?')return toggleHelp();if(k==='e')return exportView();if(k==='Escape'){if(!$('#help').hidden)return toggleHelp();return st.mode!=='idle'&&stop()}
   if(/^[1-9]$/.test(k)&&hosts[+k-1]){hi=+k-1;renderHosts()}
   else if(k==='l')live();else if(k==='r')run();else if(k==='m')mark();else if(k==='t')toggleTheme();else if(k==='h')loadHosts();
-  else if(k==='x')loadXray();
+  else if(k==='x')loadXray();else if(k==='k')loadHawkeye();
   else if(k==='f')$('.screen')?.requestFullscreen();else if(k==='b')buildFrames();else if(k==='Enter')replay();
   else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();
   else if(k==='ArrowDown'){e.preventDefault();pickCap(ci+1)}else if(k==='ArrowUp'){e.preventDefault();pickCap(ci-1)}});
 if(sessionStorage.cgSplash||matchMedia('(prefers-reduced-motion: reduce)').matches)$('#splash').classList.add('gone');
 else{sessionStorage.cgSplash=1;setTimeout(()=>$('#splash').classList.add('gone'),1700)}
-welcome();loadHosts();loadCaps();loadXray();poll();setInterval(poll,1000);
+welcome();loadHosts();loadCaps();loadXray();loadHawkeye();poll();setInterval(poll,1000);
 """
 
 

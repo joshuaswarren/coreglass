@@ -1,0 +1,42 @@
+{
+ "schema": "coreglass/hawkeye-cell/v1",
+ "chip": "intel-arc-b60-xe2",
+ "strategy": "async-pipelines",
+ "workload": "gemm_async_128",
+ "language": "sycl",
+ "status": "reference",
+ "verification": "unverified",
+ "naive": {
+  "file": "naive.cpp",
+  "entry": "naive_kernel"
+ },
+ "optimized": {
+  "file": "optimized.cpp",
+  "entry": "opt_kernel"
+ },
+ "check": {
+  "backend": "ze-metrics",
+  "tool": "sycl::queue timing + Level Zero metrics (ze_metrics / INTEL_DEBUG=cs); coreglass xray <receipt>",
+  "expected_gain": {
+   "metric": "speedup",
+   "min": 1.4
+  },
+  "metrics": [
+   {
+    "name": "gpu_engines_xe_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "overlapped prefetch keeps the Xe engine active through compute"
+   },
+   {
+    "name": "eu_active",
+    "op": ">=",
+    "value": 0.0,
+    "backend": "ze-metrics",
+    "note": "EU issue density is the overlap signal"
+   }
+  ]
+ },
+ "notes": "Xe has no cp.async equivalent; double-buffered local memory + group_barrier ordering is the pipeline. Intel oneAPI also offers explicit prefetch intrinsics \u2014 record which variant ran."
+}

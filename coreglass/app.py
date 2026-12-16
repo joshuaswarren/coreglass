@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, export, livepage, remote, theme, xray
+from . import apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -285,6 +285,39 @@ class App:
         return {k: "/out/" + Path(v).name for k, v in
                 export.export(spec, out, theme_name=self.theme_name).items()}
 
+    # -- hawkeye matrix ---------------------------------------------------------------------
+    def hawkeye_matrix(self):
+        """The chips x strategies coverage grid (coreglass/hawkeye-matrix/v1)."""
+        ms = hawkeye.matrix_summary()
+        return {"schema": "coreglass/hawkeye-matrix/v1",
+                "chips": [{"id": k, **v} for k, v in ms["chips"].items()],
+                "strategies": ms["strategies"], "cells": ms["cells"],
+                "problems": ms["problems"]}
+
+    def _hawkeye_cell_args(self, chip, strategy):
+        if not isinstance(chip, str) or chip not in hawkeye.CHIPS:
+            raise SystemExit(f"unknown chip: {chip}")
+        if not isinstance(strategy, str) or strategy not in hawkeye.strategy_ids():
+            raise SystemExit(f"unknown strategy: {strategy}")
+        return chip, strategy
+
+    def hawkeye_cell(self, chip, strategy):
+        """One cell's config, check contract, and guide text."""
+        chip, strategy = self._hawkeye_cell_args(chip, strategy)
+        detail = hawkeye.cell_detail(chip, strategy)
+        guide = Path(detail["dir"]) / "guide.md"
+        return {"chip": chip, "strategy": strategy, "config": detail["config"],
+                "problems": detail["problems"],
+                "guide": guide.read_text() if guide.is_file() else ""}
+
+    def hawkeye_check(self, chip, strategy, receipt):
+        """Score a hawkeye-check receipt file against a cell."""
+        chip, strategy = self._hawkeye_cell_args(chip, strategy)
+        p = Path(receipt)
+        if not p.is_file():
+            raise SystemExit(f"no such file: {receipt}")
+        return hawkeye.check_cell(chip, strategy, p)
+
 
 def _jsonable(o):
     """Strict-JSON copy: non-finite floats (a gate trip on a zero baseline is
@@ -339,6 +372,15 @@ def handler(app):
                     return self.json(app.xray_report(q["name"]))
                 except SystemExit as e:
                     return self.json({"error": str(e)}, 400)
+            if path == "/api/hawkeye":
+                return self.json(app.hawkeye_matrix())
+            if path == "/api/hawkeye/cell":
+                if q.get("chip") is None or q.get("strategy") is None:
+                    return self.json({"error": "missing query params: chip, strategy"}, 400)
+                try:
+                    return self.json(app.hawkeye_cell(q["chip"], q["strategy"]))
+                except SystemExit as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/xray/diff":
                 if q.get("before") is None or q.get("after") is None:
                     return self.json({"error": "missing query params: before, after"}, 400)
@@ -390,6 +432,8 @@ def handler(app):
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
                 "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
+                "/api/hawkeye/check": lambda: self.json(app.hawkeye_check(
+                    q["chip"], q["strategy"], q["path"])),
             }
             if url.path not in actions:
                 return self.send_error(404)
