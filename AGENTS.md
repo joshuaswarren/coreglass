@@ -16,6 +16,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Open the GUI app (window, keyboard driven) | `coreglass` or `coreglass app` (`--no-window --port N` for a browser) |
 | Add the app to the launcher | `coreglass install` |
 | Check every target (reachable, arch, load, GPU lock, MLX, driver stats) | `coreglass hosts` |
+| Which profilers are live on a target, and the capture command for each | `coreglass doctor [target]` (`--json`) |
 | Watch a target live (dashboard at http://127.0.0.1:8777/) | `coreglass live <target>` |
 | Capture while running steps on a target | `coreglass run <target>` (built-in probe) or `--step 'LABEL=CMD'`, `--gpu-step 'LABEL=CMD'` |
 | Per-phase means of a run (acceptance check) | `coreglass phases captures/<file>.jsonl` (add `--json` for machines) |

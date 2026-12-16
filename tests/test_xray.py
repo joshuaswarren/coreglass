@@ -934,7 +934,7 @@ class ShaderDbRadv(unittest.TestCase):
         notes = " ".join(a["note"] or "" for a in rec["attribution"])
         self.assertIn("4 max waves", notes)  # Subgroups per SIMD -> max_waves
         flags = " ".join(rec["flags"])
-        self.assertIn("14 spills", flags)  # 2 spilled SGPR + 12 spilled VGPR
+        self.assertIn("12 spilled VGPRs / 2 spilled SGPRs", flags)  # register files stay apart
         compile_labels = [c["label"] for c in rec["compile"]]
         self.assertIn("spill-free shaders", compile_labels)
 

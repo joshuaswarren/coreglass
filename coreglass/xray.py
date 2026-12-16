@@ -65,6 +65,7 @@ are `measured`.
 """
 
 import json
+import math
 import re
 import statistics
 from pathlib import Path
@@ -228,10 +229,11 @@ def _unwrap(ticks, bits):
     return out
 
 
-def _mlx_gpu_spans(records, meta, names):
-    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py. Submissions go in id order, records in
-    the order written. On Honeykrisp the start stamp marks the stream start, not the dispatch's, so a dispatch that
-    follows another timed dispatch in its submission runs from that one's end to its own end."""
+def _mlx_gpu_spans(records, meta, names, period):
+    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, plus each submission's first tick in ns.
+    Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
+    not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
+    to its own end."""
     timed = [r for r in records if r.get("k") == "d" and "t0" in r and "t1" in r]
     chain_ends = any(key in (meta.get("device") or "").lower() for key in ("apple", "honeykrisp"))
     if not timed:  # buffer-level mode: one span per command buffer
@@ -241,15 +243,66 @@ def _mlx_gpu_spans(records, meta, names):
         subs.setdefault(r.get("s", 0), []).append(r)
     ordered = [r for sid in sorted(subs) for r in subs[sid]]
     ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])], int(meta.get("valid_bits") or 64))
-    period, spans, prev = float(meta.get("period_ns") or 1.0), [], (None, None)
+    spans, prev, firsts = [], (None, None), {}
     for r, t0, t1 in zip(ordered, ticks[0::2], ticks[1::2]):
+        firsts.setdefault(r.get("s", 0), t0 * period)
         start = min(prev[1] if chain_ends and prev[0] == r.get("s", 0) else t0, t1)
         e = r.get("e")
         name = "command buffer" if r["k"] == "b" else names[e] if isinstance(e, int) and 0 <= e < len(names) \
             else f"kernel {e}"
         spans.append(("gpu", name, start * period, (t1 - start) * period))
         prev = (r.get("s", 0), t1)
-    return spans
+    return spans, firsts
+
+
+def _period(meta):
+    """meta.period_ns (VkPhysicalDeviceLimits::timestampPeriod: ns per GPU tick) when it is a usable number. It
+    differs per driver (RADV derives it from the kernel's GPU counter frequency, ANV from the timestamp
+    frequency), so a missing one is never guessed."""
+    p = meta.get("period_ns")
+    ok = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and p > 0
+    return float(p) if ok else None
+
+
+def _gpu_clock(firsts, submits, period):
+    """GPU ticks checked against the host clock. Between the first and the last submission that carry timed
+    dispatches, the time from one's first GPU tick to the other's (ticks x period_ns) must match the time between
+    their submits on the host clock. A wrong tick unit is off by the period itself (10x for a 10 ns counter);
+    queueing jitter is far inside 2x once the window passes 1 ms. Returns None when the trace cannot tell."""
+    common = sorted(s for s in firsts if s in submits)
+    if len(common) < 2:
+        return None
+    a, z = common[0], common[-1]
+    host, dev = submits[z] - submits[a], firsts[z] - firsts[a]
+    if host < 1e6:
+        return None
+    ratio = dev / host
+    return {"submissions": [a, z], "host_ms": round(host / 1e6, 3), "device_ms": round(dev / 1e6, 3),
+            "ratio": round(ratio, 4), "period_ns": period,
+            "implied_period_ns": round(period / ratio, 4) if ratio > 0 else None, "ok": 0.5 <= ratio <= 2.0}
+
+
+def _tick_flags(out, records, raw_period, period, firsts, host_wall):
+    """The tick-unit checks of a GPU profile, as flags a lane must read first; records the clock check in meta."""
+    if not period:
+        return [f"meta.period_ns is {raw_period!r}, not a positive number: GPU ticks cannot become time, so the GPU "
+                "spans are left out"]
+    flags = []
+    gpu = next((t for t in out["timeline"] if t["track"] == "gpu"), None)
+    if gpu and host_wall and gpu["busy_ms"] * 1e6 > 1.05 * host_wall:
+        flags.append(f"GPU busy {gpu['busy_ms']} ms exceeds the {host_wall / 1e6:.3f} ms the host profiled: "
+                     f"impossible, so period_ns {period} is too large")
+    clock = _gpu_clock(firsts, {r["s"]: r["t"] for r in records if r.get("k") == "s" and "s" in r and "t" in r},
+                       period)
+    if clock:
+        out["meta"]["gpu_clock"] = clock
+        if not clock["ok"]:
+            flags.append(
+                f"GPU clock check FAILED: {clock['device_ms']} ms of GPU ticks between submissions "
+                f"{clock['submissions'][0]} and {clock['submissions'][1]} against {clock['host_ms']} ms on the host "
+                f"clock (x{clock['ratio']}); period_ns {period} looks wrong, the host clock implies about "
+                f"{clock['implied_period_ns']} ns per tick, so every GPU time in this record is off by that factor")
+    return flags
 
 
 def _mlx_gpu_profile(records, bad, path):
@@ -258,7 +311,9 @@ def _mlx_gpu_profile(records, bad, path):
     src = _src(path)
     meta = next((r for r in records if r.get("k") == "meta"), {})
     names = next((r.get("names") for r in records if r.get("k") == "kn"), None) or []
-    spans, host, record, end, floor = _mlx_gpu_spans(records, meta, names), {}, [], {}, None
+    period = _period(meta)
+    spans, firsts = _mlx_gpu_spans(records, meta, names, period) if period else ([], {})
+    host, record, end, floor = {}, [], {}, None
     for r in records:
         k = r.get("k")
         if k in _MLX_HOST:
@@ -284,7 +339,8 @@ def _mlx_gpu_profile(records, bad, path):
     out["meta"] = {"device": meta.get("device"), "wheel": meta.get("wheel"), "label": meta.get("label") or None,
                    "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
                    "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
-                   "submit_floor_ns": floor}
+                   "submit_floor_ns": floor, "period_ns": period}
+    out["flags"] = _tick_flags(out, records, meta.get("period_ns"), period, firsts, host_wall) + out["flags"]
     if any(r.get("k") == "d" for r in records):
         out["flags"].append("per-dispatch profile: two timestamps and a barrier per dispatch perturb scheduling; "
                             "these timings are not release performance")
@@ -471,6 +527,83 @@ def _ane_raw(values, path):
     if first and abs(second - first) / first >= 0.02:
         out["flags"].append(f"exec time drifts {100 * (second - first) / first:+.1f}% from the first half of the "
                             f"calls to the second ({first:.3f} to {second:.3f} ms mean)")
+    return out
+
+
+_ANE_CALL = re.compile(r"^(\S+)\t(\d+)\t(\d+)\t(\d+(?:\.\d+)?)\t(\S+)(?:\t-?\d+)?$")
+
+
+def _ane_call_rows(text):
+    """((prompt, step), program, wall ms, exec ms) per CALL row, the rows with no exec time, and every nonblank line."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    calls, missing = [], 0
+    for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines)):
+        try:
+            exec_ms = float(m.group(5))
+        except ValueError:
+            exec_ms = math.nan
+        if math.isnan(exec_ms):  # "None" or "nan": the run printed no exec time for this call
+            missing += 1
+        else:
+            calls.append(((m.group(1), int(m.group(2))), int(m.group(3)), float(m.group(4)), exec_ms))
+    return calls, missing, len(lines)
+
+
+def _ane_calls(text, path):
+    """omarchy-ane resident decode `timings.tsv` (tools/qwen_m2_decode.py): one row per ane-session CALL with the
+    prompt, step, program index, host round-trip ms around the CALL, the device exec ms the session reports, and
+    (newer runs) the CPU of the decode thread. Host round-trip minus device exec is the per-call send, read and
+    session IPC cost: the host-versus-device split of every submit."""
+    calls, missing, lines = _ane_call_rows(text)
+    if not calls or len(calls) + missing < 0.9 * lines:
+        return None
+    src = _src(path)
+    out = {"tool": "omarchy-ane", "kind": "call-timeline", "attribution": [], "headroom": [], "flags": [],
+           "meta": {}, "timeline": []}
+    wall, dev = sum(c[2] for c in calls), sum(c[3] for c in calls)
+    host = [max(c[2] - c[3], 0.0) for c in calls]
+    out["timeline"] = [
+        _track_row("ane device", src, [c[3] * 1e6 for c in calls], dev * 1e6, wall * 1e6, label="exec per CALL"),
+        _track_row("host round-trip", src, [h * 1e6 for h in host], sum(host) * 1e6, wall * 1e6,
+                   label="CALL wall minus exec")]
+    out["attribution"] += [
+        _att("ane", "ANE exec (device)", round(dev, 3), "ms", src, share=round(dev / wall, 4) if wall else None,
+             note=f"{len(calls)} calls; share of the summed CALL wall"),
+        _att("host", "host round-trip outside exec", round(sum(host), 3), "ms", src,
+             share=round(sum(host) / wall, 4) if wall else None,
+             note="send + read + session IPC around each CALL")]
+    progs = {}
+    for _step, prog, w, e in calls:
+        p = progs.setdefault(prog, [0.0, 0.0, 0])
+        p[0], p[1], p[2] = p[0] + w, p[1] + e, p[2] + 1
+    for prog, (w, e, n) in sorted(progs.items(), key=lambda kv: -kv[1][1])[:12]:
+        out["attribution"].append(_att("ane", f"program {prog}", round(e, 3), "ms", src,
+                                       share=round(e / dev, 4) if dev else None,
+                                       note=f"{n} calls, host round-trip +{w - e:.3f} ms"))
+    steps = {}
+    for step, _prog, w, e in calls:
+        s = steps.setdefault(step, [0.0, 0.0])
+        s[0], s[1] = s[0] + w, s[1] + e
+    step_wall = statistics.median(s[0] for s in steps.values())
+    step_dev = statistics.median(s[1] for s in steps.values())
+    if wall:
+        out["headroom"].append(_head("ANE exec share of CALL wall", round(100.0 * dev / wall, 1), 100.0, "%", src,
+                                     prov="modeled", note="device exec / host round-trip, summed over every CALL"))
+    if step_wall and step_dev:
+        out["headroom"].append(_head("ANE steps/s", round(1e3 / step_wall, 2), round(1e3 / step_dev, 2), "steps/s",
+                                     src, prov="modeled",
+                                     note="ceiling: each step as fast as its device exec, no host round-trip"))
+    late = sum(1 for c in calls if c[3] > c[2] + 0.05)
+    if late:
+        out["flags"].append(f"{late} calls report device exec above the host round-trip around them: the exec and "
+                            "wall columns disagree on units or clocks")
+    if wall and sum(host) > dev:
+        out["flags"].append(f"host round-trip outside exec is {100 * sum(host) / wall:.0f}% of CALL wall: "
+                            "session IPC, not the ANE, bounds these calls")
+    if missing:
+        out["flags"].append(f"{missing} calls carry no exec time and are left out")
+    out["meta"] = {"calls": len(calls), "steps": len(steps), "programs": len(progs),
+                   "step_wall_ms_median": round(step_wall, 3), "step_exec_ms_median": round(step_dev, 3)}
     return out
 
 
@@ -798,20 +931,34 @@ _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 _RADV_NAME = re.compile(r"^(\S[^:]*):\s*$")
 _RADV_OPEN = re.compile(r"^\*+\s*SHADER STATS\s*\*+\s*$")
 _RADV_CLOSE = re.compile(r"^\*{5,}\s*$")
-_RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z ]*?):\s*(.+?)\s*$")
-# RADV stat names -> shaderdb field keys. "Driver pipeline hash" is hex, not a
-# counter, and stays out. "Subgroups per SIMD" is the per-SIMD occupancy cap
-# and maps to the shared max_waves note field.
+_RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z -]*?):\s*(.+?)\s*$")
+# RADV stat names (the AMD isa of src/util/shader_stats.xml) -> shaderdb field
+# keys. The hashes are not counters and stay out. "Subgroups per SIMD" is the
+# per-SIMD occupancy cap and maps to the shared max_waves note field; the ACO
+# rows (Instructions to VOPD) carry the instruction mix and the static cost model.
 _RADV_KEY = {"SGPRs": "sgprs", "VGPRs": "vgprs", "Spilled SGPRs": "spilled_sgprs",
              "Spilled VGPRs": "spilled_vgprs", "Code size": "code_size",
              "LDS size": "lds", "Scratch size": "scratch",
-             "Subgroups per SIMD": "max_waves"}
-_BRW_SEG = re.compile(r"^\s*(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _-]*?)\s*$")
+             "Subgroups per SIMD": "max_waves", "Instructions": "instrs", "Copies": "copies",
+             "Branches": "branches", "Latency": "latency", "Inverse Throughput": "inv_throughput",
+             "VMEM Clause": "vmem_clauses", "SMEM Clause": "smem_clauses", "Pre-Sched SGPRs": "presched_sgprs",
+             "Pre-Sched VGPRs": "presched_vgprs", "VALU": "valu", "SALU": "salu", "VMEM": "vmem",
+             "SMEM": "smem", "VOPD": "vopd"}
+# brw_to_binary.cpp: "... Promoted N constants. GRF registers: N. Compacted A to B bytes (P%)"
+_BRW_GRF = re.compile(r"GRF registers:\s*(\d+)")
+_BRW_COMPACT = re.compile(r"Compacted (\d+) to (\d+) bytes")
+_BRW_PROMOTED = re.compile(r"Promoted (\d+) constants")
 
 
 def _brw_fields(rest):
     """Parse an Intel/brw `* shader:` stat line (period-separated sentences)."""
     fields = {}
+    for pat, key, group in ((_BRW_GRF, "grf", 1), (_BRW_COMPACT, "code_size", 2),
+                            (_BRW_PROMOTED, "promoted_constants", 1)):
+        m = pat.search(rest)
+        if m:
+            fields[key] = int(m.group(group))
+            rest = rest[:m.start()] + rest[m.end():]
     for seg in re.split(r"\.\s*", rest):
         m = _SPILLS_FILLS.search(seg)
         if m:
@@ -851,9 +998,9 @@ def parse_shaderdb_text(text, path):
                         pass
                 j += 1
             if fields:
-                fields["spills"] = fields.get("spilled_sgprs", 0) + fields.get("spilled_vgprs", 0)
-                fields["gprs"] = fields.get("sgprs", 0) + fields.get("vgprs", 0)
-                rows.append({"stage": stage, "fields": fields,
+                if "valu" in fields or "salu" in fields:
+                    fields["alu"] = fields.get("valu", 0) + fields.get("salu", 0)
+                rows.append({"stage": stage, "isa": "amd", "fields": fields,
                              "raw": f"{name.group(1)}: SHADER STATS"})
             i = j + 1
             continue
@@ -869,14 +1016,39 @@ def parse_shaderdb_text(text, path):
             fields[key] = int(num.replace(",", ""))
         # Intel/brw lines are period-separated; the AGX comma regex can still
         # pick up spills:fills/sends from them, so prefer the richer parse.
+        isa = "agx"
         if ". " in rest or stage.upper().startswith("SIMD"):
             bf = _brw_fields(rest)
             if len(bf) > len(fields):
-                fields = bf
+                fields, isa = bf, "intel"
         if not fields:
             continue
-        rows.append({"stage": stage, "fields": fields, "raw": stripped})
+        rows.append({"stage": stage, "isa": isa, "fields": fields, "raw": stripped})
     return rows
+
+
+def _shader_view(r):
+    """One shader's spill and register numbers in its own ISA's terms. RADV counts spilled registers per subgroup
+    and keeps SGPRs and VGPRs apart (different register files: never summed); AGX and Intel count spill and fill
+    instructions; Intel's register count is its GRF allocation."""
+    f, isa = r["fields"], r.get("isa", "agx")
+    if isa == "amd":
+        sv, ss = f.get("spilled_vgprs", 0), f.get("spilled_sgprs", 0)
+        return {"spill": sv + ss, "spill_unit": "spilled regs",
+                "spill_note": f"{sv} spilled VGPRs / {ss} spilled SGPRs" if sv or ss else None,
+                "regs": f.get("vgprs", 0), "regs_unit": "vgprs",
+                "regs_note": f"{f.get('vgprs', 0)} VGPRs / {f.get('sgprs', 0)} SGPRs" if "vgprs" in f else None}
+    spills, fills = f.get("spills", 0), f.get("fills", 0)
+    regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
+    return {"spill": spills + fills, "spill_unit": "spill-ops",
+            "spill_note": f"{spills} spills / {fills} fills" if spills or fills else None,
+            "regs": regs, "regs_unit": unit, "regs_note": f"{regs} {unit}" if regs else None}
+
+
+_SHADER_NOTES = (("alu", "alu"), ("valu", "VALU"), ("salu", "SALU"), ("vmem", "VMEM"), ("smem", "SMEM"),
+                 ("latency", "latency cycles"), ("inv_throughput", "inverse throughput"), ("sends", "sends"),
+                 ("cycles", "cycles"), ("uniforms", "uniforms"), ("threads", "threads"),
+                 ("preamble_inst", "preamble inst"), ("max_waves", "max waves"), ("lds", "B LDS"))
 
 
 def _shaderdb(path, rows):
@@ -885,71 +1057,52 @@ def _shaderdb(path, rows):
     # identical stat lines and keep the multiplicity in the note.
     dedup = {}
     for r in rows:
-        key = (r["stage"], tuple(sorted(r["fields"].items())))
-        dedup.setdefault(key, {"stage": r["stage"], "fields": r["fields"], "count": 0})
+        key = (r["stage"], r.get("isa"), tuple(sorted(r["fields"].items())))
+        dedup.setdefault(key, {"stage": r["stage"], "isa": r.get("isa", "agx"), "fields": r["fields"], "count": 0})
         dedup[key]["count"] += 1
-    rows = sorted(dedup.values(),
-                  key=lambda r: -(r["fields"].get("spills", 0) + r["fields"].get("fills", 0)
-                                  or r["fields"].get("gprs", 0)
-                                  or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
+    for r in dedup.values():
+        r["view"] = _shader_view(r)
+    rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
+                                                  or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)
     rows = rows[:16]
+    isas = sorted({r["isa"] for r in dedup.values()})
     out = {"tool": "shaderdb", "kind": "agx/xe-stats", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"shaders": unique, "shown": len(rows)}}
-    spill_total = sum(r["fields"].get("spills", 0) + r["fields"].get("fills", 0)
-                      for r in dedup.values())
-    gpr_max = max((r["fields"].get("gprs", r["fields"].get("registers", 0))
-                   for r in dedup.values()), default=0)
+           "flags": [], "meta": {"shaders": unique, "shown": len(rows), "isas": isas}}
+    spill_total = sum(r["view"]["spill"] for r in dedup.values())
+    top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
+    gpr_max = top_regs["view"]["regs"] if top_regs else 0
     scratch_max = max((r["fields"].get("scratch", 0) for r in dedup.values()), default=0)
     for r in rows:
-        f = r["fields"]
-        spills = f.get("spills", 0)
-        fills = f.get("fills", 0)
-        gprs = f.get("gprs", f.get("registers", 0))
+        f, v = r["fields"], r["view"]
         scratch = f.get("scratch", 0)
         instrs = f.get("instrs", f.get("instructions"))
         label = (f"{r['stage']} shader ({instrs} instrs)" if instrs
                  else f"{r['stage']} shader ({f.get('code_size', '?')} B)")
-        note_bits = []
-        if spills or fills:
-            note_bits.append(f"{spills} spills / {fills} fills")
-        if scratch:
-            note_bits.append(f"{scratch} B scratch")
-        if gprs:
-            note_bits.append(f"{gprs} gprs")
-        if f.get("alu"):
-            note_bits.append(f"{f['alu']} alu")
-        if f.get("uniforms"):
-            note_bits.append(f"{f['uniforms']} uniforms")
-        if f.get("threads"):
-            note_bits.append(f"{f['threads']} threads")
-        if f.get("preamble_inst"):
-            note_bits.append(f"{f['preamble_inst']} preamble inst")
-        if f.get("max_waves"):
-            note_bits.append(f"{f['max_waves']} max waves")
-        if r.get("count", 1) > 1:
+        note_bits = [b for b in (v["spill_note"], f"{scratch} B scratch" if scratch else None, v["regs_note"]) if b]
+        note_bits += [f"{f[k]} {name}" for k, name in _SHADER_NOTES if f.get(k)]
+        if r["count"] > 1:
             note_bits.append(f"x{r['count']} compiles")
-        out["attribution"].append(_att(
-            "gpu", label,
-            spills + fills or gprs or f.get("instrs", f.get("instructions", 0)),
-            "spill-ops" if (spills or fills) else ("gprs" if gprs else "instrs"),
-            src, share=None, note="; ".join(note_bits) or None))
-        if spills or fills:
-            out["flags"].append(f"{label}: {spills} spills / {fills} fills, "
-                                f"{scratch} B scratch — register pressure spills to memory")
-        elif gprs and gprs >= 64:
-            out["flags"].append(f"{label}: {gprs} gprs at zero spills — near the AGX occupancy edge")
+        value, unit = ((v["spill"], v["spill_unit"]) if v["spill"] else (v["regs"], v["regs_unit"]) if v["regs"]
+                       else (instrs or 0, "instrs"))
+        out["attribution"].append(_att("gpu", label, value, unit, src, share=None, note="; ".join(note_bits) or None))
+        if v["spill"]:
+            out["flags"].append(f"{label}: {v['spill_note']}, {scratch} B scratch — register pressure spills "
+                                "to memory")
+        elif r["isa"] == "agx" and v["regs"] >= 64:
+            out["flags"].append(f"{label}: {v['regs']} gprs at zero spills — near the AGX occupancy edge")
     if unique:
-        spill_free = sum(1 for r in dedup.values()
-                         if not (r["fields"].get("spills", 0) + r["fields"].get("fills", 0)))
+        spill_free = sum(1 for r in dedup.values() if not r["view"]["spill"])
         out["meta"].update({"max_gprs": gpr_max, "max_scratch_bytes": scratch_max,
                             "total_spill_ops": spill_total})
         alu_total = sum(r["fields"].get("alu", 0) for r in dedup.values())
         instr_total = sum(r["fields"].get("instrs", r["fields"].get("instructions", 0))
-                          for r in dedup.values())
+                          for r in dedup.values() if r["fields"].get("alu"))
+        spill_unit = "spilled regs" if isas == ["amd"] else "ops"
         out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit in (
             ("unique shaders", unique, "shaders"), ("spill-free shaders", spill_free, "shaders"),
-            ("spill and fill ops, all shaders", spill_total, "ops"), ("largest register count", gpr_max, "gprs"),
+            ("spill and fill ops, all shaders", spill_total, spill_unit),
+            ("largest register count", gpr_max, top_regs["view"]["regs_unit"]),
             ("largest scratch", scratch_max, "B"))]
         if alu_total:
             out["compile"].append(_comp("shader", "ALU instructions, all shaders",
@@ -1135,7 +1288,7 @@ def parse(path):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
         if d is None:  # not one JSON value: a JSON-lines trace
             records, bad = _jsonl(text)
-            if records and records[0].get("k") == "meta" and "period_ns" in records[0]:
+            if records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0]):
                 return _mlx_gpu_profile(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
@@ -1145,6 +1298,9 @@ def parse(path):
     lines = text.split()
     if len(lines) > 1 and all(ln.isdigit() for ln in lines):
         return _ane_raw([int(ln) for ln in lines], path)
+    calls = _ane_calls(text, path)
+    if calls:
+        return calls
     rows = parse_shaderdb_text(text, path)
     if rows:
         return _shaderdb(path, rows)

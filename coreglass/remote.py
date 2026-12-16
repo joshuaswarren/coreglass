@@ -128,6 +128,7 @@ stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat 
          (("agx_stats", SYS + "/class/drm/card*/device/agx_stats"),
           ("ane_stats", SYS + "/class/accel/accel*/device/ane_stats"))}
 stats["nvidia-smi"] = bool(shutil.which("nvidia-smi"))
+stats["nvidia-gpu"] = bool(glob.glob("/proc/driver/nvidia/gpus/*"))  # the NVIDIA kernel driver bound a GPU
 # Keep in sync with sampler.DRM_GPUS (tests/test_asahi_local.py guards the drift). `asahi`/`apple`
 # is the Apple Silicon GPU under Asahi Linux, where Honeykrisp is the userspace Vulkan driver;
 # `aurora` is the same GPU under the Aurora kernel the m5 runs.
@@ -151,13 +152,23 @@ def honeykrisp(icd):
 stats["vulkan:honeykrisp"] = ("honeykrisp" in os.environ.get("VK_ICD_FILENAMES", "")
                              or any(honeykrisp(p) for p in glob.glob(ICD + "/*.json")))
 stats["vulkaninfo"] = bool(shutil.which("vulkaninfo"))
-accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob("/sys/class/accel/accel*/device/driver")})
+accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob(SYS + "/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []
+# what `coreglass doctor` maps to profiling backends: ICD files, profiler tools (ssh sessions often lack the
+# user's PATH additions), and read-write access to an accel node
+icds = sorted({os.path.basename(p) for p in glob.glob(ICD + "/*.json")}
+              | {os.path.basename(p) for p in os.environ.get("VK_ICD_FILENAMES", "").split(":") if p})
+path = os.pathsep.join([os.environ.get("PATH", ""), os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"),
+                        "/usr/local/cuda/bin"])
+tools = [t for t in ("cuda-xray", "nsys", "ncu", "metal-xray", "cpu-xray", "perf", "ane-run", "ane-session")
+         if shutil.which(t, path=path)]
+accel_rw = any(os.access(p, os.R_OK | os.W_OK) for p in glob.glob("/dev/accel/accel*"))
 print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "model": model,
                   "kernel": platform.release(), "python": platform.python_version(),
                   "load1": os.getloadavg()[0], "gpu_lock_held": held(lock), "busy": busy[:3],
                   "mlx_python": bool(mlx) and os.access(mlx, os.X_OK), "stats": [k for k, v in stats.items() if v],
-                  "accel": accel, "modules": modules}))
+                  "accel": accel, "modules": modules, "system": platform.system(), "icds": icds, "tools": tools,
+                  "accel_rw": accel_rw}))
 """
 
 SPIN = "for c in {cpus}; do timeout {secs} taskset -c $c sh -c 'while :; do :; done' coreglass-spin & done; wait || true"

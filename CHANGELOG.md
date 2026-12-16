@@ -47,6 +47,20 @@
   headroom, compile rows and skips - and any two receipts can be tagged
   BEFORE/AFTER and diffed (`GET /api/xray/diff`) with an optional ci-gate
   percent, showing ranked deltas, new/removed rows and the gate verdict.
+- `coreglass doctor [target]` (alias `probe`, `--json`): which profiling
+  backends are live on a target (Honeykrisp AGX, ANE, RADV, Intel Xe, CUDA,
+  Metal, CPU), the one missing piece for each partial one, and the capture
+  command whose output `coreglass xray` reads. It reuses the read-only `hosts`
+  preflight, which now also reports ICD files, profiler tools on PATH, a bound
+  NVIDIA GPU and read-write access to `/dev/accel`.
+- `coreglass xray` reads the omarchy-ane resident decode `timings.tsv` (one row
+  per ane-session CALL): device exec against the host round-trip around each
+  call, per-program exec, steps/s with the host round-trip removed as the
+  ceiling, and flags for IPC-bound runs and exec above wall.
+- RADV stat blocks keep the ACO rows (Instructions, VALU, SALU, VMEM, SMEM,
+  Latency, Inverse Throughput, clauses, pre-scheduling registers), so RADV
+  shaders get an ALU instruction share. Intel `SIMD* shader:` dump lines now
+  give the GRF register count and the compacted code size.
 - Honeykrisp AGX `* shader:` stat lines now surface alu/uniforms/threads/
   preamble-inst in row notes, an 'ALU instructions, all shaders' compile
   row, and an 'ALU instruction share' headroom row.
@@ -61,6 +75,17 @@
 
 ### Fixed
 
+- omarchy-mlx GPU profiles: GPU ticks are checked against the host clock. The
+  time between two submissions' first GPU ticks must match the time between
+  their submits; off by more than 2x, the report's first flag names the
+  period the host clock implies (10 ns ticks read as ns undercount GPU time
+  tenfold, the error reported for omarchy-mlx#2486). A missing or
+  non-positive `period_ns` no longer defaults to 1 ns: the GPU spans are left
+  out and flagged. GPU busy time longer than the profiled host window is
+  flagged as impossible.
+- RADV SGPRs and VGPRs are no longer summed into one register count (they are
+  separate register files). The AGX occupancy flag no longer fires on RADV
+  shaders, and RADV spills count spilled registers, not spill instructions.
 - A run on the machine Coreglass runs on starts while that machine is in use.
   The load gate (load1 at or above 0.5) refused every probe on a `local`
   target, and the app greyed out "Run probe"; a daily-driver M5 Max read 0.63
