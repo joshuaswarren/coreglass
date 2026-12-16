@@ -848,37 +848,90 @@ class Diff(unittest.TestCase):
                          {"before": 7.0, "after": 6.0, "delta": -1.0})
 
 
-RADV_SHADERS = """Generating shader for cs_main
-Stage: CS
-Shader Stats: SGPRS: 80, VGPRS: 44, Code Size: 16840, LDS: 0, Scratch: 128, Max Waves: 4, Spilled SGPRs: 2, Spilled VGPRs: 12, PrivMem VGPRs: 0
-==== Vertex shader ====
-Shader Stats: SGPRS: 36, VGPRS: 20, Code Size: 6400, LDS: 0, Scratch: 0, Max Waves: 16, Spilled SGPRs: 0, Spilled VGPRs: 0, PrivMem VGPRs: 0
+# Format-faithful synthetic RADV_DEBUG=shaders text: the real Mesa
+# src/amd/vulkan/radv_pipeline.c block (name line, "*** SHADER STATS ***",
+# "Name: value" rows, asterisk closer), not a real device capture.
+RADV_SHADERS = """radv: fullscreen triangle
+vs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x9f31be72
+SGPRs: 36
+VGPRs: 20
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 6400
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 16
+********************
+cs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x11a4c0de
+SGPRs: 80
+VGPRs: 44
+Spilled SGPRs: 2
+Spilled VGPRs: 12
+Code size: 16840
+LDS size: 0
+Scratch size: 128
+Subgroups per SIMD: 4
+********************
 """
 
+# Schema-faithful fixture shaped on the real emitter,
+# omarchy-ane/tools/parakeet_encoder_islands.py (report dict at the
+# "omarchy-ane.parakeet-encoder-islands.v1" schema: variants carry
+# elapsed_s / island_counts / ane_calls[{layer,island,exec_ms}] /
+# hidden_vs_golden{rel_l2,max_abs,bit_exact} / token+transcript fields).
+# receipts/ in that repo carries no committed report.json of this schema;
+# the emitter is the spec. Synthetic values, not a real ANE capture.
 ANE_ISLANDS = {
     "schema": "omarchy-ane.parakeet-encoder-islands.v1",
-    "host": "m2-linux", "model": {"repo": "test/model"}, "fixture": {"name": "fx"},
+    "host": "m2-linux",
+    "model": {"repo": "mweinbach1/parakeet-tdt-0.6b-v3-coreml",
+              "revision": "b650695c", "mil_sha256": "deadbeef"},
+    "fixture": {"name": "LibriSpeech test-clean 1089-134686-0000",
+                "frames": 1660, "encoder_hidden_sha256": "cafe"},
+    "golden": {"tokens": 42, "transcript": "hello"},
+    "golden_replay": {"tokens": [1, 2], "token_count": 2,
+                      "tokens_equal_golden": True, "transcript": "hello"},
     "variants": {
         "baseline": {"elapsed_s": 4.0, "island_counts": {"attn": 3},
-                     "ane_calls": [], "tokens_equal_golden": True},
+                     "ane_calls": [{"layer": 0, "island": "attn", "exec_ms": 5.0},
+                                   {"layer": 1, "island": "attn", "exec_ms": 5.0},
+                                   {"layer": 2, "island": "attn", "exec_ms": 5.0}],
+                     "hidden_vs_baseline": None,
+                     "hidden_vs_golden": {"rel_l2": 0.0, "max_abs": 0.0, "bit_exact": True},
+                     "token_count": 42, "tokens_equal_golden": True,
+                     "transcript": "hello", "transcript_equal_golden": True,
+                     "wer_vs_golden_transcript": 0.0},
         "h13-ane": {"elapsed_s": 2.0, "island_counts": {"attn": 3},
-                    "ane_calls": [1, 2, 3], "tokens_equal_golden": False,
+                    "ane_calls": [{"layer": 0, "island": "attn", "exec_ms": 1.0},
+                                  {"layer": 1, "island": "attn", "exec_ms": 1.5},
+                                  {"layer": 2, "island": "attn", "exec_ms": 1.5}],
+                    "hidden_vs_baseline": {"rel_l2": 1e-5, "max_abs": 1e-4},
+                    "hidden_vs_golden": {"rel_l2": 1e-5, "max_abs": 1e-4, "bit_exact": False},
+                    "token_count": 41, "tokens_equal_golden": False,
+                    "transcript": "helo", "transcript_equal_golden": False,
                     "wer_vs_golden_transcript": 0.1},
+        "broken": {"elapsed_s": "oops"},
     },
 }
 
 
 class ShaderDbRadv(unittest.TestCase):
     def test_parse_radv_shader_stats(self):
-        # Format-faithful synthetic `RADV_DEBUG=shaders` text (Mesa RADV per-stage
-        # statistics), not a real device capture.
+        # Format-faithful synthetic `RADV_DEBUG=shaders` text in the real Mesa
+        # radv_pipeline.c block format, not a real device capture.
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "radv.log", RADV_SHADERS)
             rec = xray.parse(p)
         self.assertEqual(rec["tool"], "shaderdb")
         labels = [a["label"] for a in rec["attribution"]]
-        self.assertTrue(any("cs" in lbl and "16840" in lbl for lbl in labels), labels)
-        self.assertTrue(any("vertex" in lbl for lbl in labels), labels)
+        self.assertTrue(any("cs_main" in lbl and "16840" in lbl for lbl in labels), labels)
+        self.assertTrue(any("vs_main" in lbl for lbl in labels), labels)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("4 max waves", notes)  # Subgroups per SIMD -> max_waves
         flags = " ".join(rec["flags"])
         self.assertIn("14 spills", flags)  # 2 spilled SGPR + 12 spilled VGPR
         compile_labels = [c["label"] for c in rec["compile"]]
@@ -895,8 +948,16 @@ class AneIslands(unittest.TestCase):
         self.assertEqual(rec["tool"], "omarchy-ane")
         self.assertEqual(rec["kind"], "encoder-islands")
         labels = [a["label"] for a in rec["attribution"]]
-        self.assertEqual(labels, ["baseline encoder wall", "h13-ane encoder wall"])
-        self.assertTrue(any("diverged" in f for f in rec["flags"]))
+        self.assertEqual(labels[0], "baseline encoder wall")
+        self.assertIn("h13-ane encoder wall", labels)
+        self.assertIn("h13-ane ANE exec", labels)
+        # malformed variant (non-numeric elapsed_s) skips cleanly
+        self.assertFalse(any("broken" in lbl for lbl in labels), labels)
+        # no share is emitted - alternative variants are not partitions of a run
+        self.assertTrue(all(a.get("share") is None for a in rec["attribution"]))
+        flags = " ".join(rec["flags"])
+        self.assertIn("diverged", flags)
+        self.assertIn("bit-exact", flags)
         self.assertTrue(any(c["unit"] == "calls" for c in rec["compile"]))
 
 

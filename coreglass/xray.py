@@ -791,11 +791,21 @@ def _cpu_xray(d, path):
 _SHADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
-# Mesa RADV (`RADV_DEBUG=shaders`): "Shader Stats: SGPRS: 80, VGPRS: 36, ..." per
-# pipeline stage, optionally preceded by a "Stage:" or "===== X shader =====" header.
-_RADV_STATS = re.compile(r"^Shader Stats:\s*(.*)$")
-_RADV_STAGE = re.compile(r"^(?:Stage:\s*(\w+)|=+\s*(\w[\w -]*?)\s+shader\s*=+)", re.I)
-_RADV_FIELD = re.compile(r"([A-Za-z][A-Za-z_ ]*?):\s*(\d[\d,]*)")
+# Mesa RADV (`RADV_DEBUG=shaders`, src/amd/vulkan/radv_pipeline.c): a shader-name
+# line ("<name>:"), then "*** SHADER STATS ***", then "Name: value" lines
+# (Driver pipeline hash, SGPRs, VGPRs, Spilled SGPRs, Spilled VGPRs, Code size,
+# LDS size, Scratch size, Subgroups per SIMD), closed by a line of asterisks.
+_RADV_NAME = re.compile(r"^(\S[^:]*):\s*$")
+_RADV_OPEN = re.compile(r"^\*+\s*SHADER STATS\s*\*+\s*$")
+_RADV_CLOSE = re.compile(r"^\*{5,}\s*$")
+_RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z ]*?):\s*(.+?)\s*$")
+# RADV stat names -> shaderdb field keys. "Driver pipeline hash" is hex, not a
+# counter, and stays out. "Subgroups per SIMD" is the per-SIMD occupancy cap
+# and maps to the shared max_waves note field.
+_RADV_KEY = {"SGPRs": "sgprs", "VGPRs": "vgprs", "Spilled SGPRs": "spilled_sgprs",
+             "Spilled VGPRs": "spilled_vgprs", "Code size": "code_size",
+             "LDS size": "lds", "Scratch size": "scratch",
+             "Subgroups per SIMD": "max_waves"}
 _BRW_SEG = re.compile(r"^\s*(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _-]*?)\s*$")
 
 
@@ -818,25 +828,36 @@ def _brw_fields(rest):
 
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
-    `Shader Stats:` lines (Mesa RADV `RADV_DEBUG=shaders`) into rows."""
+    Mesa RADV `RADV_DEBUG=shaders` stat blocks (radv_pipeline.c) into rows."""
     src = _src(path)
     rows = []
-    radv_stage = "radv"
-    for line in text.splitlines():
-        stripped = line.strip()
-        st = _RADV_STAGE.match(stripped)
-        if st:
-            radv_stage = (st.group(1) or st.group(2)).strip().lower()
-            continue
-        rm = _RADV_STATS.match(stripped)
-        if rm:
-            fields = {label.strip().lower().replace(" ", "_"): int(num.replace(",", ""))
-                      for label, num in _RADV_FIELD.findall(rm.group(1))}
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        # RADV block: "<name>:" then "*** SHADER STATS ***", Name: value lines,
+        # closed by a line of asterisks.
+        name = _RADV_NAME.match(stripped)
+        if name and i + 1 < len(lines) and _RADV_OPEN.match(lines[i + 1].strip()):
+            stage = name.group(1).strip().lower()
+            fields = {}
+            j = i + 2
+            while j < len(lines) and not _RADV_CLOSE.match(lines[j].strip()):
+                fm = _RADV_FIELD.match(lines[j].strip())
+                if fm and fm.group(1) in _RADV_KEY:
+                    try:
+                        fields[_RADV_KEY[fm.group(1)]] = int(fm.group(2).replace(",", ""))
+                    except ValueError:
+                        pass
+                j += 1
             if fields:
                 fields["spills"] = fields.get("spilled_sgprs", 0) + fields.get("spilled_vgprs", 0)
                 fields["gprs"] = fields.get("sgprs", 0) + fields.get("vgprs", 0)
-                rows.append({"stage": radv_stage, "fields": fields, "raw": stripped})
+                rows.append({"stage": stage, "fields": fields,
+                             "raw": f"{name.group(1)}: SHADER STATS"})
+            i = j + 1
             continue
+        i += 1
         m = _SHADER_LINE.match(stripped)
         if not m:
             continue
@@ -969,22 +990,40 @@ def _ane_islands(d, path):
     out = {"tool": "omarchy-ane", "kind": "encoder-islands", "attribution": [], "headroom": [],
            "flags": [], "meta": {}, "timeline": [], "compile": []}
     variants = d.get("variants") if isinstance(d.get("variants"), dict) else {}
-    total_s = sum(float(v.get("elapsed_s") or 0) for v in variants.values() if isinstance(v, dict))
     for name, v in sorted((kv for kv in variants.items() if isinstance(kv[1], dict)),
-                          key=lambda kv: -float(kv[1].get("elapsed_s") or 0)):
+                          key=lambda kv: -(kv[1].get("elapsed_s")
+                                         if isinstance(kv[1].get("elapsed_s"), (int, float))
+                                         else 0)):
         elapsed = v.get("elapsed_s")
         if not isinstance(elapsed, (int, float)):
-            continue
+            continue  # malformed variant row skips cleanly
         calls = v.get("ane_calls")
         n_calls = len(calls) if isinstance(calls, list) else None
+        exec_ms = sum(c["exec_ms"] for c in calls
+                      if isinstance(c, dict) and isinstance(c.get("exec_ms"), (int, float))) \
+            if isinstance(calls, list) else 0.0
         counts = v.get("island_counts") or {}
-        note = (f"{n_calls} ane calls, islands " +
-                "/".join(f"{k}={n}" for k, n in sorted(counts.items()))).rstrip(", islands ")
+        note_bits = []
+        if n_calls is not None:
+            note_bits.append(f"{n_calls} ane calls")
+        if counts:
+            note_bits.append("islands " + "/".join(f"{k}={n}" for k, n in sorted(counts.items())))
+        # Variants are alternatives, not partitions of one run, so no share is
+        # meaningful: elapsed_s is reported raw, never as a fraction of a
+        # summed alternative-time total.
         out["attribution"].append(_att(
             "ane", f"{name} encoder wall", round(elapsed, 3), "s", src,
-            share=round(elapsed / total_s, 4) if total_s else None, note=note or None))
+            share=None, note="; ".join(note_bits) or None))
+        if exec_ms:
+            out["attribution"].append(_att(
+                "ane", f"{name} ANE exec", round(exec_ms, 3), "ms", src,
+                share=None, note="sum of per-call exec_ms over ane_calls"))
         if n_calls:
             out["compile"].append(_comp("ane", f"{name} ane submissions", n_calls, "calls", src))
+        hidden = v.get("hidden_vs_golden")
+        if isinstance(hidden, dict) and hidden.get("bit_exact") is False:
+            out["flags"].append(f"{name}: encoder hidden output not bit-exact vs golden "
+                                f"(rel_l2={hidden.get('rel_l2')}, max_abs={hidden.get('max_abs')})")
         if v.get("tokens_equal_golden") is False or v.get("transcript_equal_golden") is False:
             out["flags"].append(f"{name}: output diverged from the golden transcript "
                                 f"(wer={v.get('wer_vs_golden_transcript')})")

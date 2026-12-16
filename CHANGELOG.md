@@ -26,11 +26,13 @@
   attribution rows ranked by absolute value delta with a regression/improvement
   tag, share shifts, rows new or removed between the runs, and per-unit value
   totals. `--compare` prints the diff as a markdown table instead of JSON.
-- `coreglass xray` also ingests Mesa RADV `RADV_DEBUG=shaders` `Shader Stats:`
-  blocks (per-stage SGPR/VGPR/code-size/scratch/max-waves/spill fields, folded
-  into the shaderdb spill and register-pressure rows) and
+- `coreglass xray` also ingests Mesa RADV `RADV_DEBUG=shaders` radv_pipeline.c
+  blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows: SGPRs,
+  VGPRs, spilled counts, code/LDS/scratch size, Subgroups per SIMD as waves,
+  folded into the shaderdb spill and register-pressure rows) and
   `omarchy-ane.parakeet-encoder-islands.v1` receipts (per-variant encoder wall
-  time with share, ANE submission counts, transcript-divergence flags).
+  and summed ANE exec_ms, submission counts, hidden/transcript divergence
+  flags).
 - A built-in `local` target ("This machine") is always in the target list
   unless the hosts file defines its own `ssh = "local"` entry, so a fresh
   install can watch and profile the machine it runs on (#40, #43).

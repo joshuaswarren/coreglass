@@ -194,14 +194,14 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split |
 | cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
-| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines; `RADV_DEBUG=shaders` `Shader Stats:` blocks (`Stage:` / `==== X shader ====` markers) | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure); RADV code_size/max_waves in notes |
+| Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines; `RADV_DEBUG=shaders` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader instrs, gprs, scratch, spills:fills (spills and register pressure); RADV SGPRs/VGPRs/spilled/Code size/LDS/Scratch/Subgroups-per-SIMD (mapped to max waves) in notes |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
 | metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
 | cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel |
 | cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
-| omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant wall time, ANE submission counts, transcript-divergence flags |
+| omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant encoder wall + summed ANE exec_ms, submission counts, hidden/transcript divergence flags |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
 | mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
 
