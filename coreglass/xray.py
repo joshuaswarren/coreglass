@@ -13,10 +13,25 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        gate.sol_headroom_pct / max_sol_pct / e2e_share_pct
   cuda-xray world      schema "cuda-xray-world-model/1"
                        per-kernel sol_pct headroom history
+  cuda-xray llmprobe   schema "cuda-xray-llmprobe/1" (`cuda-xray llmprobe --out`):
+                       paired ABBA LLM endpoint probe — per-arm decode tok/s,
+                       TTFT and wall medians, primary-metric verdict
+  cuda-xray pick       schema "cuda-xray-pick/3" (`cuda-xray pick --out`):
+                       palindromic ABBA variant selection — per-candidate
+                       paired speedup vs baseline plus the winner verdict
+  cuda-xray pick cache schema "cuda-xray-pick-cache/3" (`pick.json`): per-SM
+                       index of cached pick winners
+  cuda-xray diff       schema "cuda-xray-diff-receipt/3" (`cuda-xray diff-test`):
+                       bitwise/numeric parity and pick eligibility of a variant set
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
                        mem/compute/launch split, dominant regime
+  metal-xray shader    {"kind": "shader_profile"} JSON: per-kernel GPU seconds
+  profile              measured by the shader profiler for a launched process
+  metal-xray stream    {"kind": "stream_xray"} JSON: a captured window's critical
+                       path — GPU busy vs SSD/CPU stalls — plus per-event
+                       forensics and hotspot layers
   cpu-xray receipt     {"host", "memory_probe", "static_discovery"} JSON
                        (the live-receipt shape): stream GB/s, MLP probe,
                        hotspot exclusive % and Amdahl ceilings
@@ -965,6 +980,135 @@ def _cuda_world(d, path):
     return out
 
 
+def _pick_speedup(stats):
+    """Full-precision speedup when present (the tool keeps unrounded values for internal gates)."""
+    if not isinstance(stats, dict):
+        return None
+    sp = stats.get("geom_speedup_pct_exact")
+    return stats.get("geom_speedup_pct") if sp is None else sp
+
+
+def _cuda_llmprobe(d, path):
+    """cuda-xray `llmprobe --out` (schema "cuda-xray-llmprobe/1"): a paired ABBA probe of two LLM
+    endpoints — per-arm decode tok/s, TTFT and wall medians plus the primary-metric verdict."""
+    src = _src(path)
+    out = {"tool": "cuda-xray", "kind": "llmprobe", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"status": d.get("status"), "mode": d.get("mode"),
+                                 "primary_metric": d.get("primary_metric"),
+                                 "blocks": d.get("blocks")}}
+    if not d.get("ok"):
+        errs = "; ".join(str(e) for e in (d.get("errors") or []))
+        out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
+    parity = d.get("output_parity") or {}
+    if parity.get("all_match") is False:
+        out["flags"].append(
+            f"output parity failed on {len(parity.get('mismatched_prompts') or [])} prompt(s)")
+    drift = d.get("drift") or {}
+    for v in drift.get("violations") or []:
+        out["flags"].append(f"drift: {v}")
+    per_block = d.get("per_block_metrics") or {}
+    for metric, unit in (("decode_tok_s", "tok/s"), ("wall_ms", "ms"), ("ttft_ms", "ms")):
+        arms = per_block.get(metric) or {}
+        for arm in ("baseline", "candidate"):
+            vals = [v for v in arms.get(arm) or [] if isinstance(v, (int, float))]
+            if vals:
+                out["attribution"].append(_att("gpu", f"{arm} {metric}",
+                                               round(statistics.median(vals), 3), unit, src,
+                                               note=f"median of {len(vals)} block means"))
+    sp = _pick_speedup(d.get("primary_stats"))
+    if sp is not None:
+        p_st = d.get("primary_stats") or {}
+        out["headroom"].append(_head(
+            f"candidate {d.get('primary_metric') or 'metric'} vs baseline", round(sp, 2), None,
+            "%", src,
+            note=f"verdict {d.get('status')}; holm_significant={p_st.get('holm_significant')}"))
+    return out
+
+
+def _cuda_pick(d, path):
+    """cuda-xray `pick --out` (schema "cuda-xray-pick/3"): palindromic ABBA kernel-variant selection —
+    per-candidate paired speedup over the baseline plus the winner verdict."""
+    src = _src(path)
+    out = {"tool": "cuda-xray", "kind": "pick", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"status": d.get("status"), "spec_id": d.get("spec_id"),
+                                 "sm_arch": d.get("sm_arch"), "winner": d.get("winner_label"),
+                                 "rounds": d.get("rounds")}}
+    status = d.get("status")
+    if status and status != "PICKED":
+        reason = d.get("reason") or "; ".join(str(e) for e in (d.get("errors") or [])[:3])
+        out["flags"].append(f"pick {status}: {str(reason)[:200]}".rstrip(": "))
+    drift = d.get("drift") or {}
+    for v in drift.get("violations") or []:
+        out["flags"].append(f"drift: {v}")
+    for lbl, st in sorted((d.get("comparisons") or {}).items()):
+        sp = _pick_speedup(st)
+        if sp is None:
+            continue
+        sig = st.get("multiplicity_adjusted_significant")
+        if sig is None:
+            sig = (st.get("holm") or {}).get("holm_significant")
+        out["attribution"].append(_att(
+            "gpu", f"{lbl} vs baseline", round(sp, 2), "%", src,
+            note=f"p={st.get('p_value')}; significant={sig}"))
+    if d.get("winner_label"):
+        wsp = _pick_speedup(d.get("winner_stats"))
+        if wsp is not None:
+            out["headroom"].append(_head(
+                f"pick winner {d['winner_label']}", round(wsp, 2), None, "%", src,
+                note=f"{d.get('rounds')} rounds vs {d.get('baseline_label') or 'baseline'}"))
+    return out
+
+
+def _cuda_diff_receipt(d, path):
+    """cuda-xray `diff-test` receipt (schema "cuda-xray-diff-receipt/3"): bitwise/numeric parity of the
+    variant set a `pick` gates on — parity outcome and pick eligibility."""
+    src = _src(path)
+    out = {"tool": "cuda-xray", "kind": "diff-receipt", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"spec_id": d.get("spec_id"), "ok": d.get("ok"),
+                                 "eligible_for_pick": d.get("eligible_for_pick"),
+                                 "all_bitwise_equal": d.get("all_bitwise_equal"),
+                                 "parity_mode": d.get("parity_mode")}}
+    if not d.get("ok"):
+        out["flags"].append(f"diff-test failed: bug_category {d.get('bug_category')}")
+    elif d.get("all_bitwise_equal") is False:
+        out["flags"].append("parity passed within tolerance but not bitwise equal")
+    if d.get("ok") and d.get("eligible_for_pick") is False:
+        out["flags"].append("parity passed but the receipt is not pick-eligible")
+    variants = d.get("variants")
+    n_variants = len(variants) if isinstance(variants, (dict, list)) else 0
+    if n_variants:
+        cases = d.get("cases_tested")
+        out["attribution"].append(_att(
+            "gpu", "variants verified", n_variants, "count", src,
+            note=f"{len(cases) if isinstance(cases, list) else '?'} cases tested"))
+    return out
+
+
+def _cuda_pick_cache(d, path):
+    """cuda-xray pick cache `pick.json` (schema "cuda-xray-pick-cache/3"): the per-SM index of past
+    pick winners — provenance for which kernel variant a device should launch."""
+    src = _src(path)
+    by_sm = d.get("by_sm")
+    out = {"tool": "cuda-xray", "kind": "pick-cache", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"sm_arches": sorted(by_sm) if isinstance(by_sm, dict) else []}}
+    if not isinstance(by_sm, dict):
+        out["flags"].append("pick cache has no by_sm map")
+        return out
+    total, winners = 0, []
+    for sm, entries in sorted(by_sm.items()):
+        if not isinstance(entries, dict):
+            continue
+        total += len(entries)
+        for key, entry in list(entries.items())[:50]:
+            if isinstance(entry, dict) and entry.get("winner_label"):
+                winners.append(f"{sm}:{entry.get('spec_id') or key.split('::')[0]}={entry['winner_label']}")
+    if total:
+        out["attribution"].append(_att(
+            "gpu", "cached pick winners", total, "count", src,
+            note="; ".join(winners[:12])))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # metal-xray
 # ---------------------------------------------------------------------------
@@ -1064,6 +1208,92 @@ def _metal_analyze(d, path):
     if est.get("eligible_for_ranking") is False:
         out["flags"].append("cost estimate not eligible for ranking: "
                             + "; ".join(est.get("limitations") or []))
+    return out
+
+
+def _metal_shader_profile(d, path):
+    """metal-xray `engine-profile`/`shader-profile` report ({"kind": "shader_profile"}): per-kernel
+    GPU seconds measured by the shader profiler for one launched process."""
+    src = _src(path)
+    proc = d.get("process")
+    out = {"tool": "metal-xray", "kind": "shader-profile", "attribution": [], "headroom": [],
+           "timeline": [], "flags": [],
+           "meta": {"ok": d.get("ok"),
+                    "process": proc.get("name") if isinstance(proc, dict) else proc,
+                    "executable_sha256": str(d.get("executable_sha256") or "")[:16] or None,
+                    "metal3_counters_forced": d.get("metal3_counters_forced")}}
+    kernels = _dicts(d.get("kernels"))
+    for k in kernels[:12]:
+        secs = k.get("seconds")
+        if not isinstance(secs, (int, float)):
+            continue
+        note = f"{k.get('samples')} samples, avg {k.get('avg_us')} us"
+        out["attribution"].append(_att("gpu", str(k.get("name") or "?"),
+                                       round(secs * 1e3, 3), "ms", src,
+                                       share=k.get("share"), note=note))
+    if d.get("ok") is False:
+        out["flags"].append(f"shader profile failed: {d.get('reason') or '?'}")
+    for key, label in (("excluded_rows", "shader samples outside the launched process excluded"),
+                       ("window_excluded_rows", "shader samples outside the time window excluded")):
+        if d.get(key):
+            out["flags"].append(f"{d[key]} {label}")
+    if d.get("matched_rows") == 0 and d.get("ok"):
+        out["flags"].append("no shader samples matched the launched process")
+    for lim in d.get("limitations") or []:
+        out["flags"].append(f"limitation: {lim}")
+    return out
+
+
+def _metal_stream_xray(d, path):
+    """metal-xray `stream-xray` report ({"kind": "stream_xray"}): a captured window's critical path —
+    GPU busy vs stalls on SSD/CPU — plus per-event forensics and hotspot layers."""
+    src = _src(path)
+    cp = d.get("critical_path") or {}
+    out = {"tool": "metal-xray", "kind": "stream-xray", "attribution": [], "headroom": [],
+           "timeline": [], "flags": [],
+           "meta": {"ok": d.get("ok"), "event_count": d.get("event_count"),
+                    "window_ms": cp.get("window_ms")}}
+    rows = (("GPU busy", "gpu", "gpu_busy_ms", "gpu_busy_pct"),
+            ("stalled on SSD", "ssd", "stalled_on_ssd_ms", "stalled_on_ssd_pct"),
+            ("stalled on CPU", "cpu", "stalled_on_cpu_ms", "stalled_on_cpu_pct"),
+            ("unattributed idle", "host", "unattributed_idle_ms", "unattributed_idle_pct"))
+    for label, comp, ms_key, pct_key in rows:
+        ms = cp.get(ms_key)
+        if not isinstance(ms, (int, float)):
+            continue
+        pct = cp.get(pct_key)
+        share = round(pct / 100.0, 4) if isinstance(pct, (int, float)) else None
+        out["attribution"].append(_att(comp, label, round(ms, 3), "ms", src, share=share))
+    if isinstance(cp.get("window_ms"), (int, float)) and isinstance(cp.get("gpu_busy_ms"), (int, float)):
+        out["timeline"].append({"track": "gpu", "label": "critical path",
+                                "spans": d.get("event_count"),
+                                "busy_ms": round(cp["gpu_busy_ms"], 3),
+                                "wall_ms": round(cp["window_ms"], 3),
+                                "busy_pct": cp.get("gpu_busy_pct"),
+                                "median_us": None, "p99_us": None,
+                                "prov": "measured", "src": src})
+    gpu = d.get("gpu") or {}
+    for ev in _dicts(gpu.get("top_events"))[:8]:
+        name = ev.get("name")
+        ms = ev.get("total_ms")
+        if name and isinstance(ms, (int, float)):
+            share = ev.get("share_of_gpu_busy_pct")
+            out["attribution"].append(_att(
+                "gpu", f"kernel {name}", round(ms, 3), "ms", src,
+                share=round(share / 100.0, 4) if isinstance(share, (int, float)) else None,
+                note="share of GPU busy" if isinstance(share, (int, float)) else None))
+    for k in _dicts(d.get("metal4_kernels"))[:8]:
+        name, ms = k.get("name"), k.get("total_ms")
+        if name and isinstance(ms, (int, float)):
+            share = k.get("share")
+            out["attribution"].append(_att("gpu", f"metal4 kernel {name}", round(ms, 3), "ms",
+                                           src, share=share, note="Metal 4 counters"))
+    if d.get("ok") is False:
+        out["flags"].append(f"stream xray failed: {d.get('reason') or '?'}")
+    for f in _dicts(d.get("findings")):
+        sev = f.get("severity")
+        msg = f.get("message") or f.get("summary") or str(f)
+        out["flags"].append(f"{f'{sev}: ' if sev else ''}{msg}")
     return out
 
 
@@ -1601,6 +1831,18 @@ def _detect_json(d):
         return "ane-islands"
     if schema == "coreglass/hawkeye-check/v1":
         return "hawkeye-check"
+    if schema == "cuda-xray-llmprobe/1":
+        return "cuda-llmprobe"
+    if schema == "cuda-xray-pick/3":
+        return "cuda-pick"
+    if schema == "cuda-xray-pick-cache/3":
+        return "cuda-pick-cache"
+    if schema == "cuda-xray-diff-receipt/3":
+        return "cuda-diff-receipt"
+    if d.get("kind") == "shader_profile":
+        return "metal-shader-profile"
+    if d.get("kind") == "stream_xray":
+        return "metal-stream-xray"
     return None
 
 
@@ -1641,7 +1883,12 @@ def parse(path):
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
                       "ane-islands": _ane_islands,
-                      "hawkeye-check": _hawkeye_check}[kind]
+                      "hawkeye-check": _hawkeye_check,
+                      "cuda-llmprobe": _cuda_llmprobe, "cuda-pick": _cuda_pick,
+                      "cuda-pick-cache": _cuda_pick_cache,
+                      "cuda-diff-receipt": _cuda_diff_receipt,
+                      "metal-shader-profile": _metal_shader_profile,
+                      "metal-stream-xray": _metal_stream_xray}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None

@@ -210,6 +210,12 @@ Recognized receipts (sniffed by content, any mix in one call):
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
 | mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
+| cuda-xray | `llmprobe --out` (`cuda-xray-llmprobe/1`) | paired ABBA endpoint probe: per-arm decode tok/s, TTFT and wall medians, primary-metric verdict and refusal/parity/drift flags |
+| cuda-xray | `pick --out` (`cuda-xray-pick/3`) | palindromic ABBA variant pick: per-candidate paired speedup vs baseline with significance, winner verdict and refusal flags |
+| cuda-xray | pick cache `pick.json` (`cuda-xray-pick-cache/3`) | per-SM index of cached pick winners |
+| cuda-xray | `diff-test` receipt (`cuda-xray-diff-receipt/3`) | parity outcome, pick eligibility and bug-category flags for a variant set |
+| metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
+| metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
 last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on

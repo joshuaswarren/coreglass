@@ -1277,5 +1277,268 @@ class Cli(unittest.TestCase):
         self.assertIn("skipped", out["after"])
 
 
+CUDA_LLMPROBE = {
+    "schema": "cuda-xray-llmprobe/1",
+    "ok": True,
+    "status": "CANDIDATE_FASTER",
+    "mode": "same-model",
+    "primary_metric": "decode_tok_s",
+    "blocks": 4,
+    "per_block_metrics": {
+        "wall_ms": {"baseline": [5000.0, 5010.0, 4990.0, 5005.0],
+                    "candidate": [4500.0, 4510.0, 4490.0, 4500.0]},
+        "ttft_ms": {"baseline": [200.0, 210.0, 195.0, 205.0],
+                    "candidate": [180.0, 175.0, 185.0, 180.0]},
+        "decode_tok_s": {"baseline": [100.0, 101.0, 99.0, 100.5],
+                         "candidate": [110.0, 111.0, 109.0, 110.5]},
+    },
+    "primary_stats": {"geom_speedup_pct": 10.04, "geom_speedup_pct_exact": 10.0432,
+                      "p_value": 0.001, "holm_significant": True},
+    "drift": {"ok": True, "violations": []},
+    "output_parity": {"all_match": True, "mismatched_prompts": []},
+}
+
+CUDA_PICK = {
+    "schema": "cuda-xray-pick/3",
+    "ok": True,
+    "status": "PICKED",
+    "winner_selected": True,
+    "spec_id": "qmm-q4",
+    "sm_arch": "sm_89",
+    "rounds": 8,
+    "comparisons": {
+        "v2": {"ok": True, "statistically_significant": True,
+               "geom_speedup_pct": 6.2, "geom_speedup_pct_exact": 6.234,
+               "p_value": 0.004, "holm": {"holm_significant": True},
+               "multiplicity_adjusted_significant": True},
+        "v3": {"ok": True, "statistically_significant": False,
+               "geom_speedup_pct": 0.4, "p_value": 0.31,
+               "holm": {"holm_significant": False},
+               "multiplicity_adjusted_significant": False},
+    },
+    "drift": {"ok": True, "violations": []},
+    "winner_label": "v2",
+    "winner_stats": {"geom_speedup_pct": 6.2, "geom_speedup_pct_exact": 6.234,
+                     "p_value": 0.004,
+                     "holm": {"holm_significant": True},
+                     "multiplicity_adjusted_significant": True},
+}
+
+CUDA_PICK_NO_WINNER = {
+    "schema": "cuda-xray-pick/3",
+    "ok": True,
+    "status": "NO_WINNER",
+    "winner_selected": False,
+    "spec_id": "qmm-q4",
+    "sm_arch": "sm_89",
+    "rounds": 8,
+    "reason": "no candidate beat baseline within tolerance",
+    "comparisons": {
+        "v2": {"ok": True, "statistically_significant": False,
+               "geom_speedup_pct": 0.1, "p_value": 0.9,
+               "holm": {"holm_significant": False},
+               "multiplicity_adjusted_significant": False},
+    },
+    "drift": {"ok": True, "violations": []},
+    "winner_label": None,
+    "winner_stats": None,
+}
+
+CUDA_DIFF_RECEIPT = {
+    "schema": "cuda-xray-diff-receipt/3",
+    "ok": True,
+    "parity_passed": True,
+    "eligible_for_pick": True,
+    "all_bitwise_equal": False,
+    "parity_mode": "numeric-tolerance",
+    "bug_category": None,
+    "spec_id": "qmm-q4",
+    "cases_tested": [{"shape": [128, 64]}, {"shape": [256, 64]}],
+    "variants": ["baseline", "v2", "v3"],
+}
+
+CUDA_PICK_CACHE = {
+    "schema": "cuda-xray-pick-cache/3",
+    "by_sm": {
+        "sm_89": {
+            "qmm-q4::abcd1234::efgh5678": {
+                "schema": "cuda-xray-pick/3", "spec_id": "qmm-q4",
+                "winner_label": "v2", "sm_arch": "sm_89"},
+        },
+        "sm_90": {},
+    },
+}
+
+METAL_SHADER_PROFILE = {
+    "version": 1,
+    "kind": "shader_profile",
+    "ok": True,
+    "executable_sha256": "a1b2c3d4e5f6a1b2c3d4",
+    "metal3_counters_forced": True,
+    "process": {"pid": 1234, "name": "sushi"},
+    "total_seconds": 0.040,
+    "matched_rows": 40,
+    "excluded_rows": 3,
+    "window_excluded_rows": 0,
+    "kernels": [
+        {"name": "qmm_q4_k32", "samples": 30, "seconds": 0.030,
+         "avg_us": 1000.0, "share": 0.75},
+        {"name": "rmsnorm", "samples": 10, "seconds": 0.010,
+         "avg_us": 1000.0, "share": 0.25},
+    ],
+    "limitations": ["External sampling can perturb latency."],
+}
+
+METAL_STREAM_XRAY = {
+    "ok": True,
+    "kind": "stream_xray",
+    "event_count": 312,
+    "critical_path": {
+        "window_ms": 2000.0,
+        "gpu_busy_ms": 1400.0, "gpu_busy_pct": 70.0,
+        "stalled_on_ssd_ms": 400.0, "stalled_on_ssd_pct": 20.0,
+        "stalled_on_cpu_ms": 150.0, "stalled_on_cpu_pct": 7.5,
+        "unattributed_idle_ms": 50.0, "unattributed_idle_pct": 2.5,
+    },
+    "gpu": {"top_events": [
+        {"name": "qmm_q4", "total_ms": 900.0, "share_of_gpu_busy_pct": 64.3},
+        {"name": "softmax", "total_ms": 200.0, "share_of_gpu_busy_pct": 14.3},
+    ]},
+    "ssd": {"read_p99_ms": 12.0, "write_p99_ms": 30.0},
+    "cpu": {"top_events": [{"name": "tokenize", "total_ms": 80.0}]},
+    "layer_hotspots": [{"layer": "layer.7", "gpu_ms": 300.0}],
+    "findings": [{"severity": "high", "message": "GPU stalls on SSD reads"}],
+    "metal4_kernels": [{"name": "m4_gemm", "total_ms": 500.0, "share": 0.36}],
+}
+
+
+class ParseVariantReceipts(unittest.TestCase):
+    """The cuda-xray pick/llmprobe/diff-receipt and metal-xray shader/stream report schemas."""
+
+    def test_llmprobe_arms_and_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", CUDA_LLMPROBE)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "cuda-xray")
+        self.assertEqual(rec["kind"], "llmprobe")
+        self.assertEqual(rec["meta"]["status"], "CANDIDATE_FASTER")
+        rows = {a["label"]: a["value"] for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["baseline decode_tok_s"], 100.25)
+        self.assertAlmostEqual(rows["candidate decode_tok_s"], 110.25)
+        self.assertIn("candidate ttft_ms", rows)
+        h = rec["headroom"][0]
+        self.assertAlmostEqual(h["value"], 10.04)
+        self.assertIn("CANDIDATE_FASTER", h["note"])
+
+    def test_llmprobe_refusal_and_parity_flags(self):
+        d = dict(CUDA_LLMPROBE, ok=False, status="REFUSED_GPU_BUSY",
+                 errors=["gpu busy"],
+                 output_parity={"all_match": False, "mismatched_prompts": [{"prompt_index": 0}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertTrue(any("REFUSED_GPU_BUSY" in f for f in rec["flags"]))
+        self.assertTrue(any("parity failed" in f for f in rec["flags"]))
+
+    def test_pick_winner_and_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "pick.json", CUDA_PICK)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "pick")
+        self.assertEqual(rec["meta"]["winner"], "v2")
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["v2 vs baseline"]["value"], 6.23)
+        self.assertIn("significant=True", rows["v2 vs baseline"]["note"])
+        self.assertIn("significant=False", rows["v3 vs baseline"]["note"])
+        self.assertEqual(len(rec["headroom"]), 1)
+        self.assertAlmostEqual(rec["headroom"][0]["value"], 6.23)
+
+    def test_pick_no_winner_flags_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "pick.json", CUDA_PICK_NO_WINNER)
+            rec = xray.parse(p)
+        self.assertTrue(any("NO_WINNER" in f for f in rec["flags"]))
+        self.assertEqual(rec["headroom"], [])
+
+    def test_pick_cache_lists_winners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "pick-cache.json", CUDA_PICK_CACHE)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "pick-cache")
+        self.assertEqual(rec["meta"]["sm_arches"], ["sm_89", "sm_90"])
+        row = rec["attribution"][0]
+        self.assertEqual(row["value"], 1)
+        self.assertIn("sm_89:qmm-q4=v2", row["note"])
+
+    def test_diff_receipt_parity_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "diff.json", CUDA_DIFF_RECEIPT)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "diff-receipt")
+        self.assertTrue(rec["meta"]["eligible_for_pick"])
+        self.assertTrue(any("not bitwise equal" in f for f in rec["flags"]))
+        row = rec["attribution"][0]
+        self.assertEqual(row["label"], "variants verified")
+        self.assertEqual(row["value"], 3)
+        failed = dict(CUDA_DIFF_RECEIPT, ok=False, parity_passed=False,
+                      eligible_for_pick=False, bug_category="edge-nan")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "diff.json", failed)
+            rec = xray.parse(p)
+        self.assertTrue(any("edge-nan" in f for f in rec["flags"]))
+
+    def test_metal_shader_profile_kernels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "shader-profile.json", METAL_SHADER_PROFILE)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "metal-xray")
+        self.assertEqual(rec["kind"], "shader-profile")
+        self.assertEqual(rec["meta"]["process"], "sushi")
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["qmm_q4_k32"]["value"], 30.0)
+        self.assertAlmostEqual(rows["qmm_q4_k32"]["share"], 0.75)
+        self.assertIn("30 samples", rows["qmm_q4_k32"]["note"])
+        self.assertTrue(any("3 shader samples outside" in f for f in rec["flags"]))
+
+    def test_metal_shader_profile_failure_reason(self):
+        d = dict(METAL_SHADER_PROFILE, ok=False, kernels=[],
+                 matched_rows=0, total_seconds=0.0,
+                 reason="no shader samples matched the launched process")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "shader-profile.json", d)
+            rec = xray.parse(p)
+        self.assertTrue(any("no shader samples matched" in f for f in rec["flags"]))
+
+    def test_metal_stream_xray_critical_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "stream.json", METAL_STREAM_XRAY)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "metal-xray")
+        self.assertEqual(rec["kind"], "stream-xray")
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["GPU busy"]["value"], 1400.0)
+        self.assertEqual(rows["stalled on SSD"]["component"], "ssd")
+        self.assertAlmostEqual(rows["stalled on SSD"]["share"], 0.2)
+        self.assertAlmostEqual(rows["kernel qmm_q4"]["value"], 900.0)
+        self.assertAlmostEqual(rows["metal4 kernel m4_gemm"]["value"], 500.0)
+        tl = rec["timeline"][0]
+        self.assertEqual(tl["track"], "gpu")
+        self.assertAlmostEqual(tl["busy_pct"], 70.0)
+        self.assertTrue(any("SSD reads" in f for f in rec["flags"]))
+
+    def test_new_schemas_reach_report_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [write(tmp, n, o) for n, o in (
+                ("p.json", CUDA_PICK), ("l.json", CUDA_LLMPROBE),
+                ("s.json", METAL_SHADER_PROFILE), ("x.json", METAL_STREAM_XRAY))]
+            rep = xray.ingest(paths)
+        tools = set(rep["tools"])
+        for t in ("cuda-xray:pick", "cuda-xray:llmprobe",
+                  "metal-xray:shader-profile", "metal-xray:stream-xray"):
+            self.assertIn(t, tools)
+        md = xray.markdown(rep)
+        self.assertIn("pick winner v2", md)
+
+
 if __name__ == "__main__":
     unittest.main()
