@@ -7,10 +7,17 @@
 # llm_model:     optional MLX model directory; it adds a real LLM request to the probe
 #                (llm_prompt_tokens, default 512; llm_gen_tokens, default 128).
 # llm_runs:      optional list of labeled LLM runs, one probe step each, all on the same model and prompt:
-#                  label  = name on screens and comparison frames
-#                  engine = "in-process" (default), "mlx-lm" (mlx_lm.server) or "omlx" (omlx serve)
-#                  python = interpreter with that engine (default mlx_python)
-#                  env    = extra environment, e.g. PYTHONPATH to a patched mlx-lm
+#                  label         = name on screens and comparison frames
+#                  engine        = "in-process" (default), "mlx-lm" (mlx_lm.server), "omlx" (spawns omlx serve),
+#                                  or "endpoint" (probes an already-running OpenAI-compatible server, e.g. live oMLX)
+#                  url           = base URL on the target for engine = "endpoint" (e.g. "http://127.0.0.1:8000");
+#                                  setting url implies engine = "endpoint" and requires neither llm_model nor gpu_lock
+#                  model         = model directory (spawned/in-process) or served model ID (endpoint; optional,
+#                                  defaults to the first id from /v1/models)
+#                  api           = "chat" (default for endpoint) or "completions"
+#                  api_key_env   = optional env var name on the target holding a Bearer token (never store the secret here)
+#                  python        = interpreter with that engine (default mlx_python, or python3 for endpoint)
+#                  env           = extra environment, e.g. PYTHONPATH to a patched mlx-lm
 #                Without llm_runs, llm_model gives one in-process run labeled "LLM".
 # busy_patterns: optional substrings of process command lines that mean "a benchmark is running; do not start".
 # ane_cmd:       optional shell command that runs one batch of ANE work; the probe loops it for the ANE step,
@@ -22,8 +29,9 @@
 #                the CPU spin steps.
 # env:           optional environment for every step, e.g. VK_DRIVER_FILES to pin the Vulkan driver MLX loads,
 #                so results do not depend on what else is installed on the target.
-# quiet:         optional, for an `ssh = "local"` target only. A run on the machine you work on starts over load
-#                (load1 at or above 0.5 is a caution in the manifest). Set quiet = true to refuse instead.
+# quiet:         optional. Default is false for `ssh = "local"` and true for remote hosts. When false, a run starts
+#                over load1 >= 0.5 and records the load as a caution in the manifest (useful for a daily-driver Mac
+#                serving a live oMLX instance). Set quiet = true to refuse runs above load1 0.5.
 
 [m2max]
 ssh = "m2max-linux"
@@ -41,3 +49,19 @@ label = "mlx-lm"
 label = "oMLX"
 engine = "omlx"
 python = "/opt/omlx-venv/bin/python"
+
+# macOS Apple Silicon host running an already-live oMLX server, profiled over SSH from Omarchy/Linux.
+# No install on the Mac (Python 3 only); live GPU utilization & memory come from unprivileged IORegistry.
+[mac-omlx]
+ssh = "my-mac"
+quiet = false
+cpu_steps = false
+
+[[mac-omlx.llm_runs]]
+label = "oMLX live"
+engine = "endpoint"
+url = "http://127.0.0.1:8000"
+# model = "Qwen4-35B-A3B"        # optional: omit to auto-pick from /v1/models
+# api_key_env = "OMLX_API_KEY"   # optional: env var on the Mac if oMLX requires an API key
+prompt_tokens = 2048
+gen_tokens = 128

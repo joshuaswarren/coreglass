@@ -54,8 +54,10 @@ function wordmark(){g.save();g.letterSpacing='9px';font(900,21);const w=g.measur
 function rows(){if(!meta)return[];const out=[];
   const cl=[...meta.clusters].sort((a,b)=>b.max_khz-a.max_khz);
   for(const c of cl)for(const cpu of c.cpus)out.push({label:`${c.label}·${cpu}`,group:c.label,color:isE(c.label)?C.e:C.cpu,get:s=>s.cpu[cpu]??0});
-  const eng=meta.engines||[];
+  const eng=meta.engines||[], gpus=meta.gpus||[], gb=meta._gpuBusy||{};
   for(const e of eng)out.push({label:`${e.toUpperCase()} busy`,group:`eng-${e}`,color:e==='gpu'?C.gpu:C.ane,get:s=>s.eng?.[e]?.busy??0});
+  if(!eng.includes('gpu'))for(const k of gpus)if(gb[k])
+    out.push({label:`${k} busy`,group:`gpu-${k}`,color:C.gpu,get:s=>(s.gpu?.[k]?.busy_pct??0)/100});
   for(const n of meta.irq){if(n==='gpu_fw'&&eng.includes('gpu'))continue;
     out.push({label:n==='gpu_fw'?'GPU fw':n.replace(/\.?[0-9a-f]{6,}\.?/,'').slice(0,8)||'ANE',group:n,
     color:n==='gpu_fw'?C.gpu:C.ane,get:s=>(s.sirq[n]??0)/Math.max(irqMax[n]||0,30)})}
@@ -89,12 +91,16 @@ function draw(){
   const recent=S.slice(-Math.max(1,Math.round(meta.hz)));
   const sys=pickRail(['total system','system']), soc=pickRail(['heatpipe','package','soc','cpu']);
   const hasE=meta.clusters.some(c=>isE(c.label)), hasP=meta.clusters.some(c=>!isE(c.label));
+  const gpus=meta.gpus||[], gpuBusy=s=>{const vs=gpus.map(k=>s.gpu?.[k]?.busy_pct).filter(v=>v!=null);return vs.length?Math.max(...vs)/100:null};
+  const hasGpuGauge=!(meta.engines||[]).includes('gpu')&&gpus.some(k=>meta._gpuBusy?.[k]);
   const tiles=[
     ['P cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'P'),C.cpu,1,hasP],
     ['E cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'E'),C.e,1,hasE],
     ...((meta.engines||[]).includes('gpu')
       ?[['GPU busy (driver)',v=>(100*v).toFixed(0)+'%',s=>s.eng?.gpu?.busy??0,C.gpu,1,true]]
-      :[['GPU firmware events',v=>v.toFixed(0)+'/s',s=>s.irq.gpu_fw||0,C.gpu,0,meta.irq.includes('gpu_fw')]]),
+      :hasGpuGauge
+        ?[['GPU busy',v=>(100*v).toFixed(0)+'%',s=>gpuBusy(s)??0,C.gpu,1,true]]
+        :[['GPU firmware events',v=>v.toFixed(0)+'/s',s=>s.irq.gpu_fw||0,C.gpu,0,meta.irq.includes('gpu_fw')]]),
     ['ANE busy (driver)',v=>(100*v).toFixed(0)+'%',s=>s.eng?.ane?.busy??0,C.ane,1,(meta.engines||[]).includes('ane'),aneWhy()],
     [soc||'SoC power rail',v=>v.toFixed(1)+' W',s=>soc?s.w[soc]||0:0,C.mem,0,!!soc],
     [sys||'System power rail',v=>v.toFixed(1)+' W',s=>sys?s.w[sys]||0:0,C.mem,0,!!sys],
@@ -134,9 +140,10 @@ function draw(){
     txt(`${c.label} ${last?((last.khz[c.label]||0)/1e6).toFixed(2):''}`,1520,770+i*18,12,isE(c.label)?C.e:pal[i+1],700,'right',true)});
   g.fillStyle=C.edge;g.fillRect(60,848,1480,1);
   chip(60,858,'MEASURED',P.measured);
-  const en=meta.engines||[];
-  txt(['read-only procfs/sysfs sampler',en.includes('gpu')?'GPU = driver busy time':'GPU = firmware IRQ rate (activity proxy, not busy time)',
-    en.includes('ane')?'ANE = driver busy time':'ANE busy needs ane_stats'].join(' · '),214,876,13,C.dim);
+  const en=meta.engines||[], gp=meta.gpus||[], isMac=meta.system==='Darwin';
+  txt([isMac?'read-only macOS sampler (mach + ioreg)':'read-only procfs/sysfs sampler',
+    en.includes('gpu')?'GPU = driver busy time':hasGpuGauge?'GPU = device utilization':'GPU = firmware IRQ rate (activity proxy, not busy time)',
+    en.includes('ane')?'ANE = driver busy time':isMac?'Metal shaders via metal-xray -> coreglass xray':'ANE busy needs ane_stats'].join(' · '),214,876,13,C.dim);
   txt(`coreglass live · ${new Date().toISOString().slice(0,19)}Z`,W-60,876,13,C.dim,400,'right',true);
   requestAnimationFrame(draw)}
 let lastRecv=0;
@@ -146,6 +153,7 @@ es.onmessage=e=>{if(paused)return;const m=JSON.parse(e.data);lastRecv=Date.now()
   else if(m.cpu){
     const k=Math.max(1,Math.round(meta.hz)), tail=S.slice(S.length-k+1);m.sirq={};
     for(const n in m.irq)m.sirq[n]=avg([...tail.map(s=>s.irq[n]||0),m.irq[n]]);
+    if(m.gpu){meta._gpuBusy=meta._gpuBusy||{};for(const g in m.gpu)if(m.gpu[g]?.busy_pct!=null)meta._gpuBusy[g]=true}
     S.push(m);if(S.length>WINDOW*meta.hz*2)S.splice(0,S.length-WINDOW*meta.hz)}};
 let markN=0;
 function mark(){fetch('/mark?label='+encodeURIComponent('mark '+(++markN)),{method:'POST'})}

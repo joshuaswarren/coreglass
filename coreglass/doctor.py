@@ -90,10 +90,17 @@ def _metal(pf, stats, mac):
     name = "Metal (macOS)"
     if not mac:
         return _row(name, "absent", "Metal is macOS only")
+    has_gpu = "metal-gpu" in stats
     if "metal-xray" not in pf.get("tools", []):
+        if has_gpu:
+            return _row(name, "partial",
+                        "live GPU utilization works via coreglass live (IORegistry); "
+                        "metal-xray is not on PATH for shader/stream profiling: install metal-xray")
         return _row(name, "partial", "metal-xray is not on PATH: install metal-xray")
-    return _row(name, "live", "metal-xray",
-                "metal-xray analyze --output-format json <kernel> > metal.json; coreglass xray metal.json")
+    why = "metal-xray, IORegistry GPU" if has_gpu else "metal-xray"
+    return _row(name, "live", why,
+                "metal-xray shader-profile --out shader.json -- <cmd> "
+                "(or metal-xray analyze --output-format json <kernel> > metal.json); coreglass xray shader.json")
 
 
 def _cpu(pf, stats, mac):

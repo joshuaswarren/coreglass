@@ -12,7 +12,8 @@ Sources (Linux procfs/sysfs plus a Darwin branch, no root):
          run-queue wait per thread (schedstat), faults/s, RSS (Linux only)
   gpu    GPUs from DRM sysfs: per-card busy % and VRAM where the driver exports them.
          Discrete Linux eGPUs (amdgpu/xe/i915/nouveau), nvidia-smi gauges refreshed ~1 Hz,
-         and the Apple Silicon GPU under Asahi Linux (the `asahi`/`apple` DRM driver)
+         the Apple Silicon GPU under Asahi Linux (`asahi`/`apple`/`aurora` DRM),
+         and macOS Apple Silicon GPU utilization & memory via unprivileged `ioreg -c IOAccelerator` (~1 Hz)
 """
 
 import glob
@@ -355,19 +356,83 @@ def nvidia_gpus():
     return out
 
 
-def nvidia_refresher(period=1.0):
-    """Poll nvidia-smi on a daemon thread. A wedged CLI must never stall the sample loop,
+def _gpu_refresher(fetch, period=1.0):
+    """Poll a slow GPU gauge CLI on a daemon thread. A wedged CLI must never stall the sample loop,
     and a failed poll publishes {} so a card that fell off the bus stops looking alive.
     Returns (box, stop): box["gpus"] is the latest reading, stop ends the thread."""
     box, stop = {}, threading.Event()
 
     def work():
         while not stop.is_set():
-            box["gpus"] = nvidia_gpus()
+            box["gpus"] = fetch()
             stop.wait(period)
 
     threading.Thread(target=work, daemon=True).start()
     return box, stop
+
+
+def nvidia_refresher(period=1.0):
+    """Poll nvidia-smi on a daemon thread (see `_gpu_refresher`)."""
+    return _gpu_refresher(nvidia_gpus, period=period)
+
+
+_IOREG_ACCEL = re.compile(r"^\+-o\s+", re.M)
+_IOREG_MODEL = re.compile(r'"model"\s*=\s*"([^"]+)"')
+_IOREG_STATS = re.compile(r'"PerformanceStatistics"\s*=\s*\{([^}]*)\}')
+_IOREG_KV = re.compile(r'"([^"]+)"\s*=\s*(-?\d+(?:\.\d+)?)')
+
+
+def parse_darwin_ioreg(text, model=""):
+    """Parse `ioreg -r -d 1 -c IOAccelerator` output -> {metal:i: {...}} gauges.
+
+    Unprivileged and read-only on Apple Silicon macOS: reports Device/Renderer/Tiler Utilization %
+    and GPU-allocated/in-use system memory when present. Missing keys stay absent, never invented."""
+    blocks = _IOREG_ACCEL.split(text)
+    if len(blocks) <= 1:
+        blocks = [text]
+    else:
+        blocks = blocks[1:]
+    out = {}
+    idx = 0
+    for blk in blocks:
+        ms = _IOREG_STATS.search(blk)
+        if not ms:
+            continue
+        kv = {m.group(1): float(m.group(2)) for m in _IOREG_KV.finditer(ms.group(1))}
+        mm = _IOREG_MODEL.search(blk)
+        name = (mm.group(1).strip() if mm else "") or model or "Apple GPU"
+        g = {"driver": "metal", "name": name, "index": idx}
+        for src_key, dst_key in (("Device Utilization %", "busy_pct"),
+                                 ("Renderer Utilization %", "renderer_pct"),
+                                 ("Tiler Utilization %", "tiler_pct")):
+            if src_key in kv:
+                g[dst_key] = kv[src_key]
+        if "In use system memory" in kv:
+            g["vram_used_gb"] = round(kv["In use system memory"] / 2**30, 2)
+        if "Alloc system memory" in kv:
+            g["vram_alloc_gb"] = round(kv["Alloc system memory"] / 2**30, 2)
+        out[f"metal:{idx}"] = g
+        idx += 1
+    return out
+
+
+def darwin_gpus(model=""):
+    """Apple Silicon GPU gauges on macOS via unprivileged `ioreg -r -d 1 -c IOAccelerator`, or {}."""
+    if not DARWIN:
+        return {}
+    try:
+        p = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if p.returncode or not p.stdout:
+        return {}
+    return parse_darwin_ioreg(p.stdout, model=model)
+
+
+def darwin_gpu_refresher(model="", period=1.0):
+    """Poll macOS IOAccelerator gauges on a daemon thread (~1 Hz) so ioreg never stalls the sample loop."""
+    return _gpu_refresher(lambda: darwin_gpus(model=model), period=period)
 
 
 def engines():
@@ -400,15 +465,16 @@ def main():
     model = (read("/proc/device-tree/model").rstrip("\x00") or read("/sys/devices/virtual/dmi/id/product_name")
              or (subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True,
                                 timeout=5).stdout.strip() if DARWIN else ""))
-    gpus = {**drm_gpus(model=model), **nvidia_gpus()}
-    nv = {k: v for k, v in gpus.items() if v.get("driver") == "nvidia"}
-    nvbox, _nvstop = nvidia_refresher()
+    gpus = {**drm_gpus(model=model), **(darwin_gpus(model=model) if DARWIN else nvidia_gpus())}
+    polled = {k: v for k, v in gpus.items() if v.get("driver") in ("nvidia", "metal")}
+    gpubox, _gpustop = darwin_gpu_refresher(model=model) if DARWIN else nvidia_refresher()
     prev_cpu, prev_irq, prev_sys, prev_proc = cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
     prev_eng = {name: read_kv(p) for name, p in eng.items()}
     width = max([*prev_cpu, *(i for c in cl for i in c["cpus"])], default=-1) + 1  # readers index `cpu` by these ids
     started, t0 = time.time(), time.monotonic()
     print(json.dumps({"meta": {
-        "host": socket.gethostname(), "kernel": os.uname().release, "model": model, "hz": hz,
+        "host": socket.gethostname(), "system": "Darwin" if DARWIN else "Linux", "kernel": os.uname().release,
+        "model": model, "hz": hz,
         "ncpu": len(prev_cpu), "clusters": [{k: c[k] for k in ("name", "label", "cpus", "max_khz")} for c in cl],
         "rails": sorted(label for kind, label in rails if kind == "w"),
         "temps": sorted(label for kind, label in rails if kind == "c"),
@@ -419,8 +485,8 @@ def main():
     while True:
         time.sleep(max(0.0, 1 / hz - (time.monotonic() - prev_t)))
         now, cpu, irq, sysc, proc = time.monotonic(), cpu_times(), irq_counts(want), sys_counters(), proc_snapshot()
-        if "gpus" in nvbox:
-            nv = nvbox["gpus"]
+        if "gpus" in gpubox:
+            polled = gpubox["gpus"]
         cur_eng = {name: read_kv(p) for name, p in eng.items()}
         dt = now - prev_t
         sample = {
@@ -436,7 +502,7 @@ def main():
         }
         if eng:
             sample["eng"] = {name: engine_delta(prev_eng[name], cur_eng[name], dt) for name in eng}
-        gpu_now = {**drm_gpus(model=model), **nv}
+        gpu_now = {**drm_gpus(model=model), **polled}
         if gpu_now:
             sample["gpu"] = gpu_now
         if (pd := proc_delta(prev_proc, proc, dt)) is not None:
