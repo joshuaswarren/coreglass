@@ -114,9 +114,16 @@ def _src(path):
     return str(path)
 
 
-def _att(component, label, value, unit, src, prov="measured", share=None, note=None):
+def _att(component, label, value, unit, src, prov="measured", share=None, note=None,
+         monotonic=None):
     row = {"component": component, "label": label, "value": value, "unit": unit,
            "prov": prov, "src": src}
+    if monotonic:
+        # A since-boot counter only ever grows: its diff delta is informational
+        # (delta shown, never direction regression) and it never trips --ci-gate.
+        # The delta itself stays meaningful - jobs/s over the capture interval is
+        # the useful number once the wall time between captures is known.
+        row["monotonic"] = True
     if share is not None:
         row["share"] = share
     if note:
@@ -1742,10 +1749,13 @@ _STATS_KEYS = ({"busy_ns", "jobs", "pstate", "power_mw",
 
 
 def _engine_stats(text, path):
-    """Driver producer-contract counter dump (docs/DESIGN.md "Producer contract"): an
-    `agx_stats` or `ane_stats` sysfs file, one `key value` integer pair per line. The
-    cumulative counters (`busy_ns`, `jobs`) and gauges (`pstate`, `power_mw`, `util1..4`)
-    are measured; a single dump carries no rate — `--diff` two dumps for the busy delta."""
+    """Driver engine-counter dump: an `agx_stats` or `ane_stats` sysfs file, one
+    `key value` integer pair per line. Keys `busy_ns`, `jobs`, `pstate`, `power_mw`
+    and `util1..4` are the producer contract in docs/DESIGN.md; `gpu_busy_ns`,
+    `gpu_total_ns`, `submit_count` and `kick_count` are the hawkeye probe's
+    vocabulary and parse alongside them. All are measured; a single dump carries
+    no rate — `--diff` two dumps gives the raw since-boot deltas, and a busy
+    fraction additionally needs the wall time between captures."""
     counters, kv_lines, other = {}, 0, 0
     for ln in text.splitlines():
         ln = ln.strip()
@@ -1780,13 +1790,15 @@ def _engine_stats(text, path):
     busy_ns, jobs = counters.get("busy_ns"), counters.get("jobs")
     if isinstance(busy_ns, int):
         out["attribution"].append(_att(comp, "cumulative engine busy", round(busy_ns / 1e6, 3),
-                                       "ms", src, note="counter since boot"))
+                                       "ms", src, note="counter since boot", monotonic=True))
     if isinstance(jobs, int):
         out["attribution"].append(_att(comp, "completed jobs", jobs, "jobs", src,
-                                       note="counter since boot"))
+                                       note="counter since boot", monotonic=True))
     if busy_ns is not None or jobs is not None:
-        out["flags"].append("single snapshot: busy fraction needs a second dump — "
-                            "`coreglass xray --diff` two captures")
+        out["flags"].append("single snapshot: a busy fraction needs a second dump and the "
+                            "wall time between captures — `coreglass xray --diff` two captures "
+                            "gives the raw since-boot deltas (e.g. delta ms and delta jobs), "
+                            "not a fraction or a rate")
     gbusy, gtotal = counters.get("gpu_busy_ns"), counters.get("gpu_total_ns")
     if isinstance(gbusy, int):
         out["attribution"].append(_att(comp, "GPU busy in the sampled window",
@@ -1797,13 +1809,13 @@ def _engine_stats(text, path):
                                      prov="modeled", note="gpu_busy_ns / gpu_total_ns"))
     if isinstance(gtotal, int):
         out["attribution"].append(_att(comp, "sampled window", round(gtotal / 1e6, 3), "ms", src))
-    for key, label, unit in (("submit_count", "submissions", "submissions"),
-                             ("kick_count", "kicks", "kicks"),
-                             ("pstate", "performance state", "pstate"),
-                             ("power_mw", "firmware average power", "mW")):
+    for key, label, unit, mono in (("submit_count", "submissions", "submissions", True),
+                                   ("kick_count", "kicks", "kicks", True),
+                                   ("pstate", "performance state", "pstate", False),
+                                   ("power_mw", "firmware average power", "mW", False)):
         v = counters.get(key)
         if isinstance(v, int):
-            out["attribution"].append(_att(comp, label, v, unit, src))
+            out["attribution"].append(_att(comp, label, v, unit, src, monotonic=mono))
     for i in range(1, 5):
         v = counters.get(f"util{i}")
         if isinstance(v, int):
@@ -2130,7 +2142,11 @@ def _is_rate_unit(unit):
     return u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}
 
 
-def _diff_direction(unit, delta):
+def _diff_direction(unit, delta, monotonic=False):
+    if monotonic:
+        # A since-boot counter only grows, so "up" is not a regression; the
+        # delta is informational (see _att monotonic).
+        return "changed"
     if _is_time_unit(unit):
         return "regression" if delta > 0 else "improvement"
     if _is_rate_unit(unit):
@@ -2146,7 +2162,8 @@ def _diff_row(row, prefix):
     return {"component": row.get("component"), "label": row.get("label"),
             "tool": row.get("tool"), "unit": row.get("unit"),
             prefix: row.get("value"), "share": row.get("share"),
-            "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note")}
+            "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note"),
+            "monotonic": row.get("monotonic")}
 
 
 def _diff_fold(rows):
@@ -2198,7 +2215,8 @@ def diff(before, after, top=10):
                "tool": a.get("tool"), "unit": a.get("unit") or b.get("unit"),
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
-               "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv),
+               "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv,
+                                           bool(a.get("monotonic"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
         bs, a_s = _num(b.get("share")), _num(a.get("share"))

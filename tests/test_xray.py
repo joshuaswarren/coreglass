@@ -971,6 +971,42 @@ class EngineStatsDumps(unittest.TestCase):
         self.assertEqual(row(rec["attribution"], "cumulative engine busy")["component"], "host")
         self.assertTrue(any("name no engine" in f for f in rec["flags"]))
 
+    def test_cumulative_counters_are_monotonic(self):
+        rec = parsed(AGX_STATS, "agx_stats")
+        self.assertTrue(row(rec["attribution"], "cumulative engine busy")["monotonic"])
+        self.assertTrue(row(rec["attribution"], "completed jobs")["monotonic"])
+        self.assertNotIn("monotonic", row(rec["attribution"], "performance state"))
+        rec = parsed(HAWKEYE_AGX_STATS, "cell-stats.txt")
+        self.assertTrue(row(rec["attribution"], "submissions")["monotonic"])
+        self.assertTrue(row(rec["attribution"], "kicks")["monotonic"])
+        self.assertNotIn("monotonic", row(rec["attribution"], "GPU busy in the sampled window"))
+        agx = parsed(AGX_STATS, "agx_stats")
+        self.assertIn("wall time between captures", " ".join(agx["flags"]))
+
+    def test_diff_gate_ignores_growing_counters(self):
+        # w7J finding: two since-boot dumps that only grew must not report a
+        # regression nor trip --ci-gate.
+        a = parsed("busy_ns 1000000000\njobs 100\npstate 2\npower_mw 900\n", "agx_stats")
+        b = parsed("busy_ns 3000000000\njobs 160\npstate 2\npower_mw 900\n", "agx_stats")
+        d = xray.diff(a, b)
+        busy = next(r for r in d["deltas"] if r["label"] == "cumulative engine busy")
+        self.assertEqual(busy["direction"], "changed")
+        self.assertEqual(busy["delta"], 2000.0)
+        self.assertIsNone(xray.diff_gate(d))
+        jobs = next(r for r in d["deltas"] if r["label"] == "completed jobs")
+        self.assertEqual(jobs["direction"], "changed")
+
+    def test_diff_gate_still_trips_on_real_regression(self):
+        # A time-unit row that got worse still trips the gate: a longer sampled
+        # window is a genuine regression the CI gate must catch.
+        a = parsed("busy_ns 1000000000\npstate 2\npower_mw 900\ngpu_total_ns 2000000\n", "agx_stats")
+        b2 = parsed("busy_ns 1000000000\npstate 2\npower_mw 900\ngpu_total_ns 4000000\n", "agx_stats")
+        d = xray.diff(a, b2)
+        worst = xray.diff_gate(d)
+        self.assertIsNotNone(worst)
+        self.assertEqual(worst[1]["label"], "sampled window")
+        self.assertEqual(worst[0], 100.0)
+
     def test_gpu_busy_fraction_headroom(self):
         rec = parsed(HAWKEYE_AGX_STATS, "cell-stats.txt")
         head = row(rec["headroom"], "GPU busy fraction of the sampled window")
