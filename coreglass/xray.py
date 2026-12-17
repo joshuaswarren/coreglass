@@ -1501,6 +1501,70 @@ def _cpuxray_pprof_text(text, path):
 # Detection and ingestion
 # ---------------------------------------------------------------------------
 
+_RING_ROW = re.compile(r"^\s*(\d+) (\d+) (\d+) (\d+)(?: (\d+)(?: (\d+)(?: (\S+))?)?)?\s*$")
+
+
+def _ring_timeline(text, path):
+    """Driver stats-ring dump (schema-less text): an `ane_timeline` or `agx_timeline` debugfs ring, lines
+    `seq submit_ns start_ns end_ns tasks rc [tmst]`, newest submission first (DESIGN.md producer contract).
+
+    Contributes per-submission exec spans (start to end) plus the driver turnaround between calls (one
+    submission's end to the next submit) as two timeline rows - the split behind the per-call host tax the
+    falsification receipts attribute to the submit path. Flags rows out of newest-first ring order (a dump
+    taken mid-wrap) and rc != 0 submissions."""
+    rows = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = _RING_ROW.match(ln)
+        if not m:
+            return None  # a non-ring line: this file belongs to another parser
+        rows.append({"seq": int(m[1]), "submit": int(m[2]), "start": int(m[3]), "end": int(m[4]),
+                     "rc": int(m[6]) if m[6] else 0})
+    if len(rows) < 2:
+        return None
+    head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    if "agx_timeline" in head or "agx_timeline" in path.name:
+        track = "gpu"
+    elif "ane_timeline" in head or "ane_timeline" in path.name:
+        track = "ane"
+    else:
+        track = "ane"  # the omarchy-ane ring is the ABI-1 producer that exists today
+    out = {"tool": "omarchy-ane" if track == "ane" else "omarchy-gpu", "kind": "ring-timeline",
+           "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
+    submits = [r["submit"] for r in rows]
+    wraps = sum(1 for a, b in zip(submits, submits[1:]) if b > a)  # the ring reads newest-first
+    if wraps:
+        out["flags"].append(f"{wraps} rows out of newest-first ring order: the dump crossed a wrap")
+    rows.sort(key=lambda r: r["submit"])
+    rc_bad = sum(1 for r in rows if r["rc"])
+    if rc_bad:
+        out["flags"].append(f"{rc_bad} submissions report rc != 0: their exec time is suspect")
+    src = _src(path)
+    durs = [max(r["end"] - r["start"], 0) for r in rows]
+    iv = [(r["start"], r["end"]) for r in rows if r["end"] > r["start"]]
+    busy, wall = _union(iv), max(r["end"] for r in rows) - min(r["start"] for r in rows)
+    if wall <= 0:
+        out["flags"].append("the ring holds no timed rows")
+        return out
+    out["timeline"].append(_track_row(track, src, durs, busy, wall, label="exec"))
+    gaps = [b["submit"] - a["end"] for a, b in zip(rows, rows[1:]) if b["submit"] > a["end"]]
+    if gaps:
+        out["timeline"].append(_track_row(track, src, gaps, sum(gaps), sum(gaps), label="turnaround"))
+    comp = _component(track)
+    out["headroom"].append(_head(f"{track} busy in the ring window", round(100.0 * busy / wall, 1), 100.0, "%",
+                                 src, prov="modeled", note="exec spans / ring window"))
+    out["headroom"].append(_head(f"{comp} turnaround share of calls", round(100.0 * sum(gaps) / (busy + sum(gaps)), 1),
+                                 100.0, "%", src, prov="modeled",
+                                 note="driver turnaround / exec + turnaround: the submit-path share of a call")
+                         if gaps else
+                         _head(f"{comp} turnaround share of calls", 0.0, 100.0, "%", src, prov="modeled",
+                               note="every submission ended after the next one was submitted"))
+    out["meta"] = {"rows": len(rows), "out_of_order": wraps, "rc_failures": rc_bad}
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -1594,6 +1658,9 @@ def parse(path):
     pprof = _cpuxray_pprof_text(text, path)
     if pprof:
         return pprof
+    ring = _ring_timeline(text, path)
+    if ring:
+        return ring
     lines = text.split()
     if len(lines) > 1 and all(ln.isdigit() for ln in lines):
         return _ane_raw([int(ln) for ln in lines], path)

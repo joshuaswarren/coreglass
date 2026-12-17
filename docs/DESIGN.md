@@ -365,7 +365,9 @@ through. Coreglass reads these keys:
 Cumulative counters never reset while the device is bound. A reader at any rate computes
 `busy = Δbusy_ns / Δt` and `jobs/s = Δjobs / Δt` without missing work between reads. The ring-buffer
 timeline for item 1 of each engine goes in debugfs (`agx_timeline`, `ane_timeline`, lines
-`seq submit_ns start_ns end_ns tasks rc`) for per-submission views. The sysfs file is what the live
+`seq submit_ns start_ns end_ns tasks rc`, newest submission first) for per-submission views; a
+`sudo cat` dump of either ring parses as an xray timeline receipt (`coreglass xray ane.timeline`),
+split into exec spans and the driver turnaround between calls. The sysfs file is what the live
 sampler polls at 10 Hz.
 
 Acceptance for each producer:
