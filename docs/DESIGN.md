@@ -450,7 +450,10 @@ and a busy-share headroom row for device tracks. Per-call latency receipts (ane-
 compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. `--summary [N]`
 adds the ranked bottleneck view (`coreglass/xray-summary/v1`): top attribution shares, largest headroom factors,
 and busiest device tracks, each tagged with the receipt that produced it. It does not go through
-`coreglass/v1`; `--bundle` converts only the headroom rows into `metrics` for `coreglass build`. The rules are
+`coreglass/v1`; `--bundle` converts only the headroom rows into `metrics` for `coreglass build`. Every row carries
+two provenance tags: `tool` is the bare tool name (`cuda-xray`, `metal-xray`) and `tool_kind` is the receipt
+flavor that produced the row (`cuda-xray:analyze`, `metal-xray:stream-xray`) — filter mixed receipts on
+`tool_kind`, group on `tool`. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
 

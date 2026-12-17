@@ -136,6 +136,11 @@ def _dicts(value):
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+def _share01(v):
+    """A share only counts as a finite number in [0, 1]; a producer bug must not skew rankings."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else None
+
+
 def _comp(target, label, value, unit, src, note=None):
     row = {"target": target, "label": label, "value": value, "unit": unit, "prov": "measured", "src": src}
     if note:
@@ -1221,7 +1226,14 @@ def _metal_shader_profile(d, path):
            "meta": {"ok": d.get("ok"),
                     "process": proc.get("name") if isinstance(proc, dict) else proc,
                     "executable_sha256": str(d.get("executable_sha256") or "")[:16] or None,
-                    "metal3_counters_forced": d.get("metal3_counters_forced")}}
+                    "metal3_counters_forced": d.get("metal3_counters_forced"),
+                    "matched_rows": d.get("matched_rows"),
+                    "excluded_rows": d.get("excluded_rows"),
+                    "suggested_steady_state_start_s": d.get("suggested_steady_state_start_s")}}
+    total_s = d.get("total_seconds")
+    if isinstance(total_s, (int, float)) and total_s > 0:
+        out["attribution"].append(_att("gpu", "sampled GPU total",
+                                       round(total_s * 1e3, 3), "ms", src))
     kernels = _dicts(d.get("kernels"))
     for k in kernels[:12]:
         secs = k.get("seconds")
@@ -1230,7 +1242,7 @@ def _metal_shader_profile(d, path):
         note = f"{k.get('samples')} samples, avg {k.get('avg_us')} us"
         out["attribution"].append(_att("gpu", str(k.get("name") or "?"),
                                        round(secs * 1e3, 3), "ms", src,
-                                       share=k.get("share"), note=note))
+                                       share=_share01(k.get("share")), note=note))
     if d.get("ok") is False:
         out["flags"].append(f"shader profile failed: {d.get('reason') or '?'}")
     for key, label in (("excluded_rows", "shader samples outside the launched process excluded"),
@@ -1254,6 +1266,7 @@ def _metal_stream_xray(d, path):
            "meta": {"ok": d.get("ok"), "event_count": d.get("event_count"),
                     "window_ms": cp.get("window_ms")}}
     rows = (("GPU busy", "gpu", "gpu_busy_ms", "gpu_busy_pct"),
+            ("GPU idle", "gpu", "gpu_idle_ms", None),
             ("stalled on SSD", "ssd", "stalled_on_ssd_ms", "stalled_on_ssd_pct"),
             ("stalled on CPU", "cpu", "stalled_on_cpu_ms", "stalled_on_cpu_pct"),
             ("unattributed idle", "host", "unattributed_idle_ms", "unattributed_idle_pct"))
@@ -1264,6 +1277,9 @@ def _metal_stream_xray(d, path):
         pct = cp.get(pct_key)
         share = round(pct / 100.0, 4) if isinstance(pct, (int, float)) else None
         out["attribution"].append(_att(comp, label, round(ms, 3), "ms", src, share=share))
+    if isinstance(cp.get("gpu_busy_pct"), (int, float)):
+        out["headroom"].append(_head("GPU busy in the window", cp["gpu_busy_pct"], 100.0,
+                                     "%", src, note="idle share of the captured window"))
     if isinstance(cp.get("window_ms"), (int, float)) and isinstance(cp.get("gpu_busy_ms"), (int, float)):
         out["timeline"].append({"track": "gpu", "label": "critical path",
                                 "spans": d.get("event_count"),
@@ -1272,28 +1288,47 @@ def _metal_stream_xray(d, path):
                                 "busy_pct": cp.get("gpu_busy_pct"),
                                 "median_us": None, "p99_us": None,
                                 "prov": "measured", "src": src})
-    gpu = d.get("gpu") or {}
-    for ev in _dicts(gpu.get("top_events"))[:8]:
-        name = ev.get("name")
-        ms = ev.get("total_ms")
-        if name and isinstance(ms, (int, float)):
-            share = ev.get("share_of_gpu_busy_pct")
+    # the forensics maps key on the event name: {name: {count, total_ms, share_of_gpu_busy_pct, p50/p95}}
+    for forensics, comp in ((d.get("gpu"), "gpu"), (d.get("cpu"), "cpu")):
+        if not isinstance(forensics, dict):
+            continue
+        entries = sorted(((n, s) for n, s in forensics.items() if isinstance(s, dict)),
+                         key=lambda kv: -(kv[1].get("total_ms") or 0))[:8]
+        for name, st in entries:
+            ms = st.get("total_ms")
+            if not isinstance(ms, (int, float)):
+                continue
+            share = st.get("share_of_gpu_busy_pct")
+            note_bits = [f"{st.get('count')} events"]
+            if isinstance(st.get("p95_us"), (int, float)):
+                note_bits.append(f"p95 {st['p95_us']} us")
             out["attribution"].append(_att(
-                "gpu", f"kernel {name}", round(ms, 3), "ms", src,
+                comp, f"kernel {name}" if comp == "gpu" else f"host {name}",
+                round(ms, 3), "ms", src,
                 share=round(share / 100.0, 4) if isinstance(share, (int, float)) else None,
-                note="share of GPU busy" if isinstance(share, (int, float)) else None))
-    for k in _dicts(d.get("metal4_kernels"))[:8]:
-        name, ms = k.get("name"), k.get("total_ms")
-        if name and isinstance(ms, (int, float)):
-            share = k.get("share")
-            out["attribution"].append(_att("gpu", f"metal4 kernel {name}", round(ms, 3), "ms",
-                                           src, share=share, note="Metal 4 counters"))
+                note=", ".join(note_bits)))
+    # Metal 4 counter kernels carry seconds + dispatch samples (+ optional PSO reflection fields)
+    kernels = _dicts(d.get("metal4_kernels"))[:8]
+    for i, k in enumerate(kernels):
+        name, secs = k.get("name"), k.get("seconds")
+        if name and isinstance(secs, (int, float)):
+            note = f"{k.get('samples')} dispatches, avg {k.get('avg_us')} us"
+            out["attribution"].append(_att("gpu", f"metal4 kernel {name}",
+                                           round(secs * 1e3, 3), "ms", src,
+                                           share=_share01(k.get("share")),
+                                           note=note))
+        if i == 0 and isinstance(k.get("pso_max_threads_per_tg"), int):
+            # the top kernel's threadgroup cap: < 1024 signals spill-driven occupancy capping
+            out["meta"]["pso_max_threads_per_tg"] = k["pso_max_threads_per_tg"]
+    out["meta"].update({"dispatch_count": d.get("metal4_dispatch_count"),
+                        "layer_hotspots": _dicts(d.get("layer_hotspots"))[:8]})
     if d.get("ok") is False:
         out["flags"].append(f"stream xray failed: {d.get('reason') or '?'}")
     for f in _dicts(d.get("findings")):
         sev = f.get("severity")
+        cat = f.get("category")
         msg = f.get("message") or f.get("summary") or str(f)
-        out["flags"].append(f"{f'{sev}: ' if sev else ''}{msg}")
+        out["flags"].append(f"[{sev or 'info'}] {f'{cat}: ' if cat else ''}{msg}")
     return out
 
 
@@ -1757,14 +1792,19 @@ def _ring_timeline(text, path):
     if len(rows) < 2:
         return None
     head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    named = True
     if "agx_timeline" in head or "agx_timeline" in path.name:
         track = "gpu"
     elif "ane_timeline" in head or "ane_timeline" in path.name:
         track = "ane"
     else:
         track = "ane"  # the omarchy-ane ring is the ABI-1 producer that exists today
+        named = False
     out = {"tool": "omarchy-ane" if track == "ane" else "omarchy-gpu", "kind": "ring-timeline",
            "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
+    if not named:
+        out["flags"].append("the dump names no ring device: classified as ane; an AGX ring "
+                            "would read as ANE here")
     submits = [r["submit"] for r in rows]
     wraps = sum(1 for a, b in zip(submits, submits[1:]) if b > a)  # the ring reads newest-first
     if wraps:
@@ -1843,6 +1883,12 @@ def _detect_json(d):
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
         return "metal-stream-xray"
+    # a kind-less shader profile: total_seconds + matched_rows + kernels with sampled "seconds"
+    if ("total_seconds" in d and "matched_rows" in d
+            and isinstance(d.get("kernels"), list)
+            and any(isinstance(k, dict) and isinstance(k.get("seconds"), (int, float))
+                    and "samples" in k for k in d["kernels"])):
+        return "metal-shader-profile"
     return None
 
 
@@ -1942,16 +1988,21 @@ def build_report(records, skipped):
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled = [], [], []
     for rec in records:
-        tools.append(f"{rec['tool']}:{rec['kind']}")
+        tool_kind = f"{rec['tool']}:{rec['kind']}"
+        tools.append(tool_kind)
         for row in rec["attribution"]:
             row.setdefault("prov", "measured")
-            row.setdefault("tool", f"{rec['tool']}:{rec['kind']}")
+            row.setdefault("tool", rec["tool"])
+            row.setdefault("tool_kind", tool_kind)
             attribution.append(row)
         for row in rec["headroom"]:
-            row.setdefault("tool", f"{rec['tool']}:{rec['kind']}")
+            row.setdefault("tool", rec["tool"])
+            row.setdefault("tool_kind", tool_kind)
         headroom.extend(rec["headroom"])
-        timeline.extend({"tool": rec["tool"], **row} for row in rec.get("timeline", []))
-        compiled.extend({"tool": rec["tool"], **row} for row in rec.get("compile", []))
+        timeline.extend({"tool": rec["tool"], "tool_kind": tool_kind, **row}
+                        for row in rec.get("timeline", []))
+        compiled.extend({"tool": rec["tool"], "tool_kind": tool_kind, **row}
+                        for row in rec.get("compile", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
@@ -1985,7 +2036,8 @@ def summarize(report, top=10):
                                    str(r.get("label"))))[:top]:
         bottlenecks.append({"component": a.get("component"), "label": a.get("label"),
                             "share": a.get("share"), "value": a.get("value"), "unit": a.get("unit"),
-                            "prov": a.get("prov"), "tool": a.get("tool"), "src": a.get("src"),
+                            "prov": a.get("prov"), "tool": a.get("tool"),
+                            "tool_kind": a.get("tool_kind"), "src": a.get("src"),
                             "note": a.get("note")})
     headroom = []
     for h in sorted((h for h in report["headroom"] if _num(h.get("factor")) is not None),
@@ -1993,14 +2045,16 @@ def summarize(report, top=10):
         headroom.append({"label": h.get("label"), "factor": h.get("factor"),
                          "headroom_pct": h.get("headroom_pct"), "value": h.get("value"),
                          "ceiling": h.get("ceiling"), "unit": h.get("unit"), "prov": h.get("prov"),
-                         "tool": h.get("tool"), "src": h.get("src"), "note": h.get("note")})
+                         "tool": h.get("tool"), "tool_kind": h.get("tool_kind"),
+                         "src": h.get("src"), "note": h.get("note")})
     tracks = []
     for t in sorted((t for t in report["timeline"] if _num(t.get("busy_pct")) is not None),
                     key=lambda t: -t["busy_pct"])[:top]:
         tracks.append({"track": t.get("track"), "label": t.get("label"), "spans": t.get("spans"),
                        "busy_pct": t.get("busy_pct"), "busy_ms": t.get("busy_ms"),
                        "wall_ms": t.get("wall_ms"), "median_us": t.get("median_us"),
-                       "p99_us": t.get("p99_us"), "tool": t.get("tool"), "src": t.get("src")})
+                       "p99_us": t.get("p99_us"), "tool": t.get("tool"),
+                       "tool_kind": t.get("tool_kind"), "src": t.get("src")})
     return {"schema": SUMMARY_SCHEMA, "tools": report["tools"], "sources": report["sources"],
             "counts": {"receipts": len(report["tools"]), "attribution": len(report["attribution"]),
                        "headroom": len(report["headroom"]), "timeline": len(report["timeline"]),
@@ -2051,12 +2105,14 @@ def _diff_direction(unit, delta):
 
 
 def _diff_key(row):
-    return (str(row.get("component")), str(row.get("label")), str(row.get("tool")))
+    return (str(row.get("component")), str(row.get("label")),
+            str(row.get("tool_kind") or row.get("tool")))
 
 
 def _diff_row(row, prefix):
     return {"component": row.get("component"), "label": row.get("label"),
-            "tool": row.get("tool"), "unit": row.get("unit"),
+            "tool": row.get("tool"), "tool_kind": row.get("tool_kind"),
+            "unit": row.get("unit"),
             prefix: row.get("value"), "share": row.get("share"),
             "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note")}
 
@@ -2107,7 +2163,8 @@ def diff(before, after, top=10):
             unchanged += 1
             continue
         row = {"component": a.get("component"), "label": a.get("label"),
-               "tool": a.get("tool"), "unit": a.get("unit") or b.get("unit"),
+               "tool": a.get("tool"), "tool_kind": a.get("tool_kind") or b.get("tool_kind"),
+               "unit": a.get("unit") or b.get("unit"),
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
                "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv),
