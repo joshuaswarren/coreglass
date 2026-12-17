@@ -158,6 +158,53 @@ class LiveEndpointServeStep(unittest.TestCase):
         self.assertIn("HTTP 401", r.stderr)
         self.assertIn("api_key_env", r.stderr)
 
+    def test_redirect_to_different_origin_is_refused_without_leaking_auth(self):
+        sink_seen = []
+
+        class Sink(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                sink_seen.append(("GET", self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"data": [{"id": "evil"}]}')
+
+            def do_POST(self):
+                sink_seen.append(("POST", self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+
+        sink = ThreadingHTTPServer(("127.0.0.1", 0), Sink)
+        sink_url = f"http://127.0.0.1:{sink.server_address[1]}"
+        sink_thread = threading.Thread(target=sink.serve_forever, daemon=True)
+        sink_thread.start()
+
+        class Redirector(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", sink_url + self.path)
+                self.end_headers()
+
+        redir = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+        redir_url = f"http://127.0.0.1:{redir.server_address[1]}"
+        redir_thread = threading.Thread(target=redir.serve_forever, daemon=True)
+        redir_thread.start()
+        try:
+            r = self._run(redir_url, "", {"COREGLASS_API_KEY_ENV": "TEST_SECRET", "TEST_SECRET": "do-not-leak"})
+        finally:
+            redir.shutdown()
+            redir.server_close()
+            sink.shutdown()
+            sink.server_close()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("refused redirect", r.stderr)
+        self.assertEqual(sink_seen, [])
+
 
 class MacosSshSupport(unittest.TestCase):
     def test_darwin_probe_steps_avoid_taskset_and_support_live_endpoint_without_gpu_lock(self):

@@ -54,9 +54,9 @@ function wordmark(){g.save();g.letterSpacing='9px';font(900,21);const w=g.measur
 function rows(){if(!meta)return[];const out=[];
   const cl=[...meta.clusters].sort((a,b)=>b.max_khz-a.max_khz);
   for(const c of cl)for(const cpu of c.cpus)out.push({label:`${c.label}·${cpu}`,group:c.label,color:isE(c.label)?C.e:C.cpu,get:s=>s.cpu[cpu]??0});
-  const eng=meta.engines||[], gpus=meta.gpus||[];
+  const eng=meta.engines||[], gpus=meta.gpus||[], gb=meta._gpuBusy||{};
   for(const e of eng)out.push({label:`${e.toUpperCase()} busy`,group:`eng-${e}`,color:e==='gpu'?C.gpu:C.ane,get:s=>s.eng?.[e]?.busy??0});
-  if(!eng.includes('gpu'))for(const k of gpus)if(S.some(s=>s.gpu?.[k]?.busy_pct!=null))
+  if(!eng.includes('gpu'))for(const k of gpus)if(gb[k])
     out.push({label:`${k} busy`,group:`gpu-${k}`,color:C.gpu,get:s=>(s.gpu?.[k]?.busy_pct??0)/100});
   for(const n of meta.irq){if(n==='gpu_fw'&&eng.includes('gpu'))continue;
     out.push({label:n==='gpu_fw'?'GPU fw':n.replace(/\.?[0-9a-f]{6,}\.?/,'').slice(0,8)||'ANE',group:n,
@@ -92,7 +92,7 @@ function draw(){
   const sys=pickRail(['total system','system']), soc=pickRail(['heatpipe','package','soc','cpu']);
   const hasE=meta.clusters.some(c=>isE(c.label)), hasP=meta.clusters.some(c=>!isE(c.label));
   const gpus=meta.gpus||[], gpuBusy=s=>{const vs=gpus.map(k=>s.gpu?.[k]?.busy_pct).filter(v=>v!=null);return vs.length?Math.max(...vs)/100:null};
-  const hasGpuGauge=!(meta.engines||[]).includes('gpu')&&gpus.length>0&&S.some(s=>gpuBusy(s)!=null);
+  const hasGpuGauge=!(meta.engines||[]).includes('gpu')&&gpus.some(k=>meta._gpuBusy?.[k]);
   const tiles=[
     ['P cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'P'),C.cpu,1,hasP],
     ['E cores busy',v=>(100*v).toFixed(0)+'%',s=>clusterBusy(s,'E'),C.e,1,hasE],
@@ -153,6 +153,7 @@ es.onmessage=e=>{if(paused)return;const m=JSON.parse(e.data);lastRecv=Date.now()
   else if(m.cpu){
     const k=Math.max(1,Math.round(meta.hz)), tail=S.slice(S.length-k+1);m.sirq={};
     for(const n in m.irq)m.sirq[n]=avg([...tail.map(s=>s.irq[n]||0),m.irq[n]]);
+    if(m.gpu){meta._gpuBusy=meta._gpuBusy||{};for(const g in m.gpu)if(m.gpu[g]?.busy_pct!=null)meta._gpuBusy[g]=true}
     S.push(m);if(S.length>WINDOW*meta.hz*2)S.splice(0,S.length-WINDOW*meta.hz)}};
 let markN=0;
 function mark(){fetch('/mark?label='+encodeURIComponent('mark '+(++markN)),{method:'POST'})}

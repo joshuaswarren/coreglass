@@ -38,6 +38,17 @@ def _base_url(url):
     return u if u.endswith("/v1") else u + "/v1"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so Authorization headers never leak to another origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"refused redirect to {newurl}", headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
 headers = _auth_headers()
 server = None
 log = None
@@ -73,7 +84,7 @@ def listed_model():
     "default_model" when the listing does not name it; live endpoints pick exact match, substring, or first id."""
     req = urllib.request.Request(base + "/models", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=5 if LIVE else 2) as r:
+        with _OPENER.open(req, timeout=5 if LIVE else 2) as r:
             ids = [m["id"] for m in json.load(r).get("data", []) if isinstance(m, dict) and m.get("id")]
     except urllib.error.HTTPError as e:
         if LIVE and e.code in (401, 403):
@@ -112,7 +123,7 @@ def _stream_once(path, body):
         base + path, json.dumps(body).encode(),
         {"Content-Type": "application/json", **headers})
     stamps, usage = [], None
-    with urllib.request.urlopen(req, timeout=600) as r:
+    with _OPENER.open(req, timeout=600) as r:
         for raw in r:
             line = raw.decode(errors="replace").strip()
             if not line.startswith("data:") or line == "data: [DONE]":
