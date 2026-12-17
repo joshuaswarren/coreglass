@@ -1550,13 +1550,30 @@ class ParseVariantReceipts(unittest.TestCase):
                                write(tmp, "p.json", METAL_SHADER_PROFILE),
                                write(tmp, "c.json", CPU_XRAY)])
         s = xray.summarize(rep)
-        tools = {b.get("tool") for b in s["bottlenecks"]}
+        tools = {b.get("tool_name") for b in s["bottlenecks"]}
         self.assertTrue({"metal-xray", "cpu-xray"} <= tools)
         for t in ("metal-xray:stream-xray", "metal-xray:shader-profile", "cpu-xray:live-receipt"):
             self.assertIn(t, s["tools"])
         rows = [a for a in rep["attribution"] if a.get("tool_kind") == "metal-xray:stream-xray"]
-        self.assertTrue(all(a.get("tool") == "metal-xray" for a in rows))
+        self.assertTrue(all(a.get("tool_name") == "metal-xray" for a in rows))
+        # v2 compat: `tool` still carries the tool:kind flavor string
+        self.assertTrue(all(a.get("tool") == "metal-xray:stream-xray" for a in rows))
         self.assertTrue(rows)
+
+    def test_diff_against_v2_saved_report_matches(self):
+        # A report saved before tool_name/tool_kind existed diffs cleanly
+        # against today's shape: same rows, zero spurious new/removed.
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = xray.ingest([write(tmp, "s.json", METAL_STREAM_XRAY)])
+        old_shape = {"attribution": [
+            {k: v for k, v in a.items() if k not in ("tool_name", "tool_kind")}
+            for a in rep["attribution"]]}
+        d = xray.diff(old_shape, rep)
+        self.assertEqual(d["counts"]["new"], 0)
+        self.assertEqual(d["counts"]["removed"], 0)
+        d = xray.diff(rep, old_shape)
+        self.assertEqual(d["counts"]["new"], 0)
+        self.assertEqual(d["counts"]["removed"], 0)
 
     def test_shader_profile_without_kind_detected(self):
         d = {"total_seconds": 3.25, "matched_rows": 1624, "excluded_rows": 6,
@@ -1577,6 +1594,24 @@ class ParseVariantReceipts(unittest.TestCase):
             p = write(tmp, "shader-profile.json", d)
             rec = xray.parse(p)
         row = next(a for a in rec["attribution"] if a["label"] == "k")
+        self.assertIsNone(row.get("share"))
+        # a forensic share_of_gpu_busy_pct outside 0..100 is dropped the same way
+        d = dict(METAL_STREAM_XRAY,
+                 gpu={"qmm_q4": {"count": 3, "total_ms": 12.0,
+                                 "share_of_gpu_busy_pct": 130.0}})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "stream.json", d)
+            rec = xray.parse(p)
+        row = next(a for a in rec["attribution"] if a["label"] == "kernel qmm_q4")
+        self.assertIsNone(row.get("share"))
+        # and a critical-path percent out of range
+        d = dict(METAL_STREAM_XRAY,
+                 critical_path={**METAL_STREAM_XRAY["critical_path"],
+                                "stalled_on_ssd_pct": 250.0})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "stream.json", d)
+            rec = xray.parse(p)
+        row = next(a for a in rec["attribution"] if a["label"] == "stalled on SSD")
         self.assertIsNone(row.get("share"))
 
     def test_new_schemas_reach_report_and_markdown(self):

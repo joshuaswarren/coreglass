@@ -1275,8 +1275,9 @@ def _metal_stream_xray(d, path):
         if not isinstance(ms, (int, float)):
             continue
         pct = cp.get(pct_key)
-        share = round(pct / 100.0, 4) if isinstance(pct, (int, float)) else None
-        out["attribution"].append(_att(comp, label, round(ms, 3), "ms", src, share=share))
+        share = _share01(pct / 100.0) if isinstance(pct, (int, float)) else None
+        out["attribution"].append(_att(comp, label, round(ms, 3), "ms", src,
+                                       share=round(share, 4) if share is not None else None))
     if isinstance(cp.get("gpu_busy_pct"), (int, float)):
         out["headroom"].append(_head("GPU busy in the window", cp["gpu_busy_pct"], 100.0,
                                      "%", src, note="idle share of the captured window"))
@@ -1298,14 +1299,15 @@ def _metal_stream_xray(d, path):
             ms = st.get("total_ms")
             if not isinstance(ms, (int, float)):
                 continue
-            share = st.get("share_of_gpu_busy_pct")
+            pct = st.get("share_of_gpu_busy_pct")
+            share = _share01(pct / 100.0) if isinstance(pct, (int, float)) else None
             note_bits = [f"{st.get('count')} events"]
             if isinstance(st.get("p95_us"), (int, float)):
                 note_bits.append(f"p95 {st['p95_us']} us")
             out["attribution"].append(_att(
                 comp, f"kernel {name}" if comp == "gpu" else f"host {name}",
                 round(ms, 3), "ms", src,
-                share=round(share / 100.0, 4) if isinstance(share, (int, float)) else None,
+                share=round(share, 4) if share is not None else None,
                 note=", ".join(note_bits)))
     # Metal 4 counter kernels carry seconds + dispatch samples (+ optional PSO reflection fields)
     kernels = _dicts(d.get("metal4_kernels"))[:8]
@@ -1992,16 +1994,20 @@ def build_report(records, skipped):
         tools.append(tool_kind)
         for row in rec["attribution"]:
             row.setdefault("prov", "measured")
-            row.setdefault("tool", rec["tool"])
-            row.setdefault("tool_kind", tool_kind)
+            row.setdefault("tool", tool_kind)          # v2 value, unchanged
+            row.setdefault("tool_name", rec["tool"])   # bare name, for grouping
+            row.setdefault("tool_kind", tool_kind)     # flavor key, for filtering
             attribution.append(row)
         for row in rec["headroom"]:
-            row.setdefault("tool", rec["tool"])
+            row.setdefault("tool", tool_kind)
+            row.setdefault("tool_name", rec["tool"])
             row.setdefault("tool_kind", tool_kind)
         headroom.extend(rec["headroom"])
-        timeline.extend({"tool": rec["tool"], "tool_kind": tool_kind, **row}
+        timeline.extend({"tool": rec["tool"], "tool_name": rec["tool"],
+                         "tool_kind": tool_kind, **row}
                         for row in rec.get("timeline", []))
-        compiled.extend({"tool": rec["tool"], "tool_kind": tool_kind, **row}
+        compiled.extend({"tool": rec["tool"], "tool_name": rec["tool"],
+                         "tool_kind": tool_kind, **row}
                         for row in rec.get("compile", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
@@ -2037,6 +2043,7 @@ def summarize(report, top=10):
         bottlenecks.append({"component": a.get("component"), "label": a.get("label"),
                             "share": a.get("share"), "value": a.get("value"), "unit": a.get("unit"),
                             "prov": a.get("prov"), "tool": a.get("tool"),
+                            "tool_name": a.get("tool_name"),
                             "tool_kind": a.get("tool_kind"), "src": a.get("src"),
                             "note": a.get("note")})
     headroom = []
@@ -2045,7 +2052,8 @@ def summarize(report, top=10):
         headroom.append({"label": h.get("label"), "factor": h.get("factor"),
                          "headroom_pct": h.get("headroom_pct"), "value": h.get("value"),
                          "ceiling": h.get("ceiling"), "unit": h.get("unit"), "prov": h.get("prov"),
-                         "tool": h.get("tool"), "tool_kind": h.get("tool_kind"),
+                         "tool": h.get("tool"), "tool_name": h.get("tool_name"),
+                         "tool_kind": h.get("tool_kind"),
                          "src": h.get("src"), "note": h.get("note")})
     tracks = []
     for t in sorted((t for t in report["timeline"] if _num(t.get("busy_pct")) is not None),
@@ -2054,6 +2062,7 @@ def summarize(report, top=10):
                        "busy_pct": t.get("busy_pct"), "busy_ms": t.get("busy_ms"),
                        "wall_ms": t.get("wall_ms"), "median_us": t.get("median_us"),
                        "p99_us": t.get("p99_us"), "tool": t.get("tool"),
+                       "tool_name": t.get("tool_name"),
                        "tool_kind": t.get("tool_kind"), "src": t.get("src")})
     return {"schema": SUMMARY_SCHEMA, "tools": report["tools"], "sources": report["sources"],
             "counts": {"receipts": len(report["tools"]), "attribution": len(report["attribution"]),
@@ -2111,7 +2120,8 @@ def _diff_key(row):
 
 def _diff_row(row, prefix):
     return {"component": row.get("component"), "label": row.get("label"),
-            "tool": row.get("tool"), "tool_kind": row.get("tool_kind"),
+            "tool": row.get("tool"), "tool_name": row.get("tool_name"),
+            "tool_kind": row.get("tool_kind"),
             "unit": row.get("unit"),
             prefix: row.get("value"), "share": row.get("share"),
             "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note")}
@@ -2163,7 +2173,8 @@ def diff(before, after, top=10):
             unchanged += 1
             continue
         row = {"component": a.get("component"), "label": a.get("label"),
-               "tool": a.get("tool"), "tool_kind": a.get("tool_kind") or b.get("tool_kind"),
+               "tool": a.get("tool"), "tool_name": a.get("tool_name") or b.get("tool_name"),
+               "tool_kind": a.get("tool_kind") or b.get("tool_kind"),
                "unit": a.get("unit") or b.get("unit"),
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
