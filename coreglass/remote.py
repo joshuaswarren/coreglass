@@ -240,7 +240,7 @@ def blockers(pf, host=None, in_turn=False):
     if not pf["reachable"]:
         out.append(f"unreachable: {pf['error']}")
     else:
-        if pf["gpu_lock_held"] and not (host or {}).get("gpu_turn"):
+        if pf["gpu_lock_held"] and not (host or {}).get("gpu_turn") and not in_turn:
             out.append("GPU lock held by another job")
         if pf["load1"] >= 0.5 and not in_turn and not _in_use(pf, host):
             out.append(f"not quiet: load1 {pf['load1']:.2f} >= 0.5")
@@ -354,6 +354,44 @@ def turn_script(host, plan, baseline, gap):
     return "\n".join(out + ["rm -f /tmp/coreglass-step-err.$$"]) + "\n"
 
 
+_MACHINE_IDS = {}  # ssh target -> /etc/machine-id, cached for the process
+
+
+def _machine_id(ssh_target):
+    """The /etc/machine-id commands to `ssh_target` land on, or None when it can't be read. A turn's
+    GPU_TURN_PID names a process on the machine that issued the ticket — machine-id is the identity
+    that survives an ssh hop where a pid does not."""
+    if ssh_target not in _MACHINE_IDS:
+        try:
+            p = subprocess.run(command(ssh_target, "cat /etc/machine-id"),
+                               text=True, capture_output=True, timeout=20)
+            mid = p.stdout.strip() if p.returncode == 0 else ""
+        except (subprocess.TimeoutExpired, OSError):
+            mid = ""
+        _MACHINE_IDS[ssh_target] = mid or None
+    return _MACHINE_IDS[ssh_target]
+
+
+def in_gpu_turn(ssh_target="local"):
+    """True while this process runs inside a gpu-turn ticket that covers `ssh_target`: the queue wrapper
+    exports GPU_TURN_PID to its payload and stays alive for the turn's duration, and that pid only names
+    a process on the machine that issued the ticket. A nested gpu-turn on the same host would wait behind
+    the ticket that already holds us (and the guard's nonce gate refuses a bare call outright), so inside
+    a ticket GPU work runs directly — the enclosing turn serialized the device for us. A ticket never
+    covers a different host's queue, so a remote target keeps its own wrap."""
+    pid = os.environ.get("GPU_TURN_PID", "")
+    if not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    mine = _machine_id("local")
+    return mine is not None and mine == _machine_id(ssh_target)
+
+
 def run_cmd(name, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, secs, record,
             attach=None, log=lambda msg: print(msg, flush=True), cancel=None, wait=0, overrides=None):
     """Capture `name` while running marked steps. `attach(session)` lets a GUI show the stream; `cancel` (a
@@ -375,7 +413,7 @@ def run_cmd(name, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap
 def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, secs, record, attach, log, cancel,
          wait=0):
     pf = preflight(host)
-    in_turn = bool(host.get("gpu_turn")) and not force
+    in_turn = (bool(host.get("gpu_turn")) or in_gpu_turn(host["ssh"])) and not force
     problems = blockers(pf, host, in_turn=in_turn)
     if problems and (not force or not pf["reachable"]):
         raise SystemExit(f"{host['name']}: refusing to run: {'; '.join(problems)} (use --force to override)")
@@ -459,14 +497,17 @@ def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, s
 def _turn(host, plan, baseline, gap, wait, log, open_session, finish):
     """Submit the GPU plan as one gpu_turn ticket and follow its markers. The capture starts when the ticket does,
     so the idle baseline never includes another job's turn. Gives up (and kills the ticket) after `wait` s queued."""
-    p = subprocess.Popen(command(host["ssh"], f"exec {host['gpu_turn']} -- bash -s"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         text=True)
+    inside = in_gpu_turn(host["ssh"])
+    wrap = "bash -s" if inside else f"{host['gpu_turn']} -- bash -s"
+    p = subprocess.Popen(command(host["ssh"], f"exec {wrap}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       text=True)
     p.stdin.write(turn_script(host, plan, baseline, gap))
     p.stdin.close()
     lines = queue.Queue()
     threading.Thread(target=lambda: ([lines.put(ln.rstrip("\n")) for ln in p.stdout], lines.put(None)),
                      daemon=True).start()
-    log(f"queued for a GPU turn: {host['gpu_turn']} ({len(plan)} GPU steps)")
+    log(f"inside a GPU turn ticket: {len(plan)} GPU steps run under the held turn" if inside
+        else f"queued for a GPU turn: {host['gpu_turn']} ({len(plan)} GPU steps)")
     try:
         first = lines.get(timeout=max(wait, 15))
     except queue.Empty:
