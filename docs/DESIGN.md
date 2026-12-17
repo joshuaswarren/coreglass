@@ -367,10 +367,11 @@ Cumulative counters never reset while the device is bound. A reader at any rate 
 timeline for item 1 of each engine goes in debugfs lines
 `seq submit_ns start_ns end_ns tasks rc`, newest submission first, for per-submission views;
 omarchy-ane registers the ANE ring at `/sys/kernel/debug/ane/ane_timeline` (die 0) or
-`/sys/kernel/debug/<device>/ane_timeline`, and `doctor` gates its capture hint on one of
-those nodes existing (naming the concrete node; the fallback is the
-`MLX_OMARCHY_GPU_PROFILE` capture). aurora-linux has no `agx_timeline` producer yet, so
-doctor never suggests one. A `sudo sh -c 'cat …'` dump of the ring parses as an xray timeline receipt
+`/sys/kernel/debug/<device>/ane_timeline`. `doctor` may describe a remote target and debugfs is
+root-only (0700), so it inspects neither: the capture command it prints lets the root shell on the
+target pick the node at capture time (die 0 first, then the device node; exit 1 with "no ANE ring on
+this kernel" when there is none), with the `MLX_OMARCHY_GPU_PROFILE` capture as the alternative.
+aurora-linux has no `agx_timeline` producer yet, so doctor never suggests one. A `sudo sh -c 'cat …'` dump of the ring parses as an xray timeline receipt
 (`coreglass xray ane.timeline`), split into exec spans (start to end), the in-driver dispatch
 interval (submit to start), and the host gap between calls (one submission's end to the next
 submit). The sysfs file is what the live sampler polls at 10 Hz.

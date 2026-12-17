@@ -2,11 +2,13 @@
 capture command whose output `coreglass xray` reads. It reuses the `hosts` preflight, so it is read-only and works on
 `local`, any hosts.toml name, or an ssh alias."""
 
-import glob
 import json
 
 from . import remote
 
+# omarchy-ane registers its ring at /sys/kernel/debug/ane/ane_timeline (die 0) or /sys/kernel/debug/<device>/ane_timeline.
+ANE_RING_SH = ('for f in /sys/kernel/debug/ane/ane_timeline /sys/kernel/debug/*/ane_timeline; do '
+               '[ -e "$f" ] && exec cat "$f"; done; echo "no ANE ring on this kernel" >&2; exit 1')
 APPLE_GPU = ("agx_stats", "drm:asahi", "drm:apple", "drm:aurora")
 
 
@@ -46,19 +48,12 @@ def _ane(pf, stats, mac):
                                      "read-write: add the user to the group that owns it")
     have = bound + [label for ok, label in (("ane_stats" in stats, "ane_stats counters"),
                                             ("ane-run" in pf.get("tools", []), "ane-run")) if ok]
-    # omarchy-ane registers its ring at /sys/kernel/debug/ane/ane_timeline
-    # (die 0) or /sys/kernel/debug/<device>/ane_timeline; name the concrete
-    # node that matched, so the root shell cats one device per dump.
-    ane_ring = next((m for pat in ("/sys/kernel/debug/ane/ane_timeline",
-                                   "/sys/kernel/debug/*/ane_timeline")
-                     for m in glob.glob(pat)), None)
-    if ane_ring:
-        ring_part = (f"sudo sh -c 'cat {ane_ring}' > ane.timeline; "
-                     "coreglass xray ane.log calls.txt timings.tsv ane.timeline")
-    else:
-        # no timeline ring on this kernel: the MLX profile capture always works
-        ring_part = ("MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
-                     "coreglass xray ane.log calls.txt timings.tsv")
+    # The ring decision runs in the root shell on the target at capture time: doctor may inspect a remote host,
+    # and /sys/kernel/debug is root-only (0700), so a user-level glob here sees neither.
+    ring_part = (f"sudo sh -c '{ANE_RING_SH}' > ane.timeline; "
+                 "coreglass xray ane.log calls.txt timings.tsv ane.timeline "
+                 "(no ring on that kernel: the capture exits 1; use MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
+                 "coreglass xray ane.log calls.txt timings.tsv)")
     return _row(name, "live", ", ".join(have),
                 "ane-run --time --time-raw calls.txt ... > ane.log (or qwen_m2_decode.py --resident -> timings.tsv); "
                 + ring_part)
