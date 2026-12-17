@@ -1,0 +1,7 @@
+{"counter-value" : "435356734.000000", "unit" : "", "event" : "apple_firestorm_pmu/cycles/u", "variance" : 3.46, "event-runtime" : 160403042, "pcnt-running" : 100.00}
+{"counter-value" : "<not counted>", "unit" : "", "event" : "apple_icestorm_pmu/cycles/u", "variance" : 50.00, "event-runtime" : 0, "pcnt-running" : 0.00}
+{"counter-value" : "2611689720.000000", "unit" : "", "event" : "apple_firestorm_pmu/instructions/u", "variance" : 4.12, "event-runtime" : 160403042, "pcnt-running" : 100.00}
+{"counter-value" : "<not counted>", "unit" : "", "event" : "apple_icestorm_pmu/instructions/u", "variance" : 50.05, "event-runtime" : 0, "pcnt-running" : 0.00}
+{"counter-value" : "165014.000000", "unit" : "", "event" : "apple_firestorm_pmu/branch-misses/u", "variance" : 62.11, "event-runtime" : 160403042, "pcnt-running" : 100.00}
+{"counter-value" : "<not counted>", "unit" : "", "event" : "apple_icestorm_pmu/branch-misses/u", "variance" : 50.13, "event-runtime" : 0, "pcnt-running" : 0.00}
+{"counter-value" : "160.344555", "unit" : "msec", "event" : "task-clock:u", "variance" : 0.20, "event-runtime" : 160403042, "pcnt-running" : 100.00}

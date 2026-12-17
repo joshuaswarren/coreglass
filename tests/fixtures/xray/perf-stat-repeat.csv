@@ -1,0 +1,9 @@
+# started on Thu Dec 17 13:26:51 2026
+
+468317074,,apple_firestorm_pmu/cycles/u,1.92%,135403124,83.00,,
+288809546,,apple_icestorm_pmu/cycles/u,3.13%,26129876,16.00,,
+2829460707,,apple_firestorm_pmu/instructions/u,1.85%,135403124,83.00,,
+722123947,,apple_icestorm_pmu/instructions/u,7.83%,26129876,16.00,,
+67077,,apple_firestorm_pmu/branch-misses/u,3.01%,135403124,83.00,,
+1919764,,apple_icestorm_pmu/branch-misses/u,12.01%,26129876,16.00,,
+165.84,msec,task-clock:u,1.44%,161533000,100.00,,

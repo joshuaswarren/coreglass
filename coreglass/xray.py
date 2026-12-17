@@ -1867,6 +1867,153 @@ def _engine_stats(text, path):
 
 
 # ---------------------------------------------------------------------------
+# perf stat (Linux CPU PMU counters): default text, -x CSV, -j JSON
+# ---------------------------------------------------------------------------
+
+# Hybrid core PMUs: drivers/perf/apple_m1_cpu_pmu.c (M1 icestorm/firestorm, M2 blizzard/avalanche)
+# and Intel hybrid (tools/perf/Documentation/intel-hybrid.txt).
+_PERF_CLUSTER = {"apple_icestorm_pmu": "E-cores", "apple_blizzard_pmu": "E-cores", "cpu_atom": "E-cores",
+                 "apple_firestorm_pmu": "P-cores", "apple_avalanche_pmu": "P-cores", "cpu_core": "P-cores"}
+_PERF_BAD = r"<not (?:counted|supported)>"
+_PERF_TEXT = re.compile(rf"^\s*({_PERF_BAD}|\d[\d,.]*)\s+(?:(msec)\s+)?(\S+)(.*)$")
+_PERF_CSV = re.compile(rf"^({_PERF_BAD}|\d[\d.]*)([,;|\t])")
+_PERF_ELAPSED = re.compile(r"([\d.]+)(?:\s+\+-\s+[\d.]+)?\s+seconds time elapsed")
+
+
+def _perf_num(s):
+    try:
+        return float(str(s).replace(",", ""))
+    except ValueError:
+        return None  # <not counted> / <not supported>
+
+
+def _perf_row(value, event, pct, var=None):
+    pct = _perf_num(pct) if pct not in (None, "") else None
+    return {"value": _perf_num(value), "bad": str(value).startswith("<"), "event": event,
+            "pct": pct, "var": var}
+
+
+def _perf_text_rows(text):
+    """(rows, runs, elapsed s) of perf stat's default output, or None."""
+    if "Performance counter stats for" not in text:
+        return None
+    rows = []
+    for line in text.splitlines():
+        m = _PERF_TEXT.match(line)
+        if not m or m.group(3) == "seconds":
+            continue
+        rest = m.group(4)
+        pct = re.search(r"\((\d+(?:\.\d+)?)%\)\s*$", rest)
+        var = re.search(r"\(\s*\+-\s*([\d.]+)%\s*\)", rest)
+        rows.append(_perf_row(m.group(1), m.group(3), pct and pct.group(1), var and var.group(1)))
+    runs = re.search(r"\((\d+) runs\)", text)
+    el = _PERF_ELAPSED.search(text)
+    return rows, int(runs.group(1)) if runs else 1, float(el.group(1)) if el else None
+
+
+def _perf_csv_rows(text):
+    """perf stat -x<sep>: value, unit, event, [variance% with -r], runtime, pct, ..."""
+    rows, var_seen = [], False
+    for line in text.splitlines():
+        m = _PERF_CSV.match(line)
+        f = line.split(m.group(2)) if m else []
+        if len(f) < 5 or not re.search(r"[A-Za-z]", f[2]):
+            continue
+        var = f[3][:-1] if f[3].endswith("%") else None
+        var_seen |= var is not None
+        rows.append(_perf_row(f[0], f[2], f[5] if var is not None else f[4], var))
+    # CSV and JSON do not print the run count; None = repeated (-r), count unknown
+    return (rows, None if var_seen else 1, None) if len(rows) >= 2 else None
+
+
+def _perf_json_rows(records):
+    rows = [_perf_row(r["counter-value"], r["event"], r.get("pcnt-running"),
+                      None if r.get("variance") is None else f"{r['variance']:.2f}")
+            for r in records if "counter-value" in r and "event" in r]
+    return rows, None if any(r["var"] for r in rows) else 1, None
+
+
+def _perf_split(event):
+    """`pmu/name/mod` or `name:mod` -> (pmu or None, name, mod)."""
+    if "/" in event:
+        pmu, name, mod = (event.split("/") + ["", ""])[:3]
+    else:
+        pmu, (name, _, mod) = None, event.partition(":")
+    return pmu, {"cpu-cycles": "cycles"}.get(name, name), mod
+
+
+def _perf_stat(parsed, path):
+    rows, runs, elapsed_s = parsed
+    src = _src(path)
+    out = {"tool": "perf", "kind": "stat", "attribution": [], "headroom": [], "flags": [],
+           "meta": {"runs": runs}}
+    groups, order = {}, []
+    for r in rows:
+        pmu, name, mod = _perf_split(r["event"])
+        r.update(pmu=pmu, name=name, mod=mod)
+        groups.setdefault(name, []).append(r)
+        if pmu not in order:
+            order.append(pmu)
+        if name == "task-clock" and r["value"] is not None:
+            out["attribution"].append(_att("cpu", "task-clock", r["value"], "ms", src))
+    if elapsed_s is not None:
+        out["attribution"].append(_att("host", "time elapsed", round(elapsed_s * 1000, 3), "ms", src))
+    counts = {}  # (name, pmu) -> (raw count, prov, pct, var)
+    for name in ("instructions", "cycles", "branches", "branch-misses"):
+        grp = groups.get(name, [])
+        pcts = [0.0 if r["bad"] else (r["pct"] if r["pct"] is not None else 100.0) for r in grp]
+        # Each cluster's event only counts while the task runs there; perf scales it by
+        # 1/(running share) as if multiplexed. Shares summing to 100% are a pure cluster
+        # split, so count * share / 100 is the real count. -x/-j floor each share to an
+        # integer (100 * run / ena on u64), so two clusters can sum to 98.
+        split = len(grp) > 1 and abs(sum(pcts) - 100.0) <= 2.0
+        for r, pct in zip(grp, pcts):
+            if r["value"] is None:
+                continue
+            if split or pct >= 100.0:
+                value = round(r["value"] * pct / 100.0)
+                prov = "modeled" if runs != 1 and pct < 100.0 else "measured"
+            else:
+                value, prov = round(r["value"]), "modeled"
+                out["flags"].append(f"{r['event']} counted {pct:.2f}% of the time (multiplexed): "
+                                    "value is perf's scaled estimate")
+            counts[(name, r["pmu"])] = (value, prov, pct, r["var"])
+    if any(pct < 100.0 for (_, _, pct, _) in counts.values()) and len(order) > 1:
+        out["flags"].append("perf scaled each cluster's counts by 1/(share of time on that cluster); "
+                            "rows carry count x counted% / 100" + (" (approximate under -r: perf averages "
+                                                                   "scaled counts)" if runs != 1 else ""))
+    total_ins = sum(v[0] for (n, _), v in counts.items() if n == "instructions")
+    for pmu in order:
+        label = f"{_PERF_CLUSTER[pmu]} ({pmu})" if pmu in _PERF_CLUSTER else (pmu or "all CPUs")
+        mine = [r for r in rows if r["pmu"] == pmu]
+        if mine and all(r["bad"] for r in mine):
+            out["flags"].append(f"{label}: not counted, no task time on that PMU")
+            continue
+        ins, cyc = counts.get(("instructions", pmu)), counts.get(("cycles", pmu))
+        br, bm = counts.get(("branches", pmu)), counts.get(("branch-misses", pmu))
+        if ins:
+            bits = [f"{100.0 * ins[0] / total_ins:.1f}% of instructions retired" if total_ins else None,
+                    f"counted {ins[2]:.2f}% of task time" if ins[2] < 100.0 else None,
+                    f"+-{ins[3]}% over {runs or 'repeated'} runs" if ins[3] else None]
+            out["attribution"].append(_att("cpu", f"instructions, {label}", ins[0], "instrs", src,
+                                           prov=ins[1], note="; ".join(b for b in bits if b) or None))
+        if ins and cyc and cyc[0]:
+            out["attribution"].append(_att("cpu", f"IPC, {label}", round(ins[0] / cyc[0], 4), "insn/cycle",
+                                           src, prov=ins[1], note=f"{ins[0]} instructions / {cyc[0]} cycles"))
+        if br and bm and br[0]:
+            out["attribution"].append(_att("cpu", f"branch-miss rate, {label}", round(100.0 * bm[0] / br[0], 4),
+                                           "%", src, prov=bm[1], note=f"{bm[0]} misses / {br[0]} branches"))
+    if any(r["mod"] == "u" for r in rows):
+        out["flags"].append("user-space only (:u): kernel work is not in these counts")
+    return out
+
+
+def _perf_stat_text(text, path):
+    parsed = _perf_text_rows(text) or _perf_csv_rows(text)
+    return _perf_stat(parsed, path) if parsed else None
+
+
+# ---------------------------------------------------------------------------
 # Detection and ingestion
 # ---------------------------------------------------------------------------
 
@@ -2048,6 +2195,11 @@ def parse(path):
                 return _mlx_gpu_profile(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
+            if any("counter-value" in r and "event" in r for r in records[:50]):
+                return _perf_stat(_perf_json_rows(records), path)
+    perf = _perf_stat_text(text, path)
+    if perf:
+        return perf
     ane = _ane_text(text, path)
     if ane:
         return ane

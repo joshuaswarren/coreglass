@@ -1,0 +1,24 @@
+# started on Thu Dec 17 12:52:24 2026
+
+
+ Performance counter stats for 'taskset -c 0 python3 -c sum(i*i for i in range(3000000))':
+
+                 0      context-switches:u               #      0.0 cs/sec  cs_per_second     
+                 0      cpu-migrations:u                 #      0.0 migrations/sec  migrations_per_second
+               444      page-faults:u                    #   1185.3 faults/sec  page_faults_per_second
+            374.60 msec task-clock:u                     #      nan CPUs  CPUs_utilized       
+            464783      apple_icestorm_pmu/branch-misses/u #      0.1 %  branch_miss_rate       
+         442084790      apple_icestorm_pmu/branches/u    #   1180.1 M/sec  branch_frequency   
+         753002034      apple_icestorm_pmu/cpu-cycles/u  #      2.0 GHz  cycles_frequency     
+        2402907170      apple_icestorm_pmu/instructions/u #      3.2 instructions  insn_per_cycle
+     <not counted>      apple_firestorm_pmu/branch-misses/u #      nan %  branch_miss_rate         (0.00%)
+     <not counted>      apple_firestorm_pmu/branches/u   #      nan M/sec  branch_frequency     (0.00%)
+     <not counted>      apple_firestorm_pmu/cpu-cycles/u #      nan GHz  cycles_frequency       (0.00%)
+     <not counted>      apple_firestorm_pmu/instructions/u #      nan instructions  insn_per_cycle  (0.00%)
+
+       0.377389968 seconds time elapsed
+
+       0.365915000 seconds user
+       0.002928000 seconds sys
+
+

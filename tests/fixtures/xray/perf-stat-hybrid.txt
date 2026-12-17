@@ -1,0 +1,24 @@
+# started on Thu Dec 17 12:52:23 2026
+
+
+ Performance counter stats for 'python3 -c sum(i*i for i in range(3000000))':
+
+                 0      context-switches:u               #      0.0 cs/sec  cs_per_second     
+                 0      cpu-migrations:u                 #      0.0 migrations/sec  migrations_per_second
+               395      page-faults:u                    #   2037.8 faults/sec  page_faults_per_second
+            193.83 msec task-clock:u                     #      nan CPUs  CPUs_utilized       
+           1265588      apple_icestorm_pmu/branch-misses/u #      0.6 %  branch_miss_rate         (30.93%)
+         201607315      apple_icestorm_pmu/branches/u    #   1040.1 M/sec  branch_frequency     (30.93%)
+         374077145      apple_icestorm_pmu/cpu-cycles/u  #      1.9 GHz  cycles_frequency       (30.93%)
+        1081508917      apple_icestorm_pmu/instructions/u #      2.9 instructions  insn_per_cycle  (30.93%)
+             77511      apple_firestorm_pmu/branch-misses/u #      0.0 %  branch_miss_rate         (69.07%)
+         547909191      apple_firestorm_pmu/branches/u   #   2826.7 M/sec  branch_frequency     (69.07%)
+         495138254      apple_firestorm_pmu/cpu-cycles/u #      2.6 GHz  cycles_frequency       (69.07%)
+        2986008123      apple_firestorm_pmu/instructions/u #      6.0 instructions  insn_per_cycle  (69.07%)
+
+       0.202488046 seconds time elapsed
+
+       0.191543000 seconds user
+       0.000988000 seconds sys
+
+
