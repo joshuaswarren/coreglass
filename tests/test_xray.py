@@ -920,6 +920,74 @@ ANE_ISLANDS = {
 }
 
 
+# Format-faithful synthetic producer-contract dumps (docs/DESIGN.md "Producer
+# contract": `key value` integer lines) — not real device captures.
+AGX_STATS = """busy_ns 1234567890123
+jobs 48210
+pstate 3
+power_mw 4200
+util1 62
+util2 45
+util3 12
+util4 0
+"""
+
+ANE_STATS = """busy_ns 92345678901
+jobs 18022
+task_count 4
+"""
+
+HAWKEYE_AGX_STATS = """gpu_busy_ns 400000
+gpu_total_ns 2000000
+submit_count 12
+kick_count 12
+"""
+
+
+class EngineStatsDumps(unittest.TestCase):
+    def test_agx_stats_counters_and_gauges(self):
+        rec = parsed(AGX_STATS, "agx_stats")
+        self.assertEqual((rec["tool"], rec["kind"]), ("driver-stats", "agx-counters"))
+        self.assertEqual(rec["meta"]["engine"], "gpu")
+        busy = row(rec["attribution"], "cumulative engine busy")
+        self.assertAlmostEqual(busy["value"], 1234567.89)
+        self.assertEqual(busy["component"], "gpu")
+        self.assertEqual(row(rec["attribution"], "completed jobs")["value"], 48210)
+        self.assertEqual(row(rec["attribution"], "performance state")["value"], 3)
+        self.assertEqual(row(rec["attribution"], "firmware average power")["value"], 4200)
+        self.assertEqual(row(rec["attribution"], "firmware util2")["value"], 45)
+        self.assertTrue(any("second dump" in f for f in rec["flags"]))
+
+    def test_ane_stats_by_filename(self):
+        rec = parsed(ANE_STATS, "ane_stats")
+        self.assertEqual((rec["tool"], rec["kind"]), ("driver-stats", "ane-counters"))
+        self.assertEqual(rec["meta"]["engine"], "ane")
+        self.assertEqual(row(rec["attribution"], "cumulative engine busy")["component"], "ane")
+        self.assertEqual(rec["meta"]["counters"]["task_count"], 4)  # unknown keys pass through
+
+    def test_unnamed_engine_flags_and_lands_on_host(self):
+        rec = parsed("busy_ns 1000\njobs 7\ntask_count 2\n", "counters.txt")
+        self.assertEqual(rec["kind"], "engine-counters")
+        self.assertEqual(row(rec["attribution"], "cumulative engine busy")["component"], "host")
+        self.assertTrue(any("name no engine" in f for f in rec["flags"]))
+
+    def test_gpu_busy_fraction_headroom(self):
+        rec = parsed(HAWKEYE_AGX_STATS, "cell-stats.txt")
+        head = row(rec["headroom"], "GPU busy fraction of the sampled window")
+        self.assertEqual(head["value"], 20.0)
+        self.assertEqual(head["ceiling"], 100.0)
+        self.assertEqual(head["prov"], "modeled")
+        self.assertEqual(row(rec["attribution"], "kicks")["value"], 12)
+
+    def test_random_kv_text_not_a_stats_dump(self):
+        # no contract key: stays unrecognized
+        rec = parsed("foo 1\nbar 2\nbaz 3\nquux 4\n", "notes.txt")
+        self.assertIsNone(rec)
+        # too few kv lines
+        rec = parsed("busy_ns 1\njobs 2\n", "tiny.txt")
+        self.assertIsNone(rec)
+
+
 class ShaderDbRadv(unittest.TestCase):
     def test_parse_radv_shader_stats(self):
         # Format-faithful synthetic `RADV_DEBUG=shaderstats` text in the real Mesa

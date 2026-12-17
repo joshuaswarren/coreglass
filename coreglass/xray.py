@@ -63,6 +63,10 @@ Timeline traces (one span model: track, name, start, duration):
   ane-run --time-raw   one integer per line: per-call exec time in ns, call order
   mil-hwxc benchmark   schema "mil-hwxc.h13-linux-benchmark.v1": per-program
                        transfer / submit / readback samples on the ANE
+  driver stats         `agx_stats` / `ane_stats` sysfs dumps (the producer
+                       contract's `key value` lines): cumulative busy_ns and
+                       jobs, pstate/power/util gauges; one dump carries no
+                       rate — `--diff` two
   hawkeye check        schema "coreglass/hawkeye-check/v1": a Hawkeye matrix
                        cell check — naive vs optimized kernel times plus
                        the profiler metrics that prove the strategy engaged
@@ -1728,6 +1732,87 @@ def _cpuxray_pprof_text(text, path):
 
 
 # ---------------------------------------------------------------------------
+# Driver engine counters (producer contract: agx_stats / ane_stats sysfs dumps)
+# ---------------------------------------------------------------------------
+
+_KV_INT = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s+(-?\d+)\s*$")
+_STATS_KEYS = ({"busy_ns", "jobs", "pstate", "power_mw",
+                "gpu_busy_ns", "gpu_total_ns", "submit_count", "kick_count"}
+               | {f"util{i}" for i in range(1, 5)})
+
+
+def _engine_stats(text, path):
+    """Driver producer-contract counter dump (docs/DESIGN.md "Producer contract"): an
+    `agx_stats` or `ane_stats` sysfs file, one `key value` integer pair per line. The
+    cumulative counters (`busy_ns`, `jobs`) and gauges (`pstate`, `power_mw`, `util1..4`)
+    are measured; a single dump carries no rate — `--diff` two dumps for the busy delta."""
+    counters, kv_lines, other = {}, 0, 0
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = _KV_INT.match(ln)
+        if m:
+            counters[m.group(1)] = int(m.group(2))
+            kv_lines += 1
+        else:
+            other += 1
+    if kv_lines < 3 or not (set(counters) & _STATS_KEYS) or other > kv_lines:
+        return None
+    src = _src(path)
+    gpu_hints = {"pstate", "power_mw", "gpu_busy_ns", "gpu_total_ns",
+                 "submit_count", "kick_count"} | {f"util{i}" for i in range(1, 5)}
+    if "ane_stats" in path.name:
+        engine = "ane"
+    elif "agx_stats" in path.name or set(counters) & gpu_hints:
+        engine = "gpu"
+    else:
+        engine = None  # busy_ns/jobs alone do not say which engine wrote them
+    comp = engine or "host"
+    kind = {"gpu": "agx-counters", "ane": "ane-counters"}.get(engine, "engine-counters")
+    out = {"tool": "driver-stats", "kind": kind, "attribution": [], "headroom": [],
+           "flags": [], "meta": {"engine": engine or "unknown", "counters": counters,
+                                 "keys": len(counters)},
+           "timeline": []}
+    if engine is None:
+        out["flags"].append("the shared counter keys name no engine: save the dump under "
+                            "agx_stats or ane_stats so it lands on the right row")
+    busy_ns, jobs = counters.get("busy_ns"), counters.get("jobs")
+    if isinstance(busy_ns, int):
+        out["attribution"].append(_att(comp, "cumulative engine busy", round(busy_ns / 1e6, 3),
+                                       "ms", src, note="counter since boot"))
+    if isinstance(jobs, int):
+        out["attribution"].append(_att(comp, "completed jobs", jobs, "jobs", src,
+                                       note="counter since boot"))
+    if busy_ns is not None or jobs is not None:
+        out["flags"].append("single snapshot: busy fraction needs a second dump — "
+                            "`coreglass xray --diff` two captures")
+    gbusy, gtotal = counters.get("gpu_busy_ns"), counters.get("gpu_total_ns")
+    if isinstance(gbusy, int):
+        out["attribution"].append(_att(comp, "GPU busy in the sampled window",
+                                       round(gbusy / 1e6, 3), "ms", src))
+    if isinstance(gbusy, int) and isinstance(gtotal, int) and gtotal > 0:
+        out["headroom"].append(_head("GPU busy fraction of the sampled window",
+                                     round(100.0 * gbusy / gtotal, 1), 100.0, "%", src,
+                                     prov="modeled", note="gpu_busy_ns / gpu_total_ns"))
+    if isinstance(gtotal, int):
+        out["attribution"].append(_att(comp, "sampled window", round(gtotal / 1e6, 3), "ms", src))
+    for key, label, unit in (("submit_count", "submissions", "submissions"),
+                             ("kick_count", "kicks", "kicks"),
+                             ("pstate", "performance state", "pstate"),
+                             ("power_mw", "firmware average power", "mW")):
+        v = counters.get(key)
+        if isinstance(v, int):
+            out["attribution"].append(_att(comp, label, v, unit, src))
+    for i in range(1, 5):
+        v = counters.get(f"util{i}")
+        if isinstance(v, int):
+            out["attribution"].append(_att(comp, f"firmware util{i}", v, "raw", src,
+                                           note="unscaled firmware Utilization field"))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Detection and ingestion
 # ---------------------------------------------------------------------------
 
@@ -1910,6 +1995,9 @@ def parse(path):
     ring = _ring_timeline(text, path)
     if ring:
         return ring
+    stats = _engine_stats(text, path)
+    if stats:
+        return stats
     lines = text.split()
     if len(lines) > 1 and all(ln.isdigit() for ln in lines):
         return _ane_raw([int(ln) for ln in lines], path)
