@@ -170,6 +170,17 @@ class Parse(unittest.TestCase):
         self.assertTrue(any(a["component"] == "host" for a in rec["attribution"]))
         self.assertTrue(any("GPU busy" in h["label"] for h in rec["headroom"]))
 
+    def test_xe_mesa_cs_simd_stats(self):
+        # Intel Arc Pro B60, INTEL_DEBUG=cs. The empty disassembly banner is not a shader.
+        rec = parsed("Jay SIMD32 shader:\nCS SIMD32 shader: 1054 instrs, 12656 code size, "
+                     "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                     "1024 scratch memory size, 128 grf registers\n", "xe.log")
+        self.assertEqual(rec["meta"]["isas"], ["intel"])
+        self.assertEqual(rec["meta"]["shaders"], 1)
+        self.assertEqual(rec["meta"]["max_gprs"], 128)
+        self.assertEqual(rec["meta"]["max_scratch_bytes"], 1024)
+        self.assertEqual(rec["meta"]["total_spill_ops"], 12)
+
     def test_shaderdb_brw_xe_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "brw.log", BRW_SHADERDB)
