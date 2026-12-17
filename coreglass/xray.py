@@ -1388,7 +1388,7 @@ def _cpu_xray(d, path):
 # Intel/brw (Xe): "SIMD16 shader: 1234 instructions. 2 loops. 5678 cycles.
 # 0:0 spills:fills, 17 sends, scheduled with mode top-down. ..." — period-
 # separated sentences, different label vocabulary.
-_SHADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
+_SHADER_LINE = re.compile(r"^(CS SIMD(?:8|16|32)|[A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 # Mesa RADV (`RADV_DEBUG=shaderstats`, src/amd/vulkan/radv_pipeline.c): a shader-name
@@ -1484,7 +1484,12 @@ def parse_shaderdb_text(text, path):
         # Intel/brw lines are period-separated; the AGX comma regex can still
         # pick up spills:fills/sends from them, so prefer the richer parse.
         isa = "agx"
-        if ". " in rest or stage.upper().startswith("SIMD"):
+        if stage.startswith("CS SIMD"):
+            isa = "intel"
+            for key, name in (("grf_registers", "grf"), ("scratch_memory_size", "scratch")):
+                if key in fields:
+                    fields[name] = fields.pop(key)
+        elif ". " in rest or stage.upper().startswith("SIMD"):
             bf = _brw_fields(rest)
             if len(bf) > len(fields):
                 fields, isa = bf, "intel"
