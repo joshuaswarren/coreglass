@@ -375,7 +375,7 @@ class Doctor(unittest.TestCase):
 
 
 RING = """# ane_timeline: seq submit_ns start_ns end_ns tasks rc
-4 40000 40000 64000 1 0
+4 40000 43000 64000 1 0
 3 30000 30000 40000 1 0
 2 20000 20000 28000 1 0
 1 10000 10000 16000 1 0
@@ -384,20 +384,23 @@ RING = """# ane_timeline: seq submit_ns start_ns end_ns tasks rc
 
 class TimelineRings(unittest.TestCase):
     """The ane_timeline/agx_timeline debugfs rings (DESIGN.md producer contract): `coreglass xray` reads a
-    `sudo cat` dump of either ring as per-submission exec spans plus the driver turnaround between calls."""
+    `sudo cat` dump of either ring as exec spans, the in-driver dispatch interval, and the host gap
+    between calls."""
 
-    def test_ring_splits_exec_and_turnaround(self):
+    def test_ring_splits_exec_dispatch_and_host_gap(self):
         rec = parsed(RING, "ane.timeline")
         self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-ane", "ring-timeline"))
-        self.assertEqual([r["label"] for r in rec["timeline"]], ["exec", "turnaround"])
-        exec_row, turn_row = rec["timeline"]
+        self.assertEqual([r["label"] for r in rec["timeline"]], ["exec", "dispatch", "host-gap"])
+        exec_row, dispatch_row, gap_row = rec["timeline"]
         self.assertEqual((exec_row["track"], exec_row["spans"], exec_row["busy_pct"], exec_row["median_us"],
-                          exec_row["p99_us"]), ("ane", 4, 88.9, 10.0, 24.0))
-        self.assertEqual((turn_row["spans"], turn_row["median_us"]), (2, 4.0))
+                          exec_row["p99_us"]), ("ane", 4, 83.3, 10.0, 21.0))
+        self.assertEqual((dispatch_row["spans"], dispatch_row["median_us"], dispatch_row["p99_us"]),
+                         (4, 0.0, 3.0))
+        self.assertEqual((gap_row["spans"], gap_row["median_us"]), (2, 4.0))
         busy = next(h for h in rec["headroom"] if h["label"] == "ane busy in the ring window")
-        self.assertEqual(busy["value"], 88.9)
-        share = next(h for h in rec["headroom"] if h["label"] == "ane turnaround share of calls")
-        self.assertEqual(share["value"], 11.1)
+        self.assertEqual(busy["value"], 83.3)
+        share = next(h for h in rec["headroom"] if h["label"] == "ane dispatch share of a call")
+        self.assertEqual(share["value"], 6.2)
         self.assertEqual((rec["meta"]["rows"], rec["flags"]), (4, []))
 
     def test_wrap_and_rc_failures_are_flagged_but_spans_survive(self):
@@ -405,8 +408,8 @@ class TimelineRings(unittest.TestCase):
         self.assertIn("3 rows out of newest-first ring order", " | ".join(rec["flags"]))
         self.assertEqual(rec["meta"]["out_of_order"], 3)
         exec_row = next(r for r in rec["timeline"] if r["label"] == "exec")
-        self.assertEqual((exec_row["spans"], exec_row["busy_pct"]), (4, 88.9))
-        bad = RING.replace("4 40000 40000 64000 1 0", "4 40000 40000 64000 1 5")
+        self.assertEqual((exec_row["spans"], exec_row["busy_pct"]), (4, 83.3))
+        bad = RING.replace("4 40000 43000 64000 1 0", "4 40000 43000 64000 1 5")
         rec = parsed(bad, "ane.timeline")
         self.assertIn("1 submissions report rc != 0", " | ".join(rec["flags"]))
         self.assertEqual(rec["meta"]["rc_failures"], 1)
@@ -427,6 +430,19 @@ class TimelineRings(unittest.TestCase):
         rows = {r["backend"]: r for r in doctor.backends(pf)}
         self.assertIn("ane_timeline", rows["ANE (omarchy-ane)"]["next"])
         self.assertIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+
+    def test_ring_capture_expands_its_glob_inside_the_root_shell(self):
+        # debugfs is root-only: a glob left to the user's shell stays literal and cat gets a
+        # nonexistent path. The capture must be `sudo sh -c 'cat ...'`, and it must not
+        # discard stderr (an empty dump must surface, not masquerade as success).
+        pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
+        for row in doctor.backends(pf):
+            nxt = row["next"] or ""
+            for ring in ("ane_timeline", "agx_timeline"):
+                if ring in nxt and "timeline >" in nxt:
+                    self.assertIn("sudo sh -c 'cat", nxt)
+                    self.assertNotIn("sudo cat", nxt)
+                    self.assertNotIn("2>/dev/null", nxt)
 
 
 if __name__ == "__main__":

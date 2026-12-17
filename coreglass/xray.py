@@ -1508,10 +1508,12 @@ def _ring_timeline(text, path):
     """Driver stats-ring dump (schema-less text): an `ane_timeline` or `agx_timeline` debugfs ring, lines
     `seq submit_ns start_ns end_ns tasks rc [tmst]`, newest submission first (DESIGN.md producer contract).
 
-    Contributes per-submission exec spans (start to end) plus the driver turnaround between calls (one
-    submission's end to the next submit) as two timeline rows - the split behind the per-call host tax the
-    falsification receipts attribute to the submit path. Flags rows out of newest-first ring order (a dump
-    taken mid-wrap) and rc != 0 submissions."""
+    Contributes three timeline rows per ring: exec (start to end, the device busy span), dispatch
+    (submit to start, the in-driver submit path), and host-gap (one submission's end to the next
+    submit: completion signalling, the return to user space, the caller's own work, the next ioctl
+    entry - a host-side interval, not driver time). Flags rows out of newest-first ring order (a dump
+    taken mid-wrap) and rc != 0 submissions. Capture one device per dump: a glob that matches two
+    rings concatenates them and reads as one wrapped ring."""
     rows = []
     for ln in text.splitlines():
         ln = ln.strip()
@@ -1549,18 +1551,18 @@ def _ring_timeline(text, path):
         out["flags"].append("the ring holds no timed rows")
         return out
     out["timeline"].append(_track_row(track, src, durs, busy, wall, label="exec"))
+    dispatch = [max(r["start"] - r["submit"], 0) for r in rows]
+    out["timeline"].append(_track_row(track, src, dispatch, sum(dispatch), sum(dispatch), label="dispatch"))
     gaps = [b["submit"] - a["end"] for a, b in zip(rows, rows[1:]) if b["submit"] > a["end"]]
     if gaps:
-        out["timeline"].append(_track_row(track, src, gaps, sum(gaps), sum(gaps), label="turnaround"))
+        out["timeline"].append(_track_row(track, src, gaps, sum(gaps), sum(gaps), label="host-gap"))
     comp = _component(track)
     out["headroom"].append(_head(f"{track} busy in the ring window", round(100.0 * busy / wall, 1), 100.0, "%",
                                  src, prov="modeled", note="exec spans / ring window"))
-    out["headroom"].append(_head(f"{comp} turnaround share of calls", round(100.0 * sum(gaps) / (busy + sum(gaps)), 1),
+    call_cost = busy + sum(dispatch)
+    out["headroom"].append(_head(f"{comp} dispatch share of a call", round(100.0 * sum(dispatch) / call_cost, 1),
                                  100.0, "%", src, prov="modeled",
-                                 note="driver turnaround / exec + turnaround: the submit-path share of a call")
-                         if gaps else
-                         _head(f"{comp} turnaround share of calls", 0.0, 100.0, "%", src, prov="modeled",
-                               note="every submission ended after the next one was submitted"))
+                                 note="submit-to-start / submit-to-completion: the in-driver submit path's share"))
     out["meta"] = {"rows": len(rows), "out_of_order": wraps, "rc_failures": rc_bad}
     return out
 
