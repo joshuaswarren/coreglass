@@ -50,7 +50,7 @@ def _ane(pf, stats, mac):
                                             ("ane-run" in pf.get("tools", []), "ane-run")) if ok]
     # The ring decision runs in the root shell on the target at capture time: doctor may inspect a remote host,
     # and /sys/kernel/debug is root-only (0700), so a user-level glob here sees neither.
-    ring_part = (f"sudo sh -c '{ANE_RING_SH}' > ane.timeline; "
+    ring_part = (f"sudo sh -c '{ANE_RING_SH}' > ane.timeline && "
                  "coreglass xray ane.log calls.txt timings.tsv ane.timeline "
                  "(no ring on that kernel: the capture exits 1; use MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
                  "coreglass xray ane.log calls.txt timings.tsv)")

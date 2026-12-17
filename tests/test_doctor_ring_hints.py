@@ -74,7 +74,8 @@ class AneHints(unittest.TestCase):
         self.assertIn(f"{DEBUGFS}/*/ane_timeline", script)
         self.assertLess(script.index("/ane/ane_timeline"), script.index("/*/ane_timeline"))  # die 0 first
         self.assertNotIn("accel", script)  # the retired /sys/kernel/debug/accel/* path
-        self.assertIn("> ane.timeline", cmd)
+        # && not ;: a target with no ring must not hand xray an empty ane.timeline
+        self.assertIn("' > ane.timeline && coreglass xray ane.log calls.txt timings.tsv ane.timeline", cmd)
         self.assertIn("coreglass xray ane.log calls.txt timings.tsv ane.timeline", cmd)
 
     def test_mlx_profile_capture_is_printed_beside_the_ring_capture(self):
