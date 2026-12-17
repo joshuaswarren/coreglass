@@ -24,9 +24,12 @@ def _agx(pf, stats, mac):
     if "vulkan:honeykrisp" not in stats and not pf.get("mlx_python"):
         return _row(name, "partial", "the Apple GPU is bound, but no Honeykrisp Vulkan ICD and no omarchy-mlx Python "
                                      "is installed: install omarchy-mlx")
+    # The ring globs must expand inside the root shell: debugfs is root-only, so the user's
+    # shell leaves them literal. One device per dump: a glob matching two rings concatenates them.
     return _row(name, "live", ", ".join(have),
                 "AGX_MESA_DEBUG=shaderdb <app> 2> agx.log; MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
-                "coreglass xray agx.log gpu.ndjson")
+                "sudo sh -c 'cat /sys/kernel/debug/*/*/agx_timeline' > agx.timeline; "
+                "coreglass xray agx.log gpu.ndjson agx.timeline")
 
 
 def _ane(pf, stats, mac):
@@ -45,7 +48,8 @@ def _ane(pf, stats, mac):
                                             ("ane-run" in pf.get("tools", []), "ane-run")) if ok]
     return _row(name, "live", ", ".join(have),
                 "ane-run --time --time-raw calls.txt ... > ane.log (or qwen_m2_decode.py --resident -> timings.tsv); "
-                "coreglass xray ane.log calls.txt timings.tsv")
+                "sudo sh -c 'cat /sys/kernel/debug/accel/*/ane_timeline' > ane.timeline; "
+                "coreglass xray ane.log calls.txt timings.tsv ane.timeline")
 
 
 def _vulkan_gpu(name, drivers, icd_key, icd_pkg, debug, log):
