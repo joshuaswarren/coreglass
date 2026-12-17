@@ -41,7 +41,7 @@ class FixtureIngest(unittest.TestCase):
         self.assertTrue(self.report["skipped"][0]["src"].endswith("unrecognized.txt"))
 
     def test_cuda_analyze_spill_pressure(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "cuda-xray:analyze"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "cuda-xray:analyze"]
         self.assertEqual(len(rows), 2)  # fa_fwd (52 spill ops) and moe_router (512 B local)
         fa = next(r for r in rows if r["label"] == "fa_fwd")
         self.assertEqual(fa["value"], 52)
@@ -49,15 +49,15 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("168 regs", fa["note"])
 
     def test_cuda_profile_gpu_busy_headroom(self):
-        heads = [h for h in self.report["headroom"] if h.get("tool") == "cuda-xray:profile"]
+        heads = [h for h in self.report["headroom"] if h.get("tool_kind") == "cuda-xray:profile"]
         self.assertTrue(any(h["label"] == "GPU busy in the trace span" and h["value"] == 85.0
                             for h in heads))
-        sol = [h for h in self.report["headroom"] if h.get("tool") == "cuda-xray:profile"
+        sol = [h for h in self.report["headroom"] if h.get("tool_kind") == "cuda-xray:profile"
                and h["label"].startswith("SOL headroom")]
         self.assertEqual(sol[0]["ceiling"], 100.0)
 
     def test_metal_analyze_regime_split(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "metal-xray:analyze"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:analyze"]
         mem = next(r for r in rows if r["label"] == "mem regime")
         self.assertAlmostEqual(mem["share"], 700.0 / 920.0, places=3)
         self.assertEqual(mem["prov"], "modeled")
@@ -65,15 +65,15 @@ class FixtureIngest(unittest.TestCase):
         self.assertEqual(regs["value"], 96)
 
     def test_cpu_xray_hotspots_and_amdahl(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:live-receipt"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "cpu-xray:live-receipt"]
         hot = next(r for r in rows if "fixture_hot_loop" in r["label"])
         self.assertAlmostEqual(hot["share"], 0.412, places=3)
-        amdahl = [h for h in self.report["headroom"] if h.get("tool") == "cpu-xray:live-receipt"]
+        amdahl = [h for h in self.report["headroom"] if h.get("tool_kind") == "cpu-xray:live-receipt"]
         self.assertTrue(any(h["ceiling"] == 1.7 and h["unit"] == "x program" for h in amdahl))
 
     def test_cuda_ptxas_resource_rows(self):
         rows = [a for a in self.report["attribution"]
-                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] != "instrs"]
+                if a.get("tool_kind") == "cuda-xray:ptxas-sass" and a["unit"] != "instrs"]
         # One stable unit per metric: a registers row and a spill-bytes row
         # per kernel (arch-suffixed labels keep multi-SM dumps distinct).
         gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89]")
@@ -99,12 +99,12 @@ class FixtureIngest(unittest.TestCase):
 
     def test_cuda_sass_instruction_rows(self):
         rows = [a for a in self.report["attribution"]
-                if a.get("tool") == "cuda-xray:ptxas-sass" and a["unit"] == "instrs"]
+                if a.get("tool_kind") == "cuda-xray:ptxas-sass" and a["unit"] == "instrs"]
         self.assertEqual(len(rows), 2)
         gemm = next(r for r in rows if r["label"] == "gemm_tiled_kernel [sm_89] SASS instrs")
         self.assertEqual(gemm["value"], 6)
         notes = " ".join(str(a.get("note")) for a in self.report["attribution"]
-                         if a.get("tool") == "cuda-xray:ptxas-sass")
+                         if a.get("tool_kind") == "cuda-xray:ptxas-sass")
         self.assertIn("2 local mem ops", notes)
         self.assertIn("1 BAR ops", notes)
         flags = " ".join(self.report["flags"])
@@ -134,7 +134,7 @@ class FixtureIngest(unittest.TestCase):
         self.assertEqual(labels["kern [sm_90] spill bytes"]["value"], 20)
 
     def test_cpu_xray_pprof_rows(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "cpu-xray:pprof-text"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "cpu-xray:pprof-text"]
         self.assertEqual(len(rows), 3)
         top = rows[0]
         self.assertEqual(top["label"], "matmul")
@@ -143,7 +143,7 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("src/mm.c:88", top["note"])
 
     def test_metal_tgsram_occupancy_rows(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "metal-xray:analyze"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:analyze"]
         peak = next(r for r in rows if r["label"] == "peak threadgroup (disjoint)")
         self.assertEqual(peak["value"], 16840)
         cap = next(r for r in rows if r["label"] == "PSO max threads/TG")
@@ -160,14 +160,14 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("tileB[64x16]", flags)
 
     def test_omarchy_census_shares(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:op-census"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "omarchy-mlx:op-census"]
         top = next(r for r in rows if r["label"] == "fixture_gemm_bf16")
         self.assertAlmostEqual(top["share"], 980.2 / 1820.5, places=3)
-        busy = [h for h in self.report["headroom"] if h.get("tool") == "omarchy-mlx:op-census"]
+        busy = [h for h in self.report["headroom"] if h.get("tool_kind") == "omarchy-mlx:op-census"]
         self.assertEqual(busy[0]["value"], 91.0)
 
     def test_gpu_profile_dispatch_spans(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "omarchy-mlx:gpu-profile"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "omarchy-mlx:gpu-profile"]
         self.assertTrue(any(r["label"] == "gemv_q" and r["unit"] == "ms" for r in rows))
         host = [r for r in rows if r["component"] == "host"]
         self.assertTrue(any(r["label"] == "join wait" for r in host))
@@ -182,7 +182,7 @@ class FixtureIngest(unittest.TestCase):
         # Real Honeykrisp AGX capture (omarchy-mlx receipt ns2397
         # 2026-10-07-bf16-direct-gemm/jw16/nnprobe-shaderdb-venv-c1.txt): all six
         # unique CS shaders are spill-free, so rows surface register counts.
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "shaderdb:agx/xe-stats"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "shaderdb:agx/xe-stats"]
         self.assertEqual(len(rows), 6)
         cs = rows[0]
         self.assertEqual(cs["label"], "CS shader (337 instrs)")
@@ -191,16 +191,16 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("259 alu", cs["note"])
         self.assertIn("60 preamble inst", cs["note"])
         spill_free = [h for h in self.report["headroom"]
-                      if h.get("tool") == "shaderdb:agx/xe-stats"
+                      if h.get("tool_kind") == "shaderdb:agx/xe-stats"
                       and h["label"] == "spill-free shader share"]
         self.assertAlmostEqual(spill_free[0]["value"], 100.0, places=1)
         alu = [h for h in self.report["headroom"]
-               if h.get("tool") == "shaderdb:agx/xe-stats"
+               if h.get("tool_kind") == "shaderdb:agx/xe-stats"
                and h["label"] == "ALU instruction share"]
         self.assertAlmostEqual(alu[0]["value"], 90.0, places=1)
 
     def test_ane_and_hwxc_latencies(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool") == "ane-run:exec-time"]
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "ane-run:exec-time"]
         enc = next(r for r in rows if r["label"] == "encoder.m1")
         self.assertAlmostEqual(enc["value"], 1.55, places=2)
         comp = [c for c in self.report["compile"] if c.get("tool") == "mil-hwxc"]

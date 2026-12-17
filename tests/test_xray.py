@@ -1394,21 +1394,30 @@ METAL_STREAM_XRAY = {
     "kind": "stream_xray",
     "event_count": 312,
     "critical_path": {
+        "attribution_mode": "window", "window_scope": "trace",
         "window_ms": 2000.0,
         "gpu_busy_ms": 1400.0, "gpu_busy_pct": 70.0,
+        "gpu_idle_ms": 600.0,
         "stalled_on_ssd_ms": 400.0, "stalled_on_ssd_pct": 20.0,
         "stalled_on_cpu_ms": 150.0, "stalled_on_cpu_pct": 7.5,
         "unattributed_idle_ms": 50.0, "unattributed_idle_pct": 2.5,
     },
-    "gpu": {"top_events": [
-        {"name": "qmm_q4", "total_ms": 900.0, "share_of_gpu_busy_pct": 64.3},
-        {"name": "softmax", "total_ms": 200.0, "share_of_gpu_busy_pct": 14.3},
-    ]},
+    "gpu": {
+        "qmm_q4": {"count": 96, "total_ms": 900.0, "share_of_gpu_busy_pct": 64.3,
+                   "p50_us": 8000.0, "p95_us": 14000.0},
+        "softmax": {"count": 48, "total_ms": 200.0, "share_of_gpu_busy_pct": 14.3,
+                    "p50_us": 3000.0, "p95_us": 5000.0},
+    },
     "ssd": {"read_p99_ms": 12.0, "write_p99_ms": 30.0},
-    "cpu": {"top_events": [{"name": "tokenize", "total_ms": 80.0}]},
-    "layer_hotspots": [{"layer": "layer.7", "gpu_ms": 300.0}],
-    "findings": [{"severity": "high", "message": "GPU stalls on SSD reads"}],
-    "metal4_kernels": [{"name": "m4_gemm", "total_ms": 500.0, "share": 0.36}],
+    "cpu": {"tokenize": {"count": 12, "total_ms": 80.0, "p50_us": 5000.0, "p95_us": 9000.0}},
+    "layer_hotspots": [{"layer": "layer.7", "wait_ms": 300.0, "ssd_ms": 200.0}],
+    "findings": [{"severity": "high", "category": "ssd_stall",
+                  "message": "GPU stalls on SSD reads"}],
+    "metal4_kernels": [{"name": "m4_gemm", "seconds": 0.5, "samples": 240,
+                        "avg_us": 2083.3, "share": 0.36,
+                        "pso_max_threads_per_tg": 384,
+                        "device_family": "apple4"}],
+    "metal4_dispatch_count": 240,
 }
 
 
@@ -1517,14 +1526,93 @@ class ParseVariantReceipts(unittest.TestCase):
         self.assertEqual(rec["kind"], "stream-xray")
         rows = {a["label"]: a for a in rec["attribution"]}
         self.assertAlmostEqual(rows["GPU busy"]["value"], 1400.0)
+        self.assertAlmostEqual(rows["GPU idle"]["value"], 600.0)
         self.assertEqual(rows["stalled on SSD"]["component"], "ssd")
         self.assertAlmostEqual(rows["stalled on SSD"]["share"], 0.2)
         self.assertAlmostEqual(rows["kernel qmm_q4"]["value"], 900.0)
+        self.assertAlmostEqual(rows["kernel qmm_q4"]["share"], 0.643)
+        self.assertAlmostEqual(rows["host tokenize"]["value"], 80.0)
         self.assertAlmostEqual(rows["metal4 kernel m4_gemm"]["value"], 500.0)
+        self.assertAlmostEqual(rows["metal4 kernel m4_gemm"]["share"], 0.36)
+        self.assertEqual(rec["meta"]["pso_max_threads_per_tg"], 384)
+        self.assertEqual(rec["meta"]["dispatch_count"], 240)
         tl = rec["timeline"][0]
         self.assertEqual(tl["track"], "gpu")
         self.assertAlmostEqual(tl["busy_pct"], 70.0)
-        self.assertTrue(any("SSD reads" in f for f in rec["flags"]))
+        busy = next(h for h in rec["headroom"] if h["label"] == "GPU busy in the window")
+        self.assertEqual(busy["value"], 70.0)
+        self.assertTrue(any("[high] ssd_stall: GPU stalls on SSD reads" in f
+                            for f in rec["flags"]))
+
+    def test_unified_summary_filters_by_bare_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = xray.ingest([write(tmp, "s.json", METAL_STREAM_XRAY),
+                               write(tmp, "p.json", METAL_SHADER_PROFILE),
+                               write(tmp, "c.json", CPU_XRAY)])
+        s = xray.summarize(rep)
+        tools = {b.get("tool_name") for b in s["bottlenecks"]}
+        self.assertTrue({"metal-xray", "cpu-xray"} <= tools)
+        for t in ("metal-xray:stream-xray", "metal-xray:shader-profile", "cpu-xray:live-receipt"):
+            self.assertIn(t, s["tools"])
+        rows = [a for a in rep["attribution"] if a.get("tool_kind") == "metal-xray:stream-xray"]
+        self.assertTrue(all(a.get("tool_name") == "metal-xray" for a in rows))
+        # v2 compat: `tool` still carries the tool:kind flavor string
+        self.assertTrue(all(a.get("tool") == "metal-xray:stream-xray" for a in rows))
+        self.assertTrue(rows)
+
+    def test_diff_against_v2_saved_report_matches(self):
+        # A report saved before tool_name/tool_kind existed diffs cleanly
+        # against today's shape: same rows, zero spurious new/removed.
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = xray.ingest([write(tmp, "s.json", METAL_STREAM_XRAY)])
+        old_shape = {"attribution": [
+            {k: v for k, v in a.items() if k not in ("tool_name", "tool_kind")}
+            for a in rep["attribution"]]}
+        d = xray.diff(old_shape, rep)
+        self.assertEqual(d["counts"]["new"], 0)
+        self.assertEqual(d["counts"]["removed"], 0)
+        d = xray.diff(rep, old_shape)
+        self.assertEqual(d["counts"]["new"], 0)
+        self.assertEqual(d["counts"]["removed"], 0)
+
+    def test_shader_profile_without_kind_detected(self):
+        d = {"total_seconds": 3.25, "matched_rows": 1624, "excluded_rows": 6,
+             "kernels": [{"name": "qmv_tile_bf16", "samples": 812, "seconds": 1.9,
+                          "avg_us": 2340.0, "share": 0.585}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "shader-profile.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "metal-xray")
+        self.assertEqual(rec["kind"], "shader-profile")
+        top = next(a for a in rec["attribution"] if a["label"] == "qmv_tile_bf16")
+        self.assertAlmostEqual(top["value"], 1900.0)
+
+    def test_out_of_range_share_is_dropped(self):
+        d = dict(METAL_SHADER_PROFILE,
+                 kernels=[{"name": "k", "samples": 4, "seconds": 0.01, "share": 1.7}])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "shader-profile.json", d)
+            rec = xray.parse(p)
+        row = next(a for a in rec["attribution"] if a["label"] == "k")
+        self.assertIsNone(row.get("share"))
+        # a forensic share_of_gpu_busy_pct outside 0..100 is dropped the same way
+        d = dict(METAL_STREAM_XRAY,
+                 gpu={"qmm_q4": {"count": 3, "total_ms": 12.0,
+                                 "share_of_gpu_busy_pct": 130.0}})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "stream.json", d)
+            rec = xray.parse(p)
+        row = next(a for a in rec["attribution"] if a["label"] == "kernel qmm_q4")
+        self.assertIsNone(row.get("share"))
+        # and a critical-path percent out of range
+        d = dict(METAL_STREAM_XRAY,
+                 critical_path={**METAL_STREAM_XRAY["critical_path"],
+                                "stalled_on_ssd_pct": 250.0})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "stream.json", d)
+            rec = xray.parse(p)
+        row = next(a for a in rec["attribution"] if a["label"] == "stalled on SSD")
+        self.assertIsNone(row.get("share"))
 
     def test_new_schemas_reach_report_and_markdown(self):
         with tempfile.TemporaryDirectory() as tmp:
