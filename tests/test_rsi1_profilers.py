@@ -6,6 +6,7 @@ class of mistake, plus the stat and timeline ingest the lanes read before they p
 """
 
 import io
+from unittest import mock
 import json
 import os
 import re
@@ -426,10 +427,25 @@ class TimelineRings(unittest.TestCase):
         self.assertEqual(parsed(RING, "calls.txt")["kind"], "ring-timeline")  # rows beat the raw sniff
 
     def test_doctor_names_the_ring_capture_for_live_engines(self):
+        # the debugfs ring hint requires the ring node to exist on the
+        # running kernel (w7C live check on an M5 Max, Joshua #12832)
         pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
-        rows = {r["backend"]: r for r in doctor.backends(pf)}
+        with mock.patch.object(doctor.glob, "glob",
+                               return_value=["/sys/kernel/debug/accel/ane0/ane_timeline"]):
+            rows = {r["backend"]: r for r in doctor.backends(pf)}
         self.assertIn("ane_timeline", rows["ANE (omarchy-ane)"]["next"])
         self.assertIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+
+    def test_doctor_falls_back_to_the_mlx_profile_capture_without_rings(self):
+        # a kernel with no ane_timeline/agx_timeline nodes: the rows must not
+        # suggest dead sudo captures - the MLX profile capture always works
+        pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
+        with mock.patch.object(doctor.glob, "glob", return_value=[]):
+            rows = {r["backend"]: r for r in doctor.backends(pf)}
+        self.assertNotIn("ane_timeline", rows["ANE (omarchy-ane)"]["next"])
+        self.assertIn("MLX_OMARCHY_GPU_PROFILE", rows["ANE (omarchy-ane)"]["next"])
+        self.assertNotIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+        self.assertIn("MLX_OMARCHY_GPU_PROFILE", rows["Honeykrisp AGX"]["next"])
 
     def test_ring_capture_expands_its_glob_inside_the_root_shell(self):
         # debugfs is root-only: a glob left to the user's shell stays literal and cat gets a

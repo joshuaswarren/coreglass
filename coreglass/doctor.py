@@ -2,11 +2,20 @@
 capture command whose output `coreglass xray` reads. It reuses the `hosts` preflight, so it is read-only and works on
 `local`, any hosts.toml name, or an ssh alias."""
 
+import glob
 import json
 
 from . import remote
 
 APPLE_GPU = ("agx_stats", "drm:asahi", "drm:apple", "drm:aurora")
+
+
+def _ring_present(pattern: str) -> bool:
+    """True only on a positive glob match: debugfs ring nodes are
+    kernel-build-specific, and the MLX_OMARCHY_GPU_PROFILE capture is the
+    always-works fallback, so an unverifiable glob (unmounted debugfs,
+    root-only tree, node absent on this kernel) hides the ring hint."""
+    return bool(glob.glob(pattern))
 
 
 def _row(name, state, why, cmd=None):
@@ -26,10 +35,16 @@ def _agx(pf, stats, mac):
                                      "is installed: install omarchy-mlx")
     # The ring globs must expand inside the root shell: debugfs is root-only, so the user's
     # shell leaves them literal. One device per dump: a glob matching two rings concatenates them.
+    # Only suggest the debugfs ring when the node exists on this kernel; the MLX
+    # profile capture below works everywhere.
+    agx_ring = "/sys/kernel/debug/*/*/agx_timeline"
+    ring_part = (
+        f"sudo sh -c 'cat {agx_ring}' > agx.timeline; "
+        "coreglass xray agx.log gpu.ndjson agx.timeline"
+    ) if _ring_present(agx_ring) else "coreglass xray agx.log gpu.ndjson"
     return _row(name, "live", ", ".join(have),
                 "AGX_MESA_DEBUG=shaderdb <app> 2> agx.log; MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
-                "sudo sh -c 'cat /sys/kernel/debug/*/*/agx_timeline' > agx.timeline; "
-                "coreglass xray agx.log gpu.ndjson agx.timeline")
+                + ring_part)
 
 
 def _ane(pf, stats, mac):
@@ -46,10 +61,17 @@ def _ane(pf, stats, mac):
                                      "read-write: add the user to the group that owns it")
     have = bound + [label for ok, label in (("ane_stats" in stats, "ane_stats counters"),
                                             ("ane-run" in pf.get("tools", []), "ane-run")) if ok]
+    ane_ring = "/sys/kernel/debug/accel/*/ane_timeline"
+    if _ring_present(ane_ring):
+        ring_part = (f"sudo sh -c 'cat {ane_ring}' > ane.timeline; "
+                     "coreglass xray ane.log calls.txt timings.tsv ane.timeline")
+    else:
+        # no timeline ring on this kernel: the MLX profile capture always works
+        ring_part = ("MLX_OMARCHY_GPU_PROFILE=gpu.ndjson <mlx app>; "
+                     "coreglass xray ane.log calls.txt timings.tsv")
     return _row(name, "live", ", ".join(have),
                 "ane-run --time --time-raw calls.txt ... > ane.log (or qwen_m2_decode.py --resident -> timings.tsv); "
-                "sudo sh -c 'cat /sys/kernel/debug/accel/*/ane_timeline' > ane.timeline; "
-                "coreglass xray ane.log calls.txt timings.tsv ane.timeline")
+                + ring_part)
 
 
 def _vulkan_gpu(name, drivers, icd_key, icd_pkg, debug, log):
