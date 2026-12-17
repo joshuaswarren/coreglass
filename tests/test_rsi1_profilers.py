@@ -426,19 +426,22 @@ class TimelineRings(unittest.TestCase):
         self.assertEqual(parsed("1500\n1600\n", "calls.txt")["kind"], "exec-time-raw")  # --time-raw stays raw
         self.assertEqual(parsed(RING, "calls.txt")["kind"], "ring-timeline")  # rows beat the raw sniff
 
-    def test_doctor_names_the_ring_capture_for_live_engines(self):
-        # the debugfs ring hint requires the ring node to exist on the
-        # running kernel (w7C live check on an M5 Max, Joshua #12832)
+    def test_doctor_names_the_ane_ring_capture_when_the_node_exists(self):
+        # omarchy-ane registers its ring at /sys/kernel/debug/ane/ane_timeline
+        # (die 0) or /sys/kernel/debug/<device>/ane_timeline (w7C forensic
+        # check, Joshua #12832) - doctor names the concrete node that matched
         pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
         with mock.patch.object(doctor.glob, "glob",
-                               return_value=["/sys/kernel/debug/accel/ane0/ane_timeline"]):
+                               side_effect=lambda pat: ["/sys/kernel/debug/ane/ane_timeline"]
+                               if pat == "/sys/kernel/debug/ane/ane_timeline" else []):
             rows = {r["backend"]: r for r in doctor.backends(pf)}
-        self.assertIn("ane_timeline", rows["ANE (omarchy-ane)"]["next"])
-        self.assertIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+        self.assertIn("sudo sh -c 'cat /sys/kernel/debug/ane/ane_timeline' > ane.timeline",
+                      rows["ANE (omarchy-ane)"]["next"])
 
-    def test_doctor_falls_back_to_the_mlx_profile_capture_without_rings(self):
-        # a kernel with no ane_timeline/agx_timeline nodes: the rows must not
-        # suggest dead sudo captures - the MLX profile capture always works
+    def test_doctor_falls_back_to_the_mlx_profile_capture(self):
+        # no ring nodes: the rows must not suggest dead sudo captures - the
+        # MLX profile capture always works, and the AGX row never suggests a
+        # ring (aurora-linux has no agx_timeline producer yet)
         pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
         with mock.patch.object(doctor.glob, "glob", return_value=[]):
             rows = {r["backend"]: r for r in doctor.backends(pf)}
@@ -446,6 +449,7 @@ class TimelineRings(unittest.TestCase):
         self.assertIn("MLX_OMARCHY_GPU_PROFILE", rows["ANE (omarchy-ane)"]["next"])
         self.assertNotIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
         self.assertIn("MLX_OMARCHY_GPU_PROFILE", rows["Honeykrisp AGX"]["next"])
+        self.assertNotIn("sudo", rows["Honeykrisp AGX"]["next"])
 
     def test_ring_capture_expands_its_glob_inside_the_root_shell(self):
         # debugfs is root-only: a glob left to the user's shell stays literal and cat gets a
