@@ -152,6 +152,13 @@ def honeykrisp(icd):
 stats["vulkan:honeykrisp"] = ("honeykrisp" in os.environ.get("VK_ICD_FILENAMES", "")
                              or any(honeykrisp(p) for p in glob.glob(ICD + "/*.json")))
 stats["vulkaninfo"] = bool(shutil.which("vulkaninfo"))
+if platform.system() == "Darwin":
+    try:
+        io_out = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
+                                capture_output=True, text=True, timeout=5).stdout
+        stats["metal-gpu"] = "PerformanceStatistics" in io_out
+    except (OSError, subprocess.SubprocessError):
+        stats["metal-gpu"] = False
 accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob(SYS + "/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []
 # what `coreglass doctor` maps to profiling backends: ICD files, profiler tools (ssh sessions often lack the
@@ -159,7 +166,7 @@ modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exist
 icds = sorted({os.path.basename(p) for p in glob.glob(ICD + "/*.json")}
               | {os.path.basename(p) for p in os.environ.get("VK_ICD_FILENAMES", "").split(":") if p})
 path = os.pathsep.join([os.environ.get("PATH", ""), os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"),
-                        "/usr/local/cuda/bin"])
+                        "/opt/homebrew/bin", "/usr/local/bin", "/usr/local/cuda/bin"])
 tools = [t for t in ("cuda-xray", "nsys", "ncu", "metal-xray", "cpu-xray", "perf", "ane-run", "ane-session")
          if shutil.which(t, path=path)]
 accel_rw = any(os.access(p, os.R_OK | os.W_OK) for p in glob.glob("/dev/accel/accel*"))
@@ -172,6 +179,11 @@ print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "mode
 """
 
 SPIN = "for c in {cpus}; do timeout {secs} taskset -c $c sh -c 'while :; do :; done' coreglass-spin & done; wait || true"
+SPIN_DARWIN = (
+    "for _ in $(seq 1 {n}); do python3 -c "
+    "'import sys,time; e=time.monotonic()+float(sys.argv[1]); exec(\"while time.monotonic()<e: pass\")' "
+    "{secs} coreglass-spin & done; wait || true"
+)
 MATMUL = """{py} - <<'PY'
 import os, time
 open("/tmp/coreglass-watch.pid", "w").write(str(os.getpid()))
@@ -226,10 +238,12 @@ def preflight(host):
 
 
 def _in_use(pf, host):
-    """A `local` target is the machine its user works on: the desktop, the browser and this app keep load1 above
-    0.5, so load there is a caution, not a blocker. `quiet = true` on the host keeps the gate (the ledger sets it)."""
+    """A `local` target (or any target with `quiet = false`, e.g. a daily-driver Mac serving live oMLX)
+    starts over load1 >= 0.5 and records it as a caution in the manifest. `quiet = true` keeps the gate."""
     host = host or {}
-    return pf["reachable"] and pf["load1"] >= 0.5 and host.get("ssh") == "local" and not host.get("quiet")
+    quiet = host.get("quiet")
+    allow_load = (quiet is False) or (quiet is None and host.get("ssh") == "local")
+    return pf["reachable"] and pf["load1"] >= 0.5 and allow_load
 
 
 def blockers(pf, host=None, in_turn=False):
@@ -275,34 +289,60 @@ def hosts_cmd(names):
 
 def probe_steps(host, meta, secs):
     """Built-in steps: spin every P core, spin every E core, an MLX matmul under the GPU lock, one real LLM
-    request per `llm_runs` entry (in process or through a server; default: in process with `mlx_python`), then
-    the host's `ane_cmd` in a loop under the GPU lock (and `ane_lock`, when set)."""
+    request per `llm_runs` entry (in process, through a spawned server, or against an already-running OpenAI/oMLX
+    `endpoint` URL), then the host's `ane_cmd` in a loop under the GPU lock (and `ane_lock`, when set)."""
     p, e = cpu_split(meta)
-    steps = [("P spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False)] if p and e else []
-    if e:
-        steps.append(("E spin", SPIN.format(cpus=" ".join(map(str, e)), secs=secs), False))
-    if not steps:
-        steps.append(("CPU spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False))
+    darwin = meta.get("system") == "Darwin"
+    if darwin:
+        steps = [("CPU spin", SPIN_DARWIN.format(n=max(1, len(p) + len(e)), secs=secs), False)] if (p or e) else []
+    else:
+        steps = [("P spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False)] if p and e else []
+        if e:
+            steps.append(("E spin", SPIN.format(cpus=" ".join(map(str, e)), secs=secs), False))
+        if not steps:
+            steps.append(("CPU spin", SPIN.format(cpus=" ".join(map(str, p)), secs=secs), False))
     if not host.get("cpu_steps", True):
         steps = []
     if host.get("mlx_python"):
         steps.append(("GPU matmul", MATMUL.format(py=host["mlx_python"], secs=secs + 5), True))
-    if host.get("llm_model") or host.get("llm_runs"):
+    if host.get("llm_model") or host.get("llm_runs") or host.get("llm_url"):
         default = {"prompt": int(host.get("llm_prompt_tokens", 512)), "gen": int(host.get("llm_gen_tokens", 128))}
-        for run in host.get("llm_runs") or [{"label": "LLM"}]:
-            model = run.get("model") or host["llm_model"]
+        runs = host.get("llm_runs") or ([{"label": "LLM", "url": host["llm_url"]}] if host.get("llm_url")
+                                        else [{"label": "LLM"}])
+        for run in runs:
+            url = run.get("url") or (host.get("llm_url") if run.get("engine") == "endpoint" else "")
+            engine = run.get("engine") or ("endpoint" if url else "in-process")
             sizes = {"prompt": int(run.get("prompt_tokens", default["prompt"])),
                      "gen": int(run.get("gen_tokens", default["gen"]))}
-            py, engine = run.get("python") or host["mlx_python"], run.get("engine", "in-process")
-            env = "".join(f"{k}={shlex.quote(str(v))} " for k, v in run.get("env", {}).items())
-            if engine == "in-process":
-                cmd = LLM.format(py=env + py, model=shlex.quote(model), script=LLMSTEP.read_text(), **sizes)
+            env_map = dict(run.get("env", {}))
+            if engine == "endpoint":
+                if not url:
+                    raise SystemExit(f"llm_runs '{run.get('label', 'endpoint')}' with engine='endpoint' needs url")
+                model = run.get("model") or host.get("llm_model") or ""
+                py = run.get("python") or host.get("mlx_python") or "python3"
+                if run.get("api_key_env"):
+                    env_map["COREGLASS_API_KEY_ENV"] = str(run["api_key_env"])
+                if run.get("api"):
+                    env_map["COREGLASS_ENDPOINT_API"] = str(run["api"])
+                if "warmup_tokens" in run:
+                    env_map["COREGLASS_WARMUP_TOKENS"] = str(int(run["warmup_tokens"]))
+                env = "".join(f"{k}={shlex.quote(str(v))} " for k, v in env_map.items())
+                cmd = SERVE.format(py=env + py, cmd=shlex.quote(url), model=shlex.quote(model),
+                                   script=SERVESTEP.read_text(), **sizes)
+                steps.append((run["label"], cmd, bool(host.get("gpu_lock"))))
             else:
-                server = SERVERS[engine].format(py=py, bin=shlex.quote(str(Path(py).parent)), model=shlex.quote(model),
-                                                model_dir=shlex.quote(str(Path(model).parent)))
-                cmd = SERVE.format(py=py, cmd=shlex.quote(f"env {env}{server}" if env else server),
-                                   model=shlex.quote(model), script=SERVESTEP.read_text(), **sizes)
-            steps.append((run["label"], cmd, True))
+                model = run.get("model") or host["llm_model"]
+                py = run.get("python") or host["mlx_python"]
+                env = "".join(f"{k}={shlex.quote(str(v))} " for k, v in env_map.items())
+                if engine == "in-process":
+                    cmd = LLM.format(py=env + py, model=shlex.quote(model), script=LLMSTEP.read_text(), **sizes)
+                else:
+                    server = SERVERS[engine].format(py=py, bin=shlex.quote(str(Path(py).parent)),
+                                                    model=shlex.quote(model),
+                                                    model_dir=shlex.quote(str(Path(model).parent)))
+                    cmd = SERVE.format(py=py, cmd=shlex.quote(f"env {env}{server}" if env else server),
+                                       model=shlex.quote(model), script=SERVESTEP.read_text(), **sizes)
+                steps.append((run["label"], cmd, True))
     if host.get("ane_cmd"):
         lock = f"flock -w 60 {shlex.quote(host['ane_lock'])} " if host.get("ane_lock") else ""
         steps.append(("ANE", ANE.format(secs=secs, lock=lock, cmd=shlex.quote(host["ane_cmd"])), True))
@@ -472,7 +512,7 @@ def _run(host, steps, gpu_steps, probe, hz, port, serve, force, baseline, gap, s
                 break
             if gpu and not host.get("gpu_lock"):
                 raise SystemExit(f"{host['name']}: GPU step '{label}' needs gpu_lock in the hosts file")
-            script = f"flock -w 60 {shlex.quote(host['gpu_lock'])} bash -s <<'COREGLASS'\n{cmd}\nCOREGLASS" if gpu else cmd
+            script = _flock_wrap(host["gpu_lock"], cmd) if gpu else cmd
             script = "".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in host.get("env", {}).items()) + script
             log(f"{label} …")
             session.mark(label)
@@ -543,6 +583,25 @@ def _turn(host, plan, baseline, gap, wait, log, open_session, finish):
         log(f"GPU turn ended during '{plan[cur][0]}' (the ticket's time limit)")
 
 
+def _flock_wrap(lock, cmd):
+    """Serialize `cmd` under `lock`: use `flock -w 60` when present (Linux / Homebrew), else Python `fcntl.flock`
+    (stock macOS ships no `flock` binary)."""
+    qlock = shlex.quote(lock)
+    py_lock = (
+        "python3 -c 'import fcntl,subprocess,sys,time; "
+        "f=open(sys.argv[1],\"a+\"); end=time.monotonic()+60\n"
+        "while True:\n"
+        " try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); break\n"
+        " except BlockingIOError:\n"
+        "  if time.monotonic()>=end: sys.exit(1)\n"
+        "  time.sleep(0.1)\n"
+        "sys.exit(subprocess.run([\"bash\",\"-s\"]).returncode)' "
+        + qlock
+    )
+    return (f"if command -v flock >/dev/null 2>&1; then flock -w 60 {qlock} bash -s; "
+            f"else {py_lock}; fi <<'COREGLASS'\n{cmd}\nCOREGLASS")
+
+
 def _commit():
     try:
         return subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"],
@@ -594,6 +653,10 @@ def phases(capture):
         for e in meta.get("engines", []):
             row[f"{e}_busy"] = mean([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in ss])
             row[f"{e}_jobs_s"] = mean([s.get("eng", {}).get(e, {}).get("jobs_s", 0.0) for s in ss])
+        if "gpu" not in meta.get("engines", []) and meta.get("gpus"):
+            gvals = [max((s["gpu"][g]["busy_pct"] / 100 for g in meta["gpus"]
+                          if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None), default=None) for s in ss]
+            row["gpu_busy"] = mean(gvals)
         return row
 
     results = []
@@ -614,7 +677,8 @@ def phases(capture):
                   else _pcts([(b - a) * 1000 for a, b in zip(t[1:], t[2:])])})
         results.append(r)
     first = spans[0][1] if spans else samples[-1]["t"]
-    return {"host": meta["host"], "engines": meta.get("engines", []), "system_rail": system,
+    return {"host": meta["host"], "engines": meta.get("engines", []), "gpus": meta.get("gpus", []),
+            "system_rail": system,
             "phases": [summarize("idle", samples[0]["t"], first)] + [summarize(*s) for s in spans], "results": results}
 
 
@@ -632,7 +696,8 @@ def phases_cmd(capture, as_json):
         return
     keys = [k for k in out["phases"][0] if k not in ("phase", "n", "seconds")
             and any(r[k] is not None for r in out["phases"])]
-    print(f"{out['host']}  engines: {', '.join(out['engines']) or 'none (GPU = firmware IRQ proxy)'}")
+    devs = ", ".join(out["engines"] or out.get("gpus", []))
+    print(f"{out['host']}  engines: {devs or 'none (GPU = firmware IRQ proxy)'}")
     print(f"{'phase':<14} {'n':>4} {'sec':>6} " + " ".join(f"{k:>13}" for k in keys))
     for r in out["phases"]:
         print(f"{r['phase'][:14]:<14} {r['n']:>4} {r['seconds']:>6} "

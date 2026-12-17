@@ -99,8 +99,42 @@ Set `llm_model` to an MLX model directory, and the probe also runs a real LLM re
 decode speed, time to first token, token gaps, and energy per token. It also records the workload's CPU time per
 token by thread.
 It also records disk reads, faults, and kernel warnings. List several `llm_runs` (see [hosts.example.toml](hosts.example.toml)).
-The probe sends the same request through each engine: mlx-lm in process, `mlx_lm.server`, or oMLX. Each engine
+The probe sends the same request through each engine: mlx-lm in process, `mlx_lm.server`, oMLX, or an
+already-running OpenAI-compatible server (`engine = "endpoint"`). Each engine
 runs with any Python and patch set you point it at. Then `coreglass phases` and the app show the engines side by side.
+
+## macOS targets over SSH (live oMLX + Metal)
+
+You can run Coreglass on an Omarchy or Linux box and point it over SSH at an Apple Silicon Mac — nothing needs to be installed on the Mac beyond Python 3 and key-based SSH.
+
+Add a target in `~/.config/coreglass/hosts.toml` pointing `engine = "endpoint"` at your already-running `oMLX` server so Coreglass measures the live server (with MTP, prompt caching, etc.) instead of spawning a second model instance:
+
+```toml
+[mac-omlx]
+ssh = "my-mac"
+quiet = false
+cpu_steps = false
+
+[[mac-omlx.llm_runs]]
+label = "oMLX live"
+engine = "endpoint"
+url = "http://127.0.0.1:8000"
+# model = "Qwen4-35B-A3B"        # optional: auto-detected from /v1/models
+# api_key_env = "OMLX_API_KEY"   # optional: env var on the Mac if API key auth is enabled
+prompt_tokens = 2048
+gen_tokens = 128
+```
+
+Then from Linux:
+
+```sh
+coreglass doctor mac-omlx         # confirms macOS Metal GPU + metal-xray availability
+coreglass live mac-omlx           # live dashboard: per-core CPU, available RAM, Apple GPU % & memory
+coreglass run mac-omlx --set llm_prompt_tokens=20000  # probe live oMLX and capture GPU/CPU alongside token timings
+coreglass phases captures/<capture>.jsonl             # prefill/decode tok/s, TTFT, cached tokens, GPU busy per phase
+```
+
+What works without root on macOS: per-core CPU load (`host_processor_info`), available memory (`vm_stat`), Apple Silicon GPU device/renderer/tiler utilization and GPU memory (`ioreg -c IOAccelerator`), and live streaming TTFT/prefill/decode token telemetry against your running `oMLX` server (including multi-token MTP chunks and reasoning deltas). Power rails, temperatures, and CPU clocks have no unprivileged macOS source and render as `n/a`. For per-kernel Metal shader timing, capture with `metal-xray` on the Mac and pass the receipt to `coreglass xray`.
 [docs/DESIGN.md](docs/DESIGN.md) has the full data coverage map. It lists what is still missing and why, and the
 producer contract for the GPU and ANE drivers. [docs/RESULTS.md](docs/RESULTS.md) has measured results. It covers
 an M1, an M1 Max, and an M2 Max on one software stack, four LLM engines each.
