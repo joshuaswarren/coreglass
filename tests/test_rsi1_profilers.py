@@ -425,11 +425,21 @@ class TimelineRings(unittest.TestCase):
         self.assertEqual(parsed("1500\n1600\n", "calls.txt")["kind"], "exec-time-raw")  # --time-raw stays raw
         self.assertEqual(parsed(RING, "calls.txt")["kind"], "ring-timeline")  # rows beat the raw sniff
 
-    def test_doctor_names_the_ring_capture_for_live_engines(self):
+    def test_doctor_prints_the_root_shell_ring_capture_for_the_target_to_decide(self):
+        # omarchy-ane registers its ring at /sys/kernel/debug/ane/ane_timeline (die 0) or
+        # /sys/kernel/debug/<device>/ane_timeline (w7C forensic check, Joshua #12832). debugfs is root-only and the
+        # target may be remote, so doctor inspects nothing: the printed root shell picks the node at capture time
+        # (decision behavior: tests/test_doctor_ring_hints.py) and the MLX profile capture is the alternative.
         pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"], "accel_rw": True}
         rows = {r["backend"]: r for r in doctor.backends(pf)}
-        self.assertIn("ane_timeline", rows["ANE (omarchy-ane)"]["next"])
-        self.assertIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+        ane = rows["ANE (omarchy-ane)"]["next"]
+        self.assertIn("sudo sh -c 'for f in /sys/kernel/debug/ane/ane_timeline /sys/kernel/debug/*/ane_timeline;", ane)
+        self.assertIn("> ane.timeline", ane)
+        self.assertIn("MLX_OMARCHY_GPU_PROFILE", ane)
+        # the AGX row never suggests a ring (aurora-linux has no agx_timeline producer yet)
+        self.assertNotIn("agx_timeline", rows["Honeykrisp AGX"]["next"])
+        self.assertIn("MLX_OMARCHY_GPU_PROFILE", rows["Honeykrisp AGX"]["next"])
+        self.assertNotIn("sudo", rows["Honeykrisp AGX"]["next"])
 
     def test_ring_capture_expands_its_glob_inside_the_root_shell(self):
         # debugfs is root-only: a glob left to the user's shell stays literal and cat gets a
