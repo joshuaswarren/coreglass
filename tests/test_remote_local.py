@@ -193,5 +193,71 @@ class SeveralSlowClusters(unittest.TestCase):
         self.assertEqual(round(max(cap["clocks"]["E1"]), 2), 1.0)
 
 
+class InsideGpuTurn(unittest.TestCase):
+    """A run started inside a guard-admitted gpu-turn ticket already holds the device: a nested
+    gpu-turn call can only wait behind the ticket that holds it (or be refused for lacking a
+    fresh guard nonce), so the payload goes straight to bash."""
+
+    def launched(self, call):
+        seen = []
+
+        def spawn(cmd, **kw):
+            seen.append(cmd)
+            return Done()
+        with mock.patch("subprocess.run", spawn), mock.patch("subprocess.Popen", spawn):
+            call()
+        return seen
+
+    def test_in_gpu_turn_needs_a_live_wrapper_pid(self):
+        import os
+        self.assertFalse(remote.in_gpu_turn())
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": str(os.getpid())}):
+            self.assertTrue(remote.in_gpu_turn())
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": "99999999"}):
+            self.assertFalse(remote.in_gpu_turn())
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": "not-a-pid"}):
+            self.assertFalse(remote.in_gpu_turn())
+
+    def test_in_gpu_turn_covers_only_the_ticket_host(self):
+        import os
+        ids = {"local": "mid-a", "self-alias": "mid-a", "other-host": "mid-b"}
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": str(os.getpid())}), \
+                mock.patch.dict(remote._MACHINE_IDS, ids):
+            self.assertTrue(remote.in_gpu_turn("local"))
+            self.assertTrue(remote.in_gpu_turn("self-alias"))
+            self.assertFalse(remote.in_gpu_turn("other-host"))
+            seen = self.launched(lambda: self.assertFalse(remote.in_gpu_turn("unreadable")))
+            self.assertTrue(any("unreadable" in " ".join(c) for c in seen))
+
+    def test_the_plan_runs_directly_inside_a_turn(self):
+        import os
+        host = {"name": "gpu-host", "ssh": "gpu-host-alias", "gpu_turn": "gpu-turn -m 6"}
+        ids = {"local": "mid-a", "gpu-host-alias": "mid-a"}
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": str(os.getpid())}), \
+                mock.patch.dict(remote._MACHINE_IDS, ids):
+            seen = self.launched(lambda: remote._turn(host, [], 0, 0, 0, lambda msg: None, None, None))
+        self.assertEqual(seen, [[*live.SSH, "gpu-host-alias", "exec bash -s"]])
+
+    def test_a_turn_here_never_covers_a_remote_target(self):
+        import os
+        host = {"name": "gpu-host", "ssh": "gpu-host-alias", "gpu_turn": "gpu-turn -m 6"}
+        ids = {"local": "mid-a", "gpu-host-alias": "mid-b"}
+        with mock.patch.dict(os.environ, {"GPU_TURN_PID": str(os.getpid())}), \
+                mock.patch.dict(remote._MACHINE_IDS, ids):
+            seen = self.launched(lambda: remote._turn(host, [], 0, 0, 0, lambda msg: None, None, None))
+        self.assertEqual(seen, [[*live.SSH, "gpu-host-alias", "exec gpu-turn -m 6 -- bash -s"]])
+
+    def test_outside_a_turn_the_plan_still_queues(self):
+        host = {"name": "gpu-host", "ssh": "gpu-host-alias", "gpu_turn": "gpu-turn -m 6"}
+        seen = self.launched(lambda: remote._turn(host, [], 0, 0, 0, lambda msg: None, None, None))
+        self.assertEqual(seen, [[*live.SSH, "gpu-host-alias", "exec gpu-turn -m 6 -- bash -s"]])
+
+    def test_a_held_lock_does_not_block_inside_a_turn(self):
+        pf = {"reachable": True, "gpu_lock_held": True, "load1": 0.1, "busy": []}
+        flock_host = {"name": "lab", "ssh": "lab-alias", "gpu_lock": "/tmp/lab-gpu.lock"}
+        self.assertEqual(remote.blockers(pf, flock_host, in_turn=True), [])
+        self.assertEqual(remote.blockers(pf, flock_host), ["GPU lock held by another job"])
+
+
 if __name__ == "__main__":
     unittest.main()

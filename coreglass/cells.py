@@ -263,7 +263,9 @@ def measure(cfg, target, cell, stack, driver, log, captures, identifiers=None):
         log(f"{cell['label']}: dry run failed, no GPU ticket taken: {dry.stderr.strip()[-200:]}")
         return None
     script = cell_script(cell, base, stack, driver, dry=False)
-    if host.get("gpu_turn"):
+    if remote.in_gpu_turn(host["ssh"]):
+        wrap = "bash -s"
+    elif host.get("gpu_turn"):
         wrap = re.sub(r"-m \d+", f"-m {cell.get('turn_minutes', 6)}", host["gpu_turn"]) + " -- bash -s"
     else:
         wrap = f"flock -w 900 {shlex.quote(host['gpu_lock'])} bash -s"
