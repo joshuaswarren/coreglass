@@ -1685,6 +1685,43 @@ class ParseVariantReceipts(unittest.TestCase):
         self.assertTrue(any("REFUSED_GPU_BUSY" in f for f in rec["flags"]))
         self.assertTrue(any("parity failed" in f for f in rec["flags"]))
 
+    def test_llmprobe_degeneration_gate_flags_spam(self):
+        spam = " " * 60 + "x"
+        d = dict(
+            CUDA_LLMPROBE,
+            generation_samples={"baseline": [spam], "candidate": [spam]},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("degeneration gate" in f for f in rec["flags"]))
+
+    def test_llmprobe_dally_tax_attribution(self):
+        d = dict(
+            CUDA_LLMPROBE,
+            dally={"n_layers": 32, "hidden_size": 4096, "batch": 1, "seq_len": 1, "bytes_per_activation": 2},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a["value"] for a in rec["attribution"]}
+        self.assertEqual(rows["Dally tax per layer"], 2 * 4096 * 2)
+        self.assertEqual(rec["compile"][0]["value"], 32 * 2 * 4096 * 2)
+
+    def test_cuobjdump_resource_local_zero_gate(self):
+        text = (
+            "Resource usage:\n"
+            "  LOCAL:0\n"
+            "  LOCAL:4\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "resource.txt"
+            p.write_text(text)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "cuobjdump-resource")
+        self.assertTrue(any("LOCAL" in f for f in rec["flags"]))
+
     def test_pick_winner_and_candidates(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "pick.json", CUDA_PICK)

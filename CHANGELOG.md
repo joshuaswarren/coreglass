@@ -4,6 +4,9 @@
 
 ### Added
 
+- `coreglass bench_gates`: Bill Dally per-layer activation DRAM round-trip (Dally tax),
+  cuda-xray llmprobe degeneration gate for whitespace/repetition junk completions,
+  and cuobjdump `--dump-resource-usage` LOCAL:0 spill gate in `xray` ingest.
 - `coreglass xray` reads metal-xray's `dispatch-profile` receipt
   (`metal_xray.dispatch_profile.v1`), which the parser skipped because it
   carries no `schema` or `kind` field. Per kernel: GPU time and share, the
