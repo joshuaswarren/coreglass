@@ -2130,6 +2130,58 @@ class V03Diagnostics(unittest.TestCase):
         rows = {a["label"]: a for a in rec["attribution"]}
         self.assertEqual(rows["gpu uuid"]["value"], "unknown")
 
+    def test_coda_dma_pages_per_transfer(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "gpu_uuid": "GPU-1234",
+             "transfers": [{"pages": 8, "bytes": 32768}, {"pages": 4, "bytes": 16384},
+                           {"pages": 2, "bytes": 8192}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["gpu uuid"]["value"], "GPU-1234")
+        self.assertEqual(rows["DMA transfers"]["value"], 3)
+        self.assertEqual(rows["pages transferred"]["value"], 14)
+        self.assertAlmostEqual(rows["pages per transfer"]["value"], 14 / 3, places=5)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bytes moved by DMA"], 57344)
+        # well coalesced (>= 2 pages/transfer on every leg) -> no flag
+        self.assertEqual(rec["flags"], [])
+
+    def test_coda_dma_undercoalesced_flags(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": [{"pages": 1, "bytes": 4096}] * 6}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("1.0 pages/transfer", rec["flags"][0])
+
+    def test_coda_smcopy_interference(self):
+        d = {"schema": "coreglass/coda-smcopy/1",
+             "gpu_uuid": "GPU-1234",
+             "copies": 120, "copy_bytes": 503316480,
+             "kernel_busy_s": 2.0, "overlapped_s": 1.4}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-smcopy.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["SM copies"]["value"], 120)
+        self.assertEqual(rows["SM copy bytes"]["value"], 503316480)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertAlmostEqual(comp["copy/kernel interference share"], 0.7)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("70%", rec["flags"][0])
+
+    def test_coda_smcopy_low_interference_clean(self):
+        d = {"schema": "coreglass/coda-smcopy/1",
+             "copies": 40, "copy_bytes": 16777216,
+             "kernel_busy_s": 2.0, "overlapped_s": 0.3}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-smcopy.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+
     def test_bw_profile_rates_crossover_and_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "bw.json", BW_PROFILE)

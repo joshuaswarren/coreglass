@@ -2470,6 +2470,75 @@ def _cp_kv(d, path):
     return out
 
 
+def _coda_dma(d, path):
+    """`coreglass coda-dma --out` (schema "coreglass/coda-dma/1"): Coda's
+    coalesced-DMA counter (arXiv:2612.22688) — pages moved per PCIe DMA
+    transfer. One page per transfer means every 4 KiB pays the full
+    transfer setup; a coalesced transfer spreads that setup over many
+    pages, so the average pages-per-transfer is the efficiency number."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "coda-dma", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    transfers = d.get("transfers") or []
+    if transfers:
+        pages = sum(t.get("pages", 0) for t in transfers)
+        nbytes = sum(t.get("bytes", 0) for t in transfers)
+        n = len(transfers)
+    else:
+        pages = d.get("pages", 0)
+        nbytes = d.get("bytes", 0)
+        n = d.get("transfers", 0)
+    if not n:
+        return out
+    per = pages / n
+    out["attribution"].append(_att("gpu", "DMA transfers", n, "transfers", src))
+    out["attribution"].append(_att("gpu", "pages transferred", pages, "pages", src))
+    out["attribution"].append(_att("gpu", "pages per transfer", round(per, 6),
+                                   "pages/transfer", src))
+    if nbytes:
+        out["compile"].append(_comp("gpu", "bytes moved by DMA", nbytes, "bytes", src))
+    out["compile"].append(_comp("gpu", "transfers", n, "transfers", src))
+    if per < 2.0:
+        out["flags"].append(
+            f"{per:.1f} pages/transfer across {n} DMA transfers — under-coalesced; "
+            f"each ~4 KiB page pays full transfer setup (Coda: batch contiguous pages)")
+    return out
+
+
+def _coda_smcopy(d, path):
+    """`coreglass coda-smcopy --out` (schema "coreglass/coda-smcopy/1"): Coda's
+    SM-copy interference counter (arXiv:2612.22688) — SM-driven copies run
+    overlapped with kernel execution, and the overlapped share of the kernel
+    window is how much of the kernel's time the copies contend for."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "coda-smcopy", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    copies = d.get("copies", 0)
+    nbytes = d.get("copy_bytes", 0)
+    busy = d.get("kernel_busy_s")
+    overlapped = d.get("overlapped_s")
+    if copies:
+        out["attribution"].append(_att("gpu", "SM copies", copies, "copies", src))
+    if nbytes:
+        out["attribution"].append(_att("gpu", "SM copy bytes", nbytes, "bytes", src))
+        out["compile"].append(_comp("gpu", "SM copy bytes", nbytes, "bytes", src))
+    if busy and overlapped is not None:
+        share = min(overlapped / busy, 1.0)
+        out["attribution"].append(_att("gpu", "kernel busy window", busy, "s", src))
+        out["attribution"].append(_att("gpu", "copy-overlapped window", overlapped, "s", src))
+        out["compile"].append(_comp("gpu", "copy/kernel interference share",
+                                    round(share, 6), "share", src))
+        if share > 0.25:
+            out["flags"].append(
+                f"SM copies overlap {100.0 * share:.0f}% of the kernel busy window — "
+                f"copy/kernel contention; move copies off the kernel's SMs or shrink the copy")
+    return out
+
+
 def _bw_profile(d, path):
     """`coreglass bw --out` (schema "coreglass/bw/1"): FreeToken's overlapped
     simultaneous contention probe — PCIe DMA (B_P) and host CPU GEMV (B_H)
@@ -2673,6 +2742,10 @@ def _detect_json(d):
         return "cuverflo-scan"
     if schema == "coreglass/dally-tax/1":
         return "dally-tax"
+    if schema == "coreglass/coda-dma/1":
+        return "coda-dma"
+    if schema == "coreglass/coda-smcopy/1":
+        return "coda-smcopy"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2734,6 +2807,7 @@ def parse(path):
                       "cp-kv": _cp_kv, "bw": _bw_profile,
                       "twincore-parity": _twincore_parity,
                       "cuverflo-scan": _cuverflo_scan,
+                      "coda-dma": _coda_dma, "coda-smcopy": _coda_smcopy,
                       "dally-tax": _dally_tax_receipt}[kind]
                 return fn(d, path)
         if isinstance(d, list):
