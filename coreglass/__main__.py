@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, hawkeye, ingest, ledger, live, remote, xray
+from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, xray
 
 
 def build(args):
@@ -88,6 +88,57 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+
+
+def _guard_cmd(args, parser):
+    """coreglass guard <check> — Workbook #75/#76 integrity guards."""
+    findings = []
+    if args.guard_cmd == "recompiles":
+        code_objects = []
+        for p in args.paths:
+            path = Path(p)
+            if not path.is_file():
+                parser.error(f"no such file: {p}")
+            text = path.read_text(errors="replace")
+            if p.endswith(".py"):
+                for f in guards.scan_int_attr_guards(text, p):
+                    findings.append(
+                        f"{f['file']}:{f['line']} {f['func']}: {f['expr']} — {f['note']}")
+            else:
+                code_objects += guards.recompile_records(text)
+                ok, reasons = guards.recompile_storm(text, limit=args.limit)
+                findings += reasons
+        if args.emit:
+            receipt = {"schema": "coreglass/torch-compile-report/v1",
+                       "recompile_limit": args.limit,
+                       "code_objects": [
+                           {"name": r["name"], "recompiles": r["recompiles"],
+                            "guard_failures": [{"reason": g}
+                                               for g in r["guard_failures"]]}
+                           for r in code_objects]}
+            Path(args.emit).write_text(json.dumps(receipt, indent=1))
+    else:
+        path = Path(args.path)
+        if not path.is_file():
+            parser.error(f"no such file: {args.path}")
+        try:
+            d = json.loads(path.read_text())
+        except json.JSONDecodeError as e:
+            parser.error(f"{args.path}: not JSON ({e})")
+        if args.guard_cmd == "iso":
+            _ok, reasons = guards.iso_token_guard(d)
+        else:
+            _ok, reasons = guards.quant_manifest_guard(d)
+        findings += reasons
+    if args.json:
+        print(json.dumps({"kind": args.guard_cmd, "ok": not findings,
+                          "findings": findings}, indent=1))
+    elif findings:
+        for f in findings:
+            print(f"FAIL {f}")
+    else:
+        print(f"{args.guard_cmd}: clean")
+    raise SystemExit(1 if findings else 0)
 
 
 def _export_cmd(args):
@@ -332,6 +383,41 @@ def main(argv=None):
     hc = hsub.add_parser("check", help="score a hawkeye-check receipt against a cell")
     hc.add_argument("chip"); hc.add_argument("strategy"); hc.add_argument("receipt")
     hc.set_defaults(fn=lambda a: hawkeye.check_cmd(a.chip, a.strategy, a.receipt))
+
+    g = sub.add_parser("guard", help="Workbook #75/#76 integrity guards: torch.compile "
+                                     "integer-attribute recompile storms, Iso-Token vs "
+                                     "Iso-Time claim checks, selective-quant manifests")
+    gsub = g.add_subparsers(dest="guard_cmd", required=True)
+    gr = gsub.add_parser("recompiles", help="torch.compile integer-attribute "
+                                            "recompile-storm detector: scan .py source "
+                                            "statically, or a dynamo recompiles log at "
+                                            "runtime")
+    gr.add_argument("paths", nargs="+", metavar="PATH",
+                    help=".py source (static scan) or dynamo recompiles log text")
+    gr.add_argument("--limit", type=_positive_int, metavar="N",
+                    default=guards.DEFAULT_RECOMPILE_LIMIT,
+                    help="recompiles per code object that count as a storm "
+                         "(dynamo cache_size_limit; default 8)")
+    gr.add_argument("--emit", metavar="RECEIPT.json",
+                    help="also write a coreglass/torch-compile-report/v1 receipt "
+                         "for `coreglass xray`")
+    gr.add_argument("--json", action="store_true")
+    gr.set_defaults(fn=lambda a: _guard_cmd(a, gr))
+    gi = gsub.add_parser("iso", help="Iso-Time vs Iso-Token guard: warn when a "
+                                     "speedup claim is iso-token only, with no "
+                                     "wall-clock throughput parity")
+    gi.add_argument("path", help="claim JSON (baseline/candidate or arms, each "
+                               "with tokens and optional wall_s/wall_ms)")
+    gi.add_argument("--json", action="store_true")
+    gi.set_defaults(fn=lambda a: _guard_cmd(a, gi))
+    gq = gsub.add_parser("quant-manifest", help="selective-quantization manifest "
+                                                "guard: conv projections, candidate "
+                                                "selectors and norms must stay "
+                                                "BF16/FP32")
+    gq.add_argument("path", help="manifest JSON (layers/tensors entries or a "
+                                 "flat name->dtype map)")
+    gq.add_argument("--json", action="store_true")
+    gq.set_defaults(fn=lambda a: _guard_cmd(a, gq))
 
     args = ap.parse_args(argv)
     args.fn(args)

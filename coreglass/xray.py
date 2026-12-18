@@ -71,6 +71,18 @@ Timeline traces (one span model: track, name, start, duration):
                        cell check — naive vs optimized kernel times plus
                        the profiler metrics that prove the strategy engaged
 
+Integrity guards (`coreglass guard` and the Workbook #75/#76 checks):
+
+  torch compile report schema "coreglass/torch-compile-report/v1": per
+                       code-object recompile counts and guard-failure reasons
+                       — recompile storms and integer-attribute guards
+  iso claim            schema "coreglass/iso-claim/v1": a speedup claim with
+                       per-arm token counts and wall times — iso-token-only
+                       evidence without wall-clock parity is flagged
+  quant manifest       schema "coreglass/quant-manifest/v1": per-tensor dtype
+                       rows of a selective-quantization manifest — FP8/INT4 on
+                       conv/selector/norm tensors is a violation
+
 Compile statistics:
 
   mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
@@ -92,7 +104,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates
+from coreglass import bench_gates, guards
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -2720,6 +2732,97 @@ def _cuverflo_scan(d, path):
     return out
 
 
+def _torch_compile_report(d, path):
+    """`coreglass guard recompiles --emit` (schema "coreglass/torch-compile-report/v1"):
+    per code-object recompile counts plus the guard-failure reasons dynamo logged
+    (TORCH_LOGS=recompiles). The integer-attribute guards the Workbook #75 detector
+    names — `self.layer_idx == 0` specializations that collapse training TFLOPS —
+    are flagged here; storms are code objects at or past the recompile limit."""
+    src = _src(path)
+    limit = _dump_num(d.get("recompile_limit")) or guards.DEFAULT_RECOMPILE_LIMIT
+    out = {"tool": "coreglass", "kind": "torch-compile-report", "attribution": [],
+           "headroom": [], "flags": [], "compile": [],
+           "meta": {"recompile_limit": limit, "code_objects": 0}}
+    storms = int_guards = 0
+    for o in d.get("code_objects") or []:
+        name = o.get("name", "?")
+        n = _dump_num(o.get("recompiles"))
+        out["meta"]["code_objects"] += 1
+        out["attribution"].append(_att("host", f"{name} recompiles", n,
+                                       "recompiles", src))
+        if n >= limit:
+            storms += 1
+            out["flags"].append(
+                f"{name}: {n} recompiles at limit {limit} — recompile storm, "
+                "the graph runs eager past the dynamo cache budget")
+        for g in o.get("guard_failures") or []:
+            reason = g.get("reason", "") if isinstance(g, dict) else str(g)
+            attr = guards.int_guard_attr(reason)
+            if attr:
+                int_guards += 1
+                out["flags"].append(
+                    f"{name}: guard on integer attribute self.{attr} "
+                    f"({reason}) — specialize once as a boolean flag instead "
+                    "of recompiling per int value")
+    out["compile"].append(_comp("host", "code objects seen",
+                                out["meta"]["code_objects"], "objects", src))
+    out["compile"].append(_comp("host", "recompile storms", storms, "objects", src))
+    out["compile"].append(_comp("host", "integer-attribute guards", int_guards,
+                                "guards", src))
+    return out
+
+
+def _iso_claim(d, path):
+    """A `coreglass/iso-claim/v1` speedup-claim record: baseline and candidate
+    arms with token counts and optional wall times. The Iso-Time vs Iso-Token
+    guard (Workbook #75) fails an equal-token comparison that carries no
+    wall-clock throughput parity evidence."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "iso-claim", "attribution": [],
+           "headroom": [], "flags": [], "meta": {}}
+    ok, reasons = guards.iso_token_guard(d)
+    out["meta"]["iso_guard_ok"] = ok
+    out["flags"] += [f"iso guard: {r}" for r in reasons]
+    claimed = d.get("speedup", d.get("claim"))
+    if isinstance(claimed, (int, float)) and not isinstance(claimed, bool):
+        out["attribution"].append(_att("host", "claimed speedup", claimed, "x", src,
+                                       prov="measured"))
+    for name, arm in (("baseline", d.get("baseline")), ("candidate", d.get("candidate"))):
+        if isinstance(arm, dict):
+            wall = arm.get("wall_s") or (
+                arm["wall_ms"] / 1000.0 if isinstance(arm.get("wall_ms"), (int, float)) else None)
+            if isinstance(arm.get("tokens"), (int, float)) and wall:
+                out["attribution"].append(_att(
+                    "host", f"{name} wall-clock throughput",
+                    round(arm["tokens"] / wall, 2), "tok/s", src))
+    return out
+
+
+def _quant_manifest(d, path):
+    """`coreglass guard quant-manifest --emit` (schema "coreglass/quant-manifest/v1"):
+    a selective-quantization manifest — per-tensor dtype rows for a model or
+    drafter. Workbook #76's guard fails closed: FP8/INT4 on a conv projection,
+    candidate selector or norm tensor is a violation, and a protected tensor
+    with no recorded dtype is unverified."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "quant-manifest", "attribution": [],
+           "headroom": [], "flags": [], "meta": {}}
+    entries = guards.quant_manifest_entries(d)
+    protected = [n for n, _t in entries
+                 if any(p in n.lower() for p in guards.PROTECTED_NAME_PATTERNS)]
+    ok, violations = guards.quant_manifest_guard(d)
+    out["meta"]["entries"] = len(entries)
+    out["meta"]["protected_entries"] = len(protected)
+    out["meta"]["guard_ok"] = ok
+    out["flags"] += [f"quant manifest: {v}" for v in violations]
+    out["attribution"].append(_att("host", "manifest tensors", len(entries),
+                                   "tensors", src))
+    out["attribution"].append(_att("host", "protected tensors (conv/selector/norm)",
+                                   len(protected), "tensors", src,
+                                   note=", ".join(protected[:8]) or None))
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -2782,6 +2885,12 @@ def _detect_json(d):
         return "coda-dma"
     if schema == "coreglass/coda-smcopy/1":
         return "coda-smcopy"
+    if schema == "coreglass/torch-compile-report/v1":
+        return "torch-compile-report"
+    if schema == "coreglass/iso-claim/v1":
+        return "iso-claim"
+    if schema == "coreglass/quant-manifest/v1":
+        return "quant-manifest"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2844,7 +2953,10 @@ def parse(path):
                       "twincore-parity": _twincore_parity,
                       "cuverflo-scan": _cuverflo_scan,
                       "coda-dma": _coda_dma, "coda-smcopy": _coda_smcopy,
-                      "dally-tax": _dally_tax_receipt}[kind]
+                      "dally-tax": _dally_tax_receipt,
+                      "torch-compile-report": _torch_compile_report,
+                      "iso-claim": _iso_claim,
+                      "quant-manifest": _quant_manifest}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
