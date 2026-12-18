@@ -2216,6 +2216,37 @@ class V03Diagnostics(unittest.TestCase):
         self.assertEqual(len(rec["flags"]), 1)
         self.assertIn("malformed", rec["flags"][0])
 
+    def test_coda_smcopy_negative_busy_flagged(self):
+        d = {"schema": "coreglass/coda-smcopy/1",
+             "kernel_busy_s": -0.7, "overlapped_s": 0.3}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-smcopy.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("malformed", rec["flags"][0])
+        self.assertEqual(rec["compile"], [])
+
+    def test_coda_dma_mixed_legs_message_matches_behavior(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": [{"pages": 2, "bytes": 8192}, "junk"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("rate computed from 1 valid leg(s) only", rec["flags"][0])
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["pages per transfer"]["value"], 2.0)
+
+    def test_coda_dma_bool_counts_refused(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": True, "pages": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("malformed", rec["flags"][0])
+        self.assertEqual(rec["attribution"], rec["attribution"][:1])
+
     def test_coda_smcopy_non_numeric_busy_flagged(self):
         d = {"schema": "coreglass/coda-smcopy/1",
              "kernel_busy_s": "oops", "overlapped_s": 0.5}
