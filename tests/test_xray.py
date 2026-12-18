@@ -641,6 +641,19 @@ class Timelines(unittest.TestCase):
         self.assertIn("no kernel rows in the receipt", rec["flags"])
         self.assertTrue(any("cb_weighted" in f for f in rec["flags"]))
         self.assertFalse(any("under-filled grid" in f for f in rec["flags"]))
+        # a string "true"/"false" is not the producer's boolean: it invents no finding
+        for text in ("true", "false", 1, ""):
+            rec = parsed({"schema_version": "metal_xray.dispatch_profile.v1",
+                          "chip": {"gpu_cores": 38}, "total_gpu_ms": 10.0,
+                          "kernels": [{"name": "k", "gpu_ms": 10.0, "avg_tgs_per_call": 1.0,
+                                       "low_grid_warning": text}]})
+            self.assertEqual(rec["headroom"], [])
+            self.assertFalse(any("under-filled grid" in f for f in rec["flags"]))
+        # a dispatch count that is not a number leaves the span count empty, not a string
+        rec = parsed({"schema_version": "metal_xray.dispatch_profile.v1", "chip": {"gpu_cores": 38},
+                      "total_gpu_ms": 10.0, "total_dispatches": "64",
+                      "kernels": [{"name": "k", "gpu_ms": 10.0, "avg_tgs_per_call": 1.0}]})
+        self.assertIsNone(rec["timeline"][0]["spans"])
 
     def test_cuda_trace_analysis_hotspots(self):
         rec = parsed(CUDA_TRACE)

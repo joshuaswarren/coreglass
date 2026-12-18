@@ -1400,7 +1400,7 @@ def _metal_dispatch_profile(d, path):
         if per_core and int(per_core.group(1)) <= 2:
             out["flags"].append(f"{name}: {tier} — the threadgroup memory allows "
                                 f"{per_core.group(1)} threadgroup(s) per core, an occupancy ceiling")
-        if k.get("low_grid_warning") and isinstance(tgs, (int, float)) and not isinstance(tgs, bool) \
+        if k.get("low_grid_warning") is True and isinstance(tgs, (int, float)) and not isinstance(tgs, bool) \
                 and isinstance(cores, (int, float)) and not isinstance(cores, bool):
             out["flags"].append(f"{name}: avg {tgs} TGs/dispatch against {cores} GPU cores — under-filled grid")
             under_filled.append((share or 0.0, name, tgs))
@@ -1412,8 +1412,10 @@ def _metal_dispatch_profile(d, path):
                                      note="ceiling: every GPU core running one threadgroup"))
     total = d.get("total_gpu_ms")
     if isinstance(total, (int, float)) and not isinstance(total, bool):
+        spans = d.get("total_dispatches")
         out["timeline"].append({"track": "gpu", "label": "dispatch profile",
-                                "spans": d.get("total_dispatches"), "busy_ms": round(total, 3),
+                                "spans": spans if isinstance(spans, int) and not isinstance(spans, bool) else None,
+                                "busy_ms": round(total, 3),
                                 "wall_ms": None, "busy_pct": None, "median_us": None, "p99_us": None,
                                 "prov": "measured", "src": src})
     ratio = d.get("exact_dispatch_ratio")
