@@ -2034,5 +2034,94 @@ Spilled SGPRs: 0
 """
 
 
+
+TWINCORE = {
+    "schema": "coreglass/twincore-parity/1",
+    "kernel": "rmsnorm_fused",
+    "pairs": [
+        {"tile": "t0", "ref_digest": "aabbccdd", "cand_digest": "aabbccdd",
+         "ref_sum": 1.5, "cand_sum": 1.5, "elements": 4096},
+        {"tile": "t1", "ref_digest": "11223344", "cand_digest": "ffee0011",
+         "ref_sum": 2.5, "cand_sum": 2.5000001, "elements": 4096},
+    ],
+}
+
+CUVERFLO = {
+    "schema": "coreglass/cuverflo-scan/1",
+    "kernel": "qmm_q4",
+    "targets": [
+        {"ir": "ptx", "instructions": ["mad.lo.u32", "ld.global.v4", "dp4a.s32.s32"],
+         "unsupported": ["dp4a.s32.s32"]},
+        {"ir": "spirv", "instructions": ["OpFAdd", "OpUDot"], "unsupported": []},
+        {"ir": "air", "instructions": ["simd_dot"], "unsupported": ["simd_dot"]},
+    ],
+}
+
+
+class V03ParityAndIR(unittest.TestCase):
+    def test_twincore_flags_mismatched_pairs_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", TWINCORE)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("t1", flags)
+        self.assertIn("rmsnorm_fused", flags)
+        self.assertNotIn("tile t0 ", flags)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 1)
+        head = next(h for h in rec["headroom"] if "bit-exact" in h["label"])
+        self.assertEqual(head["value"], 50.0)
+
+    def test_twincore_all_exact_is_clean(self):
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": "x", "cand_digest": "x",
+                        "elements": 8}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 0)
+
+    def test_cuverflo_flags_unsupported_per_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cv.json", CUVERFLO)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("dp4a.s32.s32", flags)
+        self.assertIn("ptx", flags)
+        self.assertIn("simd_dot", flags)
+        self.assertIn("air", flags)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["ptx instructions"]["value"], 3)
+        self.assertEqual(rows["spirv unsupported"]["value"], 0)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["targets scanned"], 3)
+        self.assertEqual(comp["incompatible instructions"], 2)
+
+    def test_cuverflo_clean_targets_pass(self):
+        d = {"schema": "coreglass/cuverflo-scan/1", "kernel": "k",
+             "targets": [{"ir": "ptx", "instructions": ["mad.lo.u32"],
+                          "unsupported": []}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cv.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+
+    def test_new_schemas_reach_report_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [write(tmp, n, o) for n, o in (("t.json", TWINCORE),
+                                                   ("v.json", CUVERFLO))]
+            rep = xray.ingest(paths)
+        tools = set(rep["tools"])
+        self.assertIn("coreglass:twincore-parity", tools)
+        self.assertIn("coreglass:cuverflo-scan", tools)
+        md = xray.markdown(rep)
+        self.assertIn("rmsnorm_fused", md)
+        self.assertIn("dp4a.s32.s32", md)
+
+
 if __name__ == "__main__":
     unittest.main()

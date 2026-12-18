@@ -2405,6 +2405,70 @@ def _bw_profile(d, path):
     return out
 
 
+def _twincore_parity(d, path):
+    """`coreglass twincore --out` (schema "coreglass/twincore-parity/1"):
+    reduction-tile bit-exactness pairs (arXiv:2612.28716) — a reference and a
+    candidate tile digest per reduction tile. Any digest mismatch is a
+    reduction-order change, never a rounding drift: flag it by name."""
+    src = _src(path)
+    kernel = d.get("kernel", "?")
+    out = {"tool": "coreglass", "kind": "twincore-parity", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"kernel": kernel}}
+    exact = mism = 0
+    for pair in d.get("pairs") or []:
+        tile = pair.get("tile", "?")
+        rd, cd = pair.get("ref_digest"), pair.get("cand_digest")
+        out["attribution"].append(_att(
+            "gpu", f"tile {tile}", 1 if rd == cd else 0, "exact", src,
+            note=f"ref {rd} vs cand {cd}, {pair.get('elements', '?')} elements"
+                 if rd != cd else None))
+        if rd == cd:
+            exact += 1
+        else:
+            mism += 1
+            out["flags"].append(
+                f"{kernel} tile {tile}: candidate digest {cd} differs from reference "
+                f"{rd} — reduction order changed, not bit-exact")
+    out["compile"].append(_comp("gpu", "bit-exact pairs", exact, "pairs", src))
+    out["compile"].append(_comp("gpu", "mismatched pairs", mism, "pairs", src))
+    out["compile"].append(_comp("gpu", "tiles compared", exact + mism, "tiles", src))
+    if exact + mism:
+        out["headroom"].append(_head(
+            f"{kernel} bit-exact tile share", 100.0 * exact / (exact + mism),
+            100.0, "%", src, prov="measured",
+            note="reference-vs-candidate digest matches"))
+    return out
+
+
+def _cuverflo_scan(d, path):
+    """`coreglass cuverflo --out` (schema "coreglass/cuverflo-scan/1"): post-compile
+    incompatible-instruction scan (arXiv:2612.29125) — per-target IR instruction
+    lists (ptx/spirv/air) with the target's rejected opcodes. Any unsupported
+    instruction is a silent-corruption or codegen-fallback risk: flag per target."""
+    src = _src(path)
+    kernel = d.get("kernel", "?")
+    out = {"tool": "coreglass", "kind": "cuverflo-scan", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"kernel": kernel}}
+    scanned = bad = 0
+    for t in d.get("targets") or []:
+        ir = t.get("ir", "?")
+        instrs = t.get("instructions") or []
+        unsup = t.get("unsupported") or []
+        scanned += 1
+        out["attribution"].append(_att("gpu", f"{ir} instructions", len(instrs),
+                                       "instrs", src))
+        out["attribution"].append(_att("gpu", f"{ir} unsupported", len(unsup),
+                                       "instrs", src,
+                                       note=", ".join(unsup) if unsup else None))
+        for op in unsup:
+            bad += 1
+            out["flags"].append(f"{kernel} {ir}: {op} is unsupported by the target — "
+                                "incompatible instruction emitted")
+    out["compile"].append(_comp("gpu", "targets scanned", scanned, "targets", src))
+    out["compile"].append(_comp("gpu", "incompatible instructions", bad, "instrs", src))
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -2457,6 +2521,10 @@ def _detect_json(d):
         return "cp-kv"
     if schema == "coreglass/bw/1":
         return "bw"
+    if schema == "coreglass/twincore-parity/1":
+        return "twincore-parity"
+    if schema == "coreglass/cuverflo-scan/1":
+        return "cuverflo-scan"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2515,7 +2583,9 @@ def parse(path):
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
-                      "cp-kv": _cp_kv, "bw": _bw_profile}[kind]
+                      "cp-kv": _cp_kv, "bw": _bw_profile,
+                      "twincore-parity": _twincore_parity,
+                      "cuverflo-scan": _cuverflo_scan}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
