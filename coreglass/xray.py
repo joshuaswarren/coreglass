@@ -934,7 +934,8 @@ def _cuda_profile(d, path):
     used_labels = set()
     for i, k in enumerate(_dicts(ncu.get("kernels"))):
         name = k.get("short_name") or k.get("kernel") or "?"
-        sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct") if k.get(key) is not None]
+        sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct")
+               if isinstance(k.get(key), (int, float)) and not isinstance(k.get(key), bool)]
         if sol:
             bits = []
             if k.get("achieved_occupancy_pct") is not None:
