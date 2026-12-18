@@ -2085,6 +2085,45 @@ class V03ParityAndIR(unittest.TestCase):
         self.assertEqual(comp["bit-exact pairs"], 1)
         self.assertEqual(comp["mismatched pairs"], 0)
 
+    def test_twincore_missing_digests_never_bit_exact(self):
+        # w71: None == None counted an empty receipt as 100% parity. A pair
+        # is bit-exact only when BOTH digests are present non-empty strings;
+        # missing/empty digests are flagged unverified, never exact.
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": None, "cand_digest": None},
+                       {"tile": "t1", "ref_digest": "", "cand_digest": ""},
+                       {"tile": "t2", "ref_digest": "aa", "cand_digest": None},
+                       {"tile": "t3", "ref_digest": "bb", "cand_digest": "bb"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("t0", flags)
+        self.assertIn("t1", flags)
+        self.assertIn("t2", flags)
+        self.assertIn("unverified", flags)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 0)
+        self.assertEqual(comp["unverified pairs"], 3)
+        self.assertEqual(comp["tiles compared"], 4)
+        head = next(h for h in rec["headroom"] if "bit-exact" in h["label"])
+        self.assertEqual(head["value"], 100.0)
+
+    def test_twincore_empty_receipt_has_no_parity_share(self):
+        # All-digests-missing receipt: zero verified pairs, so no
+        # bit-exact share row is emitted at all.
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": None, "cand_digest": None}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 0)
+        self.assertEqual(comp["unverified pairs"], 1)
+        self.assertFalse(any("bit-exact tile share" in h["label"]
+                             for h in rec["headroom"]))
+
     def test_cuverflo_flags_unsupported_per_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "cv.json", CUVERFLO)

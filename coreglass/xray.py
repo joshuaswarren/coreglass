@@ -2414,10 +2414,24 @@ def _twincore_parity(d, path):
     kernel = d.get("kernel", "?")
     out = {"tool": "coreglass", "kind": "twincore-parity", "attribution": [], "headroom": [],
            "flags": [], "compile": [], "meta": {"kernel": kernel}}
-    exact = mism = 0
+    exact = mism = unverified = 0
     for pair in d.get("pairs") or []:
         tile = pair.get("tile", "?")
         rd, cd = pair.get("ref_digest"), pair.get("cand_digest")
+        # A pair is bit-exact only when BOTH digests are present non-empty
+        # strings: None == None would otherwise count an empty receipt as
+        # 100% parity (w71's catch).
+        verified = (isinstance(rd, str) and bool(rd)
+                    and isinstance(cd, str) and bool(cd))
+        if not verified:
+            unverified += 1
+            out["attribution"].append(_att(
+                "gpu", f"tile {tile}", 0, "exact", src,
+                note=f"digests missing or empty (ref {rd!r}, cand {cd!r}) — unverified"))
+            out["flags"].append(
+                f"{kernel} tile {tile}: ref/cand digests missing or empty — "
+                "pair unverified, not counted bit-exact")
+            continue
         out["attribution"].append(_att(
             "gpu", f"tile {tile}", 1 if rd == cd else 0, "exact", src,
             note=f"ref {rd} vs cand {cd}, {pair.get('elements', '?')} elements"
@@ -2431,12 +2445,14 @@ def _twincore_parity(d, path):
                 f"{rd} — reduction order changed, not bit-exact")
     out["compile"].append(_comp("gpu", "bit-exact pairs", exact, "pairs", src))
     out["compile"].append(_comp("gpu", "mismatched pairs", mism, "pairs", src))
-    out["compile"].append(_comp("gpu", "tiles compared", exact + mism, "tiles", src))
+    out["compile"].append(_comp("gpu", "unverified pairs", unverified, "pairs", src))
+    out["compile"].append(_comp("gpu", "tiles compared", exact + mism + unverified,
+                                "tiles", src))
     if exact + mism:
         out["headroom"].append(_head(
             f"{kernel} bit-exact tile share", 100.0 * exact / (exact + mism),
             100.0, "%", src, prov="measured",
-            note="reference-vs-candidate digest matches"))
+            note="reference-vs-candidate digest matches, unverified pairs excluded"))
     return out
 
 
