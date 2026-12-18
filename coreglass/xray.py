@@ -2481,16 +2481,35 @@ def _coda_dma(d, path):
     out = {"tool": "coreglass", "kind": "coda-dma", "attribution": [], "headroom": [],
            "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
     out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
-    transfers = d.get("transfers") or []
-    if transfers:
-        pages = sum(t.get("pages", 0) for t in transfers)
-        nbytes = sum(t.get("bytes", 0) for t in transfers)
-        n = len(transfers)
+    # Accept both shapes Coda's harness emits: per-transfer legs (a list of
+    # dicts) or aggregates ({transfers, pages, bytes}). Anything else is
+    # malformed, never a crash.
+    transfers = d.get("transfers")
+    malformed = False
+    if isinstance(transfers, list):
+        legs = []
+        for t in transfers:
+            if isinstance(t, dict) and isinstance(t.get("pages"), (int, float)):
+                legs.append(t)
+            else:
+                malformed = True
+        pages = sum(t.get("pages", 0) for t in legs)
+        nbytes = sum(t.get("bytes", 0) for t in legs if isinstance(t.get("bytes"), (int, float)))
+        n = len(legs)
+    elif isinstance(transfers, (int, float)):
+        n = transfers
+        pages = d.get("pages") if isinstance(d.get("pages"), (int, float)) else None
+        nbytes = d.get("bytes") if isinstance(d.get("bytes"), (int, float)) else None
+        if pages is None or n < 0:
+            malformed = True
     else:
-        pages = d.get("pages", 0)
-        nbytes = d.get("bytes", 0)
-        n = d.get("transfers", 0)
-    if not n:
+        malformed = True
+        n, pages, nbytes = 0, None, None
+    if malformed:
+        out["flags"].append("coda-dma receipt malformed: transfers/pages/bytes not numeric or negative; no rate computed")
+    if not n or pages is None or pages < 0:
+        if not malformed:
+            out["flags"].append("coda-dma receipt carries no usable transfer/pages counts; no rate computed")
         return out
     per = pages / n
     out["attribution"].append(_att("gpu", "DMA transfers", n, "transfers", src))
@@ -2503,7 +2522,8 @@ def _coda_dma(d, path):
     if per < 2.0:
         out["flags"].append(
             f"{per:.1f} pages/transfer across {n} DMA transfers — under-coalesced; "
-            f"each ~4 KiB page pays full transfer setup (Coda: batch contiguous pages)")
+            f"each page (page size from the harness, typically 4 KiB) pays full "
+            f"transfer setup (Coda: batch contiguous pages)")
     return out
 
 
@@ -2521,6 +2541,12 @@ def _coda_smcopy(d, path):
     nbytes = d.get("copy_bytes", 0)
     busy = d.get("kernel_busy_s")
     overlapped = d.get("overlapped_s")
+    numeric = (isinstance(copies, (int, float)) and isinstance(nbytes, (int, float))
+               and (busy is None or isinstance(busy, (int, float)))
+               and (overlapped is None or isinstance(overlapped, (int, float))))
+    if not numeric:
+        out["flags"].append("coda-smcopy receipt malformed: copies/bytes/window fields not numeric; no share computed")
+        return out
     if copies:
         out["attribution"].append(_att("gpu", "SM copies", copies, "copies", src))
     if nbytes:

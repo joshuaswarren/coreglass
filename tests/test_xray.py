@@ -2182,6 +2182,50 @@ class V03Diagnostics(unittest.TestCase):
             rec = xray.parse(p)
         self.assertEqual(rec["flags"], [])
 
+    def test_coda_dma_aggregate_shape(self):
+        # w70's aggregate: transfers/pages/bytes as plain numbers.
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": 6, "pages": 9, "bytes": 36864}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["DMA transfers"]["value"], 6)
+        self.assertEqual(rows["pages transferred"]["value"], 9)
+        self.assertAlmostEqual(rows["pages per transfer"]["value"], 1.5, places=6)
+        self.assertIn("under-coalesced", "; ".join(rec["flags"]))
+
+    def test_coda_dma_malformed_legs_flagged_not_crash(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": [1, 2, "x"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("malformed", rec["flags"][0])
+        # no numeric rows computed from garbage
+        rows = {a["label"] for a in rec["attribution"]}
+        self.assertNotIn("pages per transfer", rows)
+
+    def test_coda_dma_negative_aggregate_flagged(self):
+        d = {"schema": "coreglass/coda-dma/1",
+             "transfers": -5, "pages": -9}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-dma.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("malformed", rec["flags"][0])
+
+    def test_coda_smcopy_non_numeric_busy_flagged(self):
+        d = {"schema": "coreglass/coda-smcopy/1",
+             "kernel_busy_s": "oops", "overlapped_s": 0.5}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "coda-smcopy.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(len(rec["flags"]), 1)
+        self.assertIn("malformed", rec["flags"][0])
+        self.assertEqual(rec["compile"], [])
+
     def test_bw_profile_rates_crossover_and_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "bw.json", BW_PROFILE)
