@@ -595,6 +595,13 @@ class Timelines(unittest.TestCase):
              "top_stalls": [{"stall": "barrier", "value": 15.0, "unit": "%"}]}]}})
         stall_labels = [r["label"] for r in dup["attribution"] if "warp stall" in r["label"]]
         self.assertEqual(sorted(stall_labels), ["t warp stall", "t warp stall [1]"])  # distinct diff keys
+        # string and boolean SOL fields never reach max(): a receipt with "55" parses without a raise
+        # and the numeric axis still produces the headroom row
+        str_sol = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"kernel": "k", "short_name": "k", "sol_bw_pct": "55", "sol_memory_pct": 55.0,
+             "sol_compute_pct": True, "top_stalls": []}]}})
+        self.assertEqual({h["label"] for h in str_sol["headroom"] if h["label"].startswith("SOL")},
+                         {"SOL headroom k"})
 
     def test_cuda_trace_analysis_hotspots(self):
         rec = parsed(CUDA_TRACE)
