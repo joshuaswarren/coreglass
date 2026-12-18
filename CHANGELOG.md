@@ -4,6 +4,13 @@
 
 ### Added
 
+- `coreglass xray` reads metal-xray's `dispatch-profile` receipt
+  (`metal_xray.dispatch_profile.v1`), which the parser skipped because it
+  carries no `schema` or `kind` field. Per kernel: GPU time and share, the
+  static threadgroup SRAM the kernel asks for against the chip's per-core
+  pool, the threadgroups per dispatch against the chip's GPU cores (both as
+  modeled headroom), and the under-filled-grid flag. The dispatch total joins
+  the timeline, and a command-buffer-weighted attribution mode is flagged.
 - `coreglass xray` reads the Nsight Compute warp-stall counters a cuda-xray
   `profile` receipt carries (`top_stalls`, the `smsp__warp_issue_stalled_*`
   family): one attribution row per kernel for the dominant stall with the
