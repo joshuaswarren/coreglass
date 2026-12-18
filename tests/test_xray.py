@@ -1989,7 +1989,9 @@ class V03Diagnostics(unittest.TestCase):
         self.assertEqual(comp["kernels at or past the spill cliff"], 0)
 
     def test_spill_cliff_null_regs_does_not_raise(self):
-        # w71: {"regs": null} raised TypeError out of xray.parse.
+        # w71: {"regs": null} raised TypeError out of xray.parse; after the
+        # fix the registers row is skipped for a null value instead of
+        # emitting None.
         d = {"schema": "coreglass/spill-cliff/1", "platform": "rdna4",
              "kernels": [{"name": "k", "regs": None, "spilled_regs": 4},
                          {"name": "k2", "spills": 5, "fills": 2, "regs": None}]}
@@ -1999,6 +2001,27 @@ class V03Diagnostics(unittest.TestCase):
         self.assertEqual(rec["meta"]["kernels"], 2)
         rows = {a["label"]: a for a in rec["attribution"]}
         self.assertEqual(rows["k spilled regs"]["value"], 4)
+        self.assertNotIn("k registers", rows)
+        self.assertNotIn("k2 registers", rows)
+
+    def test_spill_cliff_regs_only_kernel_kept(self):
+        # w71 regression: a kernel with only regs/gprs (no spill columns) is
+        # a valid below-cliff capture — registers row, kernel count and the
+        # headroom share all stay.
+        d = {"schema": "coreglass/spill-cliff/1", "platform": "cuda",
+             "kernels": [{"name": "plain", "isa": "sm90", "regs": 255}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["plain registers"]["value"], 255)
+        self.assertEqual(rec["meta"]["kernels"], 1)
+        self.assertEqual(rec["flags"], [])
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["kernels at or past the spill cliff"], 0)
+        self.assertEqual(comp["captured kernels"], 1)
+        head = next(h for h in rec["headroom"] if "below the spill cliff" in h["label"])
+        self.assertEqual(head["value"], 100.0)
 
     def test_odr_local_and_weak_ignored_unless_definitions_differ(self):
         # w71: local symbols (lowercase nm types) and weak/COMDAT folds are
@@ -2007,22 +2030,27 @@ class V03Diagnostics(unittest.TestCase):
         d = {"schema": "coreglass/odr-elfmap/1", "objects": [
             {"path": "a.so", "symbols": [
                 {"name": "local_fn", "type": "t", "size": 10},
-                {"name": "folded", "type": "W", "size": 100}]},
+                {"name": "folded_w", "type": "W", "size": 100},
+                {"name": "folded_v", "type": "V", "size": 100}]},
             {"path": "b.so", "symbols": [
                 {"name": "local_fn", "type": "t", "size": 10},
-                {"name": "folded", "type": "W", "size": 100}]},
+                {"name": "folded_w", "type": "W", "size": 100},
+                {"name": "folded_v", "type": "V", "size": 100}]},
         ]}
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "odr.json", d)
             rec = xray.parse(p)
         self.assertEqual(rec["flags"], [])
-        # A weak symbol whose two definitions differ IS flagged.
+        # A weak symbol whose two definitions differ IS flagged — both the
+        # W and the V tier (w71 caught V sitting in the local-skip set).
         d["objects"][1]["symbols"][1]["size"] = 200
+        d["objects"][1]["symbols"][2]["size"] = 300
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "odr.json", d)
             rec = xray.parse(p)
         flags = "; ".join(rec["flags"])
-        self.assertIn("folded", flags)
+        self.assertIn("folded_w", flags)
+        self.assertIn("folded_v", flags)
 
     def test_odr_same_object_duplicate_counts_distinct_paths(self):
         # w71: a symbol listed twice in one object reported "2 objects

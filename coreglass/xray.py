@@ -2267,14 +2267,14 @@ def _odr_elfmap(d, path):
     src = _src(path)
     out = {"tool": "coreglass", "kind": "odr-elfmap", "attribution": [], "headroom": [],
            "flags": [], "meta": {"objects": len(d.get("objects") or [])}}
-    # ODR risk tiers: lowercase nm types are file-local symbols (no
-    # cross-object collision) and U is undefined — neither is ever a
-    # duplicate-definition risk. W/V/u/w are weak or COMDAT: the linker
-    # folds them BY DESIGN, so they are only a hazard when the folded
-    # definitions actually differ (differing size) — a silently wrong pick.
-    # Everything else (T/D/B/R/...) is a strong global: any definition in
-    # two objects is a link/AOT failure waiting to happen.
-    _LOCAL = set("UVuvw")
+    # ODR risk tiers: lowercase nm types and u/v/w are file-local or
+    # weak-object symbols the linker always folds safely, and U is
+    # undefined — none is ever a duplicate-definition risk. Uppercase
+    # V/W are weak/COMDAT: folded BY DESIGN, so only a hazard when the
+    # folded definitions actually differ (differing size) — a silently
+    # wrong pick. Everything else (T/D/B/R/...) is a strong global: any
+    # definition in two objects is a link/AOT failure waiting to happen.
+    _LOCAL = set("Uuvw")
     seen = {}
     for obj in d.get("objects") or []:
         p = obj.get("path", "?")
@@ -2291,7 +2291,7 @@ def _odr_elfmap(d, path):
         label = name if len(name) <= 60 else name[:57] + "..."
         dup_in_object = len(paths) < len(hits)
         sizes = {s for s in (_s for _p, _t, _d, _s in hits) if s is not None}
-        weak = all(t in "WVw" for _p, t, _d, _s in hits)
+        weak = all(t in ("V", "W") for _p, t, _d, _s in hits)
         risk = ((len(paths) >= 2 and not weak)
                 or (weak and len(sizes) > 1)
                 or (dup_in_object and len(sizes) > 1))
@@ -2324,6 +2324,10 @@ def _spill_cliff(d, path):
         name = k.get("name", "?")
         isa = k.get("isa", "rdna4")
         regs_raw = k.get("regs", k.get("gprs"))
+        # Every captured kernel counts and carries its registers row when the
+        # dump provides one; a regs-only kernel ({regs:255}) is a valid
+        # capture below the cliff, not an empty record.
+        out["meta"]["kernels"] += 1
         regs = _num(regs_raw) if regs_raw is not None else None
         if k.get("spilled_regs") is not None:
             spilled = _num(k.get("spilled_regs"))
@@ -2332,9 +2336,6 @@ def _spill_cliff(d, path):
                                            note=f"{regs} live regs, "
                                                 f"{_num(k.get('scratch_bytes', 0))} B scratch"
                                                 if regs else None))
-            out["attribution"].append(_att("gpu", f"{name} registers", regs,
-                                           "regs", src))
-            out["meta"]["kernels"] += 1
             if spilled and spilled + (regs or 0) >= cliff:
                 at_cliff += 1
                 out["flags"].append(
@@ -2348,10 +2349,9 @@ def _spill_cliff(d, path):
             out["attribution"].append(_att("gpu", f"{name} spill+fill ops",
                                            spills + fills, "ops", src,
                                            note=f"{spills} spills / {fills} fills"))
-            if regs is not None:
-                out["attribution"].append(_att("gpu", f"{name} registers", regs,
-                                               "regs", src))
-            out["meta"]["kernels"] += 1
+        if regs is not None:
+            out["attribution"].append(_att("gpu", f"{name} registers", regs,
+                                           "regs", src))
     out["compile"].append(_comp("gpu", "kernels at or past the spill cliff",
                                 at_cliff, "kernels", src))
     out["compile"].append(_comp("gpu", "captured kernels", out["meta"]["kernels"],
