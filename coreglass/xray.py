@@ -2249,6 +2249,162 @@ def _ring_timeline(text, path):
     return out
 
 
+# ---------------------------------------------------------------------------
+# v0.3 diagnostics: ODR duplicates, spill cliffs, CP-KV, bandwidth profiler
+# ---------------------------------------------------------------------------
+
+def _odr_elfmap(d, path):
+    """`coreglass odr-scan --out` (schema "coreglass/odr-elfmap/1"): symbol
+    tables from one or more .so/.metallib objects, from `nm -C --defined-only`
+    output or a metallib function table. Cross-object same-name symbols are
+    the ODR hazard: template instantiations and static tables colliding
+    between Metal/C++ kernel headers of one link unit."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "odr-elfmap", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"objects": len(d.get("objects") or [])}}
+    seen = {}
+    for obj in d.get("objects") or []:
+        p = obj.get("path", "?")
+        for sym in obj.get("symbols") or []:
+            name = sym.get("name") or "?"
+            seen.setdefault(name, []).append((p, sym.get("type", "?"),
+                                              sym.get("demangled") or name))
+    dups = {k: v for k, v in seen.items() if len(v) > 1}
+    for name, hits in sorted(dups.items()):
+        paths = ", ".join(p for p, _t, _d in hits)
+        label = name if len(name) <= 60 else name[:57] + "..."
+        out["flags"].append(f"{label}: defined in {len(hits)} objects ({paths}) — ODR "
+                            "duplicate-symbol risk at link/AOT time")
+        out["attribution"].append(_att("gpu", label, len(hits), "objects", src,
+                                       note=paths))
+    for name, hits in sorted(seen.items()):
+        if name in dups:
+            continue
+        out["attribution"].append(_att("gpu", name, 1, "object", src,
+                                       note=f"type {hits[0][1]}: {hits[0][2]}"))
+    return out
+
+
+def _spill_cliff(d, path):
+    """`coreglass spill-cliff --out` (schema "coreglass/spill-cliff/1"): per-kernel
+    register/spill rows in whatever ISA terms the dump provides. The cliff is
+    >=252 registers on register-file ISAs (CUDA sm, RDNA4/AGX VGPR files hit
+    allocation walls near there); AGX/Intel spill+fill op counts stay flagged
+    by the existing shaderdb path, so this schema carries the reg-file rows."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "spill-cliff", "attribution": [], "headroom": [],
+           "flags": [], "compile": [],
+           "meta": {"platform": d.get("platform"), "kernels": 0}}
+    cliff = 252
+    at_cliff = 0
+    for k in d.get("kernels") or []:
+        name = k.get("name", "?")
+        isa = k.get("isa", "rdna4")
+        spilled = k.get("spilled_regs", k.get("spills", 0))
+        regs = k.get("regs", k.get("gprs", 0))
+        if k.get("spilled_regs") is not None:
+            out["attribution"].append(_att("gpu", f"{name} spilled regs", spilled,
+                                           "regs", src,
+                                           note=f"{regs} live regs, "
+                                                f"{k.get('scratch_bytes', 0)} B scratch"
+                                                if regs else None))
+        elif k.get("spills") is not None:
+            out["attribution"].append(_att("gpu", f"{name} spill+fill ops",
+                                           spilled + k.get("fills", 0), "ops", src,
+                                           note=f"{spilled} spills / "
+                                                f"{k.get('fills', 0)} fills"))
+        out["attribution"].append(_att("gpu", f"{name} registers", regs,
+                                       "regs", src))
+        out["meta"]["kernels"] += 1
+        if spilled and spilled + regs >= cliff:
+            at_cliff += 1
+            out["flags"].append(f"{name}: {spilled} spilled regs at {regs} live — "
+                                "past the 252-reg allocation cliff, spills to memory")
+    out["compile"].append(_comp("gpu", "kernels at or past the spill cliff",
+                                at_cliff, "kernels", src))
+    out["compile"].append(_comp("gpu", "captured kernels", out["meta"]["kernels"],
+                                "kernels", src))
+    if out["meta"]["kernels"]:
+        out["headroom"].append(_head(
+            "kernels below the spill cliff", 100.0 * (out["meta"]["kernels"] - at_cliff)
+            / out["meta"]["kernels"], 100.0, "%", src, prov="measured",
+            note="share of captured kernels with no >=252-reg spill"))
+    return out
+
+
+def _cp_kv(d, path):
+    """`coreglass cp-kv --out` (schema "coreglass/cp-kv/1"): per-window KV-cache
+    prefix accounting from a serving loop — queued, evicted, and cache-hit token
+    counts. Eviction against a hot queue is the contention signature this
+    counter exists to catch."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "cp-kv", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    windows = d.get("windows") or []
+    for i, w in enumerate(windows, 1):
+        queued = w.get("queued_tokens", 0)
+        evicted = w.get("evicted_tokens", 0)
+        hits = w.get("cache_hit_tokens", 0)
+        out["attribution"].append(_att("gpu", f"window queued tokens", queued,
+                                       "tokens", src, note=f"window {i}"))
+        if evicted:
+            rate = 100.0 * evicted / queued if queued else 0.0
+            out["flags"].append(f"window {i}: evicting {rate:.0f}% of queued tokens "
+                                f"({evicted}/{queued}) — KV cache thrashing")
+        if i == 1 or evicted:
+            out["attribution"].append(_att("gpu", "window evicted tokens", evicted,
+                                           "tokens", src, note=f"window {i}"))
+    if windows:
+        q = sum(w.get("queued_tokens", 0) for w in windows)
+        e = sum(w.get("evicted_tokens", 0) for w in windows)
+        out["compile"].append(_comp("gpu", "queued tokens, all windows", q, "tokens", src))
+        out["compile"].append(_comp("gpu", "evicted tokens, all windows", e, "tokens", src))
+        out["compile"].append(_comp("gpu", "windows", len(windows), "windows", src))
+    return out
+
+
+def _bw_profile(d, path):
+    """`coreglass bw --out` (schema "coreglass/bw/1"): FreeToken's overlapped
+    simultaneous contention probe — PCIe DMA (B_P) and host CPU GEMV (B_H)
+    measured concurrently, yielding the residual bandwidth B_R, the crossover
+    cache size, and the optimal miss split q* = m * B_P / B_H."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "bw", "attribution": [], "headroom": [],
+           "flags": [], "compile": [],
+           "meta": {"gpu_uuid": d.get("gpu_uuid") or "unknown",
+                    "gpu_name": d.get("gpu_name")}}
+    dp, gp, ov = d.get("dma_probe") or {}, d.get("gemv_probe") or {}, d.get("overlap") or {}
+    b_p = dp.get("bytes", 0) / dp.get("seconds", 1) / 1e9 if dp.get("seconds") else None
+    b_h = gp.get("bytes", 0) / gp.get("seconds", 1) / 1e9 if gp.get("seconds") else None
+    if b_p is not None:
+        out["attribution"].append(_att("gpu", "PCIe DMA rate", round(b_p, 6),
+                                       "GB/s", src, note=f"B_P from {dp.get('bytes')} B"))
+    if b_h is not None:
+        out["attribution"].append(_att("gpu", "host GEMV rate", round(b_h, 6),
+                                       "GB/s", src, note=f"B_H from {gp.get('bytes')} B"))
+    if ov.get("seconds"):
+        out["attribution"].append(_att("gpu", "overlap wall", ov["seconds"], "s", src))
+        alone = (dp.get("seconds", 0) or 0) + (gp.get("seconds", 0) or 0)
+        if alone and ov["seconds"] > alone:
+            out["flags"].append(
+                f"overlapped run ({ov['seconds']} s) slower than the sum of its parts "
+                f"({alone} s) — the two probes contend, not overlap")
+    if b_p and b_h:
+        out["compile"].append(_comp("gpu", "PCIe DMA vs GEMV rate ratio",
+                                    round(b_h / b_p, 6), "x", src))
+        crossover = b_p * gp.get("cache_bytes", 0) / 1e9 if gp.get("cache_bytes") else None
+        if crossover:
+            out["compile"].append(_comp("gpu", "crossover cache size", round(crossover, 6),
+                                        "GB", src))
+        m = d.get("miss_ratio_m") or 1.0
+        q = m * b_p / b_h
+        out["compile"].append(_comp("gpu", "optimal miss split q*", round(q, 6),
+                                    "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -2293,6 +2449,14 @@ def _detect_json(d):
         return "cuda-diff-receipt"
     if d.get("schema_version") == "metal_xray.dispatch_profile.v1":
         return "metal-dispatch-profile"
+    if schema == "coreglass/odr-elfmap/1":
+        return "odr-elfmap"
+    if schema == "coreglass/spill-cliff/1":
+        return "spill-cliff"
+    if schema == "coreglass/cp-kv/1":
+        return "cp-kv"
+    if schema == "coreglass/bw/1":
+        return "bw"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2349,7 +2513,9 @@ def parse(path):
                       "cuda-diff-receipt": _cuda_diff_receipt,
                       "metal-shader-profile": _metal_shader_profile,
                       "metal-stream-xray": _metal_stream_xray,
-                      "metal-dispatch-profile": _metal_dispatch_profile}[kind]
+                      "metal-dispatch-profile": _metal_dispatch_profile,
+                      "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
+                      "cp-kv": _cp_kv, "bw": _bw_profile}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None

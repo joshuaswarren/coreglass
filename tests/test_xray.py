@@ -1864,5 +1864,175 @@ class ParseVariantReceipts(unittest.TestCase):
         self.assertIn("pick winner v2", md)
 
 
+
+# ---------------------------------------------------------------------------
+# v0.3 diagnostics: ODR duplicate symbols, spill cliffs, CP-KV, bw profiler
+# ---------------------------------------------------------------------------
+
+ODR_ELFMAP = {
+    "schema": "coreglass/odr-elfmap/1",
+    "objects": [
+        {"path": "libmlx.so", "format": "so", "symbols": [
+            {"name": "QuantizedBlockLoader<void, 4>", "type": "W",
+             "demangled": "QuantizedBlockLoader<void, 4>::load()"},
+            {"name": "helper_init", "type": "T", "demangled": "helper_init"},
+            {"name": "static_table", "type": "D", "demangled": "static_table"},
+        ]},
+        {"path": "shaders.metallib", "format": "metallib", "symbols": [
+            {"name": "QuantizedBlockLoader<void, 4>", "type": "W",
+             "demangled": "QuantizedBlockLoader<void, 4>::load()"},
+            {"name": "qmm_main", "type": "T", "demangled": "qmm_main"},
+        ]},
+    ],
+}
+
+SPILL_CLIFF = {
+    "schema": "coreglass/spill-cliff/1",
+    "platform": "rdna4",
+    "kernels": [
+        {"name": "qkv_gemm", "isa": "rdna4", "spilled_regs": 0, "regs": 128},
+        {"name": "attn_bwd", "isa": "rdna4", "spilled_regs": 268, "regs": 256,
+         "scratch_bytes": 2048},
+        {"name": "rmsnorm", "isa": "agx", "spills": 12, "fills": 18,
+         "gprs": 66},
+    ],
+}
+
+CPKV = {
+    "schema": "coreglass/cp-kv/1",
+    "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666",
+    "windows": [
+        {"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 0,
+         "cache_hit_tokens": 3800},
+        {"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 2600,
+         "cache_hit_tokens": 400},
+    ],
+}
+
+BW_PROFILE = {
+    "schema": "coreglass/bw/1",
+    "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666",
+    "gpu_name": "RTX 5060 Ti",
+    "dma_probe": {"bytes": 2147483648, "seconds": 2.0},
+    "gemv_probe": {"bytes": 9223372036, "seconds": 2.0,
+                   "cache_bytes": 4096},
+    "overlap": {"seconds": 5.0},
+}
+
+
+class V03Diagnostics(unittest.TestCase):
+    def test_odr_duplicates_flagged_per_symbol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", ODR_ELFMAP)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "coreglass")
+        flags = "; ".join(rec["flags"])
+        self.assertIn("QuantizedBlockLoader", flags)
+        self.assertIn("libmlx.so", flags)
+        self.assertIn("shaders.metallib", flags)
+        self.assertNotIn("helper_init", flags)
+        self.assertNotIn("qmm_main", flags)
+        dup = next(a for a in rec["attribution"] if "QuantizedBlockLoader" in a["label"])
+        self.assertEqual(dup["value"], 2)
+        self.assertEqual(dup["unit"], "objects")
+
+    def test_odr_unique_only_has_no_flags(self):
+        d = {"schema": "coreglass/odr-elfmap/1", "objects": [
+            {"path": "a.so", "format": "so", "symbols": [
+                {"name": "f", "type": "T", "demangled": "f"}]},
+            {"path": "b.so", "format": "so", "symbols": [
+                {"name": "g", "type": "T", "demangled": "g"}]},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+        self.assertEqual(len(rec["attribution"]), 2)
+
+    def test_spill_cliff_flags_252plus_on_reg_isas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", SPILL_CLIFF)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("attn_bwd", flags)
+        self.assertIn("268", flags)
+        self.assertNotIn("qkv_gemm:", flags)
+        # AGX spill-op kernels belong to the shaderdb path, not the cliff gate
+        self.assertTrue(any("rmsnorm" in a["label"] for a in rec["attribution"]))
+
+    def test_spill_cliff_rows_and_compile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", SPILL_CLIFF)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["attn_bwd spilled regs"]["value"], 268)
+        self.assertEqual(rows["qkv_gemm registers"]["value"], 128)
+        self.assertEqual(rec["meta"]["kernels"], 3)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["kernels at or past the spill cliff"], 1)
+
+    def test_cpkv_eviction_rate_and_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cpkv.json", CPKV)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["window evicted tokens"]["value"], 2600)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("evicting", flags)
+        self.assertIn("62%", flags)
+        self.assertNotIn("window 1", flags)
+
+    def test_cpkv_requires_uuid(self):
+        d = {"schema": "coreglass/cp-kv/1", "windows": CPKV["windows"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cpkv.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["gpu uuid"]["value"], "unknown")
+
+    def test_bw_profile_rates_crossover_and_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", BW_PROFILE)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["PCIe DMA rate"]["value"], 1.073742, places=5)
+        self.assertAlmostEqual(rows["host GEMV rate"]["value"], 4.611686018, places=6)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertAlmostEqual(comp["optimal miss split q*"], 0.232831, places=5)
+        self.assertAlmostEqual(comp["crossover cache size"], 0.000004, places=6)
+        self.assertEqual(rec["meta"]["gpu_uuid"], BW_PROFILE["gpu_uuid"])
+
+    def test_bw_overlap_slower_than_sum_flags_contention(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", BW_PROFILE)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("slower than the sum of its parts", flags)
+
+    def test_v03_schemas_reach_report_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [write(tmp, n, o) for n, o in (
+                ("o.json", ODR_ELFMAP), ("c.json", SPILL_CLIFF),
+                ("k.json", CPKV), ("b.json", BW_PROFILE))]
+            rep = xray.ingest(paths)
+        tools = set(rep["tools"])
+        for t in ("coreglass:odr-elfmap", "coreglass:spill-cliff",
+                  "coreglass:cp-kv", "coreglass:bw"):
+            self.assertIn(t, tools)
+        md = xray.markdown(rep)
+        self.assertIn("QuantizedBlockLoader", md)
+        self.assertIn("attn_bwd", md)
+
+    def test_rdna4_shaderdb_spilled_vgprs_surface_in_cliff_terms(self):
+        text = """qmm_q4: SHADER STATS
+*** SHADER STATS ***
+SGPRs: 64
+VGPRs: 256
+Spilled VGPRs: 260
+Spilled SGPRs: 0
+***
+"""
+
+
 if __name__ == "__main__":
     unittest.main()
