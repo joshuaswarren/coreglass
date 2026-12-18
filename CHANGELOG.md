@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `coreglass xray` reads the Nsight Compute warp-stall counters a cuda-xray
+  `profile` receipt carries (`top_stalls`, the `smsp__warp_issue_stalled_*`
+  family): one attribution row per kernel for the dominant stall with the
+  stall-to-transform hint from cuda-xray's playbook, a flag when the dominant
+  stall is an actionable reason at 25% of issue-active or more, and
+  L1/L2 hit rates plus DRAM bytes in the SOL headroom note. Percent-unit
+  stalls win over raw sample counts, so `--diff` compares one stable unit.
+
 ## 0.3.0
 
 ### Added

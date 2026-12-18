@@ -236,7 +236,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
 | metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
-| cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel |
+| cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel, dominant warp stall with the stall-to-transform hint, L1/L2 hit and DRAM bytes |
 | cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
 | omarchy-ane | resident decode `timings.tsv` (`qwen_m2_decode.py`: prompt, step, program, CALL wall ms, exec ms) | per-CALL device exec against the host round-trip around it, per-program exec, steps/s with the host round-trip removed as the ceiling |
 | omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant encoder wall + summed ANE exec_ms, submission counts, hidden/transcript divergence flags |

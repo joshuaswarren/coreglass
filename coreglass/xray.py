@@ -834,6 +834,61 @@ def _cuda_ptxas_sass_text(text, path):
     return out
 
 
+# Ampere+ SchedulerStats stall reasons and the bounded transform each one points at
+# (cuda-xray's playbook "stall-to-transform menu").
+_STALL_HINT = {
+    "long_scoreboard": "DRAM/L2 latency exposed — coalesce, prefetch or double-buffer loads",
+    "short_scoreboard": "shared-memory latency — pad strides or swizzle to kill bank conflicts",
+    "barrier": "__syncthreads imbalance — double-buffer tiles or rebalance warps",
+    "mio_throttle": "MIO queue saturated — widen SMEM ops, hoist LUTs to registers",
+    "lg_throttle": "LSU queue full of narrow global ops — coalesce to 128-bit loads",
+    "wait": "fixed-latency dependency chains — unroll and interleave independent work",
+    "math_pipe_throttle": "math pipe saturated — cut FLOPs/thread or use tensor cores",
+    "not_selected": "issue-bound at healthy occupancy — cut instructions, raising occupancy will not help",
+    "drain": "warps draining at exit",
+    "selected": "issuing — no stall",
+    "branch_resolving": "divergent branch resolution — straighten control flow",
+    "no_instruction": "instruction fetch misses — L1 I-cache thrash",
+    "tex_throttle": "texture/LSU pipe saturated",
+    "sleeping": "warps parked by a sync primitive",
+    "imc_miss": "immediate-constant cache miss",
+    "dispatch_stall": "dispatch port blocked",
+    "css_throttle": "constant-space pipe saturated",
+    "misc": "miscellaneous stall",
+}
+
+
+def _bytes_note(b):
+    for div, unit in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB")):
+        if b >= div:
+            return f"{b / div:.1f} {unit} moved"
+    return f"{b:g} B moved"
+
+
+def _stall_rows(out, ks, name, src):
+    """Attribution row + flag for a receipt's warp-stall counters (`top_stalls`, dominant first).
+    Returns 1 when a row was emitted, so a kernels list without stalls falls back to the
+    receipt's summary-level top_stalls."""
+    stalls = [s for s in ks.get("top_stalls") or []
+              if isinstance(s, dict) and isinstance(s.get("value"), (int, float))]
+    pct = [s for s in stalls if s.get("unit") == "%"]
+    if pct:
+        stalls = pct  # one stable unit so --diff sees a real change, not a unit flip
+    stalls.sort(key=lambda s: -s["value"])
+    if not stalls:
+        return 0
+    dom = stalls[0]
+    hint = _STALL_HINT.get(str(dom.get("stall") or ""))
+    bits = [f"{s['stall']} {s['value']:g}{s.get('unit') or ''}" for s in stalls[:4]]
+    note = "; ".join(bits) + (f" — {hint}" if hint else "")
+    out["attribution"].append(_att("gpu", f"{name} warp stall", dom["value"], dom.get("unit") or "?", src,
+                                   share=None, note=note))
+    if dom.get("unit") == "%" and dom["value"] >= 25.0 and hint \
+            and not str(dom["stall"]).startswith(("selected", "drain")):
+        out["flags"].append(f"{name}: dominant warp stall {dom['stall']} {dom['value']:g}% — {hint}")
+    return 1
+
+
 def _cuda_profile(d, path):
     """cuda-xray `profile --out` (Nsight Systems timeline summary + Nsight Compute kernel metrics)."""
     src = _src(path)
@@ -865,11 +920,26 @@ def _cuda_profile(d, path):
                                               f"{tl.get('largest_gap_us')} us"))
     if tl.get("note"):
         out["flags"].append(str(tl["note"]))
-    for k in _dicts((d.get("kernel_metrics") or {}).get("kernels")):
+    ncu = d.get("kernel_metrics") or {}
+    stall_rows = 0
+    for k in _dicts(ncu.get("kernels")):
+        name = k.get("short_name") or k.get("kernel") or "?"
         sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct") if k.get(key) is not None]
         if sol:
-            out["headroom"].append(_head(f"SOL headroom {k.get('short_name') or k.get('kernel')}", max(sol), 100.0,
-                                         "% SOL", src, note=f"occupancy {k.get('achieved_occupancy_pct')}%"))
+            bits = []
+            if k.get("achieved_occupancy_pct") is not None:
+                bits.append(f"occupancy {k['achieved_occupancy_pct']}%")
+            if k.get("l1_hit_pct") is not None:
+                bits.append(f"L1 hit {k['l1_hit_pct']}%")
+            if k.get("l2_hit_pct") is not None:
+                bits.append(f"L2 hit {k['l2_hit_pct']}%")
+            if isinstance(k.get("dram_bytes"), (int, float)):
+                bits.append(_bytes_note(k["dram_bytes"]))
+            out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
+                                         note="; ".join(bits) or None))
+        stall_rows += _stall_rows(out, k, name, src)
+    if not stall_rows:
+        _stall_rows(out, ncu, "primary kernel", src)  # summary-only receipts
     return out
 
 
