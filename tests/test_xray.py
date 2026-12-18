@@ -534,6 +534,68 @@ class Timelines(unittest.TestCase):
         self.assertEqual(heads["SOL headroom flash_attn"]["value"], 55.0)  # the most saturated axis
         self.assertEqual(rec["flags"], ["ncu needs CAP_SYS_ADMIN"])
 
+    def test_cuda_profile_warp_stalls(self):
+        stalls = [{"stall": "long_scoreboard", "unit": "%", "value": 41.2},
+                  {"stall": "barrier", "unit": "%", "value": 12.0},
+                  {"stall": "imc_miss", "unit": "sample", "value": 9000.0}]
+        rec = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"kernel": "void flash_attn<float>(...)", "short_name": "flash_attn", "sol_bw_pct": 40.0,
+             "sol_memory_pct": 55.0, "achieved_occupancy_pct": 25.0, "l1_hit_pct": 12.5, "l2_hit_pct": 80.0,
+             "dram_bytes": 2.5e9, "top_stalls": stalls}]}})
+        stall = row(rec["attribution"], "flash_attn warp stall")
+        self.assertEqual((stall["value"], stall["unit"]), (41.2, "%"))  # % units win over raw sample counts
+        self.assertIn("long_scoreboard 41.2%", stall["note"])
+        self.assertIn("barrier 12%", stall["note"])
+        self.assertNotIn("sample", stall["note"])
+        self.assertIn("DRAM/L2 latency", stall["note"])
+        self.assertEqual([f for f in rec["flags"] if "dominant warp stall" in f],
+                         ["flash_attn warp stall: dominant warp stall long_scoreboard 41.2% — "
+                          "DRAM/L2 latency exposed — coalesce, prefetch or double-buffer loads"])
+        note = {h["label"]: h for h in rec["headroom"]}["SOL headroom flash_attn"]["note"]
+        self.assertIn("occupancy 25.0%", note)
+        self.assertIn("L1 hit 12.5%", note)
+        self.assertIn("L2 hit 80.0%", note)
+        self.assertIn("2.5 GB moved", note)
+
+    def test_cuda_profile_warp_stall_edges(self):
+        # healthy mix: no flag at 20% (below threshold), none for selected/drain even at 40%
+        calm = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"kernel": "rmsnorm", "short_name": "rmsnorm",
+             "top_stalls": [{"stall": "selected", "value": 40.0, "unit": "%"},
+                            {"stall": "wait", "value": 20.0, "unit": "%"}]}]}})
+        self.assertEqual(row(calm["attribution"], "rmsnorm warp stall")["value"], 40.0)
+        self.assertEqual(calm["flags"], CUDA_PROFILE["warnings"])
+        # boundary: 25.0% flags, 24.9% does not
+        for value, flagged in ((25.0, True), (24.9, False)):
+            rec = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+                {"kernel": "k", "short_name": "k",
+                 "top_stalls": [{"stall": "barrier", "value": value, "unit": "%"}]}]}})
+            self.assertEqual(bool([f for f in rec["flags"] if "dominant warp stall" in f]), flagged)
+        # summary-only receipt: no per-kernel rows, top-level top_stalls still surface
+        only_summary = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [],
+                               "top_stalls": [{"stall": "lg_throttle", "value": 30.0, "unit": "%"}]}})
+        self.assertEqual(row(only_summary["attribution"], "primary kernel warp stall")["value"], 30.0)
+        self.assertTrue(any("coalesce to 128-bit" in f for f in only_summary["flags"]))
+        # no stall counters: no new rows, existing assertions in test_cuda_profile_timeline_summary still hold
+        bare = parsed(CUDA_PROFILE)
+        self.assertNotIn("warp stall", [r["label"] for r in bare["attribution"]])
+        # malformed bodies never raise: kernel_metrics not a dict, stall entries without a
+        # stall name, boolean values, duplicate kernel names that --diff would otherwise sum
+        for bad_ncu in ("bad", True, [1, 2]):
+            broken = parsed({**CUDA_PROFILE, "kernel_metrics": bad_ncu})
+            self.assertNotIn("warp stall", [r["label"] for r in broken["attribution"]])
+        no_name = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"kernel": "k", "short_name": "k",
+             "top_stalls": [{"value": 1.0, "unit": "%"}, {"stall": "wait", "value": True, "unit": "%"}]}]}})
+        self.assertIn("? 1%", row(no_name["attribution"], "k warp stall")["note"])
+        dup = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"id": "0", "kernel": "void t<float>(...)", "short_name": "t",
+             "top_stalls": [{"stall": "wait", "value": 10.0, "unit": "%"}]},
+            {"id": "1", "kernel": "void t<int>(...)", "short_name": "t",
+             "top_stalls": [{"stall": "barrier", "value": 15.0, "unit": "%"}]}]}})
+        stall_labels = [r["label"] for r in dup["attribution"] if "warp stall" in r["label"]]
+        self.assertEqual(sorted(stall_labels), ["t warp stall", "t warp stall [1]"])  # distinct diff keys
+
     def test_cuda_trace_analysis_hotspots(self):
         rec = parsed(CUDA_TRACE)
         self.assertEqual(rec["kind"], "trace-analysis")
