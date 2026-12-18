@@ -2253,6 +2253,11 @@ def _ring_timeline(text, path):
 # v0.3 diagnostics: ODR duplicates, spill cliffs, CP-KV, bandwidth profiler
 # ---------------------------------------------------------------------------
 
+def _num(v):
+    """Coerce a numeric dump field; None/strings/bools are 0."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
 def _odr_elfmap(d, path):
     """`coreglass odr-scan --out` (schema "coreglass/odr-elfmap/1"): symbol
     tables from one or more .so/.metallib objects, from `nm -C --defined-only`
@@ -2262,26 +2267,43 @@ def _odr_elfmap(d, path):
     src = _src(path)
     out = {"tool": "coreglass", "kind": "odr-elfmap", "attribution": [], "headroom": [],
            "flags": [], "meta": {"objects": len(d.get("objects") or [])}}
+    # ODR risk tiers: lowercase nm types are file-local symbols (no
+    # cross-object collision) and U is undefined — neither is ever a
+    # duplicate-definition risk. W/V/u/w are weak or COMDAT: the linker
+    # folds them BY DESIGN, so they are only a hazard when the folded
+    # definitions actually differ (differing size) — a silently wrong pick.
+    # Everything else (T/D/B/R/...) is a strong global: any definition in
+    # two objects is a link/AOT failure waiting to happen.
+    _LOCAL = set("UVuvw")
     seen = {}
     for obj in d.get("objects") or []:
         p = obj.get("path", "?")
         for sym in obj.get("symbols") or []:
             name = sym.get("name") or "?"
-            seen.setdefault(name, []).append((p, sym.get("type", "?"),
-                                              sym.get("demangled") or name))
-    dups = {k: v for k, v in seen.items() if len(v) > 1}
-    for name, hits in sorted(dups.items()):
-        paths = ", ".join(p for p, _t, _d in hits)
-        label = name if len(name) <= 60 else name[:57] + "..."
-        out["flags"].append(f"{label}: defined in {len(hits)} objects ({paths}) — ODR "
-                            "duplicate-symbol risk at link/AOT time")
-        out["attribution"].append(_att("gpu", label, len(hits), "objects", src,
-                                       note=paths))
+            t = sym.get("type", "?")
+            if t in _LOCAL or (len(t) == 1 and t.islower() and t.isalpha()):
+                continue
+            seen.setdefault(name, []).append((p, t,
+                                              sym.get("demangled") or name,
+                                              sym.get("size")))
     for name, hits in sorted(seen.items()):
-        if name in dups:
-            continue
-        out["attribution"].append(_att("gpu", name, 1, "object", src,
-                                       note=f"type {hits[0][1]}: {hits[0][2]}"))
+        paths = sorted({p for p, _t, _d, _s in hits})
+        label = name if len(name) <= 60 else name[:57] + "..."
+        dup_in_object = len(paths) < len(hits)
+        sizes = {s for s in (_s for _p, _t, _d, _s in hits) if s is not None}
+        weak = all(t in "WVw" for _p, t, _d, _s in hits)
+        risk = ((len(paths) >= 2 and not weak)
+                or (weak and len(sizes) > 1)
+                or (dup_in_object and len(sizes) > 1))
+        if risk:
+            out["flags"].append(
+                f"{label}: defined in {len(paths)} objects ({', '.join(paths)}) — "
+                "ODR duplicate-symbol risk at link/AOT time")
+            out["attribution"].append(_att("gpu", label, len(paths), "objects", src,
+                                           note=f"{len(hits)} definitions"))
+        else:
+            out["attribution"].append(_att("gpu", name, len(paths), "object", src,
+                                           note=f"type {hits[0][1]}: {hits[0][2]}"))
     return out
 
 
@@ -2289,8 +2311,9 @@ def _spill_cliff(d, path):
     """`coreglass spill-cliff --out` (schema "coreglass/spill-cliff/1"): per-kernel
     register/spill rows in whatever ISA terms the dump provides. The cliff is
     >=252 registers on register-file ISAs (CUDA sm, RDNA4/AGX VGPR files hit
-    allocation walls near there); AGX/Intel spill+fill op counts stay flagged
-    by the existing shaderdb path, so this schema carries the reg-file rows."""
+    allocation walls near there) and applies ONLY to spilled_regs/reg rows:
+    AGX/Intel spill+fill op counts are operation counts, not register-file
+    occupancy, so they get an attribution row but never trip the cliff."""
     src = _src(path)
     out = {"tool": "coreglass", "kind": "spill-cliff", "attribution": [], "headroom": [],
            "flags": [], "compile": [],
@@ -2300,26 +2323,35 @@ def _spill_cliff(d, path):
     for k in d.get("kernels") or []:
         name = k.get("name", "?")
         isa = k.get("isa", "rdna4")
-        spilled = k.get("spilled_regs", k.get("spills", 0))
-        regs = k.get("regs", k.get("gprs", 0))
+        regs_raw = k.get("regs", k.get("gprs"))
+        regs = _num(regs_raw) if regs_raw is not None else None
         if k.get("spilled_regs") is not None:
+            spilled = _num(k.get("spilled_regs"))
             out["attribution"].append(_att("gpu", f"{name} spilled regs", spilled,
                                            "regs", src,
                                            note=f"{regs} live regs, "
-                                                f"{k.get('scratch_bytes', 0)} B scratch"
+                                                f"{_num(k.get('scratch_bytes', 0))} B scratch"
                                                 if regs else None))
+            out["attribution"].append(_att("gpu", f"{name} registers", regs,
+                                           "regs", src))
+            out["meta"]["kernels"] += 1
+            if spilled and spilled + (regs or 0) >= cliff:
+                at_cliff += 1
+                out["flags"].append(
+                    f"{name}: {spilled} spilled regs at {regs} live — past the "
+                    "252-reg allocation cliff, spills to memory")
         elif k.get("spills") is not None:
+            # Spill+fill op counts (AGX/Intel dumps): operations, not
+            # register-file occupancy — never compared to the 252 cliff.
+            spills = _num(k.get("spills"))
+            fills = _num(k.get("fills"))
             out["attribution"].append(_att("gpu", f"{name} spill+fill ops",
-                                           spilled + k.get("fills", 0), "ops", src,
-                                           note=f"{spilled} spills / "
-                                                f"{k.get('fills', 0)} fills"))
-        out["attribution"].append(_att("gpu", f"{name} registers", regs,
-                                       "regs", src))
-        out["meta"]["kernels"] += 1
-        if spilled and spilled + regs >= cliff:
-            at_cliff += 1
-            out["flags"].append(f"{name}: {spilled} spilled regs at {regs} live — "
-                                "past the 252-reg allocation cliff, spills to memory")
+                                           spills + fills, "ops", src,
+                                           note=f"{spills} spills / {fills} fills"))
+            if regs is not None:
+                out["attribution"].append(_att("gpu", f"{name} registers", regs,
+                                               "regs", src))
+            out["meta"]["kernels"] += 1
     out["compile"].append(_comp("gpu", "kernels at or past the spill cliff",
                                 at_cliff, "kernels", src))
     out["compile"].append(_comp("gpu", "captured kernels", out["meta"]["kernels"],
@@ -2349,6 +2381,8 @@ def _cp_kv(d, path):
         hits = w.get("cache_hit_tokens", 0)
         out["attribution"].append(_att("gpu", f"window queued tokens", queued,
                                        "tokens", src, note=f"window {i}"))
+        out["attribution"].append(_att("gpu", "window cache-hit tokens", hits,
+                                       "tokens", src, note=f"window {i}"))
         if evicted:
             rate = 100.0 * evicted / queued if queued else 0.0
             out["flags"].append(f"window {i}: evicting {rate:.0f}% of queued tokens "
@@ -2359,8 +2393,10 @@ def _cp_kv(d, path):
     if windows:
         q = sum(w.get("queued_tokens", 0) for w in windows)
         e = sum(w.get("evicted_tokens", 0) for w in windows)
+        h = sum(w.get("cache_hit_tokens", 0) for w in windows)
         out["compile"].append(_comp("gpu", "queued tokens, all windows", q, "tokens", src))
         out["compile"].append(_comp("gpu", "evicted tokens, all windows", e, "tokens", src))
+        out["compile"].append(_comp("gpu", "cache-hit tokens, all windows", h, "tokens", src))
         out["compile"].append(_comp("gpu", "windows", len(windows), "windows", src))
     return out
 
@@ -2386,19 +2422,35 @@ def _bw_profile(d, path):
                                        "GB/s", src, note=f"B_H from {gp.get('bytes')} B"))
     if ov.get("seconds"):
         out["attribution"].append(_att("gpu", "overlap wall", ov["seconds"], "s", src))
-        alone = (dp.get("seconds", 0) or 0) + (gp.get("seconds", 0) or 0)
-        if alone and ov["seconds"] > alone:
+        # Contention: the overlapped run should cost about as much as the
+        # longer probe alone (perfect overlap). Past 1.25x the two probes
+        # are fighting for the same bus (<80% of perfect-overlap
+        # efficiency) — flag it. The old sum-of-parts rule missed every
+        # genuinely contended run whose overlap still beat the serial sum
+        # (e.g. 0.9 s overlapped against 0.5 + 0.5 s parts).
+        t_max = max(_num(dp.get("seconds")), _num(gp.get("seconds")))
+        if t_max and ov["seconds"] > 1.25 * t_max:
             out["flags"].append(
-                f"overlapped run ({ov['seconds']} s) slower than the sum of its parts "
-                f"({alone} s) — the two probes contend, not overlap")
+                f"overlapped run ({ov['seconds']} s) is "
+                f"{ov['seconds'] / t_max:.2f}x the longer probe ({t_max} s) — the two "
+                "probes contend instead of overlapping")
     if b_p and b_h:
         out["compile"].append(_comp("gpu", "PCIe DMA vs GEMV rate ratio",
                                     round(b_h / b_p, 6), "x", src))
-        crossover = b_p * gp.get("cache_bytes", 0) / 1e9 if gp.get("cache_bytes") else None
-        if crossover:
-            out["compile"].append(_comp("gpu", "crossover cache size", round(crossover, 6),
-                                        "GB", src))
-        m = d.get("miss_ratio_m") or 1.0
+        # Crossover cache size: the miss pool size m at which fetching via
+        # PCIe (rate B_P) breaks even with computing via GEMV (rate B_H) is
+        # m * B_P / B_H — dimensionless ratio times the pool size in GB.
+        m_bytes = d.get("miss_bytes") or d.get("model_bytes") or gp.get("cache_bytes")
+        if m_bytes:
+            m_gb = m_bytes / 1e9
+            out["compile"].append(_comp("gpu", "crossover cache size",
+                                        round(m_gb * b_p / b_h, 9), "GB", src,
+                                        note=f"m = {m_gb:g} GB"))
+        # q* is the fraction of the miss pool served via PCIe; an explicit 0
+        # miss ratio must survive (or-mask made miss_ratio_m=0 fall back to
+        # 1.0 and report q*=2.0).
+        m = d.get("miss_ratio_m")
+        m = 1.0 if m is None else m
         q = m * b_p / b_h
         out["compile"].append(_comp("gpu", "optimal miss split q*", round(q, 6),
                                     "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
@@ -2470,6 +2522,15 @@ def _cuverflo_scan(d, path):
         ir = t.get("ir", "?")
         instrs = t.get("instructions") or []
         unsup = t.get("unsupported") or []
+        if isinstance(unsup, str):
+            # A bare string iterated per character ("bar.sync" -> flags for
+            # b, a, r, ...) — require a list and flag the malformed receipt.
+            out["flags"].append(
+                f"{kernel} {ir}: 'unsupported' is a string, not a list — "
+                "malformed receipt, no per-instruction scan")
+            scanned += 1
+            continue
+        unsup = unsup or []
         scanned += 1
         out["attribution"].append(_att("gpu", f"{ir} instructions", len(instrs),
                                        "instrs", src))
