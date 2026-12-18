@@ -2322,7 +2322,7 @@ def _ring_timeline(text, path):
 # v0.3 diagnostics: ODR duplicates, spill cliffs, CP-KV, bandwidth profiler
 # ---------------------------------------------------------------------------
 
-def _num(v):
+def _dump_num(v):
     """Coerce a numeric dump field; None/strings/bools are 0."""
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
 
@@ -2397,13 +2397,13 @@ def _spill_cliff(d, path):
         # dump provides one; a regs-only kernel ({regs:255}) is a valid
         # capture below the cliff, not an empty record.
         out["meta"]["kernels"] += 1
-        regs = _num(regs_raw) if regs_raw is not None else None
+        regs = _dump_num(regs_raw) if regs_raw is not None else None
         if k.get("spilled_regs") is not None:
-            spilled = _num(k.get("spilled_regs"))
+            spilled = _dump_num(k.get("spilled_regs"))
             out["attribution"].append(_att("gpu", f"{name} spilled regs", spilled,
                                            "regs", src,
                                            note=f"{regs} live regs, "
-                                                f"{_num(k.get('scratch_bytes', 0))} B scratch"
+                                                f"{_dump_num(k.get('scratch_bytes', 0))} B scratch"
                                                 if regs else None))
             if spilled and spilled + (regs or 0) >= cliff:
                 at_cliff += 1
@@ -2413,8 +2413,8 @@ def _spill_cliff(d, path):
         elif k.get("spills") is not None:
             # Spill+fill op counts (AGX/Intel dumps): operations, not
             # register-file occupancy — never compared to the 252 cliff.
-            spills = _num(k.get("spills"))
-            fills = _num(k.get("fills"))
+            spills = _dump_num(k.get("spills"))
+            fills = _dump_num(k.get("fills"))
             out["attribution"].append(_att("gpu", f"{name} spill+fill ops",
                                            spills + fills, "ops", src,
                                            note=f"{spills} spills / {fills} fills"))
@@ -2470,6 +2470,109 @@ def _cp_kv(d, path):
     return out
 
 
+# Numeric but never bool: isinstance(True, int) is True in Python, and a
+# True/False counter is nonsense, not a 1/0 rate.
+def _num(v):
+    return bool(isinstance(v, (int, float)) and not isinstance(v, bool))
+
+
+def _coda_dma(d, path):
+    """`coreglass coda-dma --out` (schema "coreglass/coda-dma/1"): Coda's
+    coalesced-DMA counter (arXiv:2612.22688) — pages moved per PCIe DMA
+    transfer. One page per transfer means every 4 KiB pays the full
+    transfer setup; a coalesced transfer spreads that setup over many
+    pages, so the average pages-per-transfer is the efficiency number."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "coda-dma", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    # Accept both shapes Coda's harness emits: per-transfer legs (a list of
+    # dicts) or aggregates ({transfers, pages, bytes}). Anything else is
+    # malformed, never a crash.
+    transfers = d.get("transfers")
+    malformed = False
+    if isinstance(transfers, list):
+        legs = []
+        for t in transfers:
+            if isinstance(t, dict) and _num(t.get("pages")) and t["pages"] >= 0:
+                legs.append(t)
+            else:
+                malformed = True
+        pages = sum(t["pages"] for t in legs)
+        nbytes = sum(t["bytes"] for t in legs if _num(t.get("bytes")) and t["bytes"] >= 0)
+        n = len(legs)
+    elif _num(transfers):
+        n = transfers
+        pages = d.get("pages") if _num(d.get("pages")) else None
+        nbytes = d.get("bytes") if _num(d.get("bytes")) else None
+        if pages is None or n < 0:
+            malformed = True
+    else:
+        malformed = True
+        n, pages, nbytes = 0, None, None
+    if malformed:
+        partial = "; no rate computed" if (not n or pages is None) else             f"; rate computed from {n} valid leg(s) only"
+        out["flags"].append("coda-dma receipt malformed: transfers/pages/bytes "
+                            f"not numeric or negative{partial}")
+    if not n or pages is None or pages < 0:
+        if not malformed:
+            out["flags"].append("coda-dma receipt carries no usable transfer/pages counts; no rate rows emitted")
+        return out
+    per = pages / n
+    out["attribution"].append(_att("gpu", "DMA transfers", n, "transfers", src))
+    out["attribution"].append(_att("gpu", "pages transferred", pages, "pages", src))
+    out["attribution"].append(_att("gpu", "pages per transfer", round(per, 6),
+                                   "pages/transfer", src))
+    if nbytes:
+        out["compile"].append(_comp("gpu", "bytes moved by DMA", nbytes, "bytes", src))
+    out["compile"].append(_comp("gpu", "transfers", n, "transfers", src))
+    if per < 2.0:
+        out["flags"].append(
+            f"{per:.1f} pages/transfer across {n} DMA transfers — under-coalesced; "
+            f"each page (page size from the harness, typically 4 KiB) pays full "
+            f"transfer setup (Coda: batch contiguous pages)")
+    return out
+
+
+def _coda_smcopy(d, path):
+    """`coreglass coda-smcopy --out` (schema "coreglass/coda-smcopy/1"): Coda's
+    SM-copy interference counter (arXiv:2612.22688) — SM-driven copies run
+    overlapped with kernel execution, and the overlapped share of the kernel
+    window is how much of the kernel's time the copies contend for."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "coda-smcopy", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    copies = d.get("copies", 0)
+    nbytes = d.get("copy_bytes", 0)
+    busy = d.get("kernel_busy_s")
+    overlapped = d.get("overlapped_s")
+    numeric = (_num(copies) and _num(nbytes)
+               and (busy is None or (_num(busy) and busy > 0))
+               and (overlapped is None or _num(overlapped)))
+    if not numeric:
+        out["flags"].append("coda-smcopy receipt malformed: copies/bytes/window fields not numeric; no share computed")
+        return out
+    if copies:
+        out["attribution"].append(_att("gpu", "SM copies", copies, "copies", src))
+    if nbytes:
+        out["attribution"].append(_att("gpu", "SM copy bytes", nbytes, "bytes", src))
+        out["compile"].append(_comp("gpu", "SM copy bytes", nbytes, "bytes", src))
+    if busy and overlapped is not None:
+        share = min(overlapped / busy, 1.0)
+        out["attribution"].append(_att("gpu", "kernel busy window", busy, "s", src))
+        out["attribution"].append(_att("gpu", "copy-overlapped window", overlapped, "s", src))
+        out["compile"].append(_comp("gpu", "copy/kernel interference share",
+                                    round(share, 6), "share", src))
+        if share > 0.25:
+            out["flags"].append(
+                f"SM copies overlap {100.0 * share:.0f}% of the kernel busy window — "
+                f"copy/kernel contention; move copies off the kernel's SMs or shrink the copy")
+    return out
+
+
 def _bw_profile(d, path):
     """`coreglass bw --out` (schema "coreglass/bw/1"): FreeToken's overlapped
     simultaneous contention probe — PCIe DMA (B_P) and host CPU GEMV (B_H)
@@ -2481,8 +2584,10 @@ def _bw_profile(d, path):
            "meta": {"gpu_uuid": d.get("gpu_uuid") or "unknown",
                     "gpu_name": d.get("gpu_name")}}
     dp, gp, ov = d.get("dma_probe") or {}, d.get("gemv_probe") or {}, d.get("overlap") or {}
-    b_p = dp.get("bytes", 0) / dp.get("seconds", 1) / 1e9 if dp.get("seconds") else None
-    b_h = gp.get("bytes", 0) / gp.get("seconds", 1) / 1e9 if gp.get("seconds") else None
+    dp_s = _dump_num(dp.get("seconds")) or None
+    gp_s = _dump_num(gp.get("seconds")) or None
+    b_p = _dump_num(dp.get("bytes")) / dp_s / 1e9 if dp_s else None
+    b_h = _dump_num(gp.get("bytes")) / gp_s / 1e9 if gp_s else None
     if b_p is not None:
         out["attribution"].append(_att("gpu", "PCIe DMA rate", round(b_p, 6),
                                        "GB/s", src, note=f"B_P from {dp.get('bytes')} B"))
@@ -2497,7 +2602,7 @@ def _bw_profile(d, path):
         # efficiency) — flag it. The old sum-of-parts rule missed every
         # genuinely contended run whose overlap still beat the serial sum
         # (e.g. 0.9 s overlapped against 0.5 + 0.5 s parts).
-        t_max = max(_num(dp.get("seconds")), _num(gp.get("seconds")))
+        t_max = max(_dump_num(dp.get("seconds")), _dump_num(gp.get("seconds")))
         if t_max and ov["seconds"] > 1.25 * t_max:
             out["flags"].append(
                 f"overlapped run ({ov['seconds']} s) is "
@@ -2673,6 +2778,10 @@ def _detect_json(d):
         return "cuverflo-scan"
     if schema == "coreglass/dally-tax/1":
         return "dally-tax"
+    if schema == "coreglass/coda-dma/1":
+        return "coda-dma"
+    if schema == "coreglass/coda-smcopy/1":
+        return "coda-smcopy"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2734,6 +2843,7 @@ def parse(path):
                       "cp-kv": _cp_kv, "bw": _bw_profile,
                       "twincore-parity": _twincore_parity,
                       "cuverflo-scan": _cuverflo_scan,
+                      "coda-dma": _coda_dma, "coda-smcopy": _coda_smcopy,
                       "dally-tax": _dally_tax_receipt}[kind]
                 return fn(d, path)
         if isinstance(d, list):
