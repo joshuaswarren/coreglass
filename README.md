@@ -250,6 +250,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | pick cache `pick.json` (`cuda-xray-pick-cache/3`) | per-SM index of cached pick winners |
 | cuda-xray | `diff-test` receipt (`cuda-xray-diff-receipt/3`) | parity outcome, pick eligibility and bug-category flags for a variant set |
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
+| metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to

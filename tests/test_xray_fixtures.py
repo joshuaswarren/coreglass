@@ -34,7 +34,8 @@ class FixtureIngest(unittest.TestCase):
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
             "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
-            "metal-xray:timeline", "perf:stat", "shaderdb:agx/xe-stats", "vulkan:compile-stats",
+            "metal-xray:timeline", "metal-xray:dispatch-profile", "perf:stat",
+            "shaderdb:agx/xe-stats", "vulkan:compile-stats",
             "vulkan:timeline"})
         # only the deliberately unrecognized prose file is skipped
         self.assertEqual(len(self.report["skipped"]), 1)
@@ -63,6 +64,28 @@ class FixtureIngest(unittest.TestCase):
         self.assertEqual(mem["prov"], "modeled")
         regs = next(r for r in rows if r["label"] == "live registers (AIR proxy)")
         self.assertEqual(regs["value"], 96)
+
+    def test_metal_dispatch_profile_occupancy(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:dispatch-profile"]
+        matmul = next(r for r in rows if r["label"] == "mlx::core::matmul_kernel<float>")
+        self.assertEqual((matmul["value"], matmul["unit"]), (30.4, "ms"))
+        self.assertAlmostEqual(matmul["share"], 0.7221, places=4)
+        self.assertIn("4096 B static TG", matmul["note"])
+        self.assertIn("4 TG/c", matmul["note"])
+        heads = {h["label"]: h for h in self.report["headroom"]
+                 if h.get("tool_kind") == "metal-xray:dispatch-profile"}
+        # one grid-fill row, for the kernel that costs the most GPU time among the under-filled ones
+        self.assertEqual(list(heads), ["grid fill mlx::core::rms_norm_kernel<float>"])
+        fill = heads["grid fill mlx::core::rms_norm_kernel<float>"]
+        self.assertEqual((fill["value"], fill["ceiling"]), (1.0, 38))
+        self.assertEqual(fill["prov"], "modeled")
+        flags = [f for f in self.report["flags"] if "under-filled grid" in f]
+        self.assertEqual(len(flags), 2)  # rms_norm and copy; the copy kernel fills 0.13 of a core
+        occ = [f for f in self.report["flags"] if "occupancy ceiling" in f]
+        self.assertEqual(len(occ), 1)  # only the 1 TG/c kernel
+        self.assertIn("flash_attn", occ[0])
+        (tl,) = [t for t in self.report["timeline"] if t.get("tool_kind") == "metal-xray:dispatch-profile"]
+        self.assertEqual((tl["spans"], tl["busy_ms"]), (72, 42.1))
 
     def test_cpu_xray_hotspots_and_amdahl(self):
         rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "cpu-xray:live-receipt"]
@@ -220,10 +243,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 29)
+        self.assertEqual(s["counts"]["receipts"], 30)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 29)
+        self.assertEqual(len(s["tools"]), 30)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -281,7 +304,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 29)
+        self.assertEqual(out["counts"]["receipts"], 30)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

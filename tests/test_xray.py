@@ -603,6 +603,58 @@ class Timelines(unittest.TestCase):
         self.assertEqual({h["label"] for h in str_sol["headroom"] if h["label"].startswith("SOL")},
                          {"SOL headroom k"})
 
+    def test_metal_dispatch_profile_receipt(self):
+        receipt = {"schema_version": "metal_xray.dispatch_profile.v1", "profiler": "dyld_dispatch_swizzle",
+                   "attribution_mode": "exact_per_op", "exact_dispatch_ratio": 1.0,
+                   "device_name": "Apple M2 Max",
+                   "chip": {"chip_id": "m2_max", "gpu_cores": 38, "max_tg_mem_kb": 32.0},
+                   "total_gpu_ms": 41.5, "total_dispatches": 64,
+                   "kernels": [{"name": "matmul", "gpu_ms": 30.4, "share_pct": 73.25, "calls": 64,
+                                "avg_us": 475.0, "avg_tgs_per_call": 2.38, "static_tg_bytes": 4096,
+                                "max_threads_per_tg": 1024, "tg_occupancy_tier": "4,096 B (4 TG/c)"}]}
+        rec = parsed(receipt)
+        self.assertEqual((rec["tool"], rec["kind"]), ("metal-xray", "dispatch-profile"))
+        row_ = row(rec["attribution"], "matmul")
+        self.assertEqual((row_["value"], row_["unit"], row_["share"]), (30.4, "ms", 0.7325))
+        self.assertIn("4096 B static TG", row_["note"])
+        self.assertEqual(rec["headroom"], [])  # no under-filled kernel: no grid-fill row
+        (tl,) = rec["timeline"]
+        self.assertEqual((tl["spans"], tl["busy_ms"]), (64, 41.5))
+        self.assertEqual(rec["flags"], [])
+        # the producer's own finding: under-filled grid, and a threadgroup that blocks a core
+        flagged = parsed({**receipt, "kernels": [
+            {"name": "matmul", "gpu_ms": 30.4, "share_pct": 73.25, "calls": 64, "avg_tgs_per_call": 2.38,
+             "static_tg_bytes": 20480, "tg_occupancy_tier": "20,480 B (1 TG/c)", "low_grid_warning": True}]})
+        self.assertEqual(flagged["headroom"][0]["ceiling"], 38)
+        self.assertTrue(any("under-filled grid" in f for f in flagged["flags"]))
+        self.assertTrue(any("occupancy ceiling" in f for f in flagged["flags"]))
+
+    def test_metal_dispatch_profile_malformed(self):
+        # a receipt with no kernels, a string chip and string counters parses without a raise
+        rec = parsed({"schema_version": "metal_xray.dispatch_profile.v1", "chip": "m2_max",
+                      "total_gpu_ms": "41.5", "attribution_mode": "cb_weighted",
+                      "kernels": [{"name": "k", "gpu_ms": "30.4", "avg_tgs_per_call": "2.38",
+                                   "static_tg_bytes": "4096", "low_grid_warning": True}]})
+        self.assertEqual(rec["attribution"], [])
+        self.assertEqual(rec["headroom"], [])
+        self.assertEqual(rec["timeline"], [])
+        self.assertIn("no kernel rows in the receipt", rec["flags"])
+        self.assertTrue(any("cb_weighted" in f for f in rec["flags"]))
+        self.assertFalse(any("under-filled grid" in f for f in rec["flags"]))
+        # a string "true"/"false" is not the producer's boolean: it invents no finding
+        for text in ("true", "false", 1, ""):
+            rec = parsed({"schema_version": "metal_xray.dispatch_profile.v1",
+                          "chip": {"gpu_cores": 38}, "total_gpu_ms": 10.0,
+                          "kernels": [{"name": "k", "gpu_ms": 10.0, "avg_tgs_per_call": 1.0,
+                                       "low_grid_warning": text}]})
+            self.assertEqual(rec["headroom"], [])
+            self.assertFalse(any("under-filled grid" in f for f in rec["flags"]))
+        # a dispatch count that is not a number leaves the span count empty, not a string
+        rec = parsed({"schema_version": "metal_xray.dispatch_profile.v1", "chip": {"gpu_cores": 38},
+                      "total_gpu_ms": 10.0, "total_dispatches": "64",
+                      "kernels": [{"name": "k", "gpu_ms": 10.0, "avg_tgs_per_call": 1.0}]})
+        self.assertIsNone(rec["timeline"][0]["spans"])
+
     def test_cuda_trace_analysis_hotspots(self):
         rec = parsed(CUDA_TRACE)
         self.assertEqual(rec["kind"], "trace-analysis")

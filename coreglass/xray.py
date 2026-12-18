@@ -1349,6 +1349,85 @@ def _metal_shader_profile(d, path):
     return out
 
 
+# metal-xray's threadgroup occupancy tier: "4,096 B (4 TG/c)" on a fixed pool,
+# "4,096 B (25% of 128 KiB dyn pool/TG)" on a dynamic-caching chip
+_TG_PER_CORE = re.compile(r"(\d+)\s*TG/c")
+
+
+def _metal_dispatch_profile(d, path):
+    """metal-xray `dispatch-profile` (schema_version "metal_xray.dispatch_profile.v1"): per-kernel
+    GPU time from a dyld dispatch swizzle, with the threadgroup SRAM each kernel asks for and the
+    threadgroups per dispatch against the chip's GPU cores."""
+    src = _src(path)
+    chip = d.get("chip") if isinstance(d.get("chip"), dict) else {}
+    out = {"tool": "metal-xray", "kind": "dispatch-profile", "attribution": [], "headroom": [],
+           "timeline": [], "flags": [],
+           "meta": {"chip": chip.get("chip_id") or chip.get("display_name"),
+                    "device": d.get("device_name"),
+                    "gpu_cores": chip.get("gpu_cores"),
+                    "total_gpu_ms": d.get("total_gpu_ms"),
+                    "dispatches": d.get("total_dispatches"),
+                    "attribution_mode": d.get("attribution_mode"),
+                    "exact_dispatch_ratio": d.get("exact_dispatch_ratio")}}
+    cores = chip.get("gpu_cores")
+    emitted = 0
+    under_filled = []
+    for k in _dicts(d.get("kernels"))[:12]:
+        ms = k.get("gpu_ms")
+        if not isinstance(ms, (int, float)) or isinstance(ms, bool):
+            continue
+        emitted += 1
+        name = str(k.get("name") or "?")
+        pct = k.get("share_pct")
+        share = _share01(pct / 100.0) if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None
+        bits = [f"{k.get('calls')} calls"]
+        if isinstance(k.get("avg_us"), (int, float)):
+            bits.append(f"avg {k['avg_us']} us")
+        tgs = k.get("avg_tgs_per_call")
+        if isinstance(tgs, (int, float)) and not isinstance(tgs, bool):
+            bits.append(f"{tgs} TGs/call")
+        tg = k.get("static_tg_bytes")
+        if isinstance(tg, (int, float)) and not isinstance(tg, bool) and tg:
+            bits.append(f"{tg} B static TG ({k.get('tg_occupancy_tier') or '?'})")
+        if isinstance(k.get("max_threads_per_tg"), (int, float)) and k["max_threads_per_tg"]:
+            bits.append(f"{k['max_threads_per_tg']} threads/TG")
+        out["attribution"].append(_att("gpu", name, round(ms, 3), "ms", src,
+                                       share=share, note="; ".join(bits)))
+        tier = str(k.get("tg_occupancy_tier") or "")
+        # the producer's tier names the threadgroups one core can host: two or
+        # fewer is the occupancy ceiling the kernel's threadgroup memory sets
+        per_core = _TG_PER_CORE.search(tier)
+        if per_core and int(per_core.group(1)) <= 2:
+            out["flags"].append(f"{name}: {tier} — the threadgroup memory allows "
+                                f"{per_core.group(1)} threadgroup(s) per core, an occupancy ceiling")
+        if k.get("low_grid_warning") is True and isinstance(tgs, (int, float)) and not isinstance(tgs, bool) \
+                and isinstance(cores, (int, float)) and not isinstance(cores, bool):
+            out["flags"].append(f"{name}: avg {tgs} TGs/dispatch against {cores} GPU cores — under-filled grid")
+            under_filled.append((share or 0.0, name, tgs))
+    # one grid-fill row, for the kernel that costs the most GPU time: a row per
+    # kernel would rank a tiny copy kernel's 0.13 TGs/call as a 292x factor
+    if under_filled and isinstance(cores, (int, float)) and not isinstance(cores, bool) and cores:
+        _share, name, tgs = max(under_filled)
+        out["headroom"].append(_head(f"grid fill {name}", tgs, cores, "tgs/core", src, prov="modeled",
+                                     note="ceiling: every GPU core running one threadgroup"))
+    total = d.get("total_gpu_ms")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        spans = d.get("total_dispatches")
+        out["timeline"].append({"track": "gpu", "label": "dispatch profile",
+                                "spans": spans if isinstance(spans, int) and not isinstance(spans, bool) else None,
+                                "busy_ms": round(total, 3),
+                                "wall_ms": None, "busy_pct": None, "median_us": None, "p99_us": None,
+                                "prov": "measured", "src": src})
+    ratio = d.get("exact_dispatch_ratio")
+    if d.get("attribution_mode") and d.get("attribution_mode") != "exact_per_op":
+        out["flags"].append(f"dispatch time is {d.get('attribution_mode')}"
+                            + (f" ({100.0 * ratio:.0f}% of dispatches timed exactly)"
+                               if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else ""))
+    if not emitted:
+        out["flags"].append("no kernel rows in the receipt")
+    return out
+
+
 def _metal_stream_xray(d, path):
     """metal-xray `stream-xray` report ({"kind": "stream_xray"}): a captured window's critical path —
     GPU busy vs stalls on SSD/CPU — plus per-event forensics and hotspot layers."""
@@ -2212,6 +2291,8 @@ def _detect_json(d):
         return "cuda-pick-cache"
     if schema == "cuda-xray-diff-receipt/3":
         return "cuda-diff-receipt"
+    if d.get("schema_version") == "metal_xray.dispatch_profile.v1":
+        return "metal-dispatch-profile"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2267,7 +2348,8 @@ def parse(path):
                       "cuda-pick-cache": _cuda_pick_cache,
                       "cuda-diff-receipt": _cuda_diff_receipt,
                       "metal-shader-profile": _metal_shader_profile,
-                      "metal-stream-xray": _metal_stream_xray}[kind]
+                      "metal-stream-xray": _metal_stream_xray,
+                      "metal-dispatch-profile": _metal_dispatch_profile}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
