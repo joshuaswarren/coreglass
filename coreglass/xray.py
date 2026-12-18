@@ -92,6 +92,8 @@ import re
 import statistics
 from pathlib import Path
 
+from coreglass import bench_gates
+
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
 
@@ -789,7 +791,13 @@ def _cuda_ptxas_sass_text(text, path):
                 k["sass_local_ops"] += 1
             if op.startswith("BAR"):
                 k["sass_barriers"] += 1
+    local_ok, local_reasons = bench_gates.cuobjdump_local_zero_gate(text)
     if not order:
+        if local_reasons:
+            out = {"tool": "cuda-xray", "kind": "cuobjdump-resource", "attribution": [],
+                   "headroom": [], "flags": list(local_reasons), "meta": {"local_ok": local_ok},
+                   "timeline": [], "compile": []}
+            return out
         return None
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
            "flags": [], "meta": {"kernels": len(order)}, "timeline": [], "compile": []}
@@ -831,6 +839,10 @@ def _cuda_ptxas_sass_text(text, path):
         out["compile"].append(_comp("gpu", "ptxas compile time", round(compile_ms_total, 3),
                                     "ms", src))
     out["compile"].append(_comp("gpu", "kernels with resource stats", len(order), "kernels", src))
+    for reason in local_reasons:
+        out["flags"].append(reason)
+    if local_reasons:
+        out["meta"]["local_ok"] = False
     return out
 
 
@@ -1086,14 +1098,52 @@ def _pick_speedup(stats):
     return stats.get("geom_speedup_pct") if sp is None else sp
 
 
+def _llmprobe_completion_texts(d):
+    texts: list[str] = []
+    gs = d.get("generation_samples")
+    if isinstance(gs, dict):
+        for arm in gs.values():
+            if isinstance(arm, list):
+                texts.extend(str(x) for x in arm if x)
+    elif isinstance(gs, list):
+        texts.extend(str(x) for x in gs if x)
+    for key in ("baseline_completions", "candidate_completions"):
+        arm = d.get(key)
+        if isinstance(arm, list):
+            texts.extend(str(x) for x in arm if x)
+    return texts
+
+
+def _attach_dally_tax(out, d, src):
+    dt = d.get("dally") or d.get("dally_tax")
+    if not isinstance(dt, dict):
+        return
+    hidden = dt.get("hidden_size")
+    layers = dt.get("n_layers")
+    if not isinstance(hidden, int) or not isinstance(layers, int):
+        return
+    batch = int(dt.get("batch", 1))
+    seq = int(dt.get("seq_len", dt.get("seq", 1)))
+    bpa = int(dt.get("bytes_per_activation", 2))
+    per = bench_gates.dally_tax_bytes_per_layer(
+        hidden_size=hidden, batch=batch, seq_len=seq, bytes_per_activation=bpa)
+    total = bench_gates.dally_tax_total_bytes(
+        n_layers=layers, hidden_size=hidden, batch=batch, seq_len=seq, bytes_per_activation=bpa)
+    out["attribution"].append(_att(
+        "gpu", "Dally tax per layer", per, "B/layer", src, prov="modeled",
+        note=f"2× batch×seq×hidden×{bpa} B activation DRAM round-trip"))
+    out["compile"].append(_comp("gpu", "Dally tax all layers", total, "B", src))
+
+
 def _cuda_llmprobe(d, path):
     """cuda-xray `llmprobe --out` (schema "cuda-xray-llmprobe/1"): a paired ABBA probe of two LLM
     endpoints — per-arm decode tok/s, TTFT and wall medians plus the primary-metric verdict."""
     src = _src(path)
     out = {"tool": "cuda-xray", "kind": "llmprobe", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"status": d.get("status"), "mode": d.get("mode"),
-                                 "primary_metric": d.get("primary_metric"),
-                                 "blocks": d.get("blocks")}}
+           "flags": [], "compile": [],
+           "meta": {"status": d.get("status"), "mode": d.get("mode"),
+                    "primary_metric": d.get("primary_metric"),
+                    "blocks": d.get("blocks")}}
     if not d.get("ok"):
         errs = "; ".join(str(e) for e in (d.get("errors") or []))
         out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
@@ -1120,6 +1170,25 @@ def _cuda_llmprobe(d, path):
             f"candidate {d.get('primary_metric') or 'metric'} vs baseline", round(sp, 2), None,
             "%", src,
             note=f"verdict {d.get('status')}; holm_significant={p_st.get('holm_significant')}"))
+    _attach_dally_tax(out, d, src)
+    if d.get("degeneration_check", True):
+        deg_ok, deg_reasons = bench_gates.degeneration_gate(_llmprobe_completion_texts(d))
+        out["meta"]["degeneration_ok"] = deg_ok
+        if not deg_ok:
+            for reason in deg_reasons[:6]:
+                out["flags"].append(f"degeneration gate: {reason}")
+            if d.get("ok") and d.get("primary_metric") == "decode_tok_s":
+                out["flags"].append(
+                    "degeneration gate: decode tok/s claim is not trustworthy until outputs pass")
+    return out
+
+
+def _dally_tax_receipt(d, path):
+    """`coreglass dally-tax --out` (schema coreglass/dally-tax/1): modeled activation DRAM bytes."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "dally-tax", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {}}
+    _attach_dally_tax(out, d, src)
     return out
 
 
@@ -2602,6 +2671,8 @@ def _detect_json(d):
         return "twincore-parity"
     if schema == "coreglass/cuverflo-scan/1":
         return "cuverflo-scan"
+    if schema == "coreglass/dally-tax/1":
+        return "dally-tax"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2662,7 +2733,8 @@ def parse(path):
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
                       "cp-kv": _cp_kv, "bw": _bw_profile,
                       "twincore-parity": _twincore_parity,
-                      "cuverflo-scan": _cuverflo_scan}[kind]
+                      "cuverflo-scan": _cuverflo_scan,
+                      "dally-tax": _dally_tax_receipt}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
