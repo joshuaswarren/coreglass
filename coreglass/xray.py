@@ -865,12 +865,14 @@ def _bytes_note(b):
     return f"{b:g} B moved"
 
 
-def _stall_rows(out, ks, name, src):
+def _stall_rows(out, ks, name, src, used, alt=None):
     """Attribution row + flag for a receipt's warp-stall counters (`top_stalls`, dominant first).
     Returns 1 when a row was emitted, so a kernels list without stalls falls back to the
-    receipt's summary-level top_stalls."""
+    receipt's summary-level top_stalls. `used` holds emitted labels: --diff folds rows with the
+    same key, so a duplicate kernel name gets a disambiguating suffix instead of summing."""
     stalls = [s for s in ks.get("top_stalls") or []
-              if isinstance(s, dict) and isinstance(s.get("value"), (int, float))]
+              if isinstance(s, dict) and isinstance(s.get("value"), (int, float))
+              and not isinstance(s.get("value"), bool)]
     pct = [s for s in stalls if s.get("unit") == "%"]
     if pct:
         stalls = pct  # one stable unit so --diff sees a real change, not a unit flip
@@ -878,14 +880,19 @@ def _stall_rows(out, ks, name, src):
     if not stalls:
         return 0
     dom = stalls[0]
-    hint = _STALL_HINT.get(str(dom.get("stall") or ""))
-    bits = [f"{s['stall']} {s['value']:g}{s.get('unit') or ''}" for s in stalls[:4]]
+    stall = str(dom.get("stall") or "?")
+    hint = _STALL_HINT.get(stall)
+    bits = [f"{s.get('stall', '?')} {s['value']:g}{s.get('unit') or ''}" for s in stalls[:4]]
     note = "; ".join(bits) + (f" — {hint}" if hint else "")
-    out["attribution"].append(_att("gpu", f"{name} warp stall", dom["value"], dom.get("unit") or "?", src,
+    label = f"{name} warp stall"
+    if label in used:
+        label = f"{label} [{alt or '?'}]"
+    used.add(label)
+    out["attribution"].append(_att("gpu", label, dom["value"], dom.get("unit") or "?", src,
                                    share=None, note=note))
     if dom.get("unit") == "%" and dom["value"] >= 25.0 and hint \
-            and not str(dom["stall"]).startswith(("selected", "drain")):
-        out["flags"].append(f"{name}: dominant warp stall {dom['stall']} {dom['value']:g}% — {hint}")
+            and not stall.startswith(("selected", "drain")):
+        out["flags"].append(f"{label}: dominant warp stall {stall} {dom['value']:g}% — {hint}")
     return 1
 
 
@@ -921,8 +928,11 @@ def _cuda_profile(d, path):
     if tl.get("note"):
         out["flags"].append(str(tl["note"]))
     ncu = d.get("kernel_metrics") or {}
+    if not isinstance(ncu, dict):
+        ncu = {}
     stall_rows = 0
-    for k in _dicts(ncu.get("kernels")):
+    used_labels = set()
+    for i, k in enumerate(_dicts(ncu.get("kernels"))):
         name = k.get("short_name") or k.get("kernel") or "?"
         sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct") if k.get(key) is not None]
         if sol:
@@ -933,13 +943,14 @@ def _cuda_profile(d, path):
                 bits.append(f"L1 hit {k['l1_hit_pct']}%")
             if k.get("l2_hit_pct") is not None:
                 bits.append(f"L2 hit {k['l2_hit_pct']}%")
-            if isinstance(k.get("dram_bytes"), (int, float)):
+            if isinstance(k.get("dram_bytes"), (int, float)) and not isinstance(k.get("dram_bytes"), bool):
                 bits.append(_bytes_note(k["dram_bytes"]))
             out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
                                          note="; ".join(bits) or None))
-        stall_rows += _stall_rows(out, k, name, src)
+        stall_rows += _stall_rows(out, k, name, src, used_labels,
+                                  k.get("id") or k.get("kernel") or str(i))
     if not stall_rows:
-        _stall_rows(out, ncu, "primary kernel", src)  # summary-only receipts
+        _stall_rows(out, ncu, "primary kernel", src, used_labels)  # summary-only receipts
     return out
 
 

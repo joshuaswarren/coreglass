@@ -548,8 +548,8 @@ class Timelines(unittest.TestCase):
         self.assertIn("barrier 12%", stall["note"])
         self.assertNotIn("sample", stall["note"])
         self.assertIn("DRAM/L2 latency", stall["note"])
-        self.assertEqual([f for f in rec["flags"] if "warp stall" in f],
-                         ["flash_attn: dominant warp stall long_scoreboard 41.2% — "
+        self.assertEqual([f for f in rec["flags"] if "dominant warp stall" in f],
+                         ["flash_attn warp stall: dominant warp stall long_scoreboard 41.2% — "
                           "DRAM/L2 latency exposed — coalesce, prefetch or double-buffer loads"])
         note = {h["label"]: h for h in rec["headroom"]}["SOL headroom flash_attn"]["note"]
         self.assertIn("occupancy 25.0%", note)
@@ -579,6 +579,22 @@ class Timelines(unittest.TestCase):
         # no stall counters: no new rows, existing assertions in test_cuda_profile_timeline_summary still hold
         bare = parsed(CUDA_PROFILE)
         self.assertNotIn("warp stall", [r["label"] for r in bare["attribution"]])
+        # malformed bodies never raise: kernel_metrics not a dict, stall entries without a
+        # stall name, boolean values, duplicate kernel names that --diff would otherwise sum
+        for bad_ncu in ("bad", True, [1, 2]):
+            broken = parsed({**CUDA_PROFILE, "kernel_metrics": bad_ncu})
+            self.assertNotIn("warp stall", [r["label"] for r in broken["attribution"]])
+        no_name = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"kernel": "k", "short_name": "k",
+             "top_stalls": [{"value": 1.0, "unit": "%"}, {"stall": "wait", "value": True, "unit": "%"}]}]}})
+        self.assertIn("? 1%", row(no_name["attribution"], "k warp stall")["note"])
+        dup = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [
+            {"id": "0", "kernel": "void t<float>(...)", "short_name": "t",
+             "top_stalls": [{"stall": "wait", "value": 10.0, "unit": "%"}]},
+            {"id": "1", "kernel": "void t<int>(...)", "short_name": "t",
+             "top_stalls": [{"stall": "barrier", "value": 15.0, "unit": "%"}]}]}})
+        stall_labels = [r["label"] for r in dup["attribution"] if "warp stall" in r["label"]]
+        self.assertEqual(sorted(stall_labels), ["t warp stall", "t warp stall [1]"])  # distinct diff keys
 
     def test_cuda_trace_analysis_hotspots(self):
         rec = parsed(CUDA_TRACE)
