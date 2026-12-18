@@ -1864,5 +1864,471 @@ class ParseVariantReceipts(unittest.TestCase):
         self.assertIn("pick winner v2", md)
 
 
+
+# ---------------------------------------------------------------------------
+# v0.3 diagnostics: ODR duplicate symbols, spill cliffs, CP-KV, bw profiler
+# ---------------------------------------------------------------------------
+
+ODR_ELFMAP = {
+    "schema": "coreglass/odr-elfmap/1",
+    "objects": [
+        {"path": "libmlx.so", "format": "so", "symbols": [
+            {"name": "QuantizedBlockLoader<void, 4>", "type": "W", "size": 8192,
+             "demangled": "QuantizedBlockLoader<void, 4>::load()"},
+            {"name": "helper_init", "type": "T", "demangled": "helper_init"},
+            {"name": "static_table", "type": "D", "demangled": "static_table"},
+        ]},
+        {"path": "shaders.metallib", "format": "metallib", "symbols": [
+            {"name": "QuantizedBlockLoader<void, 4>", "type": "W", "size": 12288,
+             "demangled": "QuantizedBlockLoader<void, 4>::load()"},
+            {"name": "qmm_main", "type": "T", "demangled": "qmm_main"},
+        ]},
+    ],
+}
+
+SPILL_CLIFF = {
+    "schema": "coreglass/spill-cliff/1",
+    "platform": "rdna4",
+    "kernels": [
+        {"name": "qkv_gemm", "isa": "rdna4", "spilled_regs": 0, "regs": 128},
+        {"name": "attn_bwd", "isa": "rdna4", "spilled_regs": 268, "regs": 256,
+         "scratch_bytes": 2048},
+        {"name": "rmsnorm", "isa": "agx", "spills": 12, "fills": 18,
+         "gprs": 66},
+    ],
+}
+
+CPKV = {
+    "schema": "coreglass/cp-kv/1",
+    "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666",
+    "windows": [
+        {"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 0,
+         "cache_hit_tokens": 3800},
+        {"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 2600,
+         "cache_hit_tokens": 400},
+    ],
+}
+
+BW_PROFILE = {
+    "schema": "coreglass/bw/1",
+    "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666",
+    "gpu_name": "RTX 5060 Ti",
+    "dma_probe": {"bytes": 2147483648, "seconds": 2.0},
+    "gemv_probe": {"bytes": 9223372036, "seconds": 2.0,
+                   "cache_bytes": 4096},
+    "overlap": {"seconds": 5.0},
+}
+
+
+class V03Diagnostics(unittest.TestCase):
+    def test_odr_duplicates_flagged_per_symbol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", ODR_ELFMAP)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "coreglass")
+        flags = "; ".join(rec["flags"])
+        self.assertIn("QuantizedBlockLoader", flags)
+        self.assertIn("libmlx.so", flags)
+        self.assertIn("shaders.metallib", flags)
+        self.assertNotIn("helper_init", flags)
+        self.assertNotIn("qmm_main", flags)
+        dup = next(a for a in rec["attribution"] if "QuantizedBlockLoader" in a["label"])
+        self.assertEqual(dup["value"], 2)
+        self.assertEqual(dup["unit"], "objects")
+
+    def test_odr_unique_only_has_no_flags(self):
+        d = {"schema": "coreglass/odr-elfmap/1", "objects": [
+            {"path": "a.so", "format": "so", "symbols": [
+                {"name": "f", "type": "T", "demangled": "f"}]},
+            {"path": "b.so", "format": "so", "symbols": [
+                {"name": "g", "type": "T", "demangled": "g"}]},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+        self.assertEqual(len(rec["attribution"]), 2)
+
+    def test_spill_cliff_flags_252plus_on_reg_isas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", SPILL_CLIFF)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("attn_bwd", flags)
+        self.assertIn("268", flags)
+        self.assertNotIn("qkv_gemm:", flags)
+        # AGX spill-op kernels belong to the shaderdb path, not the cliff gate
+        self.assertTrue(any("rmsnorm" in a["label"] for a in rec["attribution"]))
+
+    def test_spill_cliff_rows_and_compile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", SPILL_CLIFF)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["attn_bwd spilled regs"]["value"], 268)
+        self.assertEqual(rows["qkv_gemm registers"]["value"], 128)
+        self.assertEqual(rec["meta"]["kernels"], 3)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["kernels at or past the spill cliff"], 1)
+
+    def test_spill_cliff_ops_never_trip_cliff(self):
+        # w71: AGX spill-op counts are operations, not register-file
+        # occupancy — {spills:300,fills:10,regs:10} must not read as
+        # "300 spilled regs past the 252 cliff".
+        d = {"schema": "coreglass/spill-cliff/1", "platform": "agx",
+             "kernels": [{"name": "gemm_agx", "isa": "agx",
+                          "spills": 300, "fills": 10, "regs": 10}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertNotIn("cliff", flags)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["gemm_agx spill+fill ops"]["value"], 310)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["kernels at or past the spill cliff"], 0)
+
+    def test_spill_cliff_null_regs_does_not_raise(self):
+        # w71: {"regs": null} raised TypeError out of xray.parse; after the
+        # fix the registers row is skipped for a null value instead of
+        # emitting None.
+        d = {"schema": "coreglass/spill-cliff/1", "platform": "rdna4",
+             "kernels": [{"name": "k", "regs": None, "spilled_regs": 4},
+                         {"name": "k2", "spills": 5, "fills": 2, "regs": None}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["meta"]["kernels"], 2)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["k spilled regs"]["value"], 4)
+        self.assertNotIn("k registers", rows)
+        self.assertNotIn("k2 registers", rows)
+
+    def test_spill_cliff_regs_only_kernel_kept(self):
+        # w71 regression: a kernel with only regs/gprs (no spill columns) is
+        # a valid below-cliff capture — registers row, kernel count and the
+        # headroom share all stay.
+        d = {"schema": "coreglass/spill-cliff/1", "platform": "cuda",
+             "kernels": [{"name": "plain", "isa": "sm90", "regs": 255}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cliff.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["plain registers"]["value"], 255)
+        self.assertEqual(rec["meta"]["kernels"], 1)
+        self.assertEqual(rec["flags"], [])
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["kernels at or past the spill cliff"], 0)
+        self.assertEqual(comp["captured kernels"], 1)
+        head = next(h for h in rec["headroom"] if "below the spill cliff" in h["label"])
+        self.assertEqual(head["value"], 100.0)
+
+    def test_odr_local_and_weak_ignored_unless_definitions_differ(self):
+        # w71: local symbols (lowercase nm types) and weak/COMDAT folds are
+        # not ODR hazards; weak symbols across objects are flagged only when
+        # their definitions differ (size).
+        d = {"schema": "coreglass/odr-elfmap/1", "objects": [
+            {"path": "a.so", "symbols": [
+                {"name": "local_fn", "type": "t", "size": 10},
+                {"name": "folded_w", "type": "W", "size": 100},
+                {"name": "folded_v", "type": "V", "size": 100}]},
+            {"path": "b.so", "symbols": [
+                {"name": "local_fn", "type": "t", "size": 10},
+                {"name": "folded_w", "type": "W", "size": 100},
+                {"name": "folded_v", "type": "V", "size": 100}]},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+        # A weak symbol whose two definitions differ IS flagged — both the
+        # W and the V tier (w71 caught V sitting in the local-skip set).
+        d["objects"][1]["symbols"][1]["size"] = 200
+        d["objects"][1]["symbols"][2]["size"] = 300
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("folded_w", flags)
+        self.assertIn("folded_v", flags)
+
+    def test_odr_same_object_duplicate_counts_distinct_paths(self):
+        # w71: a symbol listed twice in one object reported "2 objects
+        # (a.so, a.so)". Count distinct paths.
+        d = {"schema": "coreglass/odr-elfmap/1", "objects": [
+            {"path": "a.so", "symbols": [
+                {"name": "dup_strong", "type": "T", "size": 16},
+                {"name": "dup_strong", "type": "T", "size": 16}]},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        # Same object, same size: not a cross-object ODR risk.
+        self.assertEqual(rec["flags"], [])
+        # Differing sizes within one object: duplicate definition risk.
+        d["objects"][0]["symbols"][1]["size"] = 32
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "odr.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("1 objects (a.so)", flags)
+        self.assertNotIn("a.so, a.so", flags)
+
+    def test_cpkv_eviction_rate_and_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cpkv.json", CPKV)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["window evicted tokens"]["value"], 2600)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("evicting", flags)
+        self.assertIn("62%", flags)
+        self.assertNotIn("window 1", flags)
+
+    def test_cpkv_requires_uuid(self):
+        d = {"schema": "coreglass/cp-kv/1", "windows": CPKV["windows"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cpkv.json", d)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["gpu uuid"]["value"], "unknown")
+
+    def test_bw_profile_rates_crossover_and_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", BW_PROFILE)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertAlmostEqual(rows["PCIe DMA rate"]["value"], 1.073742, places=5)
+        self.assertAlmostEqual(rows["host GEMV rate"]["value"], 4.611686018, places=6)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertAlmostEqual(comp["optimal miss split q*"], 0.232831, places=5)
+        # crossover = (B_P / B_H) * m, with m = cache_bytes (4096 B = 4.096e-6 GB)
+        self.assertAlmostEqual(comp["crossover cache size"], 9.53674e-07, places=9)
+        self.assertEqual(rec["meta"]["gpu_uuid"], BW_PROFILE["gpu_uuid"])
+
+    def test_bw_contended_overlap_flagged(self):
+        # BW_PROFILE overlaps 5.0 s against 2.0 + 2.0 s probes: 2.5x the
+        # longer probe, way past the 1.25x contention bar.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", BW_PROFILE)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("contend", flags)
+        self.assertIn("2.50x", flags)
+
+    def test_bw_partial_overlap_still_flagged(self):
+        # w71: 0.9 s overlapped against 0.5 + 0.5 s parts beats the serial
+        # sum but is 1.8x the longer probe — contention, not overlap.
+        d = dict(BW_PROFILE, dma_probe={"bytes": 1000, "seconds": 0.5},
+                 gemv_probe={"bytes": 2000, "seconds": 0.5},
+                 overlap={"seconds": 0.9}, miss_ratio_m=0.5)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("contend", flags)
+        self.assertIn("1.80x", flags)
+
+    def test_bw_clean_overlap_not_flagged(self):
+        # 2.1 s against a 2.0 s longer probe is within 5% of perfect
+        # overlap — no contention flag.
+        d = dict(BW_PROFILE, dma_probe={"bytes": 1000, "seconds": 2.0},
+                 gemv_probe={"bytes": 2000, "seconds": 1.0},
+                 overlap={"seconds": 2.1})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+
+    def test_bw_miss_ratio_zero_gives_zero_split(self):
+        # w71: `or 1.0` turned an explicit miss_ratio_m=0 into q*=2.0.
+        d = dict(BW_PROFILE, miss_ratio_m=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bw.json", d)
+            rec = xray.parse(p)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["optimal miss split q*"], 0.0)
+
+    def test_v03_schemas_reach_report_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [write(tmp, n, o) for n, o in (
+                ("o.json", ODR_ELFMAP), ("c.json", SPILL_CLIFF),
+                ("k.json", CPKV), ("b.json", BW_PROFILE))]
+            rep = xray.ingest(paths)
+        tools = set(rep["tools"])
+        for t in ("coreglass:odr-elfmap", "coreglass:spill-cliff",
+                  "coreglass:cp-kv", "coreglass:bw"):
+            self.assertIn(t, tools)
+        md = xray.markdown(rep)
+        self.assertIn("QuantizedBlockLoader", md)
+        self.assertIn("attn_bwd", md)
+
+    def test_rdna4_shaderdb_spilled_vgprs_surface_in_cliff_terms(self):
+        text = """qmm_q4: SHADER STATS
+*** SHADER STATS ***
+SGPRs: 64
+VGPRs: 256
+Spilled VGPRs: 260
+Spilled SGPRs: 0
+***
+"""
+
+
+
+TWINCORE = {
+    "schema": "coreglass/twincore-parity/1",
+    "kernel": "rmsnorm_fused",
+    "pairs": [
+        {"tile": "t0", "ref_digest": "aabbccdd", "cand_digest": "aabbccdd",
+         "ref_sum": 1.5, "cand_sum": 1.5, "elements": 4096},
+        {"tile": "t1", "ref_digest": "11223344", "cand_digest": "ffee0011",
+         "ref_sum": 2.5, "cand_sum": 2.5000001, "elements": 4096},
+    ],
+}
+
+CUVERFLO = {
+    "schema": "coreglass/cuverflo-scan/1",
+    "kernel": "qmm_q4",
+    "targets": [
+        {"ir": "ptx", "instructions": ["mad.lo.u32", "ld.global.v4", "dp4a.s32.s32"],
+         "unsupported": ["dp4a.s32.s32"]},
+        {"ir": "spirv", "instructions": ["OpFAdd", "OpUDot"], "unsupported": []},
+        {"ir": "air", "instructions": ["simd_dot"], "unsupported": ["simd_dot"]},
+    ],
+}
+
+
+class V03ParityAndIR(unittest.TestCase):
+    def test_twincore_flags_mismatched_pairs_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", TWINCORE)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("t1", flags)
+        self.assertIn("rmsnorm_fused", flags)
+        self.assertNotIn("tile t0 ", flags)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 1)
+        head = next(h for h in rec["headroom"] if "bit-exact" in h["label"])
+        self.assertEqual(head["value"], 50.0)
+
+    def test_twincore_all_exact_is_clean(self):
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": "x", "cand_digest": "x",
+                        "elements": 8}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 0)
+
+    def test_twincore_missing_digests_never_bit_exact(self):
+        # w71: None == None counted an empty receipt as 100% parity. A pair
+        # is bit-exact only when BOTH digests are present non-empty strings;
+        # missing/empty digests are flagged unverified, never exact.
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": None, "cand_digest": None},
+                       {"tile": "t1", "ref_digest": "", "cand_digest": ""},
+                       {"tile": "t2", "ref_digest": "aa", "cand_digest": None},
+                       {"tile": "t3", "ref_digest": "bb", "cand_digest": "bb"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("t0", flags)
+        self.assertIn("t1", flags)
+        self.assertIn("t2", flags)
+        self.assertIn("unverified", flags)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 1)
+        self.assertEqual(comp["mismatched pairs"], 0)
+        self.assertEqual(comp["unverified pairs"], 3)
+        self.assertEqual(comp["tiles compared"], 4)
+        head = next(h for h in rec["headroom"] if "bit-exact" in h["label"])
+        self.assertEqual(head["value"], 100.0)
+
+    def test_twincore_empty_receipt_has_no_parity_share(self):
+        # All-digests-missing receipt: zero verified pairs, so no
+        # bit-exact share row is emitted at all.
+        d = {"schema": "coreglass/twincore-parity/1", "kernel": "k",
+             "pairs": [{"tile": "t0", "ref_digest": None, "cand_digest": None}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tc.json", d)
+            rec = xray.parse(p)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["bit-exact pairs"], 0)
+        self.assertEqual(comp["unverified pairs"], 1)
+        self.assertFalse(any("bit-exact tile share" in h["label"]
+                             for h in rec["headroom"]))
+
+    def test_cuverflo_flags_unsupported_per_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cv.json", CUVERFLO)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("dp4a.s32.s32", flags)
+        self.assertIn("ptx", flags)
+        self.assertIn("simd_dot", flags)
+        self.assertIn("air", flags)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["ptx instructions"]["value"], 3)
+        self.assertEqual(rows["spirv unsupported"]["value"], 0)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["targets scanned"], 3)
+        self.assertEqual(comp["incompatible instructions"], 2)
+
+    def test_cuverflo_string_unsupported_is_malformed_not_charwise(self):
+        # w71: a string-valued "unsupported" iterated per character
+        # ("bar.sync" -> flags for b, a, r, ...). Require a list.
+        d = {"schema": "coreglass/cuverflo-scan/1", "kernel": "k",
+             "targets": [{"ir": "ptx", "instructions": ["a"],
+                          "unsupported": "bar.sync"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cv.json", d)
+            rec = xray.parse(p)
+        flags = "; ".join(rec["flags"])
+        self.assertIn("malformed", flags)
+        self.assertIn("not a list", flags)
+        # No per-character flags.
+        self.assertNotIn(": b ", flags)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["incompatible instructions"], 0)
+
+    def test_cpkv_hit_tokens_emitted(self):
+        # w71: the parser reads cache_hit_tokens but never emits it, while
+        # the PR body claims hit-token accounting.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cpkv.json", CPKV)
+            rec = xray.parse(p)
+        rows = {a["label"]: a for a in rec["attribution"]}
+        self.assertEqual(rows["window cache-hit tokens"]["value"], 400)
+        comp = {c["label"]: c["value"] for c in rec["compile"]}
+        self.assertEqual(comp["cache-hit tokens, all windows"], 4200)
+
+    def test_cuverflo_clean_targets_pass(self):
+        d = {"schema": "coreglass/cuverflo-scan/1", "kernel": "k",
+             "targets": [{"ir": "ptx", "instructions": ["mad.lo.u32"],
+                          "unsupported": []}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "cv.json", d)
+            rec = xray.parse(p)
+        self.assertEqual(rec["flags"], [])
+
+    def test_new_schemas_reach_report_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [write(tmp, n, o) for n, o in (("t.json", TWINCORE),
+                                                   ("v.json", CUVERFLO))]
+            rep = xray.ingest(paths)
+        tools = set(rep["tools"])
+        self.assertIn("coreglass:twincore-parity", tools)
+        self.assertIn("coreglass:cuverflo-scan", tools)
+        md = xray.markdown(rep)
+        self.assertIn("rmsnorm_fused", md)
+        self.assertIn("dp4a.s32.s32", md)
+
+
 if __name__ == "__main__":
     unittest.main()

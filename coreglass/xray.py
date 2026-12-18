@@ -2249,6 +2249,303 @@ def _ring_timeline(text, path):
     return out
 
 
+# ---------------------------------------------------------------------------
+# v0.3 diagnostics: ODR duplicates, spill cliffs, CP-KV, bandwidth profiler
+# ---------------------------------------------------------------------------
+
+def _num(v):
+    """Coerce a numeric dump field; None/strings/bools are 0."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def _odr_elfmap(d, path):
+    """`coreglass odr-scan --out` (schema "coreglass/odr-elfmap/1"): symbol
+    tables from one or more .so/.metallib objects, from `nm -C --defined-only`
+    output or a metallib function table. Cross-object same-name symbols are
+    the ODR hazard: template instantiations and static tables colliding
+    between Metal/C++ kernel headers of one link unit."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "odr-elfmap", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"objects": len(d.get("objects") or [])}}
+    # ODR risk tiers: lowercase nm types and u/v/w are file-local or
+    # weak-object symbols the linker always folds safely, and U is
+    # undefined — none is ever a duplicate-definition risk. Uppercase
+    # V/W are weak/COMDAT: folded BY DESIGN, so only a hazard when the
+    # folded definitions actually differ (differing size) — a silently
+    # wrong pick. Everything else (T/D/B/R/...) is a strong global: any
+    # definition in two objects is a link/AOT failure waiting to happen.
+    _LOCAL = set("Uuvw")
+    seen = {}
+    for obj in d.get("objects") or []:
+        p = obj.get("path", "?")
+        for sym in obj.get("symbols") or []:
+            name = sym.get("name") or "?"
+            t = sym.get("type", "?")
+            if t in _LOCAL or (len(t) == 1 and t.islower() and t.isalpha()):
+                continue
+            seen.setdefault(name, []).append((p, t,
+                                              sym.get("demangled") or name,
+                                              sym.get("size")))
+    for name, hits in sorted(seen.items()):
+        paths = sorted({p for p, _t, _d, _s in hits})
+        label = name if len(name) <= 60 else name[:57] + "..."
+        dup_in_object = len(paths) < len(hits)
+        sizes = {s for s in (_s for _p, _t, _d, _s in hits) if s is not None}
+        weak = all(t in ("V", "W") for _p, t, _d, _s in hits)
+        risk = ((len(paths) >= 2 and not weak)
+                or (weak and len(sizes) > 1)
+                or (dup_in_object and len(sizes) > 1))
+        if risk:
+            out["flags"].append(
+                f"{label}: defined in {len(paths)} objects ({', '.join(paths)}) — "
+                "ODR duplicate-symbol risk at link/AOT time")
+            out["attribution"].append(_att("gpu", label, len(paths), "objects", src,
+                                           note=f"{len(hits)} definitions"))
+        else:
+            out["attribution"].append(_att("gpu", name, len(paths), "object", src,
+                                           note=f"type {hits[0][1]}: {hits[0][2]}"))
+    return out
+
+
+def _spill_cliff(d, path):
+    """`coreglass spill-cliff --out` (schema "coreglass/spill-cliff/1"): per-kernel
+    register/spill rows in whatever ISA terms the dump provides. The cliff is
+    >=252 registers on register-file ISAs (CUDA sm, RDNA4/AGX VGPR files hit
+    allocation walls near there) and applies ONLY to spilled_regs/reg rows:
+    AGX/Intel spill+fill op counts are operation counts, not register-file
+    occupancy, so they get an attribution row but never trip the cliff."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "spill-cliff", "attribution": [], "headroom": [],
+           "flags": [], "compile": [],
+           "meta": {"platform": d.get("platform"), "kernels": 0}}
+    cliff = 252
+    at_cliff = 0
+    for k in d.get("kernels") or []:
+        name = k.get("name", "?")
+        isa = k.get("isa", "rdna4")
+        regs_raw = k.get("regs", k.get("gprs"))
+        # Every captured kernel counts and carries its registers row when the
+        # dump provides one; a regs-only kernel ({regs:255}) is a valid
+        # capture below the cliff, not an empty record.
+        out["meta"]["kernels"] += 1
+        regs = _num(regs_raw) if regs_raw is not None else None
+        if k.get("spilled_regs") is not None:
+            spilled = _num(k.get("spilled_regs"))
+            out["attribution"].append(_att("gpu", f"{name} spilled regs", spilled,
+                                           "regs", src,
+                                           note=f"{regs} live regs, "
+                                                f"{_num(k.get('scratch_bytes', 0))} B scratch"
+                                                if regs else None))
+            if spilled and spilled + (regs or 0) >= cliff:
+                at_cliff += 1
+                out["flags"].append(
+                    f"{name}: {spilled} spilled regs at {regs} live — past the "
+                    "252-reg allocation cliff, spills to memory")
+        elif k.get("spills") is not None:
+            # Spill+fill op counts (AGX/Intel dumps): operations, not
+            # register-file occupancy — never compared to the 252 cliff.
+            spills = _num(k.get("spills"))
+            fills = _num(k.get("fills"))
+            out["attribution"].append(_att("gpu", f"{name} spill+fill ops",
+                                           spills + fills, "ops", src,
+                                           note=f"{spills} spills / {fills} fills"))
+        if regs is not None:
+            out["attribution"].append(_att("gpu", f"{name} registers", regs,
+                                           "regs", src))
+    out["compile"].append(_comp("gpu", "kernels at or past the spill cliff",
+                                at_cliff, "kernels", src))
+    out["compile"].append(_comp("gpu", "captured kernels", out["meta"]["kernels"],
+                                "kernels", src))
+    if out["meta"]["kernels"]:
+        out["headroom"].append(_head(
+            "kernels below the spill cliff", 100.0 * (out["meta"]["kernels"] - at_cliff)
+            / out["meta"]["kernels"], 100.0, "%", src, prov="measured",
+            note="share of captured kernels with no >=252-reg spill"))
+    return out
+
+
+def _cp_kv(d, path):
+    """`coreglass cp-kv --out` (schema "coreglass/cp-kv/1"): per-window KV-cache
+    prefix accounting from a serving loop — queued, evicted, and cache-hit token
+    counts. Eviction against a hot queue is the contention signature this
+    counter exists to catch."""
+    src = _src(path)
+    uuid = d.get("gpu_uuid") or "unknown"
+    out = {"tool": "coreglass", "kind": "cp-kv", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"gpu_uuid": uuid}}
+    out["attribution"].append(_att("gpu", "gpu uuid", uuid, "id", src))
+    windows = d.get("windows") or []
+    for i, w in enumerate(windows, 1):
+        queued = w.get("queued_tokens", 0)
+        evicted = w.get("evicted_tokens", 0)
+        hits = w.get("cache_hit_tokens", 0)
+        out["attribution"].append(_att("gpu", f"window queued tokens", queued,
+                                       "tokens", src, note=f"window {i}"))
+        out["attribution"].append(_att("gpu", "window cache-hit tokens", hits,
+                                       "tokens", src, note=f"window {i}"))
+        if evicted:
+            rate = 100.0 * evicted / queued if queued else 0.0
+            out["flags"].append(f"window {i}: evicting {rate:.0f}% of queued tokens "
+                                f"({evicted}/{queued}) — KV cache thrashing")
+        if i == 1 or evicted:
+            out["attribution"].append(_att("gpu", "window evicted tokens", evicted,
+                                           "tokens", src, note=f"window {i}"))
+    if windows:
+        q = sum(w.get("queued_tokens", 0) for w in windows)
+        e = sum(w.get("evicted_tokens", 0) for w in windows)
+        h = sum(w.get("cache_hit_tokens", 0) for w in windows)
+        out["compile"].append(_comp("gpu", "queued tokens, all windows", q, "tokens", src))
+        out["compile"].append(_comp("gpu", "evicted tokens, all windows", e, "tokens", src))
+        out["compile"].append(_comp("gpu", "cache-hit tokens, all windows", h, "tokens", src))
+        out["compile"].append(_comp("gpu", "windows", len(windows), "windows", src))
+    return out
+
+
+def _bw_profile(d, path):
+    """`coreglass bw --out` (schema "coreglass/bw/1"): FreeToken's overlapped
+    simultaneous contention probe — PCIe DMA (B_P) and host CPU GEMV (B_H)
+    measured concurrently, yielding the residual bandwidth B_R, the crossover
+    cache size, and the optimal miss split q* = m * B_P / B_H."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "bw", "attribution": [], "headroom": [],
+           "flags": [], "compile": [],
+           "meta": {"gpu_uuid": d.get("gpu_uuid") or "unknown",
+                    "gpu_name": d.get("gpu_name")}}
+    dp, gp, ov = d.get("dma_probe") or {}, d.get("gemv_probe") or {}, d.get("overlap") or {}
+    b_p = dp.get("bytes", 0) / dp.get("seconds", 1) / 1e9 if dp.get("seconds") else None
+    b_h = gp.get("bytes", 0) / gp.get("seconds", 1) / 1e9 if gp.get("seconds") else None
+    if b_p is not None:
+        out["attribution"].append(_att("gpu", "PCIe DMA rate", round(b_p, 6),
+                                       "GB/s", src, note=f"B_P from {dp.get('bytes')} B"))
+    if b_h is not None:
+        out["attribution"].append(_att("gpu", "host GEMV rate", round(b_h, 6),
+                                       "GB/s", src, note=f"B_H from {gp.get('bytes')} B"))
+    if ov.get("seconds"):
+        out["attribution"].append(_att("gpu", "overlap wall", ov["seconds"], "s", src))
+        # Contention: the overlapped run should cost about as much as the
+        # longer probe alone (perfect overlap). Past 1.25x the two probes
+        # are fighting for the same bus (<80% of perfect-overlap
+        # efficiency) — flag it. The old sum-of-parts rule missed every
+        # genuinely contended run whose overlap still beat the serial sum
+        # (e.g. 0.9 s overlapped against 0.5 + 0.5 s parts).
+        t_max = max(_num(dp.get("seconds")), _num(gp.get("seconds")))
+        if t_max and ov["seconds"] > 1.25 * t_max:
+            out["flags"].append(
+                f"overlapped run ({ov['seconds']} s) is "
+                f"{ov['seconds'] / t_max:.2f}x the longer probe ({t_max} s) — the two "
+                "probes contend instead of overlapping")
+    if b_p and b_h:
+        out["compile"].append(_comp("gpu", "PCIe DMA vs GEMV rate ratio",
+                                    round(b_h / b_p, 6), "x", src))
+        # Crossover cache size: the miss pool size m at which fetching via
+        # PCIe (rate B_P) breaks even with computing via GEMV (rate B_H) is
+        # m * B_P / B_H — dimensionless ratio times the pool size in GB.
+        m_bytes = d.get("miss_bytes") or d.get("model_bytes") or gp.get("cache_bytes")
+        if m_bytes:
+            m_gb = m_bytes / 1e9
+            out["compile"].append(_comp("gpu", "crossover cache size",
+                                        round(m_gb * b_p / b_h, 9), "GB", src,
+                                        note=f"m = {m_gb:g} GB"))
+        # q* is the fraction of the miss pool served via PCIe; an explicit 0
+        # miss ratio must survive (or-mask made miss_ratio_m=0 fall back to
+        # 1.0 and report q*=2.0).
+        m = d.get("miss_ratio_m")
+        m = 1.0 if m is None else m
+        q = m * b_p / b_h
+        out["compile"].append(_comp("gpu", "optimal miss split q*", round(q, 6),
+                                    "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
+    return out
+
+
+def _twincore_parity(d, path):
+    """`coreglass twincore --out` (schema "coreglass/twincore-parity/1"):
+    reduction-tile bit-exactness pairs (arXiv:2612.28716) — a reference and a
+    candidate tile digest per reduction tile. Any digest mismatch is a
+    reduction-order change, never a rounding drift: flag it by name."""
+    src = _src(path)
+    kernel = d.get("kernel", "?")
+    out = {"tool": "coreglass", "kind": "twincore-parity", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"kernel": kernel}}
+    exact = mism = unverified = 0
+    for pair in d.get("pairs") or []:
+        tile = pair.get("tile", "?")
+        rd, cd = pair.get("ref_digest"), pair.get("cand_digest")
+        # A pair is bit-exact only when BOTH digests are present non-empty
+        # strings: None == None would otherwise count an empty receipt as
+        # 100% parity (w71's catch).
+        verified = (isinstance(rd, str) and bool(rd)
+                    and isinstance(cd, str) and bool(cd))
+        if not verified:
+            unverified += 1
+            out["attribution"].append(_att(
+                "gpu", f"tile {tile}", 0, "exact", src,
+                note=f"digests missing or empty (ref {rd!r}, cand {cd!r}) — unverified"))
+            out["flags"].append(
+                f"{kernel} tile {tile}: ref/cand digests missing or empty — "
+                "pair unverified, not counted bit-exact")
+            continue
+        out["attribution"].append(_att(
+            "gpu", f"tile {tile}", 1 if rd == cd else 0, "exact", src,
+            note=f"ref {rd} vs cand {cd}, {pair.get('elements', '?')} elements"
+                 if rd != cd else None))
+        if rd == cd:
+            exact += 1
+        else:
+            mism += 1
+            out["flags"].append(
+                f"{kernel} tile {tile}: candidate digest {cd} differs from reference "
+                f"{rd} — reduction order changed, not bit-exact")
+    out["compile"].append(_comp("gpu", "bit-exact pairs", exact, "pairs", src))
+    out["compile"].append(_comp("gpu", "mismatched pairs", mism, "pairs", src))
+    out["compile"].append(_comp("gpu", "unverified pairs", unverified, "pairs", src))
+    out["compile"].append(_comp("gpu", "tiles compared", exact + mism + unverified,
+                                "tiles", src))
+    if exact + mism:
+        out["headroom"].append(_head(
+            f"{kernel} bit-exact tile share", 100.0 * exact / (exact + mism),
+            100.0, "%", src, prov="measured",
+            note="reference-vs-candidate digest matches, unverified pairs excluded"))
+    return out
+
+
+def _cuverflo_scan(d, path):
+    """`coreglass cuverflo --out` (schema "coreglass/cuverflo-scan/1"): post-compile
+    incompatible-instruction scan (arXiv:2612.29125) — per-target IR instruction
+    lists (ptx/spirv/air) with the target's rejected opcodes. Any unsupported
+    instruction is a silent-corruption or codegen-fallback risk: flag per target."""
+    src = _src(path)
+    kernel = d.get("kernel", "?")
+    out = {"tool": "coreglass", "kind": "cuverflo-scan", "attribution": [], "headroom": [],
+           "flags": [], "compile": [], "meta": {"kernel": kernel}}
+    scanned = bad = 0
+    for t in d.get("targets") or []:
+        ir = t.get("ir", "?")
+        instrs = t.get("instructions") or []
+        unsup = t.get("unsupported") or []
+        if isinstance(unsup, str):
+            # A bare string iterated per character ("bar.sync" -> flags for
+            # b, a, r, ...) — require a list and flag the malformed receipt.
+            out["flags"].append(
+                f"{kernel} {ir}: 'unsupported' is a string, not a list — "
+                "malformed receipt, no per-instruction scan")
+            scanned += 1
+            continue
+        unsup = unsup or []
+        scanned += 1
+        out["attribution"].append(_att("gpu", f"{ir} instructions", len(instrs),
+                                       "instrs", src))
+        out["attribution"].append(_att("gpu", f"{ir} unsupported", len(unsup),
+                                       "instrs", src,
+                                       note=", ".join(unsup) if unsup else None))
+        for op in unsup:
+            bad += 1
+            out["flags"].append(f"{kernel} {ir}: {op} is unsupported by the target — "
+                                "incompatible instruction emitted")
+    out["compile"].append(_comp("gpu", "targets scanned", scanned, "targets", src))
+    out["compile"].append(_comp("gpu", "incompatible instructions", bad, "instrs", src))
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -2293,6 +2590,18 @@ def _detect_json(d):
         return "cuda-diff-receipt"
     if d.get("schema_version") == "metal_xray.dispatch_profile.v1":
         return "metal-dispatch-profile"
+    if schema == "coreglass/odr-elfmap/1":
+        return "odr-elfmap"
+    if schema == "coreglass/spill-cliff/1":
+        return "spill-cliff"
+    if schema == "coreglass/cp-kv/1":
+        return "cp-kv"
+    if schema == "coreglass/bw/1":
+        return "bw"
+    if schema == "coreglass/twincore-parity/1":
+        return "twincore-parity"
+    if schema == "coreglass/cuverflo-scan/1":
+        return "cuverflo-scan"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2349,7 +2658,11 @@ def parse(path):
                       "cuda-diff-receipt": _cuda_diff_receipt,
                       "metal-shader-profile": _metal_shader_profile,
                       "metal-stream-xray": _metal_stream_xray,
-                      "metal-dispatch-profile": _metal_dispatch_profile}[kind]
+                      "metal-dispatch-profile": _metal_dispatch_profile,
+                      "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
+                      "cp-kv": _cp_kv, "bw": _bw_profile,
+                      "twincore-parity": _twincore_parity,
+                      "cuverflo-scan": _cuverflo_scan}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
