@@ -4,6 +4,13 @@
 
 ### Added
 
+- `coreglass xray` ingests cuda-xray Lachesis CPU pre-gate receipts:
+  `cuda-xray-verify-sync/1` (`verify-sync --out`) and nested blocks inside
+  `cuda-xray-dev-check/1` (`dev-check --out`). Surfaces verification_status,
+  evtchk provenance, litmus template matches, warning_counts, and
+  FIX_BEFORE_GPU blockers. `cuda-xray-analyze/1` receipts with
+  `verify_sync_gate` metadata now flag applicable kernels and recommended
+  verify-sync commands before GPU work.
 - `coreglass guard`: Workbook #75/#76 integrity guards. `guard recompiles`
   runs the torch.compile integer-attribute recompile-storm detector —
   statically over `.py` source (`self.<attr> <cmp> <int>` inside compiled

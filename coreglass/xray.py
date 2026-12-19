@@ -23,6 +23,12 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        index of cached pick winners
   cuda-xray diff       schema "cuda-xray-diff-receipt/3" (`cuda-xray diff-test`):
                        bitwise/numeric parity and pick eligibility of a variant set
+  cuda-xray verify-sync schema "cuda-xray-verify-sync/1" (`cuda-xray verify-sync --out`):
+                       CPU-only Lachesis/evtchk sync pre-gate — decode status,
+                       litmus match, evtchk provenance, warning_counts
+  cuda-xray dev-check  schema "cuda-xray-dev-check/1" (`cuda-xray dev-check --out`):
+                       fast CPU inner-loop verdict plus gated verify_sync block,
+                       register/spill resources, and FIX_BEFORE_GPU blockers
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -1050,6 +1056,154 @@ def _cuda_analyze(d, path):
                 src, note=note))
     if total_spills:
         out["flags"].insert(0, f"{total_spills} total spill ops across {d.get('kernel_count', '?')} kernels")
+    vsg = d.get("verify_sync_gate")
+    if isinstance(vsg, dict):
+        _apply_verify_sync_gate(out, vsg, src, scope="analyze-summary")
+    for k in d.get("kernels") or []:
+        kg = k.get("verify_sync_gate")
+        if not isinstance(kg, dict) or not kg.get("applicable"):
+            continue
+        name = k.get("short_name") or k.get("name") or "?"
+        prims = kg.get("detected_primitives") or []
+        tpls = kg.get("matched_templates") or kg.get("recommended_templates") or []
+        prim_s = ", ".join(str(p) for p in prims[:8]) or "sync primitives"
+        tpl_s = f"; litmus templates: {', '.join(str(t) for t in tpls)}" if tpls else ""
+        out["flags"].append(
+            f"{name}: verify-sync applicable ({prim_s}){tpl_s} — run cuda-xray verify-sync before GPU")
+        cmds = kg.get("recommended_commands") or []
+        if cmds:
+            out["flags"].append(f"{name}: suggested — {cmds[0][:200]}")
+    return out
+
+
+def _lachesis_verify_flags(d):
+    """Normalize cuda-xray Lachesis receipts into coreglass xray flags."""
+    flags = []
+    vstat = str(d.get("verification_status") or d.get("status") or "")
+    ok = bool(d.get("ok"))
+    code = str(d.get("code") or "")
+    if code == "EVTCHK_NOT_FOUND":
+        flags.append("Lachesis pre-gate blocked: evtchk binary not found (see cuda-xray verify-sync --install-hint)")
+    if vstat == "DECODED_NO_LITMUS_MATCH" and ok:
+        flags.append(
+            "Lachesis decode OK but no curated litmus template matched — proof_linkage abstract_model_only; "
+            "run Mode B templates or --allow-blackwell-shims before claiming sync safety")
+    if vstat.startswith("BLOCKED") or (not ok and vstat):
+        flags.append(f"Lachesis verify-sync {vstat or 'BLOCKED'}: {d.get('refusal_reason') or d.get('hint') or code}")
+    if d.get("numerical_equivalence_verified") is False:
+        flags.append("numerical_equivalence_verified=false (sync/decode scope only)")
+    if d.get("runtime_verified") is False:
+        flags.append("runtime_verified=false (CPU pre-gate only)")
+    wc = d.get("warning_counts") or {}
+    if isinstance(wc, dict):
+        for key, n in sorted(wc.items()):
+            if n:
+                flags.append(f"Lachesis warning_counts.{key}={n}")
+    for w in d.get("warnings") or []:
+        flags.append(f"Lachesis: {w}")
+    return flags
+
+
+def _apply_verify_sync_gate(out, vsg, src, *, scope):
+    if not vsg.get("applicable"):
+        reason = vsg.get("reason") or "not applicable"
+        out["flags"].append(f"verify-sync skipped ({scope}): {reason}")
+        return
+    kernels_n = vsg.get("kernels_with_sync") or vsg.get("applicable_kernel_count")
+    prims = vsg.get("union_primitives") or vsg.get("detected_primitives") or []
+    prim_s = ", ".join(str(p) for p in prims[:10]) if prims else "sync primitives"
+    note = f"union primitives: {prim_s}"
+    if kernels_n is not None:
+        note = f"{kernels_n} kernel(s); {note}"
+    out["attribution"].append(_att(
+        "host", f"verify-sync gate ({scope})", kernels_n or len(prims) or 1,
+        "kernels" if kernels_n is not None else "primitives", src, note=note))
+    tpls = vsg.get("union_templates") or vsg.get("matched_templates") or []
+    if tpls:
+        out["flags"].append(
+            f"verify-sync recommended litmus templates ({scope}): {', '.join(str(t) for t in tpls[:12])}")
+
+
+def _cuda_verify_sync(d, path):
+    src = _src(path)
+    vstat = d.get("verification_status") or d.get("status")
+    out = {
+        "tool": "cuda-xray", "kind": "verify-sync",
+        "attribution": [], "headroom": [], "flags": [],
+        "meta": {
+            "verification_status": vstat,
+            "ok": d.get("ok"),
+            "mode": d.get("mode"),
+            "decode_mode": d.get("decode_mode"),
+            "entry": d.get("entry"),
+            "evtchk_source": d.get("evtchk_source"),
+            "verification_scope": d.get("verification_scope"),
+        },
+    }
+    elapsed = d.get("elapsed_ms")
+    if elapsed is not None:
+        out["attribution"].append(_att("host", "verify-sync CPU time", elapsed, "ms", src))
+    tpls = d.get("matched_templates") or []
+    if tpls:
+        out["flags"].append(f"matched litmus templates: {', '.join(str(t) for t in tpls)}")
+    failed = d.get("failed_templates") or []
+    for ft in failed:
+        if isinstance(ft, dict):
+            out["flags"].append(
+                f"litmus template {ft.get('template')}: {ft.get('status') or ft.get('reason')}")
+    out["flags"].extend(_lachesis_verify_flags(d))
+    if d.get("ok") and str(vstat) in ("VERIFIED_LITMUS_CLEAN", "VERIFIED"):
+        out["flags"].insert(0, f"Lachesis pre-gate clean ({vstat}); evtchk_source={d.get('evtchk_source')}")
+    return out
+
+
+def _cuda_dev_check(d, path):
+    src = _src(path)
+    verdict = d.get("verdict") or ("GO_TO_GPU" if d.get("ok") else "FIX_BEFORE_GPU")
+    out = {
+        "tool": "cuda-xray", "kind": "dev-check",
+        "attribution": [], "headroom": [], "flags": [],
+        "meta": {
+            "verdict": verdict,
+            "ok": d.get("ok"),
+            "arch": d.get("arch"),
+            "kernel": d.get("short_name") or d.get("kernel"),
+            "input": d.get("input"),
+        },
+    }
+    if d.get("elapsed_ms") is not None:
+        out["attribution"].append(_att("host", "dev-check CPU time", d["elapsed_ms"], "ms", src))
+    res = d.get("resources") or {}
+    spills = (res.get("spill_stores") or 0) + (res.get("spill_loads") or 0)
+    regs = res.get("registers")
+    if regs is not None:
+        out["attribution"].append(_att("gpu", "registers", regs, "regs", src))
+    if spills:
+        out["attribution"].append(_att("gpu", "spill traffic", spills, "spill-ops", src))
+    occ = res.get("theoretical_occupancy_pct")
+    if occ is not None:
+        out["attribution"].append(_att("gpu", "theoretical occupancy", occ, "%", src,
+                                       note=res.get("occupancy_limiter")))
+    vs = d.get("verify_sync") or {}
+    if vs:
+        vstat = vs.get("verification_status") or vs.get("status")
+        out["meta"]["verify_sync_status"] = vstat
+        if vs.get("elapsed_ms") is not None:
+            out["attribution"].append(_att(
+                "host", "nested verify-sync", vs["elapsed_ms"], "ms", src, note=str(vstat)))
+        out["flags"].extend(_lachesis_verify_flags(vs))
+    for b in d.get("blockers") or []:
+        if isinstance(b, dict):
+            out["flags"].append(f"[BLOCKER] {b.get('code', 'BLOCKER')}: {b.get('message', '')}")
+        else:
+            out["flags"].append(f"[BLOCKER] {b}")
+    for w in d.get("warnings") or []:
+        if isinstance(w, dict):
+            out["flags"].append(f"[WARNING] {w.get('code', 'WARN')}: {w.get('message', '')}")
+        else:
+            out["flags"].append(f"[WARNING] {w}")
+    if verdict != "GO_TO_GPU":
+        out["flags"].insert(0, f"dev-check verdict {verdict} — do not run on GPU until blockers cleared")
     return out
 
 
@@ -2905,6 +3059,10 @@ def _detect_json(d):
         return "cuda-pick-cache"
     if schema == "cuda-xray-diff-receipt/3":
         return "cuda-diff-receipt"
+    if schema == "cuda-xray-verify-sync/1":
+        return "cuda-verify-sync"
+    if schema == "cuda-xray-dev-check/1":
+        return "cuda-dev-check"
     if d.get("schema_version") == "metal_xray.dispatch_profile.v1":
         return "metal-dispatch-profile"
     if schema == "coreglass/odr-elfmap/1":
@@ -2976,6 +3134,7 @@ def parse(path):
             kind = _detect_json(d)
             if kind:
                 fn = {"cuda-analyze": _cuda_analyze, "cuda-dossier": _cuda_dossier,
+                      "cuda-verify-sync": _cuda_verify_sync, "cuda-dev-check": _cuda_dev_check,
                       "cuda-world": _cuda_world, "cuda-wall": _cuda_wall,
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
