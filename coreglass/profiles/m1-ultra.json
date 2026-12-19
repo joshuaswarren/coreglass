@@ -1,0 +1,13 @@
+{
+  "name": "Apple M1 Ultra",
+  "vendor": "apple",
+  "tensor_gemm_dtype": "fp16",
+  "F": 13.14e12,
+  "BW": 730144440320,
+  "prov": "replay",
+  "calibration": "Metal FP16 4096-cubed matmul, 2026-10-06 ledger. MLX #3837 reports about 680 GiB/s (8 GiB sum).",
+  "sources": [
+    "https://github.com/joshuaswarren/coreglass/blob/7edd8db315efdef18a0b60c65a99b32c8cd8c104/docs/ledger.json",
+    "https://github.com/ml-explore/mlx/issues/3837"
+  ]
+}

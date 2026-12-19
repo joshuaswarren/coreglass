@@ -91,7 +91,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
   ptx gate report      schema "coreglass/ptx-gate-report/v1": the Workbook #88
                        TensorLean static PTX/kernel gate — int32 index wrap,
                        async-proxy sync hazards, scale-align/empty-KV
-                       boundary findings
+                       boundary findings, or verify-ptx barrier, WGMMA and spill findings
+  roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
+  locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
 
 Compile statistics:
 
@@ -114,7 +116,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, guards
+from coreglass import bench_gates, guards, locate_error, roofline
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -752,19 +754,12 @@ _CU_SASS_LINE = re.compile(r"^\s*/\*[0-9a-fA-F]+\*/\s+(?:@!?U?P\d+\s+)?([A-Z][A-
 _CU_SASS_ARCH = re.compile(r"\barch\s*=\s*(sm_\S+)", re.IGNORECASE)
 
 
-def _cuda_ptxas_sass_text(text, path):
-    """`ptxas -v` resource usage and/or `cuobjdump --dump-sass` instruction
-    sections for CUDA kernels — the text interfaces cuda-xray's offline
-    SASS/PTX forensics consumes.
-
-    Kernels are keyed by (name, arch): one cuobjdump/ptxas run can list the
-    same function once per target SM, and a single key would let the second
-    arch overwrite the first's compile time and flags."""
-    src = _src(path)
-    kernels, order = {}, []
+def cuda_resources(text):
+    """Key ptxas and SASS data by (name, arch) so one SM never overwrites another's flags."""
+    kernels = {}
     cur = None
     cur_arch = None
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         a = _CU_SASS_ARCH.search(line)
         if a:
             cur_arch = a.group(1)
@@ -779,14 +774,12 @@ def _cuda_ptxas_sass_text(text, path):
                 # never a phantom (name, None) row.
                 if cur is not None and cur[0] == name:
                     continue
-                cur = next((kk for kk in reversed(order) if kk[0] == name),
+                cur = next((kk for kk in reversed(kernels) if kk[0] == name),
                            (name, None))
             else:
                 cur = (name, arch)
             if cur not in kernels:
-                kernels[cur] = {"sass_instrs": 0, "sass_local_ops": 0,
-                                "sass_barriers": 0}
-                order.append(cur)
+                kernels[cur] = {"line": number, "sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
             continue
         if cur is None:
             continue
@@ -813,8 +806,15 @@ def _cuda_ptxas_sass_text(text, path):
                 k["sass_local_ops"] += 1
             if op.startswith("BAR"):
                 k["sass_barriers"] += 1
+    return kernels
+
+
+def _cuda_ptxas_sass_text(text, path):
+    """Read ptxas -v resource blocks and cuobjdump --dump-sass sections."""
+    src = _src(path)
+    kernels = cuda_resources(text)
     local_ok, local_reasons = bench_gates.cuobjdump_local_zero_gate(text)
-    if not order:
+    if not kernels:
         if local_reasons:
             out = {"tool": "cuda-xray", "kind": "cuobjdump-resource", "attribution": [],
                    "headroom": [], "flags": list(local_reasons), "meta": {"local_ok": local_ok},
@@ -822,11 +822,10 @@ def _cuda_ptxas_sass_text(text, path):
             return out
         return None
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"kernels": len(order)}, "timeline": [], "compile": []}
+           "flags": [], "meta": {"kernels": len(kernels)}, "timeline": [], "compile": []}
     compile_ms_total = 0.0
-    for name, arch in order:
+    for (name, arch), k in kernels.items():
         label = f"{name} [{arch}]" if arch else name
-        k = kernels[(name, arch)]
         spills = k.get("spill_stores", 0) + k.get("spill_loads", 0)
         regs = k.get("registers", 0)
         note_bits = []
@@ -860,7 +859,7 @@ def _cuda_ptxas_sass_text(text, path):
     if compile_ms_total:
         out["compile"].append(_comp("gpu", "ptxas compile time", round(compile_ms_total, 3),
                                     "ms", src))
-    out["compile"].append(_comp("gpu", "kernels with resource stats", len(order), "kernels", src))
+    out["compile"].append(_comp("gpu", "kernels with resource stats", len(kernels), "kernels", src))
     for reason in local_reasons:
         out["flags"].append(reason)
     if local_reasons:
@@ -3017,6 +3016,33 @@ def _ptx_gate_report(d, path):
     return out
 
 
+def _roofline_report(d, path):
+    # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
+    r = roofline.calculate(d["profile"], d["flops"], d["bytes"], stages=d.get("stages"),
+                           measured_ms=d.get("measured_ms"))
+    name = r["profile"]["name"]
+    note = f"{name}: {r['bound']} limit, {r['ceiling_tflops']:.6g} TFLOP/s modeled ceiling"
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "roofline", "meta": {"chip": name}, "flags": [], "headroom": [],
+           "attribution": [_att("gpu", "roofline latency floor", r["floor_ms"], "ms", src, prov="modeled", note=note)]}
+    if "measured_ms" in r:
+        out["headroom"].append(_head(f"{name} workloads/s", 1000 / r["measured_ms"], 1000 / r["floor_ms"],
+                                     "workloads/s", src, prov="modeled", note=note))
+        if r["measured_ms"] < r["floor_ms"]:
+            out["flags"].append(f"{name}: observed latency beats the modeled floor; check counts and calibration")
+    return out
+
+
+def _locate_report(d, path):
+    if not isinstance(d.get("ok"), bool) or d["ok"] != (d["first_index"] is None):
+        raise ValueError("inconsistent locate-error verdict")
+    note = locate_error.describe(d)
+    return {"tool": "coreglass", "kind": "locate-error", "meta": {"first_index": d["first_index"]},
+            "flags": [] if d["ok"] else [note], "headroom": [],
+            "attribution": [_att("gpu", "numerical divergence", int(not d["ok"]), "findings", _src(path),
+                                 prov="modeled", note=note)]}
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -3091,6 +3117,10 @@ def _detect_json(d):
         return "quant-manifest"
     if schema == "coreglass/ptx-gate-report/v1":
         return "ptx-gate-report"
+    if schema == roofline.SCHEMA:
+        return "roofline"
+    if schema == locate_error.SCHEMA:
+        return "locate-error"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -3158,7 +3188,9 @@ def parse(path):
                       "torch-compile-report": _torch_compile_report,
                       "iso-claim": _iso_claim,
                       "quant-manifest": _quant_manifest,
-                      "ptx-gate-report": _ptx_gate_report}[kind]
+                      "ptx-gate-report": _ptx_gate_report,
+                      "roofline": _roofline_report,
+                      "locate-error": _locate_report}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None

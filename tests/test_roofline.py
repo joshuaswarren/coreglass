@@ -1,0 +1,59 @@
+import json
+import math
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from coreglass import roofline
+
+
+class Roofline(unittest.TestCase):
+    profile = {"name": "Test GPU", "F": 2e12, "BW": 100e9}
+
+    def test_compute_memory_and_ridge(self):
+        for flops, bound, floor, ceiling in ((4e9, "compute", 2, 2), (1e9, "memory", 1, 1),
+                                             (2e9, "balanced", 1, 2), (0, "memory", 1, 0)):
+            with self.subTest(flops=flops):
+                r = roofline.calculate(self.profile, flops, 1e8)
+                self.assertEqual(r["bound"], bound)
+                self.assertEqual(r["floor_ms"], floor)
+                self.assertEqual(r["ceiling_tflops"], ceiling)
+                self.assertEqual(r["ridge_flops_per_byte"], 20)
+                self.assertEqual(r["arithmetic_intensity"], flops / 1e8)
+                self.assertEqual(r["prov"], "modeled")
+                self.assertNotIn("measured_ms", r)
+
+    def test_proofline_calibration_and_dependent_stages(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "device.json"
+            p.write_text(json.dumps(dict(self.profile, tau_graph=0.0005, F_fp32=1e12)))
+            r = roofline.calculate(roofline.load_profile(p), 1e9, 1e8, stages=4, measured_ms=3)
+        self.assertEqual(r["bound"], "launch")
+        self.assertEqual(r["floor_ms"], 2)
+        self.assertEqual(r["ceiling_tflops"], 0.5)
+        self.assertEqual(r["measured_ms"], 3)
+        self.assertEqual(r["profile"]["name"], "Test GPU")
+
+    def test_each_calibration_sets_a_real_limit(self):
+        for key in ("gb10", "m5-max", "m1-ultra", "rx9070", "b60", "rtx3090"):
+            with self.subTest(profile=key):
+                profile = roofline.load_profile(key)
+                self.assertTrue(profile["sources"])
+                self.assertEqual(profile["prov"], "replay")
+                r = roofline.calculate(profile, profile["F"], profile["BW"] / 2)
+                self.assertEqual((r["bound"], r["floor_ms"]), ("compute", 1000))
+                r = roofline.calculate(profile, profile["F"] / 2, profile["BW"])
+                self.assertEqual((r["bound"], r["floor_ms"]), ("memory", 1000))
+
+    def test_rejects_missing_or_impossible_inputs(self):
+        for profile in (None, {}, dict(self.profile, F=True), dict(self.profile, BW=0),
+                        dict(self.profile, F=math.inf), dict(self.profile, BW="25")):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                roofline.calculate(profile, 1, 1)
+        for flops, traffic in ((-1, 1), (1, 0), (math.nan, 1), (1, math.inf), (True, 1)):
+            with self.subTest(flops=flops, traffic=traffic), self.assertRaises(ValueError):
+                roofline.calculate(self.profile, flops, traffic)
+        with self.assertRaisesRegex(ValueError, "tau_graph"):
+            roofline.calculate(self.profile, 1, 1, stages=1)
+        with self.assertRaises(ValueError):
+            roofline.calculate(self.profile, 1, 1, measured_ms=0)

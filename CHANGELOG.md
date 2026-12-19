@@ -4,6 +4,21 @@
 
 ### Added
 
+- Run three [Proofline](https://github.com/kongtou20070406/proofline) checks without a GPU.
+  Each command accepts `--json` and writes an X-ray receipt with `--emit FILE`.
+  - `coreglass roofline --gpu gb10 --flops 1e12 --bytes 4e9` models a throughput ceiling and a latency floor.
+    `--list` shows the six profiles. Each JSON profile cites its compute and bandwidth measurements.
+    Use a Proofline calibration file instead of a GPU key to supply `F` (FLOP/s) and `BW` (bytes/s).
+    The floor is the largest of compute time, memory time and, with `--stages`, stage count times `tau_graph`.
+    Add `--measured-ms N` for X-ray headroom. Compare two saved floors with
+    `coreglass xray --diff before.json after.json --fail-on-regression 5` to exit 3 above a 5% increase.
+  - `coreglass verify-ptx kernel.ptx --ptxas-log build.log` checks CTA barriers, WGMMA order and spill risk.
+    Only the optional `ptxas -v` log confirms compiler spills. Findings exit 1.
+    The static checks do not prove race freedom.
+  - `coreglass locate-error ref.json candidate.json --fail-on-regression` exits 3 at the first difference.
+    Supply ordered arrays of numbers, tensors or checkpoints such as `[{"name":"attn","values":[1,2]}]`.
+    The limit is `atol + rtol * abs(reference)` with both tolerances at `1e-5` by default.
+    Without the flag, the command reports the difference and exits 0. Invalid inputs exit 2.
 - `coreglass xray` ingests cuda-xray Lachesis CPU pre-gate receipts:
   `cuda-xray-verify-sync/1` (`verify-sync --out`) and nested blocks inside
   `cuda-xray-dev-check/1` (`dev-check --out`). Surfaces verification_status,

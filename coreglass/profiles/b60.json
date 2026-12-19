@@ -1,0 +1,13 @@
+{
+  "name": "Intel Arc Pro B60",
+  "vendor": "intel",
+  "tensor_gemm_dtype": "bf16",
+  "F": 98.18e12,
+  "BW": 442e9,
+  "prov": "replay",
+  "calibration": "BF16 XMX throughput and clpeak float16 vector bandwidth on driver 101.8976. Excludes the invalid read probe.",
+  "sources": [
+    "https://github.com/rizagp/inferzero/blob/d882a3d4c8f9221c3f93256aaa3ee109d533a930/docs/xe2-tuning.md",
+    "https://forum.level1techs.com/t/sparkle-arc-pro-b60-only-150-gb-s-vram-bandwidth-spec-456/259325/2"
+  ]
+}
