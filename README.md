@@ -336,10 +336,20 @@ coreglass guard quant-manifest manifest.json
 - `guard quant-manifest` verifies a selective-quantization manifest (`layers`/`tensors` rows or a flat
   `name: dtype` map): FP8/INT4-family dtypes on conv projections, candidate selectors or norms are
   violations, a protected tensor with no dtype is unverified, and an empty manifest fails closed.
+- `guard ptx` is the TensorLean static bug-pattern gate for CUDA source and PTX — a sub-second
+  pre-merge scan covering the three sm_120/sm_121 hazard classes from the `lean/PtxSem` model:
+  signed 32-bit index/stride arithmetic feeding addressing (`mul.lo`/`mad.lo` wrap at 2^31, the
+  `token * kv_stride` failure at 1M context); async-proxy pairing hazards (`tcgen05.mma`/`cp` with no
+  `tcgen05.commit`, `alloc` without `dealloc`, `cp.async.bulk`/`st.bulk` without
+  `commit_group`/`wait_group`, `complete_tx` copies issued before `expect_tx`, mbarrier waits with no
+  producer, generic-proxy stores feeding async-proxy reads without `fence.proxy.async`, and
+  `elect.sync` mixed with `%laneid` election); and boundary checks (division by an unguarded
+  KV/sequence bound, unaligned scale buffers on vector/bulk paths, KV dereference with no
+  empty-context check). `--emit` writes a `coreglass/ptx-gate-report/v1` receipt.
 
 Each prints its findings, exits `1` on any violation, and takes `--json`. `xray` ingests
-`coreglass/torch-compile-report/v1`, `coreglass/iso-claim/v1` and `coreglass/quant-manifest/v1`
-receipts and surfaces the same findings as flags.
+`coreglass/torch-compile-report/v1`, `coreglass/iso-claim/v1`, `coreglass/quant-manifest/v1` and
+`coreglass/ptx-gate-report/v1` receipts and surfaces the same findings as flags.
 
 ## Output
 

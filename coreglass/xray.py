@@ -71,7 +71,7 @@ Timeline traces (one span model: track, name, start, duration):
                        cell check — naive vs optimized kernel times plus
                        the profiler metrics that prove the strategy engaged
 
-Integrity guards (`coreglass guard` and the Workbook #75/#76 checks):
+Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
 
   torch compile report schema "coreglass/torch-compile-report/v1": per
                        code-object recompile counts and guard-failure reasons
@@ -82,6 +82,10 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76 checks):
   quant manifest       schema "coreglass/quant-manifest/v1": per-tensor dtype
                        rows of a selective-quantization manifest — FP8/INT4 on
                        conv/selector/norm tensors is a violation
+  ptx gate report      schema "coreglass/ptx-gate-report/v1": the Workbook #88
+                       TensorLean static PTX/kernel gate — int32 index wrap,
+                       async-proxy sync hazards, scale-align/empty-KV
+                       boundary findings
 
 Compile statistics:
 
@@ -2829,6 +2833,36 @@ def _quant_manifest(d, path):
     return out
 
 
+def _ptx_gate_report(d, path):
+    """`coreglass guard ptx --emit` (schema "coreglass/ptx-gate-report/v1"):
+    the Workbook #88 TensorLean static bug-pattern gate over CUDA/PTX
+    source — findings carry rule names from the three classes (int32
+    index wrap near 2^31, async-proxy sync hazards, unaligned scale and
+    empty-KV boundaries). The gate is fail-closed at merge time; here the
+    findings surface as flags so a capture can carry them next to
+    runtime counters."""
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "ptx-gate-report", "attribution": [],
+           "headroom": [], "flags": [], "meta": {}}
+    records = [f for f in d.get("findings") or [] if isinstance(f, dict)]
+    rules = {}
+    for f in records:
+        rules[f.get("rule", "?")] = rules.get(f.get("rule", "?"), 0) + 1
+        out["flags"].append(
+            f"{f.get('file', '?')}:{f.get('line', '?')} {f.get('rule', '?')}: "
+            f"{f.get('detail', '')}")
+    files = d.get("files") or []
+    out["meta"]["files_scanned"] = len(files)
+    out["meta"]["gate_ok"] = bool(d.get("ok"))
+    out["attribution"].append(_att("host", "files scanned", len(files),
+                                   "files", src))
+    out["attribution"].append(_att("host", "gate findings", len(records),
+                                   "findings", src,
+                                   note=", ".join(f"{r}×{n}" for r, n in
+                                                  sorted(rules.items())) or None))
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -2897,6 +2931,8 @@ def _detect_json(d):
         return "iso-claim"
     if schema == "coreglass/quant-manifest/v1":
         return "quant-manifest"
+    if schema == "coreglass/ptx-gate-report/v1":
+        return "ptx-gate-report"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -2962,7 +2998,8 @@ def parse(path):
                       "dally-tax": _dally_tax_receipt,
                       "torch-compile-report": _torch_compile_report,
                       "iso-claim": _iso_claim,
-                      "quant-manifest": _quant_manifest}[kind]
+                      "quant-manifest": _quant_manifest,
+                      "ptx-gate-report": _ptx_gate_report}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None

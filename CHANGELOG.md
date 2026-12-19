@@ -18,6 +18,20 @@
   norms in BF16/FP32, failing closed on missing dtypes or empty manifests.
   `xray` ingests `coreglass/torch-compile-report/v1`,
   `coreglass/iso-claim/v1` and `coreglass/quant-manifest/v1` receipts.
+- `coreglass guard ptx`: Workbook #88 static PTX/kernel bug-pattern gate
+  over `.cu`/`.cuh`/`.h`/`.hpp`/`.cc`/`.cpp`/`.ptx` files or directories,
+  distilled from TensorLean's `lean/PtxSem` sm_120/sm_121 semantics: signed
+  32-bit index/stride arithmetic feeding addressing (wraps at 2^31 — the
+  1M-context `token * kv_stride` class), async-proxy sync hazards
+  (tcgen05.mma/cp without commit, alloc without dealloc, `cp.async.bulk` /
+  `st.bulk` without commit_group/wait_group, `complete_tx` copies issued
+  before `expect_tx`, mbarrier waits with no producer, generic-proxy
+  stores feeding async-proxy reads without `fence.proxy.async`, and
+  `elect.sync` mixed with `%laneid` election), and boundary checks
+  (division by an unguarded KV/sequence bound, unaligned scale buffers on
+  vector/bulk paths, KV dereference with no empty-context check). `--emit`
+  writes a `coreglass/ptx-gate-report/v1` receipt that `xray` ingests and
+  surfaces as flags.
 - `coreglass bench_gates`: Bill Dally per-layer activation DRAM round-trip (Dally tax),
   cuda-xray llmprobe degeneration gate for whitespace/repetition junk completions,
   and cuobjdump `--dump-resource-usage` LOCAL:0 spill gate in `xray` ingest.
