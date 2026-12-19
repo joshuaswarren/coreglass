@@ -480,6 +480,18 @@ class PtxStaticGate(unittest.TestCase):
     def test_ptx_mad_wide_clean(self):
         self.assertNotIn("int32-index-wrap", self.rules(CLEAN_PTX))
 
+    def test_ptx_narrow_reg_in_address_operand(self):
+        src = (".entry k() {\n mul.lo.s32 %r1, %r2, %r3;\n"
+               " ld.global.b32 %r4, [%r5+%r1];\n}\n")
+        self.assertIn("int32-index-wrap", self.rules(src))
+
+    def test_late_guard_does_not_cover_division(self):
+        src = ("__global__ void k(int kv_len) {\n"
+               "    int splits = pages / kv_len;\n"
+               "    if (kv_len <= 0) return;  // guard comes after the div\n"
+               "}\n")
+        self.assertIn("empty-kv-div", self.rules(src, "k.cu"))
+
     def test_tcgen05_pairing(self):
         rules = self.rules(BAD_PTX)
         self.assertIn("tcgen05-no-commit", rules)

@@ -347,7 +347,7 @@ _IDX_NAME = re.compile(
 # mul.lo/mad.lo as wrap-at-width; mul.wide/mad.wide are the safe forms).
 _PTX_INT32_OP = re.compile(
     r"^\s*(mul|mad|add|sub)\.lo\.(s32|u32)\s+(%r\d+)\s*,")
-_PTX_ADDR_USE = re.compile(r"\[[^\]]*%(r\d+)\b")
+_PTX_ADDR_USE = re.compile(r"\[[^\]]*(%r\d+)\b")
 _PTX_WIDE_CVT = re.compile(r"^\s*cvt\.u64\.(s32|u32)\s+%rd\d+\s*,\s*(%r\d+)")
 
 
@@ -567,19 +567,19 @@ def scan_kv_boundary(source: str, path: str = "<source>") -> list[dict]:
             guarded = any(re.search(
                 rf"\b{re.escape(var)}\b\s*(?:==|!=|<=|>=|<|>)\s*(?:0|1)\b"
                 rf"|\b(?:if|assert|static_assert)\s*\([^)]*\b{re.escape(var)}\b",
-                l2) for l2 in lines)
+                l2) for l2 in lines[:i - 1])
             if not guarded:
                 findings.append({
                     "file": path, "line": i, "rule": "empty-kv-div",
                     "detail": ln.strip() + f" — '{var}' has no zero check "
-                                         f"in the file; an empty context "
-                                         f"divides by it"})
+                                         f"before this line; an empty "
+                                         f"context divides by it"})
         if _SCALE_BUF.search(ln) and _VEC_LOAD.search(ln):
             name = _SCALE_BUF.search(ln).group(0)
             aligned = any(re.search(
                 rf"{re.escape(name)}.*(?:align|% \s*16|%16)|"
                 rf"(?:align|% \s*16|%16|alignof).*{re.escape(name)}",
-                l2) for l2 in lines)
+                l2) for l2 in lines[:i])
             if not aligned:
                 findings.append({
                     "file": path, "line": i, "rule": "scale-align",
@@ -590,13 +590,13 @@ def scan_kv_boundary(source: str, path: str = "<source>") -> list[dict]:
                      ln) and bound_vars:
             guarded = any(re.search(
                 rf"\b{re.escape(v)}\b\s*(?:==|!=|<=|>=|<|>)\s*(?:0|1)\b",
-                l2) for v in bound_vars for l2 in lines)
+                l2) for v in bound_vars for l2 in lines[:i - 1])
             if not guarded:
                 findings.append({
                     "file": path, "line": i, "rule": "empty-kv-deref",
                     "detail": ln.strip() + " — KV cache dereferenced with "
                                            "no empty-context bound check "
-                                           "in the file"})
+                                           "before this line"})
     return findings
 
 
