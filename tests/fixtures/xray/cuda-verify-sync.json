@@ -1,0 +1,19 @@
+{
+  "schema": "cuda-xray-verify-sync/1",
+  "ok": true,
+  "mode": "template",
+  "decode_mode": "native_evtchk",
+  "status": "OK",
+  "verification_status": "VERIFIED_LITMUS_CLEAN",
+  "code": "OK",
+  "input": "demo_kernel.ptx",
+  "entry": "_ZN4demo10kern_alphaEPf",
+  "elapsed_ms": 42.5,
+  "evtchk_source": "PATH",
+  "matched_templates": ["mbarrier-tma-ring"],
+  "warning_counts": {"guarded_bra_uni": 0},
+  "verification_scope": "sync_and_decode_only",
+  "numerical_equivalence_verified": false,
+  "runtime_verified": false,
+  "exit_code": 0
+}

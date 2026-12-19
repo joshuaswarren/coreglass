@@ -1,0 +1,36 @@
+{
+  "schema": "cuda-xray-dev-check/1",
+  "ok": false,
+  "mode": "dev",
+  "verdict": "FIX_BEFORE_GPU",
+  "input": "demo_kernel.cu",
+  "arch": "sm_120a",
+  "kernel": "_ZN4demo10kern_alphaEPf",
+  "short_name": "kern_alpha",
+  "matched_entry_count": 1,
+  "resources": {
+    "registers": 96,
+    "smem_bytes": 4096,
+    "local_mem_bytes": 0,
+    "spill_stores": 4,
+    "spill_loads": 12,
+    "theoretical_occupancy_pct": 50.0,
+    "occupancy_limiter": "registers"
+  },
+  "verify_sync": {
+    "schema": "cuda-xray-verify-sync/1",
+    "ok": false,
+    "verification_status": "BLOCKED_UNSUPPORTED_OP",
+    "code": "EVTCHK_NOT_FOUND",
+    "elapsed_ms": 3.2,
+    "numerical_equivalence_verified": false,
+    "runtime_verified": false
+  },
+  "blockers": [
+    {"code": "VERIFY_SYNC_BLOCKED_UNSUPPORTED_OP", "message": "evtchk missing on host"}
+  ],
+  "warnings": [],
+  "elapsed_ms": 118.0,
+  "runtime_verified": false,
+  "exit_code": 2
+}

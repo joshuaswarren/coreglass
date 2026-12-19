@@ -126,6 +126,72 @@ class Parse(unittest.TestCase):
         sol_rows = {a["label"]: a["value"] for a in rec["attribution"]}
         self.assertEqual(sol_rows["SM SOL"], 30.0)
 
+    def test_cuda_verify_sync_lachesis_receipt(self):
+        receipt = {
+            "schema": "cuda-xray-verify-sync/1",
+            "ok": True,
+            "verification_status": "DECODED_NO_LITMUS_MATCH",
+            "code": "OK",
+            "elapsed_ms": 12.0,
+            "warning_counts": {"guarded_bra_uni": 2},
+            "numerical_equivalence_verified": False,
+            "runtime_verified": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "sync.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "verify-sync")
+        self.assertTrue(any("abstract_model_only" in f for f in rec["flags"]))
+        self.assertTrue(any("guarded_bra_uni=2" in f for f in rec["flags"]))
+
+    def test_cuda_dev_check_nested_verify_sync(self):
+        receipt = {
+            "schema": "cuda-xray-dev-check/1",
+            "ok": False,
+            "verdict": "FIX_BEFORE_GPU",
+            "resources": {"registers": 80, "spill_stores": 0, "spill_loads": 0,
+                          "theoretical_occupancy_pct": 75.0},
+            "verify_sync": {
+                "ok": False,
+                "code": "EVTCHK_NOT_FOUND",
+                "verification_status": "BLOCKED_UNSUPPORTED_OP",
+                "numerical_equivalence_verified": False,
+                "runtime_verified": False,
+            },
+            "blockers": [{"code": "EVTCHK", "message": "install evtchk"}],
+            "elapsed_ms": 90.0,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "dev.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "dev-check")
+        self.assertTrue(any("FIX_BEFORE_GPU" in f for f in rec["flags"]))
+        self.assertTrue(any("evtchk binary not found" in f for f in rec["flags"]))
+        self.assertTrue(any(a["label"] == "registers" for a in rec["attribution"]))
+
+    def test_cuda_analyze_verify_sync_gate_summary(self):
+        analyze = dict(CUDA_ANALYZE)
+        analyze["verify_sync_gate"] = {
+            "applicable": True,
+            "kernels_with_sync": 1,
+            "union_primitives": ["mbarrier.init", "cp.async.bulk"],
+            "union_templates": ["mbarrier-tma-ring"],
+        }
+        analyze["kernels"] = list(analyze["kernels"])
+        analyze["kernels"][0] = dict(analyze["kernels"][0])
+        analyze["kernels"][0]["verify_sync_gate"] = {
+            "applicable": True,
+            "detected_primitives": ["mbarrier.init"],
+            "matched_templates": ["mbarrier-tma-ring"],
+            "recommended_commands": [
+                'CUDA_VISIBLE_DEVICES="" cuda-xray verify-sync --from-ptx k.ptx --entry fa'],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "analyze.json", analyze)
+            rec = xray.parse(p)
+        self.assertTrue(any("verify-sync applicable" in f for f in rec["flags"]))
+        self.assertTrue(any("mbarrier-tma-ring" in f for f in rec["flags"]))
+
     def test_metal_analyze_regime_split_and_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "metal.json", METAL_ANALYZE)
