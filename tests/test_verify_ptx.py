@@ -166,6 +166,13 @@ class VerifyPtx(unittest.TestCase):
                 self.assertIn("conditional-bar-sync", self.rules(".entry k() { " + code + " }"))
         self.assertEqual(self.rules(".entry k() { @%p bra.uni JOIN; JOIN: bar.sync 0; ret; }"), set())
 
+    def test_unconditional_jump_cannot_credit_a_skipped_barrier(self):
+        src = (".entry k() {\n st.shared.u32 [%r1], %r2;\n bra SKIP;\n bar.sync 0;\n"
+               "SKIP:\n ld.shared.u32 %r3, [%r1];\n ret;\n}")
+        report = verify_ptx.verify(src, "k.ptx")
+        self.assertEqual([(f["line"], f["rule"]) for f in report["findings"]], [(3, "skipped-bar-sync")])
+        self.assertEqual(self.rules(src.replace("bra SKIP;", "")), set())
+
     def test_conditional_wgmma_wait_does_not_prove_completion(self):
         src = CLEAN_PTX.replace("wgmma.wait_group", "@!%p0 wgmma.wait_group")
         self.assertIn("conditional-wgmma", self.rules(src))

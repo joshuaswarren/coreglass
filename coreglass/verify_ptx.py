@@ -43,11 +43,14 @@ def _scan(body, line, name, path, findings):
         line += body.count("\n", pos or 0, match.start())
         pos = match.start()
         label, predicate, op, args = match.groups()
-        if label in branches and branches.pop(label) != barriers:
-            hit(line, "conditional-bar-sync", f"a conditional branch to {label} can skip a CTA barrier")
-        if predicate and op.partition(".")[0] == "bra":
+        if label in branches:
+            previous, at, conditional = branches.pop(label)
+            if previous != barriers:
+                rule = "conditional-bar-sync" if conditional else "skipped-bar-sync"
+                hit(at, rule, f"branch to {label} bypasses a CTA barrier on the taken path")
+        if op.partition(".")[0] == "bra":
             # .uni guarantees warp uniformity, not agreement across the CTA.
-            branches.setdefault(args.strip(), barriers)
+            branches.setdefault(args.strip(), (barriers, line, bool(predicate)))
         if op.startswith(("bar.sync", "barrier.sync")):
             barriers += 1
             if predicate:
