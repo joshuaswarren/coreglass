@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, xray
+from . import locate_error, roofline, verify_ptx
 
 
 def build(args):
@@ -88,6 +89,55 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+
+
+def _preflight_cmd(args):
+    """Save the machine-readable receipt before returning a failing gate status."""
+    status = 0
+    try:
+        if args.command == "roofline":
+            if args.list:
+                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages, args.emit)):
+                    args.parser.error("--list takes only --json")
+                devices = {k: roofline.load_profile(k) for k in roofline.profiles()}
+                print(json.dumps(devices, indent=1) if args.json else
+                      "\n".join(f"{k}: {p['name']} ({p['tensor_gemm_dtype']})" for k, p in devices.items()))
+                return
+            profile = roofline.load_profile(args.gpu)
+            report = roofline.calculate(profile, args.flops, args.bytes, stages=args.stages,
+                                        measured_ms=args.measured_ms)
+            chip = report["profile"]["name"]
+            precision = profile.get("tensor_gemm_dtype", "precision unspecified")
+            message = (f"{chip} ({precision}): modeled {report['bound']} limit, "
+                       f"{report['ceiling_tflops']:.6g} TFLOP/s ceiling, {report['floor_ms']:.6g} ms floor\n"
+                       f"Intensity {report['arithmetic_intensity']:.6g} FLOP/B, "
+                       f"ridge {report['ridge_flops_per_byte']:.6g} FLOP/B")
+            if args.measured_ms is not None:
+                message += f"\nMeasured {args.measured_ms:g} ms, speedup ceiling {report['speedup_ceiling']:.4g}x"
+        elif args.command == "verify-ptx":
+            log = args.ptxas_log
+            report = verify_ptx.verify(args.path.read_text(), str(args.path),
+                                       ptxas_log=log.read_text() if log else None, log_path=str(log))
+            message = "\n".join(f"{f['file']}:{f['line']} {f['rule']}: {f['detail']}"
+                                for f in report["findings"]) or "verify-ptx: clean"
+            status = 0 if report["ok"] else 1
+        else:
+            report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
+                                         atol=args.atol, rtol=args.rtol)
+            message = locate_error.describe(report)
+            if not report["ok"] and args.fail_on_regression:
+                status = 3
+        if args.json or args.emit:
+            payload = json.dumps(report, indent=1, allow_nan=False)
+            if args.emit:
+                args.emit.write_text(payload + "\n")
+            if args.json:
+                message = payload
+        print(message)
+    except (OSError, ValueError, OverflowError) as exc:
+        args.parser.error(str(exc))
+    if status:
+        raise SystemExit(status)
 
 
 def _guard_cmd(args, parser):
@@ -224,7 +274,7 @@ def setting(text):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="coreglass", description="Apple-Silicon inference studio for Linux. "
                                  "Run with no command to open the app.")
-    sub = ap.add_subparsers()
+    sub = ap.add_subparsers(dest="command")
     ap.set_defaults(fn=lambda a: app.run())
 
     a = sub.add_parser("app", help="open the Coreglass app window (default)")
@@ -289,7 +339,7 @@ def main(argv=None):
                         "new and removed attribution rows")
     x.add_argument("--compare", action="store_true",
                    help="with --diff: print the diff as a markdown table instead of JSON")
-    x.add_argument("--ci-gate", type=float, metavar="PCT", default=None,
+    x.add_argument("--ci-gate", "--fail-on-regression", type=float, metavar="PCT", default=None,
                    help="with --diff: exit 3 when the worst 'regression' row grew "
                         "more than PCT percent of its before value (CI/RSI-1 gate). "
                         "Evaluated over all matched deltas before --top truncation; "
@@ -300,6 +350,31 @@ def main(argv=None):
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")
     x.set_defaults(fn=lambda a: _xray_cmd(a, x))
+
+    roof = sub.add_parser("roofline", help="model a GPU throughput ceiling and latency floor without a GPU")
+    device = roof.add_mutually_exclusive_group(required=True)
+    device.add_argument("--gpu", "--profile", help="calibrated GPU key or Proofline JSON file")
+    device.add_argument("--list", action="store_true", help="list the bundled GPU calibrations")
+    roof.add_argument("--flops", type=float, help="workload FLOP count (required for calculation)")
+    roof.add_argument("--bytes", type=float, help="total bytes read and written (required for calculation)")
+    roof.add_argument("--stages", type=_positive_int, help="serial stages, for profiles with tau_graph in seconds")
+    roof.add_argument("--measured-ms", type=float, help="compare an observed latency against the modeled floor")
+
+    ptx = sub.add_parser("verify-ptx", help="gate PTX on barriers, WGMMA ordering and spill risks; exit 1 on findings")
+    ptx.add_argument("path", type=Path, help="PTX assembly with one or more .entry kernels")
+    ptx.add_argument("--ptxas-log", type=Path, help="check compiled register and spill counts from ptxas -v")
+
+    loc = sub.add_parser("locate-error", help="bisect two JSON traces to find the first numerical divergence")
+    loc.add_argument("reference", type=Path, help="array of numbers, tensors or {name, values} checkpoints")
+    loc.add_argument("candidate", type=Path, help="same checkpoint order as the reference")
+    loc.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance (default %(default)s)")
+    loc.add_argument("--rtol", type=float, default=1e-5, help="relative tolerance on the reference (default %(default)s)")
+    loc.add_argument("--fail-on-regression", action="store_true", help="exit 3 on divergence")
+
+    for parser in (roof, ptx, loc):
+        parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
+        parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
+        parser.set_defaults(fn=_preflight_cmd, parser=parser)
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")

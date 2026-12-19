@@ -1,0 +1,13 @@
+{
+  "name": "NVIDIA DGX Spark GB10",
+  "vendor": "nvidia",
+  "tensor_gemm_dtype": "bf16",
+  "F": 127e12,
+  "BW": 246e9,
+  "prov": "replay",
+  "calibration": "Dense BF16 m16n8k16 issue rate; sustained CUDA streaming read on the 48-SM GB10.",
+  "sources": [
+    "https://github.com/kevindowling/spark-nvfp4-bench/tree/93580643f7fdfcf0c97615a9a7ec07a799531d7e",
+    "https://github.com/baristahaus/ninfer-gb10/blob/993bc68110589c1f8dd38c6cbe3eb1fba143443f/docs/gb10-field-report.md"
+  ]
+}
