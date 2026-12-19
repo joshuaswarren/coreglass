@@ -45,8 +45,9 @@ def _scan(body, line, name, path, findings):
         label, predicate, op, args = match.groups()
         if label in branches and branches.pop(label) != barriers:
             hit(line, "conditional-bar-sync", f"a conditional branch to {label} can skip a CTA barrier")
-        if predicate and op == "bra":
-            branches[args.strip()] = barriers
+        if predicate and op.partition(".")[0] == "bra":
+            # .uni guarantees warp uniformity, not agreement across the CTA.
+            branches.setdefault(args.strip(), barriers)
         if op.startswith(("bar.sync", "barrier.sync")):
             barriers += 1
             if predicate:
@@ -61,11 +62,11 @@ def _scan(body, line, name, path, findings):
             hit(line, "ptx-local-mem-risk", f"{op} accesses local memory; this alone does not prove a spill")
         if op.startswith("fence.proxy.async"):
             proxy_store = None
+        if predicate and op.startswith("wgmma."):
+            hit(line, "conditional-wgmma", f"all warps in the group must execute {op}")
         if op.startswith("wgmma.fence"):
             fenced = True
         elif op.startswith("wgmma.mma_async"):
-            if predicate:
-                hit(line, "conditional-wgmma", "all warps in the group must execute wgmma.mma_async")
             if not fenced:
                 hit(line, "wgmma-fence-missing", "issue wgmma.fence before the first wgmma.mma_async")
             if proxy_store:

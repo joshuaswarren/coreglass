@@ -159,8 +159,16 @@ class VerifyPtx(unittest.TestCase):
         self.assertEqual(self.rules(ptx), set())
 
     def test_divergent_branches_and_negated_predicates(self):
-        for code in ("@!%p bar.sync 0;", "@%p bra SKIP; bar.sync 0; SKIP: ret;"):
-            self.assertIn("conditional-bar-sync", self.rules(".entry k() { " + code + " }"))
+        for code in ("@!%p bar.sync 0;", "@%p bra SKIP; bar.sync 0; SKIP: ret;",
+                     "@%p bra.uni SKIP; bar.sync 0; SKIP: ret;",
+                     "@!%p bra.sync SKIP; bar.sync 0; @%q bra SKIP; SKIP: ret;"):
+            with self.subTest(code=code):
+                self.assertIn("conditional-bar-sync", self.rules(".entry k() { " + code + " }"))
+        self.assertEqual(self.rules(".entry k() { @%p bra.uni JOIN; JOIN: bar.sync 0; ret; }"), set())
+
+    def test_conditional_wgmma_wait_does_not_prove_completion(self):
+        src = CLEAN_PTX.replace("wgmma.wait_group", "@!%p0 wgmma.wait_group")
+        self.assertIn("conditional-wgmma", self.rules(src))
 
     def test_grouped_mma_and_accumulator_ordering(self):
         issue = "wgmma.mma_async.sync.aligned.m64n8k16.f32.f16.f16 {%f0,%f1,%f2,%f3}, %rd0,%rd1,1,1,1,0,0;"

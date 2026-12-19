@@ -274,7 +274,7 @@ def setting(text):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="coreglass", description="Apple-Silicon inference studio for Linux. "
                                  "Run with no command to open the app.")
-    sub = ap.add_subparsers()
+    sub = ap.add_subparsers(dest="command")
     ap.set_defaults(fn=lambda a: app.run())
 
     a = sub.add_parser("app", help="open the Coreglass app window (default)")
@@ -374,7 +374,7 @@ def main(argv=None):
     for parser in (roof, ptx, loc):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
-        parser.set_defaults(fn=_preflight_cmd, command=parser.prog.split()[-1], parser=parser)
+        parser.set_defaults(fn=_preflight_cmd, parser=parser)
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")
