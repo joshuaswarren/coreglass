@@ -270,7 +270,9 @@ the missing piece for a partial one, and the capture command for a live one. It 
 preflight; `--json` prints the table for scripts.
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
-`flags`, `skipped`); `--bundle out.json` also writes a `coreglass/v1`
+`flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
+`limitations`: raw receipt facts, modeled rows, things the parser saw but cannot interpret (unmodeled GPU/ANE
+opcodes print verbatim, never guessed), and truncation or analysis-not-run bounds); `--bundle out.json` also writes a `coreglass/v1`
 bundle of the headroom rows so `coreglass build` renders them as findings. `-o file` writes the report to a file.
 `--diff BEFORE AFTER` diffs two receipts - or two saved `--json` reports - side by side
 (`coreglass/xray-diff/v1`): attribution rows ranked by absolute value delta with a regression/improvement

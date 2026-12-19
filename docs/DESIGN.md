@@ -454,7 +454,12 @@ and busiest device tracks, each tagged with the receipt that produced it. It doe
 three provenance tags: `tool` keeps its v2 value (the `tool:kind` flavor on attribution and headroom rows, the
 bare name on timeline and compile rows), `tool_name` is the bare tool name (`cuda-xray`, `metal-xray`) for
 grouping, and `tool_kind` is the receipt flavor (`cuda-xray:analyze`, `metal-xray:stream-xray`) for uniform
-filtering across all row types. The rules are
+filtering across all row types. The report's `evidence`
+block is the anti-fabrication envelope: `observations` are raw receipt facts (ANE op names print verbatim —
+their semantics are not modeled), `inferences` are the `prov: modeled` rows, `unknowns` are things a parser saw
+but cannot interpret (every SASS mnemonic outside the LDL/STL/BAR model prints verbatim, and a kernel with no
+dump-sass section is "analysis not run", never zero instructions), and `limitations` name truncation bounds and
+skipped receipts. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
 
