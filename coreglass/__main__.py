@@ -95,6 +95,7 @@ def _guard_cmd(args, parser):
     findings = []
     if args.guard_cmd == "recompiles":
         code_objects = []
+        static_hits = []
         for p in args.paths:
             path = Path(p)
             if not path.is_file():
@@ -102,8 +103,10 @@ def _guard_cmd(args, parser):
             text = path.read_text(errors="replace")
             if p.endswith(".py"):
                 for f in guards.scan_int_attr_guards(text, p):
-                    findings.append(
-                        f"{f['file']}:{f['line']} {f['func']}: {f['expr']} — {f['note']}")
+                    hit = (f"{f['file']}:{f['line']} {f['func']}: "
+                           f"{f['expr']} — {f['note']}")
+                    static_hits.append(hit)
+                    findings.append(hit)
             else:
                 code_objects += guards.recompile_records(text)
                 ok, reasons = guards.recompile_storm(text, limit=args.limit)
@@ -111,6 +114,7 @@ def _guard_cmd(args, parser):
         if args.emit:
             receipt = {"schema": "coreglass/torch-compile-report/v1",
                        "recompile_limit": args.limit,
+                       "static_findings": static_hits,
                        "code_objects": [
                            {"name": r["name"], "recompiles": r["recompiles"],
                             "guard_failures": [{"reason": g}
@@ -123,8 +127,8 @@ def _guard_cmd(args, parser):
             parser.error(f"no such file: {args.path}")
         try:
             d = json.loads(path.read_text())
-        except json.JSONDecodeError as e:
-            parser.error(f"{args.path}: not JSON ({e})")
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            parser.error(f"{args.path}: not readable JSON ({e})")
         if args.guard_cmd == "iso":
             _ok, reasons = guards.iso_token_guard(d)
         else:

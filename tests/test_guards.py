@@ -239,10 +239,45 @@ class QuantManifestGuard(unittest.TestCase):
         self.assertTrue(any("nothing verified" in r for r in reasons))
 
     def test_quant_dtypes_recognized(self):
-        for dtype in ("FP8", "INT4", "NF4", "Q4_K", "E4M3", "INT8"):
+        for dtype in ("FP8", "INT4", "NF4", "Q4_K", "E4M3", "INT8", "float8"):
             ok, _ = guards.quant_manifest_guard(
                 {"layers": [{"name": "x.norm", "dtype": dtype}]})
             self.assertFalse(ok, dtype)
+
+    def test_bool_tokens_fail_closed(self):
+        ok, reasons = guards.iso_token_guard(
+            {"baseline": {"tokens": True, "wall_s": 1},
+             "candidate": {"tokens": 64, "wall_s": 1}})
+        self.assertFalse(ok)
+        self.assertTrue(any("token count" in r for r in reasons))
+
+    def test_bool_wall_fail_closed(self):
+        ok, reasons = guards.iso_token_guard(
+            {"baseline": {"tokens": 64, "wall_s": True},
+             "candidate": {"tokens": 64, "wall_s": 1.0},
+             "speedup": 2.0})
+        self.assertFalse(ok)
+        self.assertTrue(any("wall-clock" in r for r in reasons))
+
+    def test_module_init_comparison_not_flagged(self):
+        src = """
+import torch.nn as nn
+
+
+class Block(nn.Module):
+    def __init__(self, idx):
+        super().__init__()
+        self.layer_idx = idx
+        if self.layer_idx == 0:
+            self.first = True
+
+    def forward(self, x):
+        if self.layer_idx == 0:
+            return x * 2
+        return x
+"""
+        hits = guards.scan_int_attr_guards(src, "m.py")
+        self.assertEqual([h["func"] for h in hits], ["forward"])
 
 
 class GuardCli(unittest.TestCase):
@@ -288,6 +323,25 @@ class GuardCli(unittest.TestCase):
                 cli.main(["guard", "iso", str(p)])
             self.assertEqual(e.exception.code, 1)
 
+    def test_iso_bad_json_exit_2_not_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "claim.json", "{not json")
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "iso", str(p)])
+            self.assertEqual(e.exception.code, 2)
+
+    def test_emit_static_findings_into_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "model.py", COMPILED_SRC)
+            emit = Path(tmp) / "receipt.json"
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "recompiles", str(p), "--emit", str(emit)])
+            self.assertEqual(e.exception.code, 1)
+            receipt = json.loads(emit.read_text())
+            self.assertTrue(receipt["static_findings"])
+            rec = xray.parse(emit)
+            self.assertTrue(any("static scan" in f for f in rec["flags"]))
+
 
 class GuardReceipts(unittest.TestCase):
     def test_torch_compile_report_receipt(self):
@@ -321,6 +375,20 @@ class GuardReceipts(unittest.TestCase):
         self.assertTrue(any("iso guard" in f for f in rec["flags"]))
         rates = {r["label"]: r["value"] for r in rec["attribution"]}
         self.assertEqual(rates["candidate wall-clock throughput"], 71.11)
+
+    def test_iso_claim_string_wall_not_dropped(self):
+        receipt = {
+            "schema": "coreglass/iso-claim/v1",
+            "baseline": {"tokens": 64, "wall_s": "1.0"},
+            "candidate": {"tokens": 64, "wall_s": 0.9},
+            "speedup": 1.8,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "claim.json", receipt))
+        self.assertEqual(rec["kind"], "iso-claim")
+        labels = {r["label"] for r in rec["attribution"]}
+        self.assertNotIn("baseline wall-clock throughput", labels)
+        self.assertIn("candidate wall-clock throughput", labels)
 
     def test_quant_manifest_receipt(self):
         receipt = {

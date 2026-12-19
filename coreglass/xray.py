@@ -2764,6 +2764,8 @@ def _torch_compile_report(d, path):
                     f"{name}: guard on integer attribute self.{attr} "
                     f"({reason}) — specialize once as a boolean flag instead "
                     "of recompiling per int value")
+    for f in d.get("static_findings") or []:
+        out["flags"].append(f"static scan: {f}")
     out["compile"].append(_comp("host", "code objects seen",
                                 out["meta"]["code_objects"], "objects", src))
     out["compile"].append(_comp("host", "recompile storms", storms, "objects", src))
@@ -2789,9 +2791,13 @@ def _iso_claim(d, path):
                                        prov="measured"))
     for name, arm in (("baseline", d.get("baseline")), ("candidate", d.get("candidate"))):
         if isinstance(arm, dict):
-            wall = arm.get("wall_s") or (
-                arm["wall_ms"] / 1000.0 if isinstance(arm.get("wall_ms"), (int, float)) else None)
-            if isinstance(arm.get("tokens"), (int, float)) and wall:
+            wall = arm.get("wall_s") if isinstance(arm.get("wall_s"), (int, float)) \
+                and not isinstance(arm.get("wall_s"), bool) else None
+            if wall is None and isinstance(arm.get("wall_ms"), (int, float)) \
+                    and not isinstance(arm.get("wall_ms"), bool):
+                wall = arm["wall_ms"] / 1000.0
+            if isinstance(arm.get("tokens"), (int, float)) \
+                    and not isinstance(arm.get("tokens"), bool) and wall:
                 out["attribution"].append(_att(
                     "host", f"{name} wall-clock throughput",
                     round(arm["tokens"] / wall, 2), "tok/s", src))

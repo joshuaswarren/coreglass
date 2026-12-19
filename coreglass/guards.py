@@ -126,10 +126,13 @@ def scan_int_attr_guards(source: str, path: str = "<source>") -> list[dict]:
     def visit(node, hot, func_name):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.ClassDef):
-                # nn.Module bodies are dynamo-traced whole when compiled.
+                # methods under an nn.Module can be inlined into a
+                # compiled forward; __init__ runs at construction and is
+                # never traced, so its comparisons cannot recompile.
                 visit(child, hot or _nn_module_class(child), func_name)
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                fn_hot = hot or _torch_compile_decorated(child)
+                fn_hot = (hot and child.name != "__init__") \
+                          or _torch_compile_decorated(child)
                 walk_body(child.body, child.name, fn_hot)
                 visit(child, fn_hot, child.name)
             else:
@@ -220,14 +223,15 @@ def iso_token_guard(claim: dict) -> tuple[bool, list[str]]:
         if not isinstance(arm, dict):
             return False, [f"{name} arm is not a record"]
     toks = [a.get("tokens") for _n, a in arms]
-    if not all(isinstance(t, (int, float)) and t > 0 for t in toks):
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool)
+               and t > 0 for t in toks):
         return False, ["every arm needs a positive token count"]
     iso_token = toks[0] == toks[1]
 
     def wall_s(arm):
-        if isinstance(arm.get("wall_s"), (int, float)) and arm["wall_s"] > 0:
+        if isinstance(arm.get("wall_s"), (int, float)) and not isinstance(arm["wall_s"], bool) and arm["wall_s"] > 0:
             return float(arm["wall_s"])
-        if isinstance(arm.get("wall_ms"), (int, float)) and arm["wall_ms"] > 0:
+        if isinstance(arm.get("wall_ms"), (int, float)) and not isinstance(arm["wall_ms"], bool) and arm["wall_ms"] > 0:
             return float(arm["wall_ms"]) / 1000.0
         return None
 
@@ -259,7 +263,7 @@ PROTECTED_NAME_PATTERNS = (
 )
 
 _QUANT_DTYPE = re.compile(
-    r"fp8|fp4|int4|int8|uint4|uint8|nf4|w4|w8|q4|q8|e4m3|e5m2|mxfp|nvfp",
+    r"fp8|fp4|float8|float4|int4|int8|uint4|uint8|nf4|w4|w8|q4|q8|e4m3|e5m2|mxfp|nvfp",
     re.IGNORECASE)
 
 
