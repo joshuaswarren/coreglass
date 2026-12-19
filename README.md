@@ -314,6 +314,33 @@ Cells are `status: reference`, `verification: unverified` until someone runs the
 claims a run it did not have. The app shows the same grid under **Hawkeye** (`k`), including a receipt scorer per
 cell. `coreglass xray` ingests the same `hawkeye-check` receipts.
 
+## Integrity guards
+
+`coreglass guard` runs the checks that catch claims and packages a profiler summary never sees:
+
+```sh
+coreglass guard recompiles model.py dynamo.log --limit 8 --emit tcr.json
+coreglass guard iso claim.json
+coreglass guard quant-manifest manifest.json
+```
+
+- `guard recompiles` is the torch.compile integer-attribute recompile-storm detector. On `.py` source it
+  flags `self.<attr> <cmp> <int>` inside `torch.compile`'d functions and `nn.Module` methods — dynamo
+  specializes on the attribute value, so each distinct int costs a recompile (the `self.layer_idx == 0`
+  pattern that collapses a compiled model to eager speed; the fix is a boolean flag set once). On a
+  dynamo recompiles/guard-failure log it flags code objects at the recompile limit and names every
+  integer-attribute guard. `--emit` writes a `coreglass/torch-compile-report/v1` receipt for `xray`.
+- `guard iso` checks a speedup-claim record (`baseline`/`candidate` or `arms`, each with `tokens` and
+  optional `wall_s`/`wall_ms`). An iso-token comparison with no wall-clock parity fails, as does a
+  claim whose realized wall-clock throughput falls short of the advertised speedup.
+- `guard quant-manifest` verifies a selective-quantization manifest (`layers`/`tensors` rows or a flat
+  `name: dtype` map): FP8/INT4-family dtypes on conv projections, candidate selectors or norms are
+  violations, a protected tensor with no dtype is unverified, and an empty manifest fails closed.
+
+Each prints its findings, exits `1` on any violation, and takes `--json`. `xray` ingests
+`coreglass/torch-compile-report/v1`, `coreglass/iso-claim/v1` and `coreglass/quant-manifest/v1`
+receipts and surfaces the same findings as flags.
+
 ## Output
 
 | File | Reader | Content |

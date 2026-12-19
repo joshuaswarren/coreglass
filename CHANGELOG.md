@@ -4,6 +4,20 @@
 
 ### Added
 
+- `coreglass guard`: Workbook #75/#76 integrity guards. `guard recompiles`
+  runs the torch.compile integer-attribute recompile-storm detector —
+  statically over `.py` source (`self.<attr> <cmp> <int>` inside compiled
+  functions and `nn.Module` methods, the `self.layer_idx == 0` pattern that
+  costs a recompile per distinct int) and at runtime over dynamo
+  recompiles/guard-failure logs (code objects at the recompile limit plus
+  named integer guards), with `--emit` writing a
+  `coreglass/torch-compile-report/v1` receipt for `coreglass xray`.
+  `guard iso` warns when a speedup claim is iso-token only without
+  wall-clock throughput parity. `guard quant-manifest` verifies a
+  selective-FP8 manifest keeps conv projections, candidate selectors and
+  norms in BF16/FP32, failing closed on missing dtypes or empty manifests.
+  `xray` ingests `coreglass/torch-compile-report/v1`,
+  `coreglass/iso-claim/v1` and `coreglass/quant-manifest/v1` receipts.
 - `coreglass bench_gates`: Bill Dally per-layer activation DRAM round-trip (Dally tax),
   cuda-xray llmprobe degeneration gate for whitespace/repetition junk completions,
   and cuobjdump `--dump-resource-usage` LOCAL:0 spill gate in `xray` ingest.
