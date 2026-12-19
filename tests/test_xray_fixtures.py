@@ -134,6 +134,65 @@ class FixtureIngest(unittest.TestCase):
         flags = " ".join(self.report["flags"])
         self.assertIn("LDL/STL", flags)
 
+    def test_evidence_envelope_present_and_partitioned(self):
+        ev = self.report["evidence"]
+        self.assertEqual(set(ev), {"observations", "inferences",
+                                   "unknowns", "limitations"})
+        # every inference is a row the report marked prov=modeled
+        modeled = {(r.get("tool"), r.get("label"))
+                   for key in ("attribution", "headroom", "compile")
+                   for r in self.report[key]
+                   if r.get("prov") == "modeled"}
+        listed = {(i.get("tool"), i.get("label")) for i in ev["inferences"]}
+        self.assertTrue(listed <= modeled)
+
+    def test_unmodeled_sass_ops_print_verbatim(self):
+        unknowns = self.report["evidence"]["unknowns"]
+        sass = {u["kernel"]: u["values"] for u in unknowns
+                if u["what"] == "unmodeled SASS opcodes"}
+        self.assertEqual(sass["gemm_tiled_kernel [sm_89]"],
+                         ["IMAD.MOV.U32", "RET", "S2R"])
+        self.assertEqual(sass["rmsnorm_kernel [sm_89]"],
+                         ["LDG.E", "RET", "S2R"])
+        # modeled ops never appear as unmodeled
+        flat = [op for ops in sass.values() for op in ops]
+        self.assertFalse(any(o.startswith(("LDL", "STL", "BAR"))
+                             for o in flat))
+
+    def test_no_sass_section_is_analysis_not_run_not_zero(self):
+        text = (
+            "ptxas info    : Compiling entry function 'k' for 'sm_89'\n"
+            "ptxas info    : Function properties for k\n"
+            "    Used 24 registers\n")
+        rec = xray._cuda_ptxas_sass_text(text, "mem:<no-sass>")
+        unk = [u for u in rec["evidence"]["unknowns"]
+               if u["kernel"] == "k [sm_89]"]
+        self.assertEqual(unk[0]["what"], "SASS instruction mix")
+        self.assertIn("analysis not run", unk[0]["values"][0])
+        # and no attribution row claims zero instructions
+        self.assertFalse(any("SASS instrs" in a["label"]
+                             for a in rec["attribution"]))
+
+    def test_ane_op_names_record_verbatim_as_observations(self):
+        obs = {v for u in self.report["evidence"]["observations"]
+               if u["what"] == "ANE operation" for v in u["values"]}
+        self.assertEqual({"conv2d", "matmul"}, obs)
+
+    def test_ane_plan_missing_fields_are_unknowns(self):
+        d = {"schema": "mil-hwxc.h13-linux-plan.v1",
+             "programs": [{"file": "x.mil"}]}
+        rec = xray._hwxc_plan(d, "mem:<sparse-plan>")
+        unk = rec["evidence"]["unknowns"]
+        self.assertEqual(unk[0]["what"], "plan program fields absent")
+        self.assertEqual(sorted(unk[0]["values"]),
+                         ["encoder", "operation", "taskDescriptors"])
+
+    def test_skipped_receipt_is_a_limitation(self):
+        rep = xray.build_report(
+            [], [{"src": "bad.txt", "error": "unrecognized receipt format"}])
+        self.assertEqual(rep["evidence"]["limitations"],
+                         ["bad.txt: unrecognized receipt format"])
+
     def test_ptxas_multi_arch_no_phantom_rows(self):
         # One kernel name under two target SMs: one row per arch, zero
         # arch-less phantom rows, and arch-less "Function properties"

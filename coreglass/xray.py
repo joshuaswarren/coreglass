@@ -133,6 +133,14 @@ BUNDLE_SCHEMA = "coreglass/v1"
 #   meta        {chip?, host?, kernel_name?, ...} free-form context
 #   timeline    [{track, label, spans, busy_ms, wall_ms, busy_pct, median_us, p99_us, prov, src}]   (optional)
 #   compile     [{target, label, value, unit, note?, prov, src}]                                    (optional)
+#   evidence    {observations?, inferences?, unknowns?, limitations?}                                (optional)
+#
+# `evidence` is the anti-fabrication envelope (knife port, site mine Joshua
+# #14477): observations are raw facts read off the receipt, inferences are
+# modeled/derived claims, unknowns are things the parser saw but cannot
+# interpret (unmodeled GPU/ANE opcodes print verbatim — never guessed),
+# and limitations name what the parse did not cover or truncated. A field
+# absent from the receipt is an unknown, never a zero.
 # ---------------------------------------------------------------------------
 
 
@@ -723,12 +731,31 @@ def _hwxc_plan(d, path):
     out = {"tool": "mil-hwxc", "kind": "plan", "attribution": [], "headroom": [], "flags": [], "compile": [],
            "meta": {"programs": len(programs), "schedule": d.get("schedule") or "per-op",
                     "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs)}}
-    for p in programs:
+    observations, unknowns = [], []
+    for i, p in enumerate(programs):
         surfaces = (p.get("inputs") or []) + (p.get("outputs") or [])
         out["compile"].append(_comp(
             "ane", f"{p.get('operation', '?')} ({p.get('file', '?')})", p.get("taskDescriptors"), "TDs", src,
             note=f"encoder {p.get('encoder')}, {len(p.get('inputs') or [])} in / {len(p.get('outputs') or [])} out, "
                  f"{sum(s.get('allocationBytes') or 0 for s in surfaces)} B surfaces"))
+        # knife anti-fabrication (#14477): ANE op names are unmodeled — they
+        # record verbatim as observations, and a plan row missing its
+        # operation/encoder/taskDescriptor fields is an explicit unknown,
+        # never a silent zero.
+        if p.get("operation"):
+            observations.append({"what": "ANE operation",
+                                 "program": i, "values": [p["operation"]]})
+        missing = [f for f in ("operation", "encoder", "taskDescriptors")
+                   if p.get(f) is None]
+        if missing:
+            unknowns.append({"what": "plan program fields absent",
+                             "program": i, "values": missing})
+    if observations or unknowns:
+        out["evidence"] = {"observations": observations,
+                           "unknowns": unknowns,
+                           "limitations": ["ANE op semantics are not "
+                                           "modeled; op names print "
+                                           "verbatim from the plan"]}
     if d.get("deviceCalls") is False:
         out["flags"].append("dry-run plan: no device calls were made")
     return out
@@ -804,8 +831,12 @@ def cuda_resources(text):
             k["sass_instrs"] += 1
             if op.startswith("LDL") or op.startswith("STL"):
                 k["sass_local_ops"] += 1
-            if op.startswith("BAR"):
+            elif op.startswith("BAR"):
                 k["sass_barriers"] += 1
+            else:
+                # knife anti-fabrication: an op the model does not read is
+                # recorded verbatim under evidence.unknowns, never dropped.
+                k.setdefault("unmodeled_ops", []).append(op)
     return kernels
 
 
@@ -856,6 +887,32 @@ def _cuda_ptxas_sass_text(text, path):
                                            k["sass_instrs"], "instrs", src, share=None))
         if k.get("compile_ms"):
             compile_ms_total += k["compile_ms"]
+
+    # Evidence envelope (knife port, #14477): ops the model does not
+    # interpret print verbatim under unknowns — never guessed; a kernel
+    # with no SASS lines is "analysis not run", never zero instructions.
+    unknowns, limitations = [], []
+    for (name, arch), k in kernels.items():
+        label = f"{name} [{arch}]" if arch else name
+        ops = sorted(set(k.get("unmodeled_ops", [])))
+        if len(ops) > 96:
+            ops, truncated = ops[:96], len(ops) - 96
+            limitations.append(f"{label}: unmodeled opcode list truncated "
+                               f"({truncated} more mnemonics)")
+        if ops:
+            unknowns.append({"what": "unmodeled SASS opcodes",
+                             "kernel": label, "values": ops})
+        if not k["sass_instrs"]:
+            unknowns.append({"what": "SASS instruction mix",
+                             "kernel": label,
+                             "values": ["analysis not run — no dump-sass "
+                                        "section for this kernel"]})
+    if unknowns or limitations:
+        limitations.append("opcode model reads LDL/STL and BAR only; every "
+                           "other SASS mnemonic is recorded verbatim under "
+                           "evidence.unknowns")
+        out["evidence"] = {"unknowns": unknowns, "limitations": limitations}
+
     if compile_ms_total:
         out["compile"].append(_comp("gpu", "ptxas compile time", round(compile_ms_total, 3),
                                     "ms", src))
@@ -3280,9 +3337,32 @@ def build_report(records, skipped):
         if f not in seen:
             seen.add(f)
             flags_u.append(f)
+    # Anti-fabrication evidence envelope (knife port, Joshua #14477):
+    # observations are raw receipt facts, inferences are the modeled rows,
+    # unknowns are what parsers saw but cannot interpret (unmodeled
+    # GPU/ANE opcodes print verbatim), limitations name truncation and
+    # analysis-not-run boundaries.
+    observations, inferences, unknowns, limitations = [], [], [], []
+    for rec in records:
+        ev = rec.get("evidence") or {}
+        observations.extend(ev.get("observations", []))
+        unknowns.extend(ev.get("unknowns", []))
+        limitations.extend(ev.get("limitations", []))
+    for row in attribution + headroom + compiled:
+        if row.get("prov") == "modeled":
+            inferences.append({"tool": row.get("tool"), "label": row.get("label"),
+                               "value": row.get("value"), "unit": row.get("unit")})
+    if len(inferences) > 64:
+        limitations.append(f"inference list truncated: {len(inferences) - 64} "
+                           "modeled rows not listed")
+        inferences = inferences[:64]
+    for s in skipped:
+        limitations.append(f"{s['src']}: {s['error']}")
+    evidence = {"observations": observations, "inferences": inferences,
+                "unknowns": unknowns, "limitations": limitations}
     return {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
             "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
-            "flags": flags_u, "skipped": skipped}
+            "flags": flags_u, "skipped": skipped, "evidence": evidence}
 
 
 SUMMARY_SCHEMA = "coreglass/xray-summary/v1"
