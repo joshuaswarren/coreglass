@@ -405,5 +405,167 @@ class GuardReceipts(unittest.TestCase):
         self.assertTrue(any("kernel_projection" in f for f in rec["flags"]))
 
 
+BAD_CU = """
+__global__ void paged_attn(float *out, const float *k_cache,
+                           const float *scale, int kv_len, int stride) {
+    int kv_off = token_idx * stride;
+    for (int j = 0; j < kv_len; ++j)
+        out[j] = k_cache[kv_off + j];
+    int splits = pages / kv_len;
+    *(float4 *)dst = *(const float4 *)scale;
+}
+"""
+
+CLEAN_CU = """
+__global__ void attn(float *out, const float *k_cache,
+                     const float *scale, int kv_len, int64_t stride) {
+    if (kv_len <= 0) return;
+    if (((uintptr_t)scale % 16) != 0) return;
+    int64_t kv_off = (int64_t)token_idx * stride;
+    for (int j = 0; j < kv_len; ++j)
+        out[j] = k_cache[kv_off + j];
+    int splits = pages / kv_len;
+}
+"""
+
+BAD_PTX = """
+.visible .entry attn() {
+    mad.lo.s32 %r1, %r2, %r3, %r4;
+    cvt.u64.u32 %rd1, %r1;
+    ld.global.b32 %r5, [%rd1];
+    st.shared::cta.b32 [%r6], %r5;
+    cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes
+        [%r6], [%rd1, {%r2, %r3}], [%rd2];
+    mbarrier.try_wait.parity.shared::cta.b64 %p1, [%rd2], %r7;
+    tcgen05.mma.cta_group::1.kind::f16 [%rd3], %rd4, %rd5, %r7, %p2;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rd4], 64;
+    elect.sync %r8|%p3, 0xffffffff;
+    setp.eq.s32 %p4, %laneid, 0;
+}
+"""
+
+CLEAN_PTX = """
+.visible .entry attn() {
+    mad.wide.s32 %rd1, %r2, %r3, %r4;
+    mbarrier.expect_tx.shared::cta.b64 _, [%rd2], 32768;
+    cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes
+        [%r6], [%rd1, {%r2, %r3}], [%rd2];
+    mbarrier.try_wait.parity.shared::cta.b64 %p1, [%rd2], %r7;
+    cp.async.bulk.commit_group;
+    cp.async.bulk.wait_group.read 0;
+    tcgen05.mma.cta_group::1.kind::f16 [%rd3], %rd4, %rd5, %r7, %p2;
+    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%rd2];
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rd4], 64;
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %rd4, 64;
+    elect.sync %r8|%p3, 0xffffffff;
+    fence.proxy.async.shared::cta;
+}
+"""
+
+
+class PtxStaticGate(unittest.TestCase):
+    def rules(self, src, path="k.ptx"):
+        return {r["rule"] for r in guards.ptx_static_guard(src, path)}
+
+    def test_int32_product_in_index_var(self):
+        self.assertIn("int32-index-wrap", self.rules(BAD_CU, "k.cu"))
+
+    def test_int32_narrow_cast(self):
+        src = "long long off = (int)(n * stride) + base;\n"
+        self.assertIn("int32-narrow-cast", self.rules(src, "k.cu"))
+
+    def test_ptx_mad_lo_feeding_address(self):
+        self.assertIn("int32-index-wrap", self.rules(BAD_PTX))
+
+    def test_ptx_mad_wide_clean(self):
+        self.assertNotIn("int32-index-wrap", self.rules(CLEAN_PTX))
+
+    def test_ptx_narrow_reg_in_address_operand(self):
+        src = (".entry k() {\n mul.lo.s32 %r1, %r2, %r3;\n"
+               " ld.global.b32 %r4, [%r5+%r1];\n}\n")
+        self.assertIn("int32-index-wrap", self.rules(src))
+
+    def test_late_guard_does_not_cover_division(self):
+        src = ("__global__ void k(int kv_len) {\n"
+               "    int splits = pages / kv_len;\n"
+               "    if (kv_len <= 0) return;  // guard comes after the div\n"
+               "}\n")
+        self.assertIn("empty-kv-div", self.rules(src, "k.cu"))
+
+    def test_tcgen05_pairing(self):
+        rules = self.rules(BAD_PTX)
+        self.assertIn("tcgen05-no-commit", rules)
+        self.assertIn("tcgen05-alloc-leak", rules)
+
+    def test_bulk_commit_and_expect_tx(self):
+        rules = self.rules(BAD_PTX)
+        self.assertIn("bulk-no-commit-group", rules)
+        self.assertIn("expect-tx-order", rules)
+
+    def test_st_bulk_unordered(self):
+        src = ".entry k() {\n st.bulk.weak.shared::cta [%r1], [%r2], 4096;\n}\n"
+        self.assertIn("st-bulk-unordered", self.rules(src))
+
+    def test_mbarrier_wait_no_producer(self):
+        src = (".entry k() {\n mbarrier.init.shared::cta.b64 [%r1], 4;\n"
+               " mbarrier.try_wait.parity.shared::cta.b64 %p1, [%r1], %r2;\n}\n")
+        self.assertIn("mbarrier-no-producer", self.rules(src))
+
+    def test_async_proxy_fence(self):
+        self.assertIn("no-async-proxy-fence", self.rules(BAD_PTX))
+        self.assertNotIn("no-async-proxy-fence", self.rules(CLEAN_PTX))
+
+    def test_mixed_election(self):
+        self.assertIn("mixed-election", self.rules(BAD_PTX))
+        self.assertNotIn("mixed-election", self.rules(CLEAN_PTX))
+
+    def test_empty_kv_division(self):
+        self.assertIn("empty-kv-div", self.rules(BAD_CU, "k.cu"))
+        self.assertNotIn("empty-kv-div", self.rules(CLEAN_CU, "k.cu"))
+
+    def test_empty_kv_deref(self):
+        self.assertIn("empty-kv-deref", self.rules(BAD_CU, "k.cu"))
+        self.assertNotIn("empty-kv-deref", self.rules(CLEAN_CU, "k.cu"))
+
+    def test_scale_alignment(self):
+        self.assertIn("scale-align", self.rules(BAD_CU, "k.cu"))
+        self.assertNotIn("scale-align", self.rules(CLEAN_CU, "k.cu"))
+
+    def test_clean_sources_no_findings(self):
+        self.assertEqual(guards.ptx_static_guard(CLEAN_CU, "k.cu"), [])
+        self.assertEqual(guards.ptx_static_guard(CLEAN_PTX, "k.ptx"), [])
+
+    def test_guard_ptx_cli_exit_1_and_emit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bad.ptx", BAD_PTX)
+            emit = Path(tmp) / "receipt.json"
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "ptx", str(p), "--emit", str(emit)])
+            self.assertEqual(e.exception.code, 1)
+            receipt = json.loads(emit.read_text())
+            self.assertEqual(receipt["schema"], "coreglass/ptx-gate-report/v1")
+            self.assertFalse(receipt["ok"])
+            rec = xray.parse(emit)
+            self.assertEqual(rec["kind"], "ptx-gate-report")
+            self.assertTrue(rec["flags"])
+
+    def test_guard_ptx_cli_clean_exit_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "ok.cu", CLEAN_CU)
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "ptx", str(p)])
+            self.assertEqual(e.exception.code, 0)
+
+    def test_guard_ptx_directory_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "kernels"
+            (sub / "a").mkdir(parents=True)
+            (sub / "a" / "bad.cu").write_text(BAD_CU)
+            (sub / "skip.py").write_text(BAD_CU)  # not a scanned extension
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "ptx", str(sub), "--json"])
+            self.assertEqual(e.exception.code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

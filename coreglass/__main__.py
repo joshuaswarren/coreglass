@@ -121,6 +121,30 @@ def _guard_cmd(args, parser):
                                                for g in r["guard_failures"]]}
                            for r in code_objects]}
             Path(args.emit).write_text(json.dumps(receipt, indent=1))
+    elif args.guard_cmd == "ptx":
+        scanned = []
+        for p in args.paths:
+            path = Path(p)
+            if path.is_dir():
+                scanned += [f for f in sorted(path.rglob("*"))
+                            if f.suffix in guards._PTX_SRC_EXT]
+            elif path.is_file():
+                scanned.append(path)
+            else:
+                parser.error(f"no such file: {p}")
+        records = []
+        for f in scanned:
+            text = f.read_text(errors="replace")
+            for rec in guards.ptx_static_guard(text, str(f)):
+                records.append(rec)
+                findings.append(f"{rec['file']}:{rec['line']} "
+                                f"{rec['rule']}: {rec['detail']}")
+        if args.emit:
+            receipt = {"schema": "coreglass/ptx-gate-report/v1",
+                       "files": [str(f) for f in scanned],
+                       "ok": not records,
+                       "findings": records}
+            Path(args.emit).write_text(json.dumps(receipt, indent=1))
     else:
         path = Path(args.path)
         if not path.is_file():
@@ -388,9 +412,10 @@ def main(argv=None):
     hc.add_argument("chip"); hc.add_argument("strategy"); hc.add_argument("receipt")
     hc.set_defaults(fn=lambda a: hawkeye.check_cmd(a.chip, a.strategy, a.receipt))
 
-    g = sub.add_parser("guard", help="Workbook #75/#76 integrity guards: torch.compile "
+    g = sub.add_parser("guard", help="Workbook integrity guards: torch.compile "
                                      "integer-attribute recompile storms, Iso-Token vs "
-                                     "Iso-Time claim checks, selective-quant manifests")
+                                     "Iso-Time claim checks, selective-quant manifests, "
+                                     "TensorLean static PTX/kernel bug patterns")
     gsub = g.add_subparsers(dest="guard_cmd", required=True)
     gr = gsub.add_parser("recompiles", help="torch.compile integer-attribute "
                                             "recompile-storm detector: scan .py source "
@@ -422,6 +447,17 @@ def main(argv=None):
                                  "flat name->dtype map)")
     gq.add_argument("--json", action="store_true")
     gq.set_defaults(fn=lambda a: _guard_cmd(a, gq))
+    gp = gsub.add_parser("ptx", help="Workbook #88 TensorLean static PTX/kernel "
+                                     "bug-pattern gate: int32 index wrap near "
+                                     "2^31, sm_120/sm_121 async-proxy sync "
+                                     "hazards, unaligned scale and empty-KV "
+                                     "boundaries")
+    gp.add_argument("paths", nargs="+", metavar="PATH",
+                    help=".cu/.cuh/.h/.hpp/.cc/.cpp/.ptx files or directories")
+    gp.add_argument("--emit", metavar="RECEIPT.json",
+                    help="also write a coreglass/ptx-gate-report/v1 receipt")
+    gp.add_argument("--json", action="store_true")
+    gp.set_defaults(fn=lambda a: _guard_cmd(a, gp))
 
     args = ap.parse_args(argv)
     args.fn(args)
