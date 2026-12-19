@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- `degeneration_gate` fails closed when no completion is long enough to
+  check. An llmprobe arm that emits only short or empty output no longer
+  records `degeneration_ok`; the gate flags the receipt instead of passing
+  it unchecked.
+
 ### Added
 
 - Run three [Proofline](https://github.com/kongtou20070406/proofline) checks without a GPU.

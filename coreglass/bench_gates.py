@@ -62,11 +62,14 @@ def degeneration_gate(
     max_quadgram_share: float = 0.65,
     min_chars: int = 32,
 ) -> tuple[bool, list[str]]:
-    """Return (ok, reasons). Fails closed when outputs look like whitespace/repetition spam."""
+    """Return (ok, reasons). Fails closed when outputs look like whitespace/repetition
+    spam, and when no output is long enough to check."""
     reasons: list[str] = []
     checked = [t for t in texts if t and len(t) >= min_chars]
     if not checked:
-        return True, []
+        return False, [
+            f"no output long enough to check (0 of {len(texts)} sample(s) >= {min_chars} chars)"
+        ]
     for i, text in enumerate(checked):
         m = degeneration_metrics(text)
         if m["whitespace_ratio"] > max_whitespace_ratio:

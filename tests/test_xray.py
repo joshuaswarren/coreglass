@@ -1598,6 +1598,10 @@ CUDA_LLMPROBE = {
                       "p_value": 0.001, "holm_significant": True},
     "drift": {"ok": True, "violations": []},
     "output_parity": {"all_match": True, "mismatched_prompts": []},
+    "generation_samples": {
+        "baseline": ["The kernel launches on the default stream and the copy overlaps compute."],
+        "candidate": ["The kernel launches on the default stream while the copy overlaps compute."],
+    },
 }
 
 CUDA_PICK = {
@@ -1762,6 +1766,33 @@ class ParseVariantReceipts(unittest.TestCase):
             rec = xray.parse(p)
         self.assertFalse(rec["meta"]["degeneration_ok"])
         self.assertTrue(any("degeneration gate" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_fails_closed_on_short_output(self):
+        d = dict(
+            CUDA_LLMPROBE,
+            generation_samples={"baseline": ["ok"], "candidate": ["   "]},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("no output long enough" in f for f in rec["flags"]))
+        self.assertTrue(any("not trustworthy" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_fails_closed_without_samples(self):
+        d = {k: v for k, v in CUDA_LLMPROBE.items() if k != "generation_samples"}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("no output long enough" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_passes_clean_completions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", CUDA_LLMPROBE)
+            rec = xray.parse(p)
+        self.assertTrue(rec["meta"]["degeneration_ok"])
+        self.assertFalse(any("degeneration gate" in f for f in rec["flags"]))
 
     def test_llmprobe_dally_tax_attribution(self):
         d = dict(
