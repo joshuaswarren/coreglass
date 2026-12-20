@@ -11,6 +11,18 @@
 
 ### Added
 
+- `coreglass eval` scores receipts and isolated host probes for dynamic swarm scaling
+  (Workbooks #143/#145). Offline, `coreglass eval roof.json xray.json` emits NANOCLIMB_SCORE
+  (100 * mean climb efficiency: clamp(y*/y) over roofline cost rows, y/y* over X-ray headroom
+  share rows) plus each row's signed `distance = y - y*` with its `sense`, and it names every
+  unscoreable receipt in `skipped` instead of scoring zero rows as a pass. `--host NAME` runs
+  the target's configured LLM probe behind the same gates as `coreglass run` (preflight, GPU
+  lock, load refusal). `--stream FILE` or the probe's own token stamps feed
+  `coreglass/streaming/v1`: p50/p95 minute-bucket RTF (`rtf = gap * --realtime-tok-s`, default
+  10 tok/s), overall RTF including idle gaps, and VRAM drift counters from the per-token
+  `mem_gb` series llmstep now records. `--json` / `--emit` write `coreglass/eval/v1`.
+  The NANOCLIMB formula is the documented repo baseline; the workbook's named research dossiers
+  are not in `docs/research/dossiers/` yet and should supersede it in the open.
 - Run three [Proofline](https://github.com/kongtou20070406/proofline) checks without a GPU.
   Each command accepts `--json` and writes an X-ray receipt with `--emit FILE`.
   - `coreglass roofline --gpu gb10 --flops 1e12 --bytes 4e9` models a throughput ceiling and a latency floor.

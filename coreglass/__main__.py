@@ -1,4 +1,4 @@
-"""coreglass app | build | compare | ingest-lab | xray | live | hosts | doctor | run | phases   (python -m coreglass --help)"""
+"""coreglass app | build | compare | ingest-lab | xray | eval | live | hosts | doctor | run | phases   (python -m coreglass --help)"""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, xray
-from . import locate_error, roofline, verify_ptx
+from . import eval as evaluator, locate_error, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -271,6 +271,58 @@ def setting(text):
         return key, raw
 
 
+def _stream_rows(path, rate, bucket_s):
+    """One streaming row from a saved step receipt (the llmstep/servestep stdout line)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    tokens, mem = data.get("token_unix") or [], data.get("mem_gb") or []
+    skipped = [] if tokens else [f"{path}: no token stamps; RTF counters stay None"]
+    row = {"label": data.get("label") or Path(path).stem,
+           "rtf": streaming.rtf_summary(tokens, rate, bucket_s),
+           "vram_drift": streaming.vram_drift(mem) if mem else None}
+    return row, skipped
+
+
+def _eval_cmd(args):
+    """Score receipts offline, run an isolated host probe, or both; print text or the
+    coreglass/eval/v1 JSON, and write the same receipt to --emit."""
+    parser = args.parser
+    if args.realtime_tok_s <= 0:
+        parser.error("--realtime-tok-s must be positive")
+    if args.bucket_s <= 0:
+        parser.error("--bucket-s must be positive")
+    if not (args.paths or args.host or args.stream):
+        parser.error("give receipt(s) to score, --host NAME for an isolated probe, or --stream FILE")
+    if args.host is None and (args.prompt_tokens is not None or args.gen_tokens is not None):
+        parser.error("--prompt-tokens/--gen-tokens apply only with --host")
+    receipt = evaluator.score_receipts(args.paths or [])
+    stream = None
+    if args.host:
+        stream = evaluator.host_eval(args.host, force=args.force, prompt_tokens=args.prompt_tokens,
+                                     gen_tokens=args.gen_tokens, realtime_tok_s=args.realtime_tok_s)
+    out = evaluator.eval_receipt(receipt, stream, args.realtime_tok_s, args.bucket_s)
+    offline = []
+    for path in args.stream or []:
+        try:
+            row, skipped = _stream_rows(path, args.realtime_tok_s, args.bucket_s)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            parser.error(f"--stream {path}: {type(exc).__name__}: {exc}")
+        offline.append(row)
+        out["skipped"] = list(out.get("skipped") or []) + skipped
+    if offline:
+        base = out.get("streaming")
+        if base:
+            base["runs"] = list(base.get("runs") or []) + offline
+        else:
+            out["streaming"] = {"prov": "measured", "realtime_tok_s": args.realtime_tok_s,
+                                "bucket_s": args.bucket_s, "runs": offline}
+    if args.emit:
+        args.emit.write_text(json.dumps(out, indent=1) + "\n")
+    if args.json:
+        sys.stdout.write(json.dumps(out, indent=1) + "\n")
+    else:
+        sys.stdout.write("\n".join(evaluator.summary_lines(out)) + "\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="coreglass", description="Apple-Silicon inference studio for Linux. "
                                  "Run with no command to open the app.")
@@ -375,6 +427,26 @@ def main(argv=None):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
+
+    ev = sub.add_parser("eval", help="host-isolated eval: NANOCLIMB_SCORE, roofline distance (y - y*), "
+                                     "streaming RTF p50/p95 and VRAM drift")
+    ev.add_argument("paths", nargs="*", metavar="RECEIPT",
+                    help="roofline or xray receipt(s) to score (coreglass/roofline/v1, coreglass/xray-report/v2)")
+    ev.add_argument("--host", metavar="NAME", help="run the host's configured LLM probe on this isolated "
+                                                   "hosts.toml target (same blocker gates as run)")
+    ev.add_argument("--stream", type=Path, action="append", metavar="FILE",
+                    help="saved step receipt with token_unix (+mem_gb) for RTF/VRAM counters; repeatable")
+    ev.add_argument("--realtime-tok-s", type=float, default=10.0,
+                    help="real-time reference rate R: rtf = gap * R (default %(default)s)")
+    ev.add_argument("--bucket-s", type=float, default=streaming.BUCKET_S,
+                    help="RTF bucket length in seconds (default %(default)s)")
+    ev.add_argument("--prompt-tokens", type=_positive_int, help="override the host's llm_prompt_tokens")
+    ev.add_argument("--gen-tokens", type=_positive_int, help="override the host's llm_gen_tokens")
+    ev.add_argument("--force", action="store_true",
+                    help="eval despite blockers (held GPU lock, load, running engine)")
+    ev.add_argument("--emit", type=Path, help="write the coreglass/eval/v1 receipt here")
+    ev.add_argument("--json", action="store_true", help="print the eval receipt as JSON")
+    ev.set_defaults(fn=_eval_cmd, parser=ev)
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")

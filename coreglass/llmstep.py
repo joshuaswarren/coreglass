@@ -1,7 +1,8 @@
 """LLM probe step. Runs on the target under the host's MLX Python: `python - MODEL PROMPT_TOKENS GEN_TOKENS`.
 
 Writes its pid to /tmp/coreglass-watch.pid so the sampler records its threads, warms up once, then runs
-one measured request. The last stdout line is {"coreglass_result": {...}, "token_unix": [...]}.
+one measured request. The last stdout line is {"coreglass_result": {...}, "token_unix": [...],
+"mem_gb": [[unix_s, active_mem_gb], ...]} (empty when the MLX build lacks the metal counters).
 """
 
 import hashlib
@@ -17,6 +18,8 @@ Path("/tmp/coreglass-watch.pid").write_text(str(os.getpid()))
 import mlx.core as mx  # noqa: E402
 from mlx_lm import load, stream_generate  # noqa: E402
 
+_active = getattr(getattr(mx, "metal", None), "get_active_memory", None)  # eval: VRAM drift series
+
 t = time.time()
 model, tok = load(model_dir)
 load_s = time.time() - t
@@ -25,10 +28,16 @@ ids = tok.encode(text * max(1, round(n_prompt / 18)))  # same text servestep.py 
 for _ in stream_generate(model, tok, tok.encode("Warm up the GPU."), max_tokens=8):
     pass
 mx.reset_peak_memory()
-stamps, tokens, last, t = [], [], None, time.time()
+stamps, tokens, mem_gb, last, t = [], [], [], None, time.time()
 for last in stream_generate(model, tok, ids, max_tokens=n_gen):  # no sampler: greedy, so the tokens are a digest
-    stamps.append(time.time())
+    now = time.time()
+    stamps.append(now)
     tokens.append(int(last.token))
+    if _active is not None:
+        try:
+            mem_gb.append([round(now, 4), round(_active() / 2 ** 30, 4)])
+        except Exception:  # engine without live memory counters: report no series rather than fail the run
+            _active = None
 weights = sum(p.stat().st_size for p in Path(model_dir).glob("*.safetensors"))
 cfg = json.loads((Path(model_dir) / "config.json").read_text())
 bits = (cfg.get("quantization") or {}).get("bits")
@@ -43,4 +52,4 @@ print(json.dumps({"coreglass_result": {
     "gen_tokens": last.generation_tokens, "decode_tok_s": round(last.generation_tps, 1),
     "peak_mem_gb": round(last.peak_memory, 2), "weights_gb": round(weights / 1e9, 3),
     "tokens_sha": hashlib.sha256(",".join(map(str, tokens)).encode()).hexdigest()[:16]},
-    "token_unix": [round(s, 4) for s in stamps]}), flush=True)
+    "token_unix": [round(s, 4) for s in stamps], "mem_gb": mem_gb}), flush=True)

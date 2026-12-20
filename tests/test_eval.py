@@ -1,0 +1,334 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+import unittest.mock as mock
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from coreglass import eval as evaluator, remote, streaming
+from coreglass.__main__ import main
+
+
+def roofline_receipt(floor_ms, measured_ms=None):
+    out = {"schema": "coreglass/roofline/v1", "prov": "modeled", "profile": {"name": "gb10"},
+           "floor_ms": floor_ms}
+    if measured_ms is not None:
+        out["measured_ms"] = measured_ms
+    return out
+
+
+class StreamingBuckets(unittest.TestCase):
+    def test_two_minute_split_and_boundaries(self):
+        # Six tokens one second apart from t=100, then two more just past the minute edge.
+        stamps = [100.0 + i for i in range(6)] + [160.0, 160.5]
+        rows = streaming.buckets(stamps)
+        self.assertEqual([r["tokens"] for r in rows], [6, 2])
+        self.assertEqual(rows[0]["start_unix"], 100.0)
+        self.assertEqual(rows[0]["end_unix"], 160.0)  # a stamp exactly at the edge starts the next bucket
+        self.assertEqual(rows[1]["start_unix"], 160.0)
+        self.assertAlmostEqual(rows[0]["span_s"], 5.0)
+        self.assertAlmostEqual(rows[1]["span_s"], 0.5)
+
+    def test_leading_gap_with_t0_lists_empty_buckets(self):
+        rows = streaming.buckets([190.0, 190.5], bucket_s=60.0, t0=60.0)
+        self.assertEqual([r["tokens"] for r in rows], [0, 0, 2])
+        self.assertEqual([r["bucket"] for r in rows], [0, 1, 2])
+
+    def test_empty_and_invalid(self):
+        self.assertEqual(streaming.buckets([]), [])
+        with self.assertRaises(ValueError):
+            streaming.buckets([1.0], bucket_s=0)
+        with self.assertRaises(ValueError):
+            streaming.buckets([float("nan")])
+
+
+class StreamingRtf(unittest.TestCase):
+    def test_rtf_is_gap_times_rate(self):
+        # One token every 0.5 s at a real-time rate of 10 tok/s: rtf = 0.5 * 10 = 5.
+        out = streaming.rtf_summary([10.0 + 0.5 * i for i in range(6)], 10.0)
+        self.assertEqual(out["tokens"], 6)
+        self.assertEqual(out["buckets"], 1)
+        self.assertEqual(out["rtf_overall"], 5.0)
+        self.assertEqual(out["rtf_p50"], 5.0)
+        self.assertEqual(out["rtf_p95"], 5.0)
+        self.assertEqual(out["scored_buckets"], 1)
+
+    def test_stall_between_buckets_shows_in_overall_not_in_buckets(self):
+        stamps = [0.0, 0.1, 0.2] + [120.0, 120.1, 120.2]  # a ~119.8 s idle gap
+        out = streaming.rtf_summary(stamps, 10.0)
+        self.assertEqual(out["buckets"], 3)  # the idle minute [60, 120) gets its own empty row
+        self.assertEqual(out["empty_buckets"], 1)
+        self.assertEqual(out["scored_buckets"], 2)
+        self.assertEqual(max(r["rtf"] for r in out["bucket_rows"] if r["rtf"] is not None), 1.0)
+        self.assertGreater(out["rtf_overall"], 100.0)  # the gap drags the whole stream behind real time
+
+    def test_single_token_bucket_scores_nothing(self):
+        out = streaming.rtf_summary([5.0, 5.1, 200.0], 10.0)
+        self.assertEqual(out["bucket_rows"][1]["rtf"], None)
+        self.assertEqual(out["scored_buckets"], 1)
+        self.assertEqual(out["rtf_p50"], out["bucket_rows"][0]["rtf"])
+
+    def test_percentiles_follow_the_nearest_rank_xray_convention(self):
+        # Four scored buckets: rtfs 1..4 -> p50 is the third (int(4*0.5)), p95 the fourth.
+        stamps = []
+        start = 0.0
+        for gap in (0.1, 0.2, 0.3, 0.4):  # rtf = gap * 10 = 1, 2, 3, 4, one bucket each
+            for i in range(3):
+                stamps.append(start + gap * i)
+            start += 60.0
+        out = streaming.rtf_summary(stamps, 10.0)
+        self.assertEqual(out["scored_buckets"], 4)
+        self.assertEqual(out["rtf_p50"], 3.0)
+        self.assertEqual(out["rtf_p95"], 4.0)
+
+    def test_rate_and_stamps_validated(self):
+        with self.assertRaises(ValueError):
+            streaming.rtf_summary([1.0, 2.0], 0)
+        with self.assertRaises(ValueError):
+            streaming.rtf_summary([1.0, float("inf")], 10.0)
+
+    def test_fewer_than_two_tokens_has_no_rtf(self):
+        out = streaming.rtf_summary([1.0], 10.0)
+        self.assertEqual(out["rtf_overall"], None)
+        self.assertEqual(out["rtf_p50"], None)
+        self.assertEqual(out["span_s"], 0.0)
+
+
+class StreamingVramDrift(unittest.TestCase):
+    def test_counters_against_baseline(self):
+        drift = streaming.vram_drift([[0.0, 4.0], [10.0, 5.5], [20.0, 3.0], [30.0, 4.5]])
+        self.assertEqual(drift["samples"], 4)
+        self.assertEqual(drift["baseline_gb"], 4.0)
+        self.assertEqual(drift["peak_gb"], 5.5)
+        self.assertEqual(drift["trough_gb"], 3.0)
+        self.assertEqual(drift["drift_max_up_gb"], 1.5)
+        self.assertEqual(drift["drift_max_down_gb"], -1.0)
+        self.assertEqual(drift["drift_end_gb"], 0.5)
+        self.assertEqual(drift["window_s"], 30.0)
+
+    def test_unsorted_input_is_sorted(self):
+        drift = streaming.vram_drift([[30.0, 4.5], [0.0, 4.0], [10.0, 5.5]])
+        self.assertEqual(drift["window_s"], 30.0)
+        self.assertEqual(drift["baseline_gb"], 4.0)
+
+    def test_needs_two_samples(self):
+        self.assertEqual(streaming.vram_drift([]), None)
+        self.assertEqual(streaming.vram_drift([[0.0, 4.0]]), None)
+
+    def test_non_numeric_raises(self):
+        with self.assertRaises(ValueError):
+            streaming.vram_drift([[0.0, "4 GB"], [1.0, 4.1]])
+
+
+class EvalScoring(unittest.TestCase):
+    def test_roofline_distance_is_y_minus_y_star(self):
+        rows, skipped = evaluator.distance_rows(roofline_receipt(10.0, 25.0), "r.json")
+        self.assertEqual(skipped, [])
+        self.assertEqual(rows[0]["sense"], "cost")
+        self.assertEqual(rows[0]["distance"], 15.0)
+        self.assertEqual(rows[0]["climb"], 0.4)
+
+    def test_roofline_without_measured_skips(self):
+        rows, skipped = evaluator.distance_rows(roofline_receipt(10.0), "r.json")
+        self.assertEqual(rows, [])
+        self.assertIn("no y to score", skipped[0])
+
+    def test_xray_headroom_rows_are_shares(self):
+        report = {"schema": "coreglass/xray-report/v2", "headroom": [
+            {"label": "GPU busy", "value": 95.0, "ceiling": 100.0, "unit": "%", "prov": "measured"},
+            {"label": "idle", "value": 0, "ceiling": 100.0, "unit": "%", "prov": "measured"}]}
+        rows, skipped = evaluator.distance_rows(report, "x.json")
+        self.assertEqual(len(rows), 1)  # a zero share has no y worth scoring
+        self.assertEqual(rows[0]["sense"], "share")
+        self.assertEqual(rows[0]["distance"], -5.0)
+        self.assertEqual(rows[0]["climb"], 0.95)
+        self.assertEqual(skipped, [])
+
+    def test_unknown_schema_skips(self):
+        rows, skipped = evaluator.distance_rows({"schema": "other/v1"}, "x.json")
+        self.assertEqual(rows, [])
+        self.assertIn("not scoreable", skipped[0])
+
+    def test_nanoclimb_is_mean_climb_and_clamps(self):
+        rows = [{"climb": 0.4}, {"climb": 0.95}]
+        self.assertEqual(evaluator.nanoclimb(rows), 67.5)
+        self.assertEqual(evaluator.nanoclimb([]), None)
+        over, _ = evaluator.distance_rows(roofline_receipt(10.0, 5.0), "r.json")  # faster than the floor
+        self.assertEqual(over[0]["climb"], 1.0)
+        self.assertEqual(evaluator.nanoclimb(over), 100.0)
+
+    def test_score_receipts_routes_by_schema_and_reports_damage(self):
+        with tempfile.TemporaryDirectory() as d:
+            good = Path(d) / "roof.json"
+            good.write_text(json.dumps(roofline_receipt(10.0, 25.0)))
+            bad = Path(d) / "bad.json"
+            bad.write_text("{not json")
+            out = evaluator.score_receipts([good, bad])
+        self.assertEqual(out["schema"], "coreglass/eval/v1")
+        self.assertEqual(out["nanoclimb"]["rows"], 1)
+        self.assertEqual(out["sources"], [str(good)])
+        self.assertIn("JSONDecodeError", out["skipped"][0])
+
+
+class EvalHostIsolation(unittest.TestCase):
+    HOST = {"name": "gpu-host", "ssh": "gpu-alias", "gpu_lock": "/tmp/gpu.lock",
+            "llm_model": "/models/m", "mlx_python": "python3"}
+
+    def eval_under_gates(self, blockers, ssh_result=None):
+        steps = [("LLM", remote.LLMSTEP.read_text(), True)]
+        fails = {"resolve": lambda name: dict(self.HOST),
+                 "preflight": lambda host: {"reachable": True, "load1": 0.1},
+                 "blockers": lambda pf, host, in_turn=False: blockers,
+                 "cautions": lambda pf, host: [],
+                 "in_gpu_turn": lambda target: False,
+                 "probe_steps": lambda host, meta, secs: steps,
+                 "ssh": lambda host, cmd, stdin="", timeout=120, text=True: ssh_result}
+        logs = []
+        with mock.patch.multiple(remote, **fails):
+            runs, rows, skipped, host = evaluator.host_eval(
+                "gpu-host", realtime_tok_s=10.0, log=logs.append)
+        return runs, rows, skipped, host, logs
+
+    def test_refuses_on_blockers_like_run(self):
+        steps = [("LLM", remote.LLMSTEP.read_text(), True)]
+        with mock.patch.multiple(remote, preflight=lambda host: {"reachable": True},
+                                 blockers=lambda pf, host, in_turn=False: ["GPU lock held"],
+                                 cautions=lambda pf, host: [], in_gpu_turn=lambda t: False,
+                                 probe_steps=lambda host, meta, secs: steps):
+            with self.assertRaises(SystemExit) as ctx:
+                evaluator.host_eval("gpu-host")
+        self.assertIn("refusing to eval", str(ctx.exception))
+        self.assertIn("GPU lock held", str(ctx.exception))
+
+    def test_no_llm_probe_configured(self):
+        with mock.patch.multiple(remote, preflight=lambda host: {"reachable": True},
+                                 blockers=lambda pf, host, in_turn=False: [],
+                                 cautions=lambda pf, host: [], in_gpu_turn=lambda t: False,
+                                 probe_steps=lambda host, meta, secs: []):
+            with self.assertRaises(SystemExit) as ctx:
+                evaluator.host_eval("gpu-host")
+        self.assertIn("no LLM probe configured", str(ctx.exception))
+
+    def test_gpu_step_without_lock_refuses(self):
+        host = {"name": "h", "ssh": "h", "llm_model": "/m"}  # no gpu_lock, step is gpu=True
+        with mock.patch.multiple(remote, preflight=lambda h: {"reachable": True},
+                                 blockers=lambda pf, h, in_turn=False: [],
+                                 cautions=lambda pf, h: [], in_gpu_turn=lambda t: False,
+                                 probe_steps=lambda h, meta, secs: [("LLM", remote.LLMSTEP.read_text(), True)]):
+            with self.assertRaises(SystemExit) as ctx:
+                evaluator.host_eval("h")
+        self.assertIn("needs gpu_lock", str(ctx.exception))
+
+    def test_scores_one_isolated_run(self):
+        stamps = [100.0 + 0.5 * i for i in range(6)]
+        mem = [[100.0, 4.0], [102.5, 4.5]]
+        line = json.dumps({"coreglass_result": {"decode_tok_s": 2.0}, "token_unix": stamps, "mem_gb": mem})
+        res = mock.Mock(returncode=0, stdout=f"warmup noise\n{line}\n", stderr="")
+        runs, rows, skipped, host, logs = self.eval_under_gates([], res)
+        self.assertEqual(host, "gpu-host")
+        self.assertEqual(runs[0]["label"], "LLM")
+        self.assertEqual(runs[0]["result"]["decode_tok_s"], 2.0)
+        self.assertEqual(rows[0]["rtf"]["rtf_overall"], 5.0)
+        self.assertEqual(rows[0]["vram_drift"]["drift_max_up_gb"], 0.5)
+        self.assertEqual(skipped, [])
+        self.assertTrue(any(l.startswith("LLM") for l in logs))
+
+    def test_failed_probe_raises_with_tail(self):
+        res = mock.Mock(returncode=4, stdout="", stderr="server streamed 0 chunks")
+        with self.assertRaises(SystemExit) as ctx:
+            self.eval_under_gates([], res)
+        self.assertIn("failed rc=4", str(ctx.exception))
+        self.assertIn("server streamed 0 chunks", str(ctx.exception))
+
+    def test_llm_steps_keeps_only_llm_scripts(self):
+        host = {**self.HOST, "ane_cmd": "spin"}
+        fake = [("P spin", "echo spin", False), ("GPU matmul", "echo matmul", True),
+                ("LLM", remote.LLMSTEP.read_text(), True),
+                ("endpoint", remote.SERVESTEP.read_text(), True), ("ANE", "echo ane", True)]
+        with mock.patch.object(remote, "probe_steps", lambda h, meta, secs: fake):
+            steps = evaluator.llm_steps(host)
+        self.assertEqual([s[0] for s in steps], ["LLM", "endpoint"])
+
+
+class EvalReceiptAndSummary(unittest.TestCase):
+    def test_receipt_flags_an_empty_score_and_merges_stream(self):
+        scored = evaluator.score_receipts([])
+        runs, rows, skipped, host = [], [], [], "h"
+        out = evaluator.eval_receipt(scored, (runs, rows, skipped, host))
+        self.assertEqual(out["host"], "h")
+        self.assertIn("no scoreable rows", out["flags"][0])
+
+    def test_summary_lines_cover_every_section(self):
+        scored = evaluator.score_receipts([])
+        scored["nanoclimb"]["score"], scored["roofline_distance"] = 61.67, [
+            {"label": "GB10 matvec", "sense": "cost", "y": 25.0, "y_star": 10.0, "distance": 15.0,
+             "unit": "ms", "climb": 0.4, "prov": "modeled", "src": "r.json"}]
+        scored["skipped"] = ["bad.json: JSONDecodeError"]
+        scored["streaming"] = {"runs": [{"label": "LLM", "rtf": {"tokens": 6, "buckets": 1,
+                                                                 "rtf_p50": 5.0, "rtf_p95": 5.0,
+                                                                 "rtf_overall": 5.0},
+                                          "vram_drift": {"drift_max_up_gb": 0.5, "drift_end_gb": 0.5,
+                                                         "samples": 2}}]}
+        text = "\n".join(evaluator.summary_lines(scored))
+        self.assertIn("nanoclimb 61.67 (1 scored row)", text)
+        self.assertIn("worst |y - y*| 15 ms", text)
+        self.assertIn("rtf p50 5.0", text)
+        self.assertIn("vram drift up +0.5 GB", text)
+        self.assertIn("skipped: bad.json", text)
+
+
+class EvalCli(unittest.TestCase):
+    def eval_main(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            main(["eval", *argv])  # commands return None on success and raise SystemExit on failure
+        return out.getvalue()
+
+    def test_json_offline_score_and_stream(self):
+        with tempfile.TemporaryDirectory() as d:
+            receipt = Path(d) / "roof.json"
+            receipt.write_text(json.dumps(roofline_receipt(10.0, 25.0)))
+            step = Path(d) / "step.json"
+            step.write_text(json.dumps({"coreglass_result": {}, "token_unix": [1.0 + 0.5 * i for i in range(4)],
+                                        "mem_gb": [[1.0, 4.0], [2.0, 4.25]]}))
+            text = self.eval_main(str(receipt), "--stream", str(step), "--json")
+            out = json.loads(text)
+            self.assertEqual(out["nanoclimb"]["score"], 40.0)
+            self.assertEqual(out["streaming"]["runs"][0]["rtf"]["rtf_overall"], 5.0)
+            self.assertEqual(out["streaming"]["runs"][0]["vram_drift"]["drift_max_up_gb"], 0.25)
+
+    def test_text_summary_and_emit(self):
+        with tempfile.TemporaryDirectory() as d:
+            receipt = Path(d) / "x.json"
+            receipt.write_text(json.dumps({"schema": "coreglass/xray-report/v2", "headroom": [
+                {"label": "GPU busy", "value": 95.0, "ceiling": 100.0, "unit": "%", "prov": "measured"}]}))
+            emit = Path(d) / "eval.json"
+            text = self.eval_main(str(receipt), "--emit", str(emit))
+            self.assertIn("nanoclimb 95.0", text)
+            saved = json.loads(emit.read_text())
+            self.assertEqual(saved["nanoclimb"]["score"], 95.0)
+            self.assertEqual(saved["roofline_distance"][0]["distance"], -5.0)
+
+    def test_usage_errors_exit_two(self):
+        for argv in ([], ["--prompt-tokens", "4"], ["--realtime-tok-s", "0", "x.json"]):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "x.json").write_text("{}")
+                argv = [a.replace("x.json", str(Path(d) / "x.json")) if a == "x.json" else a for a in argv]
+                with self.assertRaises(SystemExit) as ctx:
+                    self.eval_main(*argv)
+                self.assertNotEqual(ctx.exception.code, 0)  # argparse exits 2 on usage errors
+
+    def test_unscoreable_receipt_is_named_not_hidden(self):
+        with tempfile.TemporaryDirectory() as d:
+            junk = Path(d) / "junk.json"
+            junk.write_text(json.dumps({"schema": "nope/v9"}))
+            text = self.eval_main(str(junk))
+            self.assertIn("skipped: ", text)
+            self.assertIn("nanoclimb -", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
