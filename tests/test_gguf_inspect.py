@@ -115,6 +115,93 @@ class GgufInspect(unittest.TestCase):
             r = gguf_inspect.inspect(p)
         self.assertFalse(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
 
+
+    def test_q4_k_m_file_type_allows_q6_k(self):
+        # wB CHANGES @3a6efb5: real Q4_K_M checkpoints use Q6_K (type 14)
+        # for selected weights — must not read as a mismatch.
+        md = {
+            "general.architecture": (8, "llama"),
+            "general.name": (8, "Qwen3.8-27B-Q4_K_M"),
+            "general.file_type": (4, 15),
+        }
+        tensors = [("blk.0.ffn_up.weight", (256, 512), 12)] * 8
+        tensors += [("blk.0.ffn_down.weight", (512, 256), 14)] * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "q4km-q6k.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertEqual([f for f in r["findings"]
+                          if f.get("rule") == "metadata-mismatch"
+                          and "general.file_type" in f.get("detail", "")], [])
+
+    def test_q4_k_m_file_type_still_flags_genuinely_off_types(self):
+        md = {
+            "general.architecture": (8, "llama"),
+            "general.name": (8, "Qwen3.8-27B-Q4_K_M"),
+            "general.file_type": (4, 15),
+        }
+        tensors = [("blk.0.ffn_up.weight", (256, 512), 12)] * 8
+        tensors += [("blk.0.ffn_down.weight", (512, 256), 10)] * 4  # Q2_K is NOT aux
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "q4km-q2k.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertTrue(any(f.get("rule") == "metadata-mismatch"
+                            for f in r["findings"]))
+
+    def test_nvfp4_format_marker_metadata_is_not_scale(self):
+        # wB1 CHANGES: token_embd.nvfp4=true is a format declaration, not a
+        # scale — it must NOT suppress the missing-scale finding.
+        md = {
+            "general.architecture": (8, "llama"),
+            "token_embd.nvfp4": (7, 1),
+        }
+        tensors = [("token_embd.weight", (8, 16), 39)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "marker.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertTrue(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
+
+    def test_nvfp4_scale_metadata_key_passes(self):
+        md = {
+            "general.architecture": (8, "llama"),
+            "token_embd.scale": (6, 0.125),
+        }
+        tensors = [("token_embd.weight", (8, 16), 39)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "scaled.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertFalse(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
+
+    def test_declared_length_past_eof_is_inspect_error(self):
+        # wB1 CHANGES: a corrupt u64 string length must raise InspectError,
+        # not MemoryError/OverflowError from fh.read(2**60).
+        body = (b"GGUF" + struct.pack("<IQQ", 3, 1, 1)
+                + struct.pack("<Q", 4) + b"keyX"
+                + struct.pack("<I", 8)
+                + struct.pack("<Q", 1 << 60))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "corrupt.gguf"
+            p.write_bytes(body)
+            with self.assertRaises(gguf_inspect.InspectError):
+                gguf_inspect.gguf_header(p)
+
+    def test_declared_array_of_huge_strings_is_inspect_error(self):
+        # array count is capped, but each element string length is
+        # attacker-controlled too — a corrupt array element must fail clean.
+        body = (b"GGUF" + struct.pack("<IQQ", 3, 1, 1)
+                + struct.pack("<Q", 4) + b"keyX"
+                + struct.pack("<I", 9)          # ARRAY
+                + struct.pack("<IQ", 8, 1)      # 1 string element
+                + struct.pack("<Q", 1 << 62))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "corrupt-arr.gguf"
+            p.write_bytes(body)
+            with self.assertRaises(gguf_inspect.InspectError):
+                gguf_inspect.gguf_header(p)
+
     def test_large_metadata_over_4mib(self):
         huge = "x" * (5 << 20)
         md = {"general.architecture": (8, "llama"), "tokenizer.blob": (8, huge)}
