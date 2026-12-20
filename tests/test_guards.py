@@ -567,5 +567,383 @@ class PtxStaticGate(unittest.TestCase):
             self.assertEqual(e.exception.code, 1)
 
 
+class SpecVerifyCliff(unittest.TestCase):
+    def rows(self, ms):
+        return [{"batch": b, "ms": m} for b, m in enumerate(ms, 1)]
+
+    def test_flat_sweep_has_no_cliff(self):
+        ok, reasons = guards.spec_verify_cliff(self.rows([16.0] * 16))
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+
+    def test_cliff_at_first_regressing_width(self):
+        # flat 16ms through B=8, then 20ms — verify stops scaling at B=9
+        ok, reasons = guards.spec_verify_cliff(
+            self.rows([16.0] * 8 + [20.0] * 8))
+        self.assertFalse(ok)
+        self.assertIn("B=9", reasons[0])
+
+    def test_missing_widths_fail_closed(self):
+        ok, reasons = guards.spec_verify_cliff(self.rows([16.0] * 8))
+        self.assertFalse(ok)
+        self.assertTrue(any("missing widths" in r for r in reasons))
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_p = write(tmp, "sweep.json",
+                         {"rows": [{"batch": b, "ms": 16.0} for b in range(1, 17)]})
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "spec-cliff", str(ok_p)])
+            self.assertEqual(e.exception.code, 0)
+            bad_p = write(tmp, "cliff.json",
+                          [{"batch": b, "ms": 16.0 if b < 9 else 30.0}
+                           for b in range(1, 17)])
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "spec-cliff", str(bad_p)])
+            self.assertEqual(e.exception.code, 1)
+
+
+class Ne00AlignmentDrops(unittest.TestCase):
+    def test_unaligned_slow_width_flagged(self):
+        rows = [{"ne0": n, "ms": 1.0} for n in (256, 512, 768, 1024)]
+        rows.append({"ne0": 1000, "ms": 2.0})   # unaligned + slow per element
+        ok, reasons = guards.ne00_alignment_drops(rows)
+        self.assertFalse(ok)
+        self.assertTrue(any("ne0=1000" in r for r in reasons))
+
+    def test_unaligned_but_fast_is_fine(self):
+        rows = [{"ne0": n, "ms": 1.0} for n in (256, 512)]
+        rows.append({"ne0": 300, "ms": 1.1})
+        ok, reasons = guards.ne00_alignment_drops(rows)
+        self.assertTrue(ok)
+
+    def test_all_unaligned_fails_closed(self):
+        ok, reasons = guards.ne00_alignment_drops([{"ne0": 100, "ms": 1.0}])
+        self.assertFalse(ok)
+
+
+class DflashHostcopyCanary(unittest.TestCase):
+    def test_h2d_inside_prefill_flagged(self):
+        ok, reasons = guards.dflash_hostcopy_canary([
+            {"kind": "kernel", "t0": 0.0, "t1": 10.0,
+             "prefill_start": 0.0, "prefill_end": 10.0},
+            {"kind": "memcpy_h2d", "name": "kv_stage", "t0": 4.0, "t1": 5.0},
+        ])
+        self.assertFalse(ok)
+        self.assertIn("kv_stage", reasons[0])
+
+    def test_copy_after_prefill_clean(self):
+        ok, reasons = guards.dflash_hostcopy_canary([
+            {"kind": "kernel", "t0": 0.0, "t1": 10.0,
+             "prefill_start": 0.0, "prefill_end": 10.0},
+            {"kind": "memcpy_h2d", "t0": 11.0, "t1": 12.0},
+        ])
+        self.assertTrue(ok)
+
+    def test_phase_tagged_copy_flagged(self):
+        ok, _ = guards.dflash_hostcopy_canary(
+            [{"kind": "memcpy_d2h", "phase": "prefill"}])
+        self.assertFalse(ok)
+
+
+class VulkanTimestampGuard(unittest.TestCase):
+    def test_pool_over_4096_flagged(self):
+        ok, reasons = guards.vulkan_timestamp_guard({"query_pool_size": 4096})
+        self.assertFalse(ok)
+        self.assertIn("4096", reasons[0])
+        ok, _ = guards.vulkan_timestamp_guard({"query_pool_size": 4095})
+        self.assertTrue(ok)
+
+    def test_zero_timestamps_need_fallback(self):
+        ok, reasons = guards.vulkan_timestamp_guard(
+            {"timestamps": [100, 0, 200]})
+        self.assertFalse(ok)
+        self.assertTrue(any("zero" in r for r in reasons))
+
+    def test_duplicate_timestamps_need_fallback(self):
+        ok, reasons = guards.vulkan_timestamp_guard(
+            {"timestamps": [100, 200, 200, 300]})
+        self.assertFalse(ok)
+        self.assertTrue(any("duplicated" in r for r in reasons))
+
+    def test_fallback_recorded_allows_faulty_pool(self):
+        ok, _ = guards.vulkan_timestamp_guard(
+            {"timestamps": [100, 0, 200], "per_dispatch_cb": True})
+        self.assertTrue(ok)
+
+    def test_clean_pool_passes(self):
+        ok, reasons = guards.vulkan_timestamp_guard(
+            {"query_pool_size": 128, "timestamps": [1.0, 2.0, 3.0]})
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+
+
+class GdnSplitInvariance(unittest.TestCase):
+    def tensor(self, vals):
+        return {"dtype": "f32", "shape": [len(vals)], "data": list(vals)}
+
+    def test_identical_across_splits(self):
+        ok, _ = guards.gdn_split_invariance({"outputs": [
+            {"split": 1, "tensor": self.tensor([1.0, 2.5, -3.0])},
+            {"split": 4, "tensor": self.tensor([1.0, 2.5, -3.0])}]})
+        self.assertTrue(ok)
+
+    def test_drift_flagged(self):
+        ok, reasons = guards.gdn_split_invariance({"outputs": [
+            {"split": 1, "tensor": self.tensor([1.0, 2.5])},
+            {"split": 4, "tensor": self.tensor([1.0, 2.6])}]})
+        self.assertFalse(ok)
+        self.assertIn("split 4", reasons[0])
+
+    def test_single_output_fails_closed(self):
+        ok, reasons = guards.gdn_split_invariance(
+            {"outputs": [{"split": 1, "tensor": self.tensor([1.0])}]})
+        self.assertFalse(ok)
+
+    def test_negative_values_order_correctly(self):
+        # ULP check with negatives: -1.0 vs -2.0 is a huge distance
+        ok, reasons = guards.gdn_split_invariance({"outputs": [
+            {"split": 1, "tensor": self.tensor([-1.0])},
+            {"split": 2, "tensor": self.tensor([-2.0])}]}, ulp_bound=4)
+        self.assertFalse(ok)
+        ok, _ = guards.gdn_split_invariance({"outputs": [
+            {"split": 1, "tensor": self.tensor([-1.0])},
+            {"split": 2, "tensor": self.tensor([-1.0])}]}, ulp_bound=4)
+        self.assertTrue(ok)
+
+
+class SparkBlockingSync(unittest.TestCase):
+    def test_missing_flag_on_spark_fails(self):
+        ok, reasons = guards.spark_blocking_sync(
+            {"device": "DGX Spark GB10", "env": {"CUDA_VISIBLE_DEVICES": "0"}})
+        self.assertFalse(ok)
+        self.assertIn("CU_CTX_SCHED_BLOCKING_SYNC", reasons[0])
+
+    def test_env_flag_passes(self):
+        ok, _ = guards.spark_blocking_sync(
+            {"device": "spark", "env": {"CU_CTX_SCHED_BLOCKING_SYNC": "1"}})
+        self.assertTrue(ok)
+
+    def test_ctx_flag_passes(self):
+        ok, _ = guards.spark_blocking_sync(
+            {"gpu": "GB10", "ctx_flags": ["CU_CTX_SCHED_BLOCKING_SYNC"]})
+        self.assertTrue(ok)
+
+    def test_non_spark_skipped(self):
+        ok, _ = guards.spark_blocking_sync({"device": "m5", "env": {}})
+        self.assertTrue(ok)
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = write(tmp, "r.json", {"device": "DGX Spark GB10", "env": {}})
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "spark-sync", str(bad)])
+            self.assertEqual(e.exception.code, 1)
+            good = write(tmp, "g.json",
+                         {"device": "DGX Spark GB10",
+                          "env": {"CU_CTX_SCHED_BLOCKING_SYNC": "1"}})
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "spark-sync", str(good)])
+            self.assertEqual(e.exception.code, 0)
+
+
+class Fp16ScalePromotion(unittest.TestCase):
+    BAD_METAL = """
+kernel void dequant_mm(const device half *scales,
+                       device float *acc,
+                       uint gid) {
+    half d = scales[gid];
+    for (uint k = 0; k < 256; ++k) {
+        acc[gid] += float(d) * vals[k];
+    }
+}
+"""
+
+    CLEAN_METAL = """
+kernel void dequant_mm(const device half *scales,
+                       device float *acc,
+                       uint gid) {
+    float d = float(scales[gid]);   // promoted once, outside the loop
+    for (uint k = 0; k < 256; ++k) {
+        acc[gid] += d * vals[k];
+    }
+}
+"""
+
+    def test_fp16_scale_in_fp32_acc_flagged(self):
+        src = ("kernel void k(half dscale, device float *acc) {\n"
+               "    acc[0] += dscale * x;\n}")
+        f = guards.scan_fp16_scale_promotion(src, "k.metal")
+        self.assertEqual([r["rule"] for r in f], ["fp16-scale-in-fp32-acc"])
+
+    def test_per_element_promote_in_loop_flagged(self):
+        f = guards.scan_fp16_scale_promotion(self.BAD_METAL, "bad.metal")
+        rules = {r["rule"] for r in f}
+        self.assertIn("per-element-scale-promote", rules)
+
+    def test_hoisted_promote_clean(self):
+        self.assertEqual(
+            guards.scan_fp16_scale_promotion(self.CLEAN_METAL, "ok.metal"), [])
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = write(tmp, "bad.metal", self.BAD_METAL)
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "fp16-promote", str(bad)])
+            self.assertEqual(e.exception.code, 1)
+            good = write(tmp, "ok.metal", self.CLEAN_METAL)
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "fp16-promote", str(good)])
+            self.assertEqual(e.exception.code, 0)
+
+
+class IjPosEncoding(unittest.TestCase):
+    def test_flag_true_passes(self):
+        ok, _ = guards.ij_pos_encoding_guard(
+            {"vision_config": {"use_ij_pos_encoding": True}})
+        self.assertTrue(ok)
+
+    def test_flag_false_fails(self):
+        ok, reasons = guards.ij_pos_encoding_guard(
+            {"vision_config": {"use_ij_pos_encoding": False}})
+        self.assertFalse(ok)
+        self.assertTrue(reasons)
+
+    def test_missing_flag_fails(self):
+        ok, reasons = guards.ij_pos_encoding_guard(
+            {"vision_config": {"hidden_size": 1024}})
+        self.assertFalse(ok)
+        self.assertTrue(any("absent" in r for r in reasons))
+
+    def test_pos_encoding_ij_alternative_passes(self):
+        ok, _ = guards.ij_pos_encoding_guard(
+            {"vision_tower": {"pos_encoding": "ij"}})
+        self.assertTrue(ok)
+
+    def test_no_vision_section_fails_closed(self):
+        ok, reasons = guards.ij_pos_encoding_guard({"hidden_size": 4096})
+        self.assertFalse(ok)
+
+    def test_top_level_flag_found(self):
+        ok, _ = guards.ij_pos_encoding_guard({"use_ij_pos_encoding": True})
+        self.assertTrue(ok)
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = write(tmp, "cfg.json", {"vision_config": {"hidden_size": 1}})
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "vision-enc", str(bad)])
+            self.assertEqual(e.exception.code, 1)
+            good = write(tmp, "cfg.json",
+                         {"vision_config": {"use_ij_pos_encoding": True}})
+            with self.assertRaises(SystemExit) as e:
+                cli.main(["guard", "vision-enc", str(good)])
+            self.assertEqual(e.exception.code, 0)
+
+
+class KvBf16Guard(unittest.TestCase):
+    def test_bf16_passes(self):
+        ok, _ = guards.kv_bf16_guard({"kv_dtype": "bf16"})
+        self.assertTrue(ok)
+
+    def test_fp16_and_fp8_fail(self):
+        for d in ("fp16", "fp8_e4m3", "int8"):
+            ok, reasons = guards.kv_bf16_guard({"kv_cache_dtype": d})
+            self.assertFalse(ok, d)
+            self.assertIn(d, reasons[0])
+
+    def test_missing_field_fails_closed(self):
+        ok, reasons = guards.kv_bf16_guard({"model": "x"})
+        self.assertFalse(ok)
+
+
+class MoeWarGuard(unittest.TestCase):
+    def test_unbarriered_write_after_read_flagged(self):
+        ok, reasons = guards.moe_war_guard([
+            {"op": "read", "buffer": "expert0", "t0": 1.0, "t1": 3.0, "queue": "q0"},
+            {"op": "write", "buffer": "expert0", "t0": 4.0, "t1": 5.0, "queue": "q0"}])
+        self.assertFalse(ok)
+        self.assertIn("expert0", reasons[0])
+
+    def test_barrier_clears_the_hazard(self):
+        ok, _ = guards.moe_war_guard([
+            {"op": "read", "buffer": "expert0", "t0": 1.0, "t1": 3.0, "queue": "q0"},
+            {"op": "barrier", "buffer": "expert0", "t0": 3.5},
+            {"op": "write", "buffer": "expert0", "t0": 4.0, "t1": 5.0, "queue": "q0"}])
+        self.assertTrue(ok)
+
+    def test_overlapping_cross_queue_flagged(self):
+        ok, _ = guards.moe_war_guard([
+            {"op": "read", "buffer": "e", "t0": 1.0, "t1": 6.0, "queue": "q0"},
+            {"op": "write", "buffer": "e", "t0": 4.0, "t1": 5.0, "queue": "q1"}])
+        self.assertFalse(ok)
+
+    def test_disjoint_buffers_clean(self):
+        ok, _ = guards.moe_war_guard([
+            {"op": "read", "buffer": "e0", "t0": 1.0, "t1": 3.0, "queue": "q0"},
+            {"op": "write", "buffer": "e1", "t0": 1.5, "t1": 2.0, "queue": "q0"}])
+        self.assertTrue(ok)
+
+
+class AffineScaleGuard(unittest.TestCase):
+    def test_mixed_scale_bias_dtypes_flagged(self):
+        ok, reasons = guards.affine_scale_guard(
+            {"scale_dtype": "bf16", "bias_dtype": "fp16"})
+        self.assertFalse(ok)
+        self.assertTrue(any("mix" in r for r in reasons))
+
+    def test_bf16_scale_on_fp16_weights_flagged(self):
+        ok, reasons = guards.affine_scale_guard(
+            {"scale_dtype": "bf16", "weight_dtype": "fp16",
+             "kernel": "affine_q4"})
+        self.assertFalse(ok)
+
+    def test_matching_dtypes_clean(self):
+        ok, _ = guards.affine_scale_guard(
+            {"scale_dtype": "bf16", "bias_dtype": "bf16",
+             "weight_dtype": "bf16"})
+        self.assertTrue(ok)
+
+    def test_missing_scale_dtype_fails_closed(self):
+        ok, _ = guards.affine_scale_guard({"kernel": "affine_q4"})
+        self.assertFalse(ok)
+
+
+class SpdeSub4Guard(unittest.TestCase):
+    def test_sub4_critical_tensor_flagged(self):
+        ok, reasons = guards.spde_sub4_guard({"tensors": [
+            {"name": "blk.0.attn_k.weight", "type": "iq3_xxs"},
+            {"name": "blk.0.attn_q.weight", "type": "q4_k_m"}]})
+        self.assertFalse(ok)
+        self.assertIn("attn_k", reasons[0])
+
+    def test_q4_and_above_clean(self):
+        ok, _ = guards.spde_sub4_guard({"tensors": [
+            {"name": "token_embd.weight", "type": "q4_k_m"},
+            {"name": "blk.0.attn_v.weight", "bpw": 4.85},
+            {"name": "output_norm.weight", "type": "f32"}]})
+        self.assertTrue(ok)
+
+    def test_explicit_bpw_field_wins(self):
+        ok, _ = guards.spde_sub4_guard(
+            [{"name": "lm_head.weight", "bpw": 3.9}])
+        self.assertFalse(ok)
+
+    def test_noncritical_sub4_ignored(self):
+        ok, _ = guards.spde_sub4_guard({"tensors": [
+            {"name": "blk.0.ffn_down.weight", "type": "iq2_xxs"}]})
+        self.assertTrue(ok)
+
+    def test_untyped_critical_fails_closed(self):
+        ok, reasons = guards.spde_sub4_guard({"tensors": [
+            {"name": "token_embd.weight"}]})
+        self.assertFalse(ok)
+        self.assertIn("cannot certify", reasons[0])
+
+    def test_empty_manifest_fails_closed(self):
+        ok, _ = guards.spde_sub4_guard({"tensors": []})
+        self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()
