@@ -33,6 +33,15 @@
   QAT/metadata mismatch and Q4_K grid traps, Muse-Glimmer-1.5 ``bf16(w+1)`` RMSNorm
   canary (~0.0037 nats KL band), and NVFP4 ``token_embd`` global-scale guard; exit 1
   on findings (`coreglass/gguf-inspect/v1`).
+- `coreglass kv-cert-probe FILE` — per-layer KV certificate fallback-rate and
+  warm-vs-priming break-even probe (Workbook #191, transfer from
+  `robbiemu/sufficient-work` Track K, MIT). Reads a `coreglass/kv-cert-telemetry/v1`
+  receipt and flags high-fallback early layers (`high-fallback`: rate >= threshold,
+  e.g. layer 0 vs layer 27) and layers whose priming bytes are not paid back inside
+  the call horizon (`priming-not-amortized`) as `excluded_layers`, so a quantized or
+  certified KV path auto-excludes low-ROI layers. Also accounts the 10-bit-K / 6-bit-V
+  asymmetric tile against the dense BF16 (16+16 bit) baseline plus per-tile metadata
+  bytes. Schema `coreglass/kv-cert-probe/v1`; exit 1 on findings, like `inspect-quant`.
 
 - `coreglass eval` scores receipts and isolated host probes for dynamic swarm scaling
   (Workbooks #143/#145). Offline, `coreglass eval roof.json xray.json` emits NANOCLIMB_SCORE
