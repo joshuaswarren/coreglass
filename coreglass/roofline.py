@@ -79,9 +79,12 @@ def model_bounds(profile, stats, context=8192):
 
     ``stats`` is a ``coreglass/model-stats/v1`` report (see model_stats.py):
     per-token decode traffic and parameter count from the file's own header.
-    Decode models one generated token; prefill models ``context`` prompt
-    tokens amortizing the weight read across the batch. KV traffic assumes
-    the F16 cache the stats report declares.
+    Decode models one generated token at ``context`` (weight traffic plus a
+    full KV-cache read of ``kv_bytes_per_token × context``). Prefill models
+    ``context`` prompt tokens amortizing the weight read across the batch.
+    KV traffic assumes the F16 cache the stats report declares. Prefill FLOPs
+    use ``2×params×context`` only; attention ``O(context²)`` is disclosed
+    under ``assumptions`` when dims are incomplete.
     """
     if not isinstance(stats, dict) or stats.get("schema") != model_stats.SCHEMA:
         raise ValueError(f"stats must be a {model_stats.SCHEMA} report")
@@ -98,18 +101,27 @@ def model_bounds(profile, stats, context=8192):
     if type(context) is not int or context < 1:
         raise ValueError("context must be a positive integer")
 
-    decode = calculate(profile, 2 * pt_params, pt_bytes)
+    kv_term = (kv or 0) * context
+    decode_bytes = pt_bytes + kv_term
+    decode = calculate(profile, 2 * pt_params, decode_bytes)
     prefill = calculate(profile, 2 * pt_params * context,
                         pt_bytes + (kv or 0) * context)
+    model_block = {k: stats[k] for k in
+                   ("file", "format", "model", "tensor_count", "elements",
+                    "weight_bytes", "per_token_bytes", "per_token_params",
+                    "kv_bytes_per_token", "dims", "assumptions", "unmodeled")
+                   if k in stats}
+    assumptions = list(model_block.get("assumptions") or [])
+    assumptions.append(
+        "prefill FLOPs use 2×per_token_params×context only; self-attention "
+        "O(context²) omitted — compute ceiling optimistic at long context on GQA models")
+    model_block["assumptions"] = assumptions
     result = {
         "schema": MODEL_SCHEMA, "prov": "modeled",
         "profile": decode["profile"],
-        "model": {k: stats[k] for k in
-                  ("file", "format", "model", "tensor_count", "elements",
-                   "weight_bytes", "per_token_bytes", "per_token_params",
-                   "kv_bytes_per_token", "dims", "assumptions", "unmodeled")
-                  if k in stats},
-        "decode": {"flops": 2 * pt_params, "bytes": pt_bytes,
+        "model": model_block,
+        "context": context,
+        "decode": {"flops": 2 * pt_params, "bytes": decode_bytes,
                    "bound": decode["bound"], "floor_ms": decode["floor_ms"],
                    "tps_ceiling": 1000.0 / decode["floor_ms"]},
         "prefill": {"context": context, "flops": 2 * pt_params * context,

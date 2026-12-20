@@ -211,12 +211,29 @@ class ModelBounds(unittest.TestCase):
         r = roofline.model_bounds(self.profile, self.stats(), context=1024)
         self.assertEqual(r["schema"], "coreglass/model-roofline/v1")
         self.assertEqual(r["decode"]["bound"], "memory")
-        self.assertAlmostEqual(r["decode"]["tps_ceiling"], 4.0)  # 100e9 / 25e9
+        decode_bytes = int(25e9) + 1024 * 1024
+        self.assertEqual(r["decode"]["bytes"], decode_bytes)
+        self.assertAlmostEqual(r["decode"]["tps_ceiling"], 100e9 / decode_bytes)
         self.assertEqual(r["prefill"]["bound"], "memory")
         self.assertAlmostEqual(r["prefill"]["tps_ceiling"],
                                1024 * 100e9 / (25e9 + 1024 * 1024))
         self.assertEqual(r["kv_bytes_at"]["1024"], 1024 * 1024)
         self.assertNotIn("8192", r["kv_bytes_at"])
+        self.assertTrue(any("O(context²)" in a for a in r["model"]["assumptions"]))
+
+    def test_model_roofline_rejects_stages(self):
+        import subprocess
+        import sys
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(b"GGUF" + b"\0" * 20)
+            proc = subprocess.run(
+                [sys.executable, "-m", "coreglass", "roofline", "--model", str(p),
+                 "--gpu", "m2", "--stages", "4"],
+                capture_output=True, text=True,
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--stages", proc.stderr or proc.stdout)
 
     def test_compute_bound_decode(self):
         stats = self.stats(per_token_bytes=1000, per_token_params=int(10e9))

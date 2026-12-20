@@ -123,8 +123,8 @@ def _preflight_cmd(args):
                 return
             profile = roofline.load_profile(args.gpu)
             if args.model is not None:
-                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms)):
-                    args.parser.error("--model replaces --flops/--bytes/--measured-ms")
+                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages)):
+                    args.parser.error("--model replaces --flops/--bytes/--measured-ms/--stages")
                 stats = model_stats.model_stats(args.model)
                 report = roofline.model_bounds(profile, stats, context=args.context)
                 chip = report["profile"]["name"]
