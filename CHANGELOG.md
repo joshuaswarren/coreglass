@@ -22,9 +22,6 @@
   Unknown ggml types and missing metadata refuse honestly into `unmodeled`/
   `assumptions` instead of guessing.
 
-
-### Added
-
 - `coreglass eval` scores receipts and isolated host probes for dynamic swarm scaling
   (Workbooks #143/#145). Offline, `coreglass eval roof.json xray.json` emits NANOCLIMB_SCORE
   (100 * mean climb efficiency: clamp(y*/y) over roofline cost rows, y/y* over X-ray headroom

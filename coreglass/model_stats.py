@@ -83,8 +83,10 @@ def _gguf_value(buf, pos, kind):
         (elem,) = struct.unpack_from("<I", buf, pos)
         (count,) = struct.unpack_from("<Q", buf, pos + 4)
         pos += 12
+        if count > 1 << 20:
+            raise StatsError(f"GGUF metadata array over {1 << 20} elements")
         out = []
-        for _ in range(min(count, 1 << 20)):
+        for _ in range(count):
             v, pos = _gguf_value(buf, pos, elem)
             out.append(v)
         return out, pos
@@ -95,15 +97,11 @@ def _gguf_value(buf, pos, kind):
     return (v == 1 if kind == 7 else v), pos + spec[1]
 
 
-def gguf_header(path):
-    """GGUF v2/v3 header: {version, metadata, tensors:[{name,dims,type,...}]}.
+_GGUF_HEAD = 4 << 20
+_GGUF_HEAD_MAX = 64 << 20
 
-    Reads at most the header and tensor-info region. Tensor payload is never
-    touched — byte counts come from the declared shapes and ggml block sizes.
-    """
-    path = Path(path)
-    with open(path, "rb") as fh:
-        buf = fh.read(4 << 20)
+
+def _gguf_parse(buf, path):
     if len(buf) < 24 or buf[:4] != b"GGUF":
         raise StatsError(f"{path.name}: not a GGUF file")
     version, n_tensors, n_kv = struct.unpack_from("<IQQ", buf, 4)
@@ -127,6 +125,28 @@ def gguf_header(path):
         pos += 12  # 4-byte type + 8-byte offset; payload itself is never read
         tensors.append({"name": name, "dims": dims, "type": type_id})
     return {"version": version, "metadata": metadata, "tensors": tensors}
+
+
+def gguf_header(path):
+    """GGUF v2/v3 header: {version, metadata, tensors:[{name,dims,type,...}]}.
+
+    Reads at most the header and tensor-info region, growing a 4 MiB window to
+    64 MiB when a large metadata section (tokenizer vocab/merges) runs past the
+    first read. Tensor payload is never touched — byte counts come from the
+    declared shapes and ggml block sizes."""
+    path = Path(path)
+    with open(path, "rb") as fh:
+        size = _GGUF_HEAD
+        while True:
+            fh.seek(0)
+            buf = fh.read(size)
+            try:
+                return _gguf_parse(buf, path)
+            except struct.error:
+                if len(buf) < size or size >= _GGUF_HEAD_MAX:
+                    raise StatsError(
+                        f"{path.name}: truncated or oversized GGUF header") from None
+                size *= 2
 
 
 def _find(keys, *sources):
@@ -168,9 +188,9 @@ def model_stats(path):
     """`coreglass/model-stats/v1` for one GGUF file or a model directory/file
     of safetensors beside a ``config.json``."""
     path = Path(path)
-    if path.suffix.lower() == ".gguf" or path.is_file():
-        return _gguf_stats(path)
-    return _safetensors_stats(path)
+    if path.suffix.lower() == ".safetensors" or path.is_dir():
+        return _safetensors_stats(path)
+    return _gguf_stats(path)
 
 
 def _gguf_stats(path):
@@ -207,13 +227,18 @@ def _gguf_stats(path):
         "kv_heads": _find((f"{prefix}attention.head_count_kv",), md),
         "head_dim": _find((f"{prefix}attention.key_length",), md),
         "hidden": _find((f"{prefix}embedding_length",), md),
-        "vocab": None,
+        "vocab": None,  # resolved below from the embedding table shape
         "experts": _find((f"{prefix}expert_count",), md),
         "experts_used": _find((f"{prefix}expert_used_count",), md),
     }
     kv_list = md.get(f"{prefix}attention.head_count_kv")
     if isinstance(kv_list, list):
         dims["kv_heads"] = max(kv_list) if kv_list else None
+    hidden = dims.get("hidden")
+    emb = next((t for t in header["tensors"]
+                if t["name"] == "token_embd.weight"), None)
+    if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
+        dims["vocab"] = emb["dims"][1]
     return _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
                    (body_elems, expert_elems, embed_elems), dims,
                    md.get("general.name") or arch, unmodeled)

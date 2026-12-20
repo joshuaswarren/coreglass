@@ -74,7 +74,6 @@ class GgufStats(unittest.TestCase):
             ("blk.1.attn_q.weight", (8, 8), 0),     # 64 elems = 256 B
             ("output.weight", (16, 8), 0),          # lm_head streams per token
         ]
-        stats = model_stats.model_stats(self.write(TemporaryDirectory() or "", b"")) if False else None
         with TemporaryDirectory() as tmp:
             stats = model_stats.model_stats(self.write(tmp, make_gguf(md, tensors)))
         self.assertEqual(stats["schema"], "coreglass/model-stats/v1")
@@ -119,6 +118,39 @@ class GgufStats(unittest.TestCase):
         self.assertEqual(stats["dims"]["kv_heads"], 4)
 
 
+    def test_oversized_metadata_array_refuses(self):
+        blob = (b"GGUF" + struct.pack("<IQQ", 3, 0, 1)
+                + _gguf_string("big.list") + struct.pack("<I", 9)
+                + struct.pack("<IQ", 4, (1 << 20) + 1))
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(model_stats.StatsError):
+                model_stats.model_stats(self.write(tmp, blob))
+
+    def test_truncated_header_refuses_cleanly(self):
+        blob = b"GGUF" + struct.pack("<IQQ", 3, 5, 5) + _gguf_string("k")
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(model_stats.StatsError):
+                model_stats.model_stats(self.write(tmp, blob))
+
+    def test_vocab_from_embedding_table(self):
+        md = {"general.architecture": (8, "llama"),
+              "llama.embedding_length": (4, 8),
+              "llama.block_count": (4, 1),
+              "llama.attention.head_count": (4, 1),
+              "llama.attention.head_count_kv": (4, 1),
+              "llama.attention.key_length": (4, 4)}
+        tensors = [
+            ("token_embd.weight", (8, 16), 0),   # embd=8 matches metadata -> vocab=16
+            ("blk.0.attn_q.weight", (8, 8), 0),
+            ("output.weight", (8, 16), 0),
+        ]
+        with TemporaryDirectory() as tmp:
+            stats = model_stats.model_stats(self.write(tmp, make_gguf(md, tensors)))
+        self.assertEqual(stats["dims"]["vocab"], 16)
+        # embed row = 512/16 = 32 B/token on top of body + lm_head
+        self.assertEqual(stats["per_token_bytes"], 256 + 512 + 32)
+
+
 class SafetensorsStats(unittest.TestCase):
     def make_model(self, tmp):
         root = Path(tmp)
@@ -150,6 +182,12 @@ class SafetensorsStats(unittest.TestCase):
         self.assertEqual(stats["dims"]["head_dim"], 2)  # hidden/heads
         # KV: 2 * layers(4) * kv(2) * head_dim(2) * 2
         self.assertEqual(stats["kv_bytes_per_token"], 64)
+
+    def test_lone_safetensors_file(self):
+        with TemporaryDirectory() as tmp:
+            root = self.make_model(tmp)
+            stats = model_stats.model_stats(root / "model.safetensors")
+        self.assertEqual(stats["format"], "safetensors")
 
     def test_empty_dir_refuses(self):
         with TemporaryDirectory() as tmp:

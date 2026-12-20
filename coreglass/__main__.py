@@ -180,7 +180,7 @@ def _preflight_cmd(args):
             if args.json:
                 message = payload
         print(message)
-    except (OSError, ValueError, OverflowError) as exc:
+    except (OSError, ValueError, OverflowError, model_stats.StatsError) as exc:
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
