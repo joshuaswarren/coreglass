@@ -194,23 +194,24 @@ def _qat_metadata(header):
                                  "detail": f"general.file_type {ftype} ({label}) but "
                                            f"{off}/{total} tensors use other ggml types"})
     low_name = name.lower()
-    dominant = max(labels, key=labels.get) if labels else ""
-    if "bf16" in low_name or "f16" in low_name or "fp32" in low_name:
-        if dominant and not dominant.startswith("F") and q4k > total // 2:
-            findings.append({"rule": "metadata-mismatch",
-                             "detail": f"stale general.name {name!r} vs mostly {dominant} weights"})
-    if "q4_k" in low_name or "q4k" in low_name:
-        if isinstance(ftype, int) and ftype in (0, 1) and q4k > total // 2:
-            findings.append({"rule": "metadata-mismatch",
-                             "detail": f"name claims K-quant but general.file_type is {ftype}"})
+    dominant = max(labels, key=lambda k: labels[k]) if labels else ""
+    if (("bf16" in low_name or "f16" in low_name or "fp32" in low_name)
+            and dominant and not dominant.startswith("F") and q4k > total // 2):
+        findings.append({"rule": "metadata-mismatch",
+                         "detail": f"stale general.name {name!r} vs mostly {dominant} weights"})
+    if (("q4_k" in low_name or "q4k" in low_name)
+            and isinstance(ftype, int) and ftype in (0, 1) and q4k > total // 2):
+        findings.append({"rule": "metadata-mismatch",
+                         "detail": f"name claims K-quant but general.file_type is {ftype}"})
     body_q4k = q4k and q4k >= max(1, total // 3)
     qatish = any(k in low_name for k in ("qat", "int4", "glimmer", "muse"))
     qatish = qatish or "muse" in arch.lower() or "glimmer" in arch.lower()
-    if body_q4k and qatish and labels.get("Q4_K", 0) == q4k:
-        if not md.get("general.quantization_version") and not md.get("quantize.imatrix.file"):
-            findings.append({"rule": "qat-requant-trap",
-                             "detail": "QAT/muse-style name/arch with only Q4_K tensors and no "
-                                       "quantization_version/imatrix metadata (naive QAT→Q4_K re-quant)"})
+    if (body_q4k and qatish and labels.get("Q4_K", 0) == q4k
+            and not md.get("general.quantization_version")
+            and not md.get("quantize.imatrix.file")):
+        findings.append({"rule": "qat-requant-trap",
+                         "detail": "QAT/muse-style name/arch with only Q4_K tensors and no "
+                                   "quantization_version/imatrix metadata (naive QAT→Q4_K re-quant)"})
     return findings
 
 
