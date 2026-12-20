@@ -39,6 +39,23 @@ class GgufInspect(unittest.TestCase):
         self.assertTrue(c["ok"])
         self.assertGreaterEqual(c["kl_nats"], gguf_inspect.MUSE_KL_FLOOR)
 
+    def test_q4_k_m_file_type_allows_f32_aux(self):
+        md = {
+            "general.architecture": (8, "llama"),
+            "general.name": (8, "Qwen3.8-27B-Q4_K_M"),
+            "general.file_type": (4, 15),
+        }
+        tensors = [("blk.0.ffn_up.weight", (256, 512), 12)] * 17
+        tensors += [("blk.0.attn_norm.weight", (512,), 0)] * 3
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "q4km.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        ftype_findings = [f for f in r["findings"]
+                          if f.get("rule") == "metadata-mismatch"
+                          and "general.file_type" in f.get("detail", "")]
+        self.assertEqual(ftype_findings, [])
+
     def test_metadata_mismatch(self):
         md = {
             "general.architecture": (8, "llama"),
