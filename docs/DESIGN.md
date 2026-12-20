@@ -463,6 +463,25 @@ skipped receipts. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
 
+## Eval receipts (`coreglass eval`)
+
+`coreglass eval` (`coreglass/eval.py`) scores roofline distance and stream quality for dynamic swarm scaling
+(`coreglass/eval/v1`). Every scored row is `y` against `y_star` with a signed `distance = y - y_star` and a
+`sense`: roofline receipts (`coreglass/roofline/v1`) contribute cost rows (`y` = `measured_ms`, `y_star` =
+`floor_ms`), X-ray reports contribute share rows (headroom `value` vs `ceiling`), so a negative share distance
+is unspent budget, not a regression. `NANOCLIMB_SCORE` is the documented aggregate:
+`100 * mean(clamp(y*/y, 0, 1))` for cost rows and `y/y*` for share rows. It is a repo baseline — the workbook's
+named research dossiers are not in `docs/research/dossiers/` yet; a later dossier supersedes it in the open,
+with the per-row distances kept either way.
+
+`--host NAME` reuses the run path's isolation (preflight, blockers, `gpu_lock`) to run the target's configured
+LLM probe steps and scores each run with `coreglass/streaming/v1` (`coreglass/streaming.py`): minute buckets of
+token stamps (`--bucket-s`, default 60 s; a token exactly on an edge starts the next bucket and an idle minute
+stays an empty row), `rtf = gap * R` per bucket (`--realtime-tok-s`, default 10 tok/s; nearest-rank p50/p95 by
+the same quantile rule as xray), overall RTF over the whole stream, and VRAM drift counters against the first
+sample of llmstep's per-token `mem_gb` series (empty when the MLX build lacks the metal counters).
+Unrecognized receipts land in `skipped` with a reason, and the score of zero rows is `null`, never zero.
+
 ## Shareable output
 
 The `--png --scale 2` flags write 3200×1800 PNG files through headless Chrome.

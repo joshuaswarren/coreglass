@@ -296,6 +296,35 @@ A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
 
+## Eval receipts
+
+`coreglass eval` scores how far inference work sits from its roofline and whether a long stream keeps up —
+the two numbers a dynamic swarm controller scales on. Any mix of three inputs in one call:
+
+```sh
+coreglass eval roofline.json xray-report.json            # offline: score saved receipts
+coreglass eval --stream captures/step.json --json        # + streaming RTF buckets and VRAM drift
+coreglass eval --host m2max --json                       # run the host's configured LLM probe, isolated
+```
+
+Every scored row is `y` (a measured value) against `y*` (its roofline ceiling: the Proofline latency floor, or
+an X-ray headroom ceiling). The receipt names each row's `distance = y - y_star`, signed by `sense`: cost rows
+(latency) sit at or above the floor, share rows (utilization) at or below the ceiling, so a negative share
+distance is unspent budget, not a regression. `NANOCLIMB_SCORE` collapses the rows for scaling:
+`100 * mean(clamp(y*/y, 0, 1))` for cost rows, `y/y*` for share rows — 100 means every row is on its roofline.
+It is a provisional repo baseline (the workbook's named research dossiers are not in
+`docs/research/dossiers/` yet); scale on the per-row distances, not the score alone.
+
+`--host NAME` goes through the same gates as `coreglass run` (preflight, held GPU lock, load refusal) and runs
+the host's configured LLM probe steps under the host's `gpu_lock`. `--stream FILE` scores a saved step receipt
+(the llmstep/servestep stdout line with `token_unix`); llmstep also records a per-token `mem_gb` series when
+the MLX build exposes the metal counters. Streaming counters (`coreglass/streaming/v1`) bucket the stamps into
+`--bucket-s` windows (default 60 s) and report `rtf = gap * R` per bucket (`--realtime-tok-s`, default 10
+tok/s) — p50/p95 over buckets, overall including idle gaps — plus VRAM drift counters against the first memory
+sample. RTF <= 1 keeps up with real time; an `rtf_overall` well above the bucket values names a stall the
+per-minute buckets hide. Unscoreable receipts land in `skipped` with a reason; the score of zero rows is
+`null`, never zero.
+
 ## Hawkeye matrix
 
 `coreglass/hawkeye` ships the Hawkeye unit-test matrix (after Tschand et al., "Hawkeye: Hardware-Aware GPU Kernel

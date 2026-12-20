@@ -23,6 +23,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Replay a capture in the dashboard | `coreglass live x --replay captures/<file>.jsonl --speed 4` |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
+| Swarm-scaling eval + stream quality | `coreglass eval <receipt> [...]` (`--host NAME` isolated probe, `--stream FILE` RTF/VRAM counters; see README "Eval receipts") |
 | Hawkeye kernel matrix | `coreglass hawkeye list/show/validate/check` — 10 strategies x 5 chips under `coreglass/hawkeye/matrix/`; see README "Hawkeye matrix" |
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
 | Same, safe to post publicly | add `--anonymize` |
