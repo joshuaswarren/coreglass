@@ -77,7 +77,7 @@ def _tensors(path):
     if not shards:
         raise model_stats.StatsError(f"{root}: no .safetensors shards or GGUF file to inspect")
     for shard in shards:
-        index, _hlen, _ds = weights_audit.safetensors_index(shard)
+        index, *_ = weights_audit.safetensors_index(shard)
         for name, meta in index.items():
             yield name, meta["dtype"], _ST_BITS.get(meta["dtype"])
 
