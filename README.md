@@ -365,6 +365,19 @@ cell. `coreglass xray` ingests the same `hawkeye-check` receipts.
 coreglass guard recompiles model.py dynamo.log --limit 8 --emit tcr.json
 coreglass guard iso claim.json
 coreglass guard quant-manifest manifest.json
+coreglass guard spec-cliff sweep.json        # Workbook #179
+coreglass guard ne00 widths.json             # Workbook #179
+coreglass guard dflash-copy trace.json       # Workbook #179
+coreglass guard vulkan-ts profile.json       # Workbook #181
+coreglass guard gdn-split case.json          # Workbook #181
+coreglass guard spark-sync receipt.json      # Workbook #181
+coreglass guard fp16-promote k.metal         # Workbook #186
+coreglass guard vision-enc config.json       # Workbook #186
+coreglass guard kv-bf16 receipt.json         # Workbook #179
+coreglass guard moe-war trace.json           # Workbook #181
+coreglass guard affine-scale spec.json       # Workbook #186
+coreglass guard spde manifest.json           # Workbook #183
+coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
 
 - `guard recompiles` is the torch.compile integer-attribute recompile-storm detector. On `.py` source it
@@ -389,6 +402,51 @@ coreglass guard quant-manifest manifest.json
   `elect.sync` mixed with `%laneid` election); and boundary checks (division by an unguarded
   KV/sequence bound, unaligned scale buffers on vector/bulk paths, KV dereference with no
   empty-context check). `--emit` writes a `coreglass/ptx-gate-report/v1` receipt.
+- `guard spec-cliff` reads a B=1..16 spec-verify sweep (`{"batch": B, "ms": T}` rows) and flags
+  the first draft width whose verify-pass wall time regresses ≥15% over the fastest smaller
+  width — verify should hold ~flat while the pass stays parallel; missing widths fail closed.
+- `guard ne00` reads a kernel width sweep (`{"ne0": N, "ms"|"tok_s"}`) and flags widths below
+  the top alignment class (ne0 % 256) that run >20% slower per element than the interpolated
+  aligned baseline — the width where a kernel leaves its vector path.
+- `guard dflash-copy` is the DFlash prefill host-copy canary: any `memcpy`/`h2d`/`d2h` trace
+  event overlapping the marked prefill window (or tagged `phase: prefill`) is a serialization
+  finding — prefill must stay on-device.
+- `guard vulkan-ts` is the Mesa Honeykrisp/KosmicKrisp timestamp guard: query pools must stay
+  below 4096 queries, and zero or duplicated timestamps are pool-wrap evidence that requires a
+  recorded per-dispatch command-buffer fallback to keep timings trustworthy.
+- `guard gdn-split` verifies Gated-DeltaNet split invariance: outputs at ≥2 distinct split
+  factors must be bitwise identical (a `ulp_bound` relaxes to ULP distance).
+- `guard spark-sync` flags DGX Spark (GB10) receipts missing `CU_CTX_SCHED_BLOCKING_SYNC` —
+  asynchronously retired launches make wall timings undercount.
+- `guard fp16-promote` scans MLX/Metal source for the #186 promotion class: fp16/half
+  scale declarations multiplying into fp32 accumulators (`fp16-scale-in-fp32-acc`) and
+  per-element scale promotes inside accum expressions (`per-element-scale-promote`).
+- `guard vision-enc` verifies the vision encoder carries `use_ij_pos_encoding` (or an
+  explicit `pos_encoding: ij`) — a missing flag silently falls back to learned 1-D
+  positions and scrambles patch coordinates; no vision section fails closed.
+- `guard kv-bf16` is the sm_120/sm_121 verify-path KV dtype check: KV must stay bf16 —
+  fp16 loses mantissa, fp8/int loses verify parity; a missing field fails closed.
+- `guard moe-war` reads a MoE trace (`{"events": [{op, buffer, t0, t1, queue}]}`) and
+  flags expert-buffer writes that follow an in-flight read with no barrier — the
+  KosmicKrisp write-after-read hazard class.
+- `guard affine-scale` is the #186 bf16-vs-fp16 affine-scale detector: a scale/bias
+  dtype mix, or a bf16 scale feeding fp16 weights, re-interprets the exponent split
+  silently; a missing `scale_dtype` fails closed.
+- `guard spde` is the #183 sub-4-bit SPDE safety check on tensor manifests: prompt-
+  critical tensors (embeddings, norms/head, attn K/V) below the 4 bpw floor — or with
+  no readable bpw/type — are flagged; an empty manifest fails closed.
+
+`xray --audit-gguf` is GGUF header intake + quant audits with no GPU and no weight reads —
+the v2/v3 header (metadata KV + tensor infos) is parsed with the standard library alone
+(Workbook #180/#183, ISTA GSQ-RCO):
+
+- every tensor whose `ne[0]` is not a multiple of the 256-wide K-quant block is flagged —
+  it can only run at a reduced/fallback type;
+- across several files of one model ordered by measured average bpw, every shared tensor must
+  be monotone non-decreasing in bits — a higher-budget file silently demoting a tensor is the
+  IQ3_XXS prompt-injection regression class;
+- K/V projection tensors (`attn_k`/`attn_v`/`attn_kv`/`k_proj`/`v_proj`/`kv_proj`) below
+  ~4 bpw are warned. Exit 1 on findings, `--json` for the `coreglass/gguf-audit/v1` report.
 
 Each prints its findings, exits `1` on any violation, and takes `--json`. `xray` ingests
 `coreglass/torch-compile-report/v1`, `coreglass/iso-claim/v1`, `coreglass/quant-manifest/v1` and

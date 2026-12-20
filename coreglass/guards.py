@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import ast
 import re
+import struct
 
 # dynamo's default per-code-object recompile budget (torch._dynamo
 # config.cache_size_limit). At or past it the graph falls back to eager and
@@ -605,3 +606,575 @@ def ptx_static_guard(source: str, path: str = "<source>") -> list[dict]:
     return (scan_int32_index(source, path)
             + scan_async_sync(source, path)
             + scan_kv_boundary(source, path))
+
+
+# ---------------------------------------------------------------------------
+# Workbook #179 — spec-verify cliff micro-profiler, ne00 alignment drops,
+# DFlash host-copy prefill canary
+# ---------------------------------------------------------------------------
+
+SPEC_VERIFY_WIDTHS = tuple(range(1, 17))          # B=1..16 sweep
+SPEC_VERIFY_CLIFF_RATIO = 1.15                    # +15% over the B=1 floor
+NE00_ALIGNMENTS = (8, 16, 32, 64, 128, 256)       # ggml innermost-dim quanta
+NE00_DROP_RATIO = 1.20                            # >20% slower than aligned
+
+
+def spec_verify_plan() -> dict:
+    """The B=1..16 spec-verify sweep a producer runs: for each draft width,
+    one pass of the verifier over B proposed tokens; record wall ms per B.
+    Receipt rows: {"batch": int, "ms": float} (+ optional "tok_s")."""
+    return {"schema": "coreglass/spec-verify-plan/v1",
+            "widths": list(SPEC_VERIFY_WIDTHS),
+            "measure": "wall ms for one verify pass of B drafted tokens",
+            "cliff": "first B whose wall ms regresses >= "
+                     f"{SPEC_VERIFY_CLIFF_RATIO}x the floor below it"}
+
+
+def spec_verify_cliff(rows, *, widths=SPEC_VERIFY_WIDTHS,
+                      ratio=SPEC_VERIFY_CLIFF_RATIO) -> tuple[bool, list[str]]:
+    """Detect the speculative-verify width cliff from a B=1..16 sweep.
+
+    One verify pass over B drafted tokens is fixed-cost while the pass
+    stays parallel — wall ms should hold ~flat as B grows. The cliff is
+    the smallest B whose wall ms exceeds `ratio` x the fastest pass seen
+    at any smaller width: the point where verify stops scaling (register
+    pressure, shared-mem occupancy, wave quantization).
+
+    rows: [{"batch": int, "ms": float} ...]. Missing widths, duplicate
+    widths and non-finite times are reported, never silently skipped —
+    a sweep with holes cannot support a cliff verdict.
+    """
+    findings = []
+    by_b = {}
+    for row in rows:
+        try:
+            b, ms = int(row["batch"]), float(row["ms"])
+        except (KeyError, TypeError, ValueError) as e:
+            findings.append(f"malformed row {row!r}: {e}")
+            continue
+        if b in by_b:
+            findings.append(f"duplicate width B={b}")
+        by_b[b] = ms
+    missing = [b for b in widths if b not in by_b]
+    if missing:
+        findings.append(f"sweep missing widths {missing}")
+    bad = [b for b, ms in by_b.items() if not (ms == ms and ms > 0)]
+    if bad:
+        findings.append(f"non-positive/non-finite ms at widths {sorted(bad)}")
+    if findings:
+        return False, findings
+    cliff = None
+    for b in sorted(by_b):
+        floor = min((by_b[j] for j in by_b if j < b), default=None)
+        if floor is not None and by_b[b] >= floor * ratio and cliff is None:
+            cliff = b
+    if cliff is None:
+        return True, []
+    out = {b: round(by_b[b] / b, 6) for b in sorted(by_b)}
+    return False, [f"spec-verify cliff at B={cliff}: verify pass "
+                   f"{by_b[cliff]:.4g} ms is >={ratio}x the "
+                   f"{min(by_b.values()):.4g} ms floor",
+                   f"per-token ms by width: {out}"]
+
+
+def ne00_alignment_drops(rows, *, alignments=NE00_ALIGNMENTS,
+                         ratio=NE00_DROP_RATIO) -> tuple[bool, list[str]]:
+    """Detect ne[0]-width alignment drops in a kernel width sweep.
+
+    rows: [{"ne0": int, "ms"|"tok_s"}]. Each width's alignment class is the
+    largest quantum dividing it; rows in the top class (ne0 % 256 == 0 by
+    default) trace the fast-path baseline. Every lower-class row is
+    compared against the per-element cost interpolated between its
+    bracketing baseline neighbors — slower than `ratio` x that curve is a
+    width-alignment drop (the kernel left its vector path).
+    """
+    top = max(alignments)
+    pts = []                                          # (ne0, cost, klass)
+    for row in rows:
+        try:
+            ne0 = int(row["ne0"])
+        except (KeyError, TypeError, ValueError):
+            return False, [f"malformed row {row!r}: needs integer ne0"]
+        if ne0 <= 0:
+            return False, [f"row {row!r}: ne0 must be positive"]
+        rate, ms = row.get("tok_s"), row.get("ms")
+        if rate is not None:
+            if not (float(rate) > 0):
+                return False, [f"row {row!r}: tok_s must be positive"]
+            cost = 1.0 / float(rate)
+        elif ms is not None:
+            if not (float(ms) > 0):
+                return False, [f"row {row!r}: ms must be positive"]
+            cost = float(ms) / ne0
+        else:
+            return False, [f"row {row!r}: needs ms or tok_s"]
+        klass = max((a for a in alignments if ne0 % a == 0), default=0)
+        pts.append((ne0, cost, klass))
+    base = sorted((n, v) for n, v, k in pts if k == top)
+    if not base:
+        return False, [f"no rows at the top alignment class ({top}) to "
+                       f"anchor the baseline"]
+    findings = []
+    for ne0, cost, klass in pts:
+        if klass == top:
+            continue
+        below = [p for p in base if p[0] < ne0]
+        above = [p for p in base if p[0] > ne0]
+        if below and above:
+            (n0, v0), (n1, v1) = below[-1], above[0]
+            interp = v0 + (v1 - v0) * (ne0 - n0) / (n1 - n0)
+        else:
+            interp = (below[-1] if below else above[0])[1]
+        if cost > interp * ratio:
+            slower = f"{cost / interp:.2f}x slower" if interp > 0 else "no baseline"
+            findings.append(f"ne0={ne0} (class {klass}): {cost:.4g} vs "
+                            f"interpolated {interp:.4g} ({slower})")
+    return not findings, findings
+
+
+def dflash_hostcopy_canary(events) -> tuple[bool, list[str]]:
+    """DFlash prefill must stay on-device: any host<->device copy landing
+    inside the prefill span serializes the pipeline.
+
+    events: [{"kind": ..., "phase"?, "t0"?, "t1"?}]. A copy is flagged when
+    its phase == "prefill", or when it overlaps a marked prefill window —
+    window bounds come from any event carrying "prefill_start"/"prefill_end"
+    fields (the common trace convention), else events tagged phase="prefill"
+    define the window by their min/max times.
+    """
+    copies = ("memcpy_h2d", "memcpy_d2h", "memcpy_dtoh", "memcpy_htod",
+              "h2d", "d2h", "dtoh", "htod", "host_copy", "sync_copy")
+    rows = [e for e in events
+            if str(e.get("kind", "")).lower() in copies
+            or "memcpy" in str(e.get("kind", "")).lower()]
+    starts = [float(e["prefill_start"]) for e in events if "prefill_start" in e]
+    ends = [float(e["prefill_end"]) for e in events if "prefill_end" in e]
+    if starts and ends:
+        win = (min(starts), max(ends))
+        hits = [e for e in rows
+                if e.get("t0") is not None and float(e["t0"]) < win[1]
+                and float(e.get("t1", e["t0"])) > win[0]]
+    else:
+        hits = [e for e in rows if e.get("phase") == "prefill"]
+    findings = [f"host copy inside prefill: {e.get('name', e.get('kind'))} "
+                f"kind={e.get('kind')} t0={e.get('t0')}" for e in hits]
+    return not findings, findings
+
+
+# ---------------------------------------------------------------------------
+# Workbook #181 — Mesa Honeykrisp/KosmicKrisp Vulkan timestamp query-pool
+# guard, GDN split-invariance, DGX Spark CU_CTX_SCHED_BLOCKING_SYNC
+# ---------------------------------------------------------------------------
+
+VK_QUERY_POOL_MAX = 4096    # Honeykrisp/KosmicKrisp safe query-pool ceiling
+
+
+def vulkan_timestamp_guard(spec) -> tuple[bool, list[str]]:
+    """Mesa Honeykrisp/KosmicKrisp timestamp guard (Workbook #181).
+
+    spec: {"query_pool_size"|"queries": int, "driver"?: str,
+           "timestamps"?: [int|{"ns": int}]}.
+    Checks: the timestamp query pool must stay <4096 queries, and a
+    timestamp list with zero or duplicate values is evidence the pool
+    wrapped — the receipt must then record "per_dispatch_cb" fallback
+    (one command buffer + fresh query range per dispatch) or the timings
+    are untrustworthy.
+    """
+    findings = []
+    pool = spec.get("query_pool_size", spec.get("queries"))
+    if pool is not None and int(pool) >= VK_QUERY_POOL_MAX:
+        findings.append(f"query pool {pool} >= {VK_QUERY_POOL_MAX}: "
+                        f"Honeykrisp/KosmicKrisp wrap risk — split the pool")
+    fallback = bool(spec.get("per_dispatch_cb") or spec.get("cb_fallback"))
+    ts = spec.get("timestamps")
+    if ts is not None:
+        vals = [float(t["ns"]) if isinstance(t, dict) else float(t) for t in ts]
+        zeros = sum(1 for v in vals if v == 0)
+        nonzero = [v for v in vals if v != 0]
+        dups = len(nonzero) - len(set(nonzero))
+        if zeros:
+            findings.append(f"{zeros} zero timestamp(s): unread query slots — "
+                            f"per-dispatch CB fallback required")
+        if dups:
+            findings.append(f"{dups} duplicated timestamp value(s): pool "
+                            f"collision — per-dispatch CB fallback required")
+        if (zeros or dups) and fallback:
+            findings = [f for f in findings if "required" not in f]
+    return not findings, findings
+
+
+def _bits_list(t, where):
+    """(dtype_bits_width, [ordered bit ints]) for a {dtype,shape,data} tensor —
+    mirrors gate.py's NaN-is-NaN bitwise semantics without importing it."""
+    dtype = t.get("dtype")
+    if dtype not in ("f32", "f16", "bf16"):
+        raise ValueError(f"{where}: dtype must be f32/f16/bf16")
+    data = t.get("data")
+    if not isinstance(data, list):
+        raise ValueError(f"{where}: data must be a flat list")
+    width = {"f32": 32, "f16": 16, "bf16": 16}[dtype]
+    fmt = {"f32": "<f", "f16": "<e", "bf16": "<f"}[dtype]
+    bits = []
+    for v in data:
+        if dtype == "bf16":                       # bf16 = top 16 bits of f32
+            bits.append(struct.unpack("<H", struct.pack("<f", float(v))[2:])[0])
+        else:
+            bits.append(struct.unpack(f"<{'I' if width == 32 else 'H'}",
+                                      struct.pack(fmt, float(v)))[0])
+    return width, bits
+
+
+def gdn_split_invariance(case, *, ulp_bound=0) -> tuple[bool, list[str]]:
+    """Gated-DeltaNet split invariance (Workbook #181): the kernel's output
+    must be invariant under the split/block factor it is launched with —
+    case = {"outputs": [{"split": int, "tensor": {dtype,shape,data}}]}.
+    Bitwise-identical by default; ulp_bound>0 relaxes to ULP distance."""
+    outs = case.get("outputs")
+    if not isinstance(outs, list) or len(outs) < 2:
+        return False, ["need >= 2 outputs at different split factors"]
+    splits = [o.get("split") for o in outs]
+    if len(set(splits)) != len(splits):
+        return False, [f"duplicate split factors {splits}"]
+    try:
+        ref_w, ref = _bits_list(outs[0]["tensor"], "outputs[0].tensor")
+    except (ValueError, KeyError) as e:
+        return False, [str(e)]
+    findings = []
+    for i, o in enumerate(outs[1:], 1):
+        try:
+            w, bits = _bits_list(o["tensor"], f"outputs[{i}].tensor")
+        except (ValueError, KeyError) as e:
+            findings.append(str(e))
+            continue
+        if w != ref_w or len(bits) != len(ref):
+            findings.append(f"split {o['split']}: shape/dtype differs from "
+                            f"split {outs[0]['split']}")
+            continue
+        if ulp_bound == 0:
+            bad = sum(1 for a, b in zip(ref, bits) if a != b)
+            if bad:
+                findings.append(f"split {o['split']}: {bad} element(s) differ "
+                                f"bitwise from split {outs[0]['split']}")
+        else:
+            sign = 1 << (ref_w - 1)
+            full = (1 << ref_w) - 1
+
+            def order(b):
+                return b if b < sign else full - b
+
+            bad = sum(1 for a, b in zip(ref, bits)
+                      if abs(order(a) - order(b)) > ulp_bound)
+            if bad:
+                findings.append(f"split {o['split']}: {bad} element(s) beyond "
+                                f"{ulp_bound} ULP from split {outs[0]['split']}")
+    return not findings, findings
+
+
+def spark_blocking_sync(receipt) -> tuple[bool, list[str]]:
+    """DGX Spark (GB10) timing guard (Workbook #181): without
+    CU_CTX_SCHED_BLOCKING_SYNC (or ctx flag SCHED_BLOCKING_SYNC) kernel
+    launches retire asynchronously and wall-timed rows silently undercount.
+
+    receipt: {"device"|"gpu": str, "env"?: {NAME: val},
+              "ctx_flags"?: [str]}.
+    """
+    dev = str(receipt.get("device", receipt.get("gpu", ""))).lower()
+    on_spark = any(k in dev for k in ("spark", "gb10", "gb100"))
+    env = {str(k): str(v) for k, v in (receipt.get("env") or {}).items()}
+    flags = {str(f).upper() for f in (receipt.get("ctx_flags") or [])}
+    blocking = (env.get("CU_CTX_SCHED_BLOCKING_SYNC") in ("1", "true", "True")
+                or "SCHED_BLOCKING_SYNC" in flags
+                or "CU_CTX_SCHED_BLOCKING_SYNC" in flags)
+    if not on_spark:
+        return True, []
+    if blocking:
+        return True, []
+    return False, ["Spark (GB10) receipt has no CU_CTX_SCHED_BLOCKING_SYNC: "
+                   "launches may retire asynchronously — wall timings "
+                   "undercount; set env or ctx flag and re-capture"]
+
+
+# ---------------------------------------------------------------------------
+# Workbook #186 (Shiftedx) — fp16-scale -> fp32-matmul promotion detector,
+# use_ij_pos_encoding vision check
+# ---------------------------------------------------------------------------
+
+# scale-ish identifiers carry the dequant scale; promoting them per element
+# inside the fp32 accumulation loop is both a numerics path change and a
+# per-element conversion cost — promote once outside the loop instead.
+_FP16_TYPE = r"(?:half|__half|float16_t|_Float16|ushort)"
+_SCALE_NAME = re.compile(r"(?:scale|dmin|dmax|^ds?$|_ds?$)", re.IGNORECASE)
+_FP16_DECL = re.compile(rf"\b{_FP16_TYPE}\s+([A-Za-z_]\w*)\b")
+_PROMOTE_EXPR = re.compile(
+    r"\b(?:float|static_cast\s*<\s*float\s*>|\(float\)|_Float32|cvt)"
+    r"\s*\(?\s*([A-Za-z_]\w*)")
+_ACC_LINE = re.compile(r"\b(?:acc|sum|acc_f32|accum)\w*\s*(?:\+?)=|\bfma\b|"
+                       r"\+=")
+
+
+def scan_fp16_scale_promotion(source: str, path: str = "<source>") -> list[dict]:
+    """Workbook #186: fp16 scale -> fp32 matmul promotion detector.
+
+    Flags the two promotion sites Shiftedx's MLX kernels hide in:
+
+    * a `half`/`__half`/`float16_t`/`ushort` scale variable consumed inside
+      an accumulation line (acc += / fma) — the fp16 scale is promoted to
+      fp32 per element, silently changing the numerics path;
+    * an explicit `float(scale)`/`static_cast<float>(scale)` /
+      `cvt`-to-f32 inside a `for`/`while` loop body — a per-element promote
+      that belongs once outside the loop.
+    """
+    findings = []
+    fp16_scales = set()
+    for m in _FP16_DECL.finditer(source):
+        if _SCALE_NAME.search(m.group(1)):
+            fp16_scales.add(m.group(1))
+    depth = 0
+    loop_depths = []            # brace depth of each open loop
+    for i, ln in enumerate(source.splitlines(), 1):
+        code = ln.split("//")[0]
+        if re.search(r"\b(for|while)\s*\(", code):
+            loop_depths.append(depth + code.count("{") or depth + 1)
+        for name in fp16_scales:
+            if (re.search(rf"\b{name}\b", code)
+                    and _ACC_LINE.search(code)):
+                findings.append({
+                    "file": path, "line": i,
+                    "rule": "fp16-scale-in-fp32-acc",
+                    "detail": ln.strip() + f" — fp16 scale '{name}' feeds an "
+                                          f"fp32 accumulation; promotion "
+                                          f"happens per element"})
+                break
+        if loop_depths:
+            for m in _PROMOTE_EXPR.finditer(code):
+                if _SCALE_NAME.search(m.group(1)):
+                    findings.append({
+                        "file": path, "line": i,
+                        "rule": "per-element-scale-promote",
+                        "detail": ln.strip() + f" — '{m.group(1)}' promoted to "
+                                              f"fp32 inside a loop; hoist the "
+                                              f"promotion outside"})
+                    break
+        depth += code.count("{") - code.count("}")
+        loop_depths = [d for d in loop_depths if depth >= d]
+    return findings
+
+
+def ij_pos_encoding_guard(config) -> tuple[bool, list[str]]:
+    """Workbook #186: the Shiftedx/MLX vision path needs i,j grid positional
+    encoding — a vision config missing `use_ij_pos_encoding` (or carrying it
+    as false with no `pos_encoding: ij` alternative) silently falls back to
+    the learned/1-D encoding and scrambles patch coordinates.
+
+    config: the model/vision config dict — the flag may sit at top level or
+    inside `vision_config` / `vision_tower` / `image_encoder`.
+    """
+    def find_flag(d, seen):
+        if not isinstance(d, dict) or id(d) in seen:
+            return None
+        seen.add(id(d))
+        if "use_ij_pos_encoding" in d:
+            return d["use_ij_pos_encoding"]
+        for key in ("vision_config", "vision_tower", "image_encoder",
+                    "vit", "encoder"):
+            r = find_flag(d.get(key), seen)
+            if r is not None:
+                return r
+        return None
+
+    if not isinstance(config, dict):
+        return False, ["vision check needs a config object"]
+    vision_keys = ("vision_config", "vision_tower", "image_encoder", "vit")
+    has_vision = any(k in config for k in vision_keys) or \
+        "use_ij_pos_encoding" in config
+    if not has_vision:
+        return False, ["no vision config section found — the flag's absence "
+                       "cannot be verified; refusing to pass blindly"]
+    flag = find_flag(config, set())
+    posenc = None
+    for key in vision_keys:
+        sub = config.get(key)
+        if isinstance(sub, dict):
+            posenc = posenc or sub.get("pos_encoding")
+    if flag is True or (flag is None and posenc == "ij") \
+            or str(posenc) == "ij":
+        return True, []
+    if flag is None:
+        return False, ["use_ij_pos_encoding absent from the vision config — "
+                       "the encoder falls back to learned 1-D positions"]
+    return False, [f"use_ij_pos_encoding is {flag!r} — the encoder will not "
+                   f"get the i,j grid positions it was trained with"]
+
+
+# ---------------------------------------------------------------------------
+# reset-refined checks: #179 BF16 KV, #181 MoE WAR, #186 affine scale dtype
+# ---------------------------------------------------------------------------
+
+def kv_bf16_guard(receipt) -> tuple[bool, list[str]]:
+    """Workbook #179 (sm_120/sm_121): the verify-batch KV path must stay
+    BF16 — fp16 KV drifts on the exponent-short mantissa, fp8/int KV
+    collapses verify parity outright.
+
+    receipt: {"kv_dtype"|"kv_cache_dtype"|"cache_dtype": str}.
+    """
+    dtype = None
+    for k in ("kv_dtype", "kv_cache_dtype", "cache_dtype", "kv_type"):
+        if k in receipt:
+            dtype = str(receipt[k]).lower()
+            break
+    if dtype is None:
+        return False, ["no KV dtype field (kv_dtype/kv_cache_dtype) — the "
+                       "verify path's KV precision cannot be verified"]
+    if dtype in ("bf16", "bfloat16"):
+        return True, []
+    return False, [f"KV dtype {dtype!r} on the verify path — Blackwell/Spark "
+                   f"verify expects bf16; fp16 loses mantissa, fp8/int loses "
+                   f"parity"]
+
+
+def moe_war_guard(events) -> tuple[bool, list[str]]:
+    """Workbook #181 (Apple Vulkan): MoE expert buffers must not be written
+    while a prior read can still be in flight — a write-after-read hazard
+    with no barrier is the KosmicKrisp crash class.
+
+    events: [{"op": "read"|"write"|"barrier", "buffer": name, "t0", "t1",
+              "queue"}]. A write is flagged when it follows a read of the
+    same buffer with no barrier event on that buffer between them, or when
+    its window overlaps the read's on any queue.
+    """
+    findings = []
+    by_buf = {}
+    for e in events:
+        buf = e.get("buffer")
+        op = str(e.get("op", "")).lower()
+        if buf is None or op not in ("read", "write", "barrier"):
+            continue
+        by_buf.setdefault(buf, []).append(e)
+    for buf, evs in sorted(by_buf.items()):
+        evs.sort(key=lambda e: (float(e.get("t0", 0)), float(e.get("t1", 0))))
+        pending_reads = []
+        for e in evs:
+            op, t0 = str(e["op"]).lower(), float(e.get("t0", 0))
+            t1 = float(e.get("t1", t0))
+            if op == "barrier":
+                pending_reads = []
+            elif op == "read":
+                pending_reads.append(e)
+            else:  # write
+                for r in pending_reads:
+                    rt1 = float(r.get("t1", r.get("t0", 0)))
+                    same_q = e.get("queue") == r.get("queue")
+                    overlap = t0 < rt1
+                    if overlap or same_q:
+                        findings.append(
+                            f"{buf}: write at t0={t0} follows read "
+                            f"[{r.get('t0')},{rt1}] with no barrier"
+                            + (" (overlapping windows)" if overlap else ""))
+                pending_reads = []   # consumed: a write is not a WAR source
+    return not findings, findings
+
+
+def affine_scale_guard(spec) -> tuple[bool, list[str]]:
+    """Workbook #186 (Shiftedx/MLX): the affine dequant pair must share one
+    half-precision dtype — a bf16 scale with an fp16 bias (or vice versa)
+    silently re-interprets the 8/16-bit exponent split, and a bf16 affine
+    scale feeding fp16 weights is a dtype-mix the kernel never announced.
+
+    spec: {"scale_dtype", "bias_dtype"?, "weight_dtype"?, "kernel"?}.
+    """
+    findings = []
+    sd, bd = spec.get("scale_dtype"), spec.get("bias_dtype")
+    wd = spec.get("weight_dtype")
+    if sd is None:
+        return False, ["no scale_dtype field — the affine scale's precision "
+                       "path cannot be verified"]
+    sd_l = str(sd).lower()
+    if bd is not None and str(bd).lower() != sd_l:
+        findings.append(f"affine pair mixes dtypes: scale {sd} vs bias {bd} — "
+                        f"the exponent split differs between fp16 and bf16")
+    if wd is not None and sd_l == "bf16" and str(wd).lower() in ("fp16", "f16", "half"):
+        findings.append(f"bf16 affine scale on fp16 weights ({spec.get('kernel', '?')}): "
+                        f"the scale's 8-bit exponent re-interprets fp16's 5-bit "
+                        f"field silently")
+    return not findings, findings
+
+
+# ---------------------------------------------------------------------------
+# #183 SPDE sub-4-bit quant-safety guard (tensor manifests)
+# ---------------------------------------------------------------------------
+
+# Tensor classes whose sub-4-bit quantization correlates with the
+# prompt-degradation / prompt-injection regression class (the IQ3_XXS
+# 26.2% regression in the #183 receipt). Prompt-critical = anything the
+# prompt path touches every token of: embeddings, final norm/head, and
+# the attention K/V projections that shape prompt-state geometry.
+SPDE_CRITICAL_PATTERNS = (
+    re.compile(r"token_embd|tok_embeddings|embed_tokens|\.embd\.", re.I),
+    re.compile(r"output(?:_norm)?\.weight|lm_head|final_norm|\.norm\.", re.I),
+    re.compile(r"attn_(?:k|v)|\.k_proj|\.v_proj|\.wk\b|\.wv\b", re.I),
+)
+
+_QTYPE_BPW = {
+    "q8_0": 8.5, "q6_k": 6.5625, "q5_k_m": 5.5, "q5_1": 5.5, "q5_0": 5.0,
+    "q4_k_m": 4.85, "q4_k_s": 4.5, "q4_1": 4.5, "q4_0": 4.25,
+    "q3_k_l": 3.875, "q3_k_m": 3.4375, "q3_k_s": 3.0625,
+    "iq4_nl": 4.5, "iq4_xs": 4.25, "iq3_xxs": 3.0625, "iq3_s": 3.4375,
+    "iq2_xxs": 2.0625, "iq2_xs": 2.3125, "iq2_s": 2.5, "iq1_s": 1.5625,
+    "iq1_m": 1.75, "tq1_0": 1.6875, "tq2_0": 2.625,
+    "f16": 16.0, "bf16": 16.0, "f32": 32.0,
+}
+
+
+def _tensor_bpw(t):
+    """bits-per-weight from a manifest tensor entry: explicit bpw wins,
+    else the quantization type name."""
+    for k in ("bpw", "bits_per_weight"):
+        if k in t:
+            try:
+                return float(t[k])
+            except (TypeError, ValueError):
+                pass
+    qt = str(t.get("type", t.get("qtype", ""))).lower()
+    if qt in _QTYPE_BPW:
+        return _QTYPE_BPW[qt]
+    m = re.match(r"q(\d+)", qt)
+    if m:
+        return float(m.group(1)) + 0.5  # type-only guess incl. scale overhead
+    return None
+
+
+def spde_sub4_guard(manifest, *, min_bpw=4.0,
+                    patterns=SPDE_CRITICAL_PATTERNS) -> tuple[bool, list[str]]:
+    """Workbook #183 (ISTA GSQ-RCO): sub-4-bit SPDE safety — no
+    prompt-critical tensor may sit below the 4 bpw floor in a manifest
+    that will serve prompt-heavy traffic. A lower-bpw sibling existing
+    elsewhere is fine; the guard fires on the *actual* dtype each
+    critical tensor ships at.
+
+    manifest: {"tensors": [{"name": str, "bpw"?: float, "type"?: str}, ...]}
+    or a bare list of tensor entries. Fail-closed on empty input.
+    """
+    tensors = manifest.get("tensors") if isinstance(manifest, dict) else manifest
+    if not isinstance(tensors, list):
+        return False, ["SPDE check needs a tensor list ({\"tensors\": [...]})"]
+    if not tensors:
+        return False, ["empty tensor list — no manifest to certify; "
+                       "refusing to pass blindly"]
+    findings, unpriced = [], []
+    for t in tensors:
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name", ""))
+        if not any(p.search(name) for p in patterns):
+            continue
+        bpw = _tensor_bpw(t)
+        if bpw is None:
+            unpriced.append(name)
+            continue
+        if bpw < min_bpw:
+            findings.append(f"{name}: {bpw:g} bpw below the {min_bpw:g} floor on a "
+                            f"prompt-critical tensor (SPDE exposure class)")
+    for name in unpriced:
+        findings.append(f"{name}: prompt-critical tensor has no readable bpw/type — "
+                        f"cannot certify it above {min_bpw:g}")
+    return not findings, findings

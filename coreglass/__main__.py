@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
+from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
 from . import eval as evaluator, gate, inspect_quant, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
@@ -49,6 +49,20 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         return
+    if args.audit_gguf:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--audit-gguf cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report, text = gguf_audit.run(args.audit_gguf,
+                                          kv_min_bpw=args.audit_kv_min_bpw)
+        except gguf_audit.GgufError as exc:
+            parser.error(f"audit: {exc}")
+        out = json.dumps(report, indent=1) if args.json else text
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
@@ -247,6 +261,15 @@ def _guard_cmd(args, parser):
                        "ok": not records,
                        "findings": records}
             Path(args.emit).write_text(json.dumps(receipt, indent=1))
+    elif args.guard_cmd == "fp16-promote":
+        for p in args.paths:
+            path = Path(p)
+            if not path.is_file():
+                parser.error(f"no such file: {p}")
+            text = path.read_text(errors="replace")
+            for rec in guards.scan_fp16_scale_promotion(text, str(path)):
+                findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
+                                f"{rec['detail']}")
     else:
         path = Path(args.path)
         if not path.is_file():
@@ -257,6 +280,32 @@ def _guard_cmd(args, parser):
             parser.error(f"{args.path}: not readable JSON ({e})")
         if args.guard_cmd == "iso":
             _ok, reasons = guards.iso_token_guard(d)
+        elif args.guard_cmd == "spec-cliff":
+            _ok, reasons = guards.spec_verify_cliff(
+                d if isinstance(d, list) else d.get("rows", d.get("sweep", [])))
+        elif args.guard_cmd == "ne00":
+            _ok, reasons = guards.ne00_alignment_drops(
+                d if isinstance(d, list) else d.get("rows", []))
+        elif args.guard_cmd == "dflash-copy":
+            _ok, reasons = guards.dflash_hostcopy_canary(
+                d if isinstance(d, list) else d.get("events", []))
+        elif args.guard_cmd == "vulkan-ts":
+            _ok, reasons = guards.vulkan_timestamp_guard(d)
+        elif args.guard_cmd == "gdn-split":
+            _ok, reasons = guards.gdn_split_invariance(d)
+        elif args.guard_cmd == "spark-sync":
+            _ok, reasons = guards.spark_blocking_sync(d)
+        elif args.guard_cmd == "vision-enc":
+            _ok, reasons = guards.ij_pos_encoding_guard(d)
+        elif args.guard_cmd == "kv-bf16":
+            _ok, reasons = guards.kv_bf16_guard(d)
+        elif args.guard_cmd == "moe-war":
+            _ok, reasons = guards.moe_war_guard(
+                d if isinstance(d, list) else d.get("events", []))
+        elif args.guard_cmd == "affine-scale":
+            _ok, reasons = guards.affine_scale_guard(d)
+        elif args.guard_cmd == "spde":
+            _ok, reasons = guards.spde_sub4_guard(d)
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
@@ -469,6 +518,14 @@ def main(argv=None):
                    help="robust z threshold for sibling-cosine outliers (default 6.0)")
     x.add_argument("--audit-cos-abs", type=float, default=0.5, metavar="C",
                    help="absolute |cos| that flags a W_E/W_U sibling row outright (default 0.5)")
+    x.add_argument("--audit-gguf", metavar="FILE", nargs="+",
+                   help="zero-GPU GGUF header intake + quant audits (Workbook #180/#183): "
+                        "ne[0]%%256 quant-fallback rows, cross-budget tensor monotonicity "
+                        "between files, and sub-4-bit K/V warnings; coreglass/gguf-audit/v1 "
+                        "JSON with --json; exit 1 on findings")
+    x.add_argument("--audit-kv-min-bpw", type=float, default=gguf_audit.DEFAULT_KV_MIN_BPW,
+                   metavar="B", help="with --audit-gguf: minimum bits-per-weight allowed on "
+                                     "K/V projection tensors before a warning (default 4.0)")
     x.set_defaults(fn=lambda a: _xray_cmd(a, x))
 
     roof = sub.add_parser("roofline", help="model a GPU throughput ceiling and latency floor without a GPU")
@@ -687,6 +744,84 @@ def main(argv=None):
                     help="also write a coreglass/ptx-gate-report/v1 receipt")
     gp.add_argument("--json", action="store_true")
     gp.set_defaults(fn=lambda a: _guard_cmd(a, gp))
+    gc = gsub.add_parser("spec-cliff", help="Workbook #179 spec-verify cliff: "
+                                            "find the first draft width B in a "
+                                            "1..16 sweep whose per-token verify "
+                                            "cost regresses")
+    gc.add_argument("path", help="sweep JSON: [{\"batch\": B, \"ms\": T}] or "
+                               "{\"rows\": [...]}")
+    gc.add_argument("--json", action="store_true")
+    gc.set_defaults(fn=lambda a: _guard_cmd(a, gc))
+    gn = gsub.add_parser("ne00", help="Workbook #179 ne[0] width-alignment drop "
+                                      "detector: unaligned innermost widths "
+                                      "slower than the aligned median")
+    gn.add_argument("path", help="width-sweep JSON: [{\"ne0\": N, \"ms\"|\"tok_s\"}]")
+    gn.add_argument("--json", action="store_true")
+    gn.set_defaults(fn=lambda a: _guard_cmd(a, gn))
+    gd = gsub.add_parser("dflash-copy", help="Workbook #179 DFlash host-copy "
+                                             "prefill canary: host<->device "
+                                             "copies inside the prefill window")
+    gd.add_argument("path", help="trace JSON: {\"events\": [...]} or a bare event list")
+    gd.add_argument("--json", action="store_true")
+    gd.set_defaults(fn=lambda a: _guard_cmd(a, gd))
+    gv = gsub.add_parser("vulkan-ts", help="Workbook #181 Honeykrisp/KosmicKrisp "
+                                           "Vulkan timestamp guard: query pool "
+                                           "<4096, per-dispatch CB fallback on "
+                                           "zero/duplicate timestamps")
+    gv.add_argument("path", help="profile-spec JSON (query_pool_size, timestamps)")
+    gv.add_argument("--json", action="store_true")
+    gv.set_defaults(fn=lambda a: _guard_cmd(a, gv))
+    gg = gsub.add_parser("gdn-split", help="Workbook #181 GDN split-invariance: "
+                                           "outputs must be bitwise identical "
+                                           "across split factors")
+    gg.add_argument("path", help="case JSON: {\"outputs\": [{\"split\", \"tensor\"}]}")
+    gg.add_argument("--json", action="store_true")
+    gg.set_defaults(fn=lambda a: _guard_cmd(a, gg))
+    gs = gsub.add_parser("spark-sync", help="Workbook #181 DGX Spark "
+                                            "CU_CTX_SCHED_BLOCKING_SYNC check: "
+                                            "async launches make wall timings "
+                                            "undercount")
+    gs.add_argument("path", help="receipt JSON (device, env, ctx_flags)")
+    gs.add_argument("--json", action="store_true")
+    gs.set_defaults(fn=lambda a: _guard_cmd(a, gs))
+    gf = gsub.add_parser("fp16-promote", help="Workbook #186 fp16-scale -> "
+                                             "fp32-matmul promotion detector: "
+                                             "fp16 scales in fp32 accumulation, "
+                                             "per-element promote inside loops")
+    gf.add_argument("paths", nargs="+", metavar="PATH",
+                    help="kernel source files (.metal/.cu/.cpp/.h/...)")
+    gf.add_argument("--json", action="store_true")
+    gf.set_defaults(fn=lambda a: _guard_cmd(a, gf))
+    gj = gsub.add_parser("vision-enc", help="Workbook #186 use_ij_pos_encoding "
+                                            "vision check: the encoder needs "
+                                            "the i,j grid flag or it falls back "
+                                            "to learned 1-D positions")
+    gj.add_argument("path", help="model/vision config JSON")
+    gj.add_argument("--json", action="store_true")
+    gj.set_defaults(fn=lambda a: _guard_cmd(a, gj))
+    gk = gsub.add_parser("kv-bf16", help="Workbook #179 sm_120/sm_121 verify-path "
+                                         "KV dtype check: KV must stay bf16")
+    gk.add_argument("path", help="receipt JSON (kv_dtype/kv_cache_dtype)")
+    gk.add_argument("--json", action="store_true")
+    gk.set_defaults(fn=lambda a: _guard_cmd(a, gk))
+    gm = gsub.add_parser("moe-war", help="Workbook #181 MoE write-after-read "
+                                         "hazard: expert-buffer writes with no "
+                                         "barrier after in-flight reads")
+    gm.add_argument("path", help="trace JSON: {\"events\": [...]} or a bare list")
+    gm.add_argument("--json", action="store_true")
+    gm.set_defaults(fn=lambda a: _guard_cmd(a, gm))
+    ga = gsub.add_parser("affine-scale", help="Workbook #186 bf16-vs-fp16 affine "
+                                              "scale detector: mixed half dtypes "
+                                              "in the dequant pair")
+    ga.add_argument("path", help="kernel spec JSON (scale_dtype, bias_dtype, ...)")
+    ga.add_argument("--json", action="store_true")
+    ga.set_defaults(fn=lambda a: _guard_cmd(a, ga))
+    gs = gsub.add_parser("spde", help="Workbook #183 sub-4-bit SPDE safety: "
+                                      "prompt-critical tensors below 4 bpw "
+                                      "(embeddings, norms/head, attn K/V)")
+    gs.add_argument("path", help="tensor manifest JSON: {\"tensors\": [...]} or list")
+    gs.add_argument("--json", action="store_true")
+    gs.set_defaults(fn=lambda a: _guard_cmd(a, gs))
 
     args = ap.parse_args(argv)
     args.fn(args)
