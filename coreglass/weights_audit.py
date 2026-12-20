@@ -95,7 +95,8 @@ def sha256_of(path):
 def lfs_oid(path):
     """Expected sha256 when ``path`` is a git-LFS pointer file, else None."""
     try:
-        head = Path(path).read_bytes()[:512]
+        with open(path, "rb") as fh:
+            head = fh.read(512)
     except OSError:
         return None
     if not head.startswith(LFS_PREFIX):
@@ -158,7 +159,10 @@ def provenance_diff(root, baseline):
     if baseline.is_dir():
         base_entries = scan_weights(baseline)
     else:
-        doc = json.loads(baseline.read_text())
+        try:
+            doc = json.loads(baseline.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AuditError(f"baseline manifest unreadable: {baseline}: {exc}") from exc
         if not isinstance(doc, dict) or doc.get("schema") != MANIFEST_SCHEMA:
             raise AuditError(f"baseline is not a {MANIFEST_SCHEMA} manifest: {baseline}")
         base_entries = doc.get("files") or []
@@ -242,7 +246,6 @@ def _row_values(fh, data_start, meta, row_index):
     if len(buf) != hidden * size:
         raise AuditError(f"short read at row {row_index}")
     if dtype == "BF16":
-        words = struct.unpack(f"<{hidden}H", buf)
         # bf16 is the top half of fp32: rebuild the fp32 row byte-wise.
         fbuf = bytearray(hidden * 4)
         fbuf[2::4] = buf[0::2]

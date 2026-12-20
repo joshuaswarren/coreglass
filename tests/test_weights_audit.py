@@ -207,6 +207,18 @@ class Provenance(unittest.TestCase):
             with self.assertRaises(wa.AuditError):
                 wa.provenance_diff(root, bad)
 
+    def test_diff_rejects_broken_baseline_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "cur"
+            root.mkdir()
+            bad = Path(tmp) / "x.json"
+            bad.write_bytes(b"{not json")
+            with self.assertRaises(wa.AuditError):
+                wa.provenance_diff(root, bad)
+            missing = Path(tmp) / "gone.json"
+            with self.assertRaises(wa.AuditError):
+                wa.provenance_diff(root, missing)
+
 
 class RobustOutliers(unittest.TestCase):
     def test_flags_deviant_rows(self):
