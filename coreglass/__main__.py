@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, xray
-from . import eval as evaluator, locate_error, roofline, streaming, verify_ptx
+from . import eval as evaluator, gate, locate_error, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -120,6 +120,10 @@ def _preflight_cmd(args):
                                        ptxas_log=log.read_text() if log else None, log_path=str(log))
             message = "\n".join(f"{f['file']}:{f['line']} {f['rule']}: {f['detail']}"
                                 for f in report["findings"]) or "verify-ptx: clean"
+            status = 0 if report["ok"] else 1
+        elif args.command == "gate":
+            report = gate.run(args.case)
+            message = gate.describe(report)
             status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
@@ -423,7 +427,12 @@ def main(argv=None):
     loc.add_argument("--rtol", type=float, default=1e-5, help="relative tolerance on the reference (default %(default)s)")
     loc.add_argument("--fail-on-regression", action="store_true", help="exit 3 on divergence")
 
-    for parser in (roof, ptx, loc):
+    gt = sub.add_parser("gate", help="pre-bench kernel verifier (Workbook #142): LOCAL:0 zero spill + SMEM "
+                                     "ceiling, <=1 ULP accuracy, bitwise determinism, top-20 logprob "
+                                     "forward-KL vs BF16, and c=1 vs c=N batch invariance; exit 1 on a failed check")
+    gt.add_argument("case", type=Path, help="gate-case JSON (schema coreglass/gate-case/1)")
+
+    for parser in (roof, ptx, loc, gt):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
