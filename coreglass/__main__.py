@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, remote, weights_audit, xray
-from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, metal_air_cert, model_stats, roofline, streaming, verify_ptx, vulkan_stats
+from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, locate_error, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -133,6 +133,48 @@ def _xray_cmd(args, parser):
         raise SystemExit(0 if report["ok"] else 1)
     if args.include_configs:
         parser.error("--include-configs needs --stream-float-audit")
+    if args.weight_axes:
+        try:
+            report = weight_axes.axes(args.weight_axes)
+        except (ValueError, OSError, model_stats.StatsError,
+                float_audit.AuditError) as exc:
+            parser.error(f"weight-axes: {exc}")
+        out = json.dumps(report, indent=1) if args.json else weight_axes.axes_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.superblock_lint:
+        try:
+            report = weight_axes.superblock_lint(args.superblock_lint)
+        except (ValueError, OSError, model_stats.StatsError) as exc:
+            parser.error(f"superblock-lint: {exc}")
+        out = json.dumps(report, indent=1) if args.json else weight_axes.lint_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.audit_kernels:
+        try:
+            report = kernel_link_audit.audit(args.audit_kernels)
+        except (ValueError, OSError) as exc:
+            parser.error(f"audit-kernels: {exc}")
+        out = json.dumps(report, indent=1) if args.json else kernel_link_audit.audit_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.residual_census:
+        try:
+            report = residual_census.census(args.residual_census)
+        except (ValueError, OSError, model_stats.StatsError,
+                float_audit.AuditError) as exc:
+            parser.error(f"residual-census: {exc}")
+        out = json.dumps(report, indent=1) if args.json else residual_census.census_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
@@ -653,6 +695,31 @@ def main(argv=None):
                         "standard companion files, flag weight-capable files next to "
                         "the shards, and fold mr-config-v1 config leaves into a "
                         "bundle_merkle_root_sha256")
+    x.add_argument("--weight-axes", metavar="PATH",
+                   help="3-axis weight accounting (Workbook #209): partition a "
+                        "GGUF or safetensors model's weight bytes into trunk vs "
+                        "MTP vs Engram/auxiliary and report each axis's share; "
+                        "coreglass/weight-axes/v1 JSON with --json")
+    x.add_argument("--superblock-lint", metavar="FILE.gguf",
+                   help="data-level quality lint over IQ3_XXS/IQ4_XS superblocks "
+                        "(Workbook #209): zero/negative/non-finite f16 "
+                        "super-scales and all-zero sub-block scales that "
+                        "silently flatten a 256-element block; "
+                        "coreglass/superblock-lint/v1 JSON with --json; exit 1 "
+                        "on findings")
+    x.add_argument("--audit-kernels", metavar="DIR",
+                   help="dead-kernel / unwired-module linker audit (Workbook "
+                        "#209): CUDA __global__, Metal kernel, OpenCL, GLSL "
+                        "compute and SPIR-V OpEntryPoint entry points counted "
+                        "against dispatch call sites anywhere in the tree; "
+                        "coreglass/kernel-link/v1 JSON with --json; exit 1 on "
+                        "findings")
+    x.add_argument("--residual-census", metavar="PATH",
+                   help="residual-write census helper (Workbook #210): per-layer "
+                        "count of attn/MLP/MoE/aux residual-stream writers in a "
+                        "GGUF or safetensors model, with missing-writer and "
+                        "layer-gap findings; coreglass/residual-census/v1 JSON "
+                        "with --json; exit 1 on findings")
     x.set_defaults(fn=lambda a: _xray_cmd(a, x))
 
     roof = sub.add_parser("roofline", help="model a GPU throughput ceiling and latency floor without a GPU")

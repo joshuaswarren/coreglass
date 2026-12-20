@@ -19,6 +19,38 @@
 
 ### Added
 
+- `coreglass xray --weight-axes PATH` splits a model's weight bytes across
+  the three architectural axes — trunk, MTP, and Engram/auxiliary —
+  (Workbook #209) so merged heads and auxiliary modules can be priced
+  separately from the trunk they were grafted onto. Works on safetensors
+  directories and GGUF files; MTP and Engram/adapter/vision/LoRA-name
+  tensors are bucketed by name convention, anything else falls to trunk.
+  Schema `coreglass/weight-axes/v1`.
+
+- `coreglass xray --superblock-lint FILE.gguf` is a data-level quality
+  lint for IQ3_XXS/IQ4_XS weights (Workbook #209): it walks each block's
+  f16 super-scale `d` (first field in both GGML layouts) and flags
+  zero/negative/non-finite values — a zero `d` decodes the whole block to
+  all-zero weights — plus all-zero IQ4_XS sub-block scale groups. Reads
+  real tensor payload using the `offset`/`data_start` fields now emitted
+  by the GGUF header parse. Schema `coreglass/superblock-lint/v1`; exit 1
+  on findings.
+
+- `coreglass xray --audit-kernels DIR` is a dead-kernel / unwired-module
+  linker audit (Workbook #210): it counts kernel entry points — CUDA
+  `__global__`, Metal `kernel`, OpenCL `__kernel`, GLSL `void main`, and
+  SPIR-V `OpEntryPoint` names — against dispatch call sites in the same
+  tree and flags kernels with zero call sites plus compilation units where
+  every entry point is dead (linked but never dispatched). Schema
+  `coreglass/kernel-link/v1`; exit 1 on findings.
+
+- `coreglass xray --residual-census PATH` is a residual-writer census
+  (Workbook #210): per layer index it classifies writer tensors as
+  attention / MLP / MoE / auxiliary from safetensors or GGUF names and
+  reports the layer coverage matrix — layers missing a class, and aux
+  writers (heads, norms, embeddings) that live outside the layer loop.
+  Schema `coreglass/residual-census/v1`.
+
 - `coreglass xray --metal-air-cert FILE [...]` certifies Apple Metal AIR
   (Workbook #206, ported with attribution from SelfHostedSI/ZeroULP
   `air_cert.py`, Apache-2.0): `.metal` sources compile on the host via
