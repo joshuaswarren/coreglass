@@ -87,6 +87,20 @@ class ParseShaderStats(unittest.TestCase):
         self.assertEqual(s["wave"], 32)
 
 
+    def test_waves_per_cu_not_stolen_by_wave_mode(self):
+        # #98 review: "waves"/"waves per cu" start with "wave" — they must
+        # reach waves_per_cu, not the Wave32/Wave64 mode field
+        text = ("Shader Stats for cs_x\nVGPRS: 24\nWaves: 20\n"
+                "Shader Stats for cs_y\nVGPRS: 16\nMax Waves: 12\nWaveSize: 32\n"
+                "Shader Stats for cs_z\nVGPRS: 8\nWaves per CU: 6\n")
+        a, b, c = vs.parse_shaderstats(text)
+        self.assertEqual(a["waves_per_cu"], 20)
+        self.assertNotIn("wave", a)
+        self.assertEqual(b["waves_per_cu"], 12)
+        self.assertEqual(b["wave"], 32)
+        self.assertEqual(c["waves_per_cu"], 6)
+
+
 class ParseValidation(unittest.TestCase):
     def test_counts_and_vuids(self):
         out = vs.parse_validation(VALIDATION_LOG)
@@ -96,6 +110,18 @@ class ParseValidation(unittest.TestCase):
         self.assertEqual(out["counts"].get("info"), 1)
         err = next(m for m in out["messages"] if m["severity"] == "error")
         self.assertEqual(err["vuid"], "VUID-vkCreateGraphicsPipelines-pStages-00700")
+
+    def test_error_not_crowded_out_by_warnings(self):
+        # #98 review: a flat 10-message cap let >=10 warnings hide a later
+        # ERROR so audit() reported ok — the cap is per severity and audit()
+        # cross-checks counts
+        text = "".join(f"VALIDATION WARNING: w{i}\n" for i in range(12))
+        text += "VALIDATION ERROR: [ VUID-bad-1 ] boom\n"
+        out = vs.parse_validation(text)
+        self.assertEqual(out["counts"]["warning"], 12)
+        self.assertEqual(out["counts"]["error"], 1)
+        self.assertTrue(any(m["severity"] == "error" for m in out["messages"]))
+        self.assertEqual(sum(1 for m in out["messages"] if m["severity"] == "warning"), 10)
 
 
 class HotSetCheck(unittest.TestCase):
@@ -127,6 +153,14 @@ class Audit(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["findings"], [])
         self.assertEqual(len(r["shaders"]), 2)
+
+    def test_error_after_many_warnings_still_fails_audit(self):
+        text = "".join(f"VALIDATION WARNING: w{i}\n" for i in range(12))
+        text += "VALIDATION ERROR: [ VUID-bad-1 ] boom\n"
+        r = vs.audit(self._files(a=text))
+        self.assertFalse(r["ok"])
+        self.assertTrue(any(f["kind"] == "validation-error" and
+                            f["vuid"] == "VUID-bad-1" for f in r["findings"]))
 
     def test_findings_roll_up(self):
         paths = self._files(a=SHADERSTATS_SPILL, b=VALIDATION_LOG)
