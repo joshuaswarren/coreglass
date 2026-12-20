@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
-from . import eval as evaluator, gate, locate_error, model_stats, roofline, streaming, verify_ptx
+from . import eval as evaluator, gate, inspect_quant, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -166,6 +166,12 @@ def _preflight_cmd(args):
         elif args.command == "gate":
             report = gate.run(args.case)
             message = gate.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "inspect-quant":
+            report = inspect_quant.inspect(args.path)
+            lines = [f["tensor"] + " " + f["rule"] + ": " + f["detail"]
+                     for f in report["findings"]]
+            message = "\n".join(lines) or "inspect-quant: clean"
             status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
@@ -494,7 +500,12 @@ def main(argv=None):
                                      "forward-KL vs BF16, and c=1 vs c=N batch invariance; exit 1 on a failed check")
     gt.add_argument("case", type=Path, help="gate-case JSON (schema coreglass/gate-case/1)")
 
-    for parser in (roof, ptx, loc, gt):
+    iq = sub.add_parser("inspect-quant", help="header-only quant inspector (<2s, Workbook #171c): "
+                                             "crushed <Q8_0 bookends, IQ4_XS attention (M6 Vulkan crash), "
+                                             "decode-slow BF16 lm_head; exit 1 on findings")
+    iq.add_argument("path", type=Path, help="GGUF file or safetensors model directory")
+
+    for parser in (roof, ptx, loc, gt, iq):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
