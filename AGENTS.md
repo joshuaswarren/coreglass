@@ -21,6 +21,8 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Capture while running steps on a target | `coreglass run <target>` (built-in probe) or `--step 'LABEL=CMD'`, `--gpu-step 'LABEL=CMD'` |
 | Per-phase means of a run (acceptance check) | `coreglass phases captures/<file>.jsonl` (add `--json` for machines) |
 | Replay a capture in the dashboard | `coreglass live x --replay captures/<file>.jsonl --speed 4` |
+| Model header -> decode/prefill memory roofline (zero-GPU) |  |
+| Model header -> decode/prefill memory roofline (zero-GPU) | `coreglass roofline --model <gguf-or-safetensors-dir> --gpu <calibration> --context N` |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
 | Swarm-scaling eval + stream quality | `coreglass eval <receipt> [...]` (`--host NAME` isolated probe, `--stream FILE` RTF/VRAM counters; see README "Eval receipts") |

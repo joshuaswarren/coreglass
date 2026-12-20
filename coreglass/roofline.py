@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 
+from . import model_stats
+
 SCHEMA = "coreglass/roofline/v1"
 _PROFILES = Path(__file__).with_name("profiles")
 
@@ -66,4 +68,60 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
         result["speedup_ceiling"] = measured_ms / result["floor_ms"]
     if any(isinstance(v, float) and not math.isfinite(v) for v in result.values()):
         raise ValueError("roofline result exceeds the numeric range")
+    return result
+
+
+MODEL_SCHEMA = "coreglass/model-roofline/v1"
+
+
+def model_bounds(profile, stats, context=8192):
+    """Roofline bounds derived from a model header, without a GPU.
+
+    ``stats`` is a ``coreglass/model-stats/v1`` report (see model_stats.py):
+    per-token decode traffic and parameter count from the file's own header.
+    Decode models one generated token; prefill models ``context`` prompt
+    tokens amortizing the weight read across the batch. KV traffic assumes
+    the F16 cache the stats report declares.
+    """
+    if not isinstance(stats, dict) or stats.get("schema") != model_stats.SCHEMA:
+        raise ValueError(f"stats must be a {model_stats.SCHEMA} report")
+    name = profile.get("name") or profile.get("device_name") or profile.get("device")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("profile requires a device name")
+    _positive(profile.get("F"), "F (FLOP/s)")
+    _positive(profile.get("BW"), "BW (bytes/s)")
+    pt_bytes = _positive(stats.get("per_token_bytes"), "per_token_bytes")
+    pt_params = _positive(stats.get("per_token_params"), "per_token_params")
+    kv = stats.get("kv_bytes_per_token")
+    if kv is not None:
+        _positive(kv, "kv_bytes_per_token", allow_zero=True)
+    if type(context) is not int or context < 1:
+        raise ValueError("context must be a positive integer")
+
+    decode = calculate(profile, 2 * pt_params, pt_bytes)
+    prefill = calculate(profile, 2 * pt_params * context,
+                        pt_bytes + (kv or 0) * context)
+    result = {
+        "schema": MODEL_SCHEMA, "prov": "modeled",
+        "profile": decode["profile"],
+        "model": {k: stats[k] for k in
+                  ("file", "format", "model", "tensor_count", "elements",
+                   "weight_bytes", "per_token_bytes", "per_token_params",
+                   "kv_bytes_per_token", "dims", "assumptions", "unmodeled")
+                  if k in stats},
+        "decode": {"flops": 2 * pt_params, "bytes": pt_bytes,
+                   "bound": decode["bound"], "floor_ms": decode["floor_ms"],
+                   "tps_ceiling": 1000.0 / decode["floor_ms"]},
+        "prefill": {"context": context, "flops": 2 * pt_params * context,
+                    "bytes": pt_bytes + (kv or 0) * context,
+                    "bound": prefill["bound"], "floor_ms": prefill["floor_ms"],
+                    "tps_ceiling": context * 1000.0 / prefill["floor_ms"]},
+    }
+    if kv:
+        marks = [1024, 8192, 32768, 131072, 1048576]
+        marks = sorted(set(m for m in marks if m <= context) | {context})
+        result["kv_bytes_at"] = {str(m): kv * m for m in marks}
+    if any(isinstance(v, float) and not math.isfinite(v)
+           for r in (result["decode"], result["prefill"]) for v in r.values()):
+        raise ValueError("model roofline result exceeds the numeric range")
     return result
