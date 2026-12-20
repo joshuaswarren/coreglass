@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
-from . import eval as evaluator, gate, gguf_inspect, inspect_quant, locate_error, model_stats, roofline, streaming, verify_ptx
+from . import eval as evaluator, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -196,6 +196,10 @@ def _preflight_cmd(args):
             canary = report["rmsnorm_canary"]
             lines.insert(0, canary["detail"])
             message = "\n".join(lines) or "inspect-gguf: clean"
+            status = 0 if report["ok"] else 1
+        elif args.command == "kv-cert-probe":
+            report = kv_cert_probe.inspect(args.path)
+            message = kv_cert_probe.describe(report)
             status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
@@ -575,8 +579,14 @@ def main(argv=None):
                                              "Muse-Glimmer RMSNorm bf16(w+1) canary, NVFP4 token_embd scale guard")
     ig.add_argument("path", nargs="?", type=Path,
                     help="optional GGUF file for header checks (canary always runs)")
+    kvp = sub.add_parser("kv-cert-probe", help="per-layer KV certificate fallback-rate and warm-vs-priming "
+                                               "break-even probe (Workbook #191): flags high-fallback early "
+                                               "layers to auto-exclude; 10b-K/6b-V asymmetric tile bytes; "
+                                               "exit 1 on findings")
+    kvp.add_argument("path", type=Path,
+                     help="JSON telemetry receipt (schema coreglass/kv-cert-telemetry/v1)")
 
-    for parser in (roof, ptx, loc, gt, iq, ig):
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
