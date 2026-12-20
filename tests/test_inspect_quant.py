@@ -102,9 +102,8 @@ class InspectQuant(unittest.TestCase):
         self.assertNotIn("bf16-lm-head", [f["rule"] for f in report["findings"]])
 
     def test_garbage_refuses(self):
-        with TemporaryDirectory() as tmp:
-            with self.assertRaises(model_stats.StatsError):
-                inspect_quant.inspect(self.write(tmp, b"junk"))
+        with TemporaryDirectory() as tmp, self.assertRaises(model_stats.StatsError):
+            inspect_quant.inspect(self.write(tmp, b"junk"))
 
 
 if __name__ == "__main__":
