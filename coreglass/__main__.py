@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
+from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, remote, weights_audit, xray
 from . import eval as evaluator, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
@@ -59,6 +59,19 @@ def _xray_cmd(args, parser):
         except gguf_audit.GgufError as exc:
             parser.error(f"audit: {exc}")
         out = json.dumps(report, indent=1) if args.json else text
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.audit_hf:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--audit-hf cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = hf_forensics.audit(args.audit_hf)
+        except hf_forensics.ForensicsError as exc:
+            parser.error(f"audit: {exc}")
+        out = json.dumps(report, indent=1) if args.json else hf_forensics.audit_text(report)
         if args.out:
             Path(args.out).write_text(out)
         print(out)
@@ -537,6 +550,12 @@ def main(argv=None):
                         "ne[0]%%256 quant-fallback rows, cross-budget tensor monotonicity "
                         "between files, and sub-4-bit K/V warnings; coreglass/gguf-audit/v1 "
                         "JSON with --json; exit 1 on findings")
+    x.add_argument("--audit-hf", metavar="ORG/MODEL",
+                   help="zero-download HF API forensics (Workbook #199): silent shard-overwrite "
+                        "detector (newest weight-shard commit post-dating README.md), config.json "
+                        "nested base-diff detector (e.g. vision_config.rope_parameters leaf edits), "
+                        "and speculative drafter-tap layer collision check vs edited/abliterated "
+                        "layer sets; coreglass/hf-forensics/v1 JSON with --json; exit 1 on findings")
     x.add_argument("--audit-kv-min-bpw", type=float, default=gguf_audit.DEFAULT_KV_MIN_BPW,
                    metavar="B", help="with --audit-gguf: minimum bits-per-weight allowed on "
                                      "K/V projection tensors before a warning (default 4.0)")

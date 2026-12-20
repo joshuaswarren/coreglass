@@ -11,6 +11,16 @@
 
 ### Added
 
+- `coreglass xray --audit-hf ORG/MODEL` is a zero-download HuggingFace API
+  forensic audit (Workbook #199). Three static checks over the Hub's JSON API,
+  no weight bytes moved: a silent shard-overwrite detector (newest weight-shard
+  commit post-dating README.md), a config.json nested base-diff detector that
+  flags surgical leaf edits like `vision_config.rope_parameters.rope_type`
+  drifting `default` -> `axial`, and a speculative drafter-tap layer collision
+  check flagging edited/abliterated layers overlapping a companion drafter's
+  hidden-state taps (DFlash-2's [1, 13, 25, 37, 49] by default). Schema
+  `coreglass/hf-forensics/v1`; exit 1 on findings.
+
 - `coreglass inspect-quant FILE` is a header-only quant inspector (Workbook #171c):
   under a second on any GGUF or safetensors directory. It flags crushed bookends
   (`token_embd`/`output.weight` below Q8_0 effective bits), `IQ4_XS` attention
