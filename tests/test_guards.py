@@ -945,5 +945,34 @@ class SpdeSub4Guard(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class KiloRegressions(unittest.TestCase):
+    def test_write_after_write_is_not_a_war(self):
+        # Kilo WARNING: a write stored as pending read must not false-positive
+        ok, _ = guards.moe_war_guard([
+            {"op": "read", "buffer": "e", "t0": 1.0, "t1": 2.0, "queue": "q0"},
+            {"op": "barrier", "buffer": "e", "t0": 2.5},
+            {"op": "write", "buffer": "e", "t0": 3.0, "t1": 3.5, "queue": "q0"},
+            {"op": "write", "buffer": "e", "t0": 4.0, "t1": 4.5, "queue": "q0"}])
+        self.assertTrue(ok)
+
+    def test_cliff_boundary_is_inclusive(self):
+        rows = [{"batch": b, "ms": 16.0} for b in range(1, 4)]
+        rows += [{"batch": b, "ms": 16.0 * guards.SPEC_VERIFY_CLIFF_RATIO}
+                 for b in range(4, 17)]
+        ok, reasons = guards.spec_verify_cliff(rows)
+        self.assertFalse(ok)
+        self.assertIn("B=4", reasons[0])
+
+    def test_ne00_zero_rate_fails_closed_not_zero_div(self):
+        ok, reasons = guards.ne00_alignment_drops(
+            [{"ne0": 256, "tok_s": 0.0}])
+        self.assertFalse(ok)
+        self.assertIn("positive", reasons[0])
+
+    def test_ne00_zero_ms_fails_closed(self):
+        ok, _ = guards.ne00_alignment_drops([{"ne0": 256, "ms": 0.0}])
+        self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()

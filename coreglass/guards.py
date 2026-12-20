@@ -666,13 +666,13 @@ def spec_verify_cliff(rows, *, widths=SPEC_VERIFY_WIDTHS,
     cliff = None
     for b in sorted(by_b):
         floor = min((by_b[j] for j in by_b if j < b), default=None)
-        if floor is not None and by_b[b] > floor * ratio and cliff is None:
+        if floor is not None and by_b[b] >= floor * ratio and cliff is None:
             cliff = b
     if cliff is None:
         return True, []
     out = {b: round(by_b[b] / b, 6) for b in sorted(by_b)}
     return False, [f"spec-verify cliff at B={cliff}: verify pass "
-                   f"{by_b[cliff]:.4g} ms is >{ratio}x the "
+                   f"{by_b[cliff]:.4g} ms is >={ratio}x the "
                    f"{min(by_b.values()):.4g} ms floor",
                    f"per-token ms by width: {out}"]
 
@@ -699,8 +699,12 @@ def ne00_alignment_drops(rows, *, alignments=NE00_ALIGNMENTS,
             return False, [f"row {row!r}: ne0 must be positive"]
         rate, ms = row.get("tok_s"), row.get("ms")
         if rate is not None:
+            if not (float(rate) > 0):
+                return False, [f"row {row!r}: tok_s must be positive"]
             cost = 1.0 / float(rate)
         elif ms is not None:
+            if not (float(ms) > 0):
+                return False, [f"row {row!r}: ms must be positive"]
             cost = float(ms) / ne0
         else:
             return False, [f"row {row!r}: needs ms or tok_s"]
@@ -722,9 +726,9 @@ def ne00_alignment_drops(rows, *, alignments=NE00_ALIGNMENTS,
         else:
             interp = (below[-1] if below else above[0])[1]
         if cost > interp * ratio:
+            slower = f"{cost / interp:.2f}x slower" if interp > 0 else "no baseline"
             findings.append(f"ne0={ne0} (class {klass}): {cost:.4g} vs "
-                            f"interpolated {interp:.4g} "
-                            f"({cost / interp:.2f}x slower)")
+                            f"interpolated {interp:.4g} ({slower})")
     return not findings, findings
 
 
@@ -1066,7 +1070,7 @@ def moe_war_guard(events) -> tuple[bool, list[str]]:
                             f"{buf}: write at t0={t0} follows read "
                             f"[{r.get('t0')},{rt1}] with no barrier"
                             + (" (overlapping windows)" if overlap else ""))
-                pending_reads = [e]
+                pending_reads = []   # consumed: a write is not a WAR source
     return not findings, findings
 
 
