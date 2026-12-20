@@ -161,7 +161,7 @@ def provenance_diff(root, baseline):
     else:
         try:
             doc = json.loads(baseline.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise AuditError(f"baseline manifest unreadable: {baseline}: {exc}") from exc
         if not isinstance(doc, dict) or doc.get("schema") != MANIFEST_SCHEMA:
             raise AuditError(f"baseline is not a {MANIFEST_SCHEMA} manifest: {baseline}")

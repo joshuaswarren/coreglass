@@ -218,6 +218,9 @@ class Provenance(unittest.TestCase):
             missing = Path(tmp) / "gone.json"
             with self.assertRaises(wa.AuditError):
                 wa.provenance_diff(root, missing)
+            bad.write_bytes(b"\xff\xfe\x00 not utf8")
+            with self.assertRaises(wa.AuditError):
+                wa.provenance_diff(root, bad)
 
 
 class RobustOutliers(unittest.TestCase):
