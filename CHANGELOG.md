@@ -11,6 +11,14 @@
 
 ### Added
 
+- `coreglass inspect-quant FILE` is a header-only quant inspector (Workbook #171c):
+  under a second on any GGUF or safetensors directory. It flags crushed bookends
+  (`token_embd`/`output.weight` below Q8_0 effective bits), `IQ4_XS` attention
+  tensors (the M6 Vulkan crash signature), and an F16+/BF16 LM head sitting on a
+  majority sub-8-bit checkpoint (full-vocab row streams double bytes per token).
+  Schema `coreglass/inspect-quant/v1`; exit 1 on findings, like `verify-ptx`.
+
+
 - `coreglass roofline --model FILE` prices a checkpoint before it ever reaches a GPU:
   GGUF v2/v3 and safetensors headers are parsed clean-room (stdlib only) into a
   `coreglass/model-stats/v1` report — weight payload bytes, per-decode-token traffic
