@@ -92,6 +92,10 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
                        TensorLean static PTX/kernel gate — int32 index wrap,
                        async-proxy sync hazards, scale-align/empty-KV
                        boundary findings, or verify-ptx barrier, WGMMA and spill findings
+  split-K trace        schema "coreglass/splitk-trace/v1": ordered per-rank
+                       kernel launches — flags an autotune memset injected
+                       before a split_k>1 GEMM, and whether all TP ranks
+                       show it (consensus) or only some (divergence)
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
 
@@ -3132,6 +3136,109 @@ def _locate_report(d, path):
                                  prov="modeled", note=note)]}
 
 
+# split-K autotune forensics (clean-room). A memset-class kernel immediately
+# before a split_k>1 GEMM in launch order is the injection signature: the
+# autotuner zeroes the partial-sum workspace right before the split-K GEMM
+# writes into it. When every TP rank shows the pattern the choice is
+# unanimous (TP-consensus); partial coverage means the ranks' autotuners
+# diverged — a stronger smell, since it also breaks rank symmetry.
+_MEMSET_NAME = re.compile(r"memset", re.IGNORECASE)
+_SPLITK_NAME = re.compile(r"split[_-]?k", re.IGNORECASE)
+_GEMM_NAME = re.compile(r"gemm|matmul|nvjet|cutlass|wmma|sgemm|hgemm|dgemm", re.IGNORECASE)
+
+
+def _is_memset_launch(k):
+    name = str(k.get("name") or k.get("kernel") or "")
+    kind = str(k.get("kind") or k.get("type") or "").lower()
+    return kind == "memset" or _MEMSET_NAME.search(name) is not None
+
+
+def _gemm_split_k(k):
+    """The split_k factor of a GEMM-class launch (0 = not a split-K GEMM).
+
+    An explicit ``split_k``/``splitK`` field wins. Without it, a `splitK`
+    token inside a GEMM-class kernel name means the autotuner picked a
+    split-K config — a split_k=1 build would carry the plain kernel name.
+    """
+    name = str(k.get("name") or k.get("kernel") or "")
+    kind = str(k.get("kind") or k.get("type") or "").lower()
+    if kind != "gemm" and not _GEMM_NAME.search(name):
+        return 0
+    v = k.get("split_k", k.get("splitK"))
+    if isinstance(v, bool):
+        v = None
+    if isinstance(v, (int, float)):
+        return int(v) if v > 1 else 0
+    return 2 if _SPLITK_NAME.search(name) else 0
+
+
+def splitk_injections(kernels):
+    """(index, memset_record, gemm_record) for each memset->split_k>1 pair in
+    launch order. Exported for tests and the receipt parser."""
+    kern = _dicts(kernels)
+    return [(i, kern[i - 1], kern[i]) for i in range(1, len(kern))
+            if _is_memset_launch(kern[i - 1]) and _gemm_split_k(kern[i]) > 1]
+
+
+def _splitk_trace(d, path):
+    """`coreglass/splitk-trace/v1`: ordered per-rank kernel-launch records.
+
+    {"ranks": [{"rank": 0, "kernels": [{"name", "kind"?, "split_k"?}..]}..]}
+    or a single-rank {"kernels": [...]} shorthand. Detects the autotune
+    signature "memset immediately before a split_k>1 GEMM" per rank and
+    reports TP-consensus (all ranks injected) vs divergent coverage.
+    """
+    src = _src(path)
+    out = {"tool": "coreglass", "kind": "splitk-trace", "attribution": [],
+           "headroom": [], "flags": [], "meta": {}}
+    ranks = _dicts(d.get("ranks"))
+    if not ranks and isinstance(d.get("kernels"), list):
+        ranks = [{"rank": d.get("rank", 0), "kernels": d["kernels"]}]
+    kernel_n = 0
+    injected = 0
+    total = 0
+    names = []
+    for pos, r in enumerate(ranks):
+        hits = splitk_injections(r.get("kernels"))
+        kern = _dicts(r.get("kernels"))
+        kernel_n += len(kern)
+        rank = r.get("rank", pos)
+        if hits:
+            injected += 1
+            total += len(hits)
+            _, memset_k, gemm_k = hits[0]
+            names.append(f"rank {rank}: {memset_k.get('name') or memset_k.get('kernel')} -> "
+                         f"{gemm_k.get('name') or gemm_k.get('kernel')} "
+                         f"(split_k={_gemm_split_k(gemm_k)})")
+        out["attribution"].append(_att(
+            "gpu", f"rank {rank} split_k memset injections", len(hits), "pairs", src,
+            note=f"{len(kern)} launches scanned"))
+    n_ranks = len(ranks)
+    out["meta"]["ranks"] = n_ranks
+    out["meta"]["kernels_scanned"] = kernel_n
+    out["meta"]["injected_ranks"] = injected
+    out["attribution"].append(_att(
+        "gpu", "split_k memset injections", total, "pairs", src,
+        note="; ".join(names[:8]) or None))
+    if n_ranks:
+        share = injected / n_ranks
+        out["attribution"].append(_att(
+            "gpu", "TP ranks with split_k injection", injected, "ranks", src,
+            share=round(share, 4), note=f"{injected} of {n_ranks}"))
+        if injected == n_ranks:
+            out["flags"].append(
+                f"TP-consensus split-K memset injection on all {n_ranks} ranks "
+                f"({total} pair(s)): the autotuner zero-fills a partial-sum workspace "
+                "before every split_k>1 GEMM — one extra kernel plus workspace "
+                "traffic per affected GEMM")
+        elif injected:
+            out["flags"].append(
+                f"divergent split-K memset injection on {injected}/{n_ranks} TP ranks "
+                f"({total} pair(s)): the ranks' autotuners picked different configs — "
+                "expect skewed step times, not just the memset cost")
+    return out
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
@@ -3206,6 +3313,8 @@ def _detect_json(d):
         return "quant-manifest"
     if schema == "coreglass/ptx-gate-report/v1":
         return "ptx-gate-report"
+    if schema == "coreglass/splitk-trace/v1":
+        return "splitk-trace"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == locate_error.SCHEMA:
@@ -3280,6 +3389,7 @@ def parse(path):
                       "iso-claim": _iso_claim,
                       "quant-manifest": _quant_manifest,
                       "ptx-gate-report": _ptx_gate_report,
+                      "splitk-trace": _splitk_trace,
                       "roofline": _roofline_report,
                       "locate-error": _locate_report,
                       "gate-report": _gate_report}[kind]

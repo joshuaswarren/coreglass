@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, xray
+from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
 from . import eval as evaluator, gate, locate_error, roofline, streaming, verify_ptx
 
 
@@ -31,6 +31,24 @@ def ingest_lab(args):
 
 
 def _xray_cmd(args, parser):
+    if args.audit_weights:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--audit-weights cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = weights_audit.audit(args.audit_weights, baseline=args.audit_baseline,
+                                         z_min=args.audit_z, cos_abs=args.audit_cos_abs,
+                                         cos_z=args.audit_cos_z)
+        except weights_audit.AuditError as exc:
+            parser.error(f"audit: {exc}")
+        if args.audit_emit_manifest:
+            Path(args.audit_emit_manifest).write_text(
+                json.dumps(weights_audit.manifest(args.audit_weights), indent=1))
+        out = json.dumps(report, indent=1) if args.json else weights_audit.audit_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        return
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
@@ -405,6 +423,22 @@ def main(argv=None):
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")
+    x.add_argument("--audit-weights", metavar="DIR",
+                   help="zero-GPU weight audit of a HF/local model directory: SHA-256 (or git-LFS "
+                        "oid) provenance for every shard, plus the W_E/W_U control-boundary "
+                        "row-norm and sibling-cosine outlier audit over safetensors (clean-room, "
+                        "stdlib only; coreglass/weights-audit/v1 JSON with --json)")
+    x.add_argument("--audit-baseline", metavar="DIR_OR_MANIFEST",
+                   help="with --audit-weights: diff DIR's weight digests against a baseline "
+                        "model directory or a saved coreglass/weights-manifest/v1 file")
+    x.add_argument("--audit-emit-manifest", metavar="OUT.json",
+                   help="with --audit-weights: also write DIR's coreglass/weights-manifest/v1")
+    x.add_argument("--audit-z", type=float, default=6.0, metavar="Z",
+                   help="robust median/MAD z threshold for row-norm outliers (default 6.0)")
+    x.add_argument("--audit-cos-z", type=float, default=6.0, metavar="Z",
+                   help="robust z threshold for sibling-cosine outliers (default 6.0)")
+    x.add_argument("--audit-cos-abs", type=float, default=0.5, metavar="C",
+                   help="absolute |cos| that flags a W_E/W_U sibling row outright (default 0.5)")
     x.set_defaults(fn=lambda a: _xray_cmd(a, x))
 
     roof = sub.add_parser("roofline", help="model a GPU throughput ceiling and latency floor without a GPU")
