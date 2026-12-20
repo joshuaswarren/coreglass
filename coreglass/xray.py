@@ -116,7 +116,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, guards, locate_error, roofline
+from coreglass import bench_gates, gate, guards, locate_error, roofline
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -3090,6 +3090,38 @@ def _roofline_report(d, path):
     return out
 
 
+def _gate_report(d, path):
+    """`coreglass gate CASE.json --emit` (schema "coreglass/gate/v1"): the
+    Workbook #142 pre-bench verifier verdict — five offline checks (static
+    LOCAL:0/spill + SMEM ceiling, <=1 ULP accuracy, bitwise determinism,
+    top-k logprob forward-KL vs BF16, c=1 vs c=N batch invariance). Each
+    check's ok/detail surfaces as a flag; pass/fail lands in meta."""
+    src = _src(path)
+    checks = d.get("checks") or {}
+    out = {"tool": "coreglass", "kind": "gate-report", "attribution": [],
+           "headroom": [], "flags": [], "meta": {"case": d.get("name"),
+                                                "gate_ok": bool(d.get("ok"))}}
+    failed = 0
+    for name in gate.CHECKS:
+        c = checks.get(name)
+        if not isinstance(c, dict):
+            continue
+        detail = str(c.get("detail") or "")
+        if not c.get("ok"):
+            failed += 1
+            out["flags"].append(f"gate {name}: FAIL — {detail}")
+        for v in c.get("violations") or []:
+            out["flags"].append(f"gate {name}: {v}")
+        metric = c.get("max_ulp", c.get("max_kl"))
+        out["attribution"].append(_att(
+            "gpu", f"gate {name}", metric if isinstance(metric, (int, float)) else int(c.get("ok")),
+            "ulp" if "ulp" in c else ("nats" if "kl" in name or "max_kl" in c else "ok"), src,
+            note=detail or None))
+    out["meta"]["checks_failed"] = failed
+    out["meta"]["checks_run"] = len(checks)
+    return out
+
+
 def _locate_report(d, path):
     if not isinstance(d.get("ok"), bool) or d["ok"] != (d["first_index"] is None):
         raise ValueError("inconsistent locate-error verdict")
@@ -3178,6 +3210,8 @@ def _detect_json(d):
         return "roofline"
     if schema == locate_error.SCHEMA:
         return "locate-error"
+    if schema == gate.SCHEMA:
+        return "gate-report"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -3247,7 +3281,8 @@ def parse(path):
                       "quant-manifest": _quant_manifest,
                       "ptx-gate-report": _ptx_gate_report,
                       "roofline": _roofline_report,
-                      "locate-error": _locate_report}[kind]
+                      "locate-error": _locate_report,
+                      "gate-report": _gate_report}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
