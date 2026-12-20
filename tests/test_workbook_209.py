@@ -86,6 +86,24 @@ class WeightAxes(unittest.TestCase):
         self.assertAlmostEqual(r["axes"]["mtp"]["share"], 0.5)
         self.assertTrue(r["ok"])
 
+    def test_single_safetensors_file(self):
+        # a lone .safetensors file must take the safetensors path, not
+        # the GGUF parser
+        p = Path(tempfile.mkdtemp()) / "m.safetensors"
+        write_st(p, [("model.mtp.layers.0.w", "F16", [4],
+                      struct.pack("<4e", 1, 1, 1, 1))])
+        r = wa.axes(p)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["axes"]["mtp"]["tensors"], 1)
+
+    def test_unpriced_tensor_fails_report(self):
+        d = Path(tempfile.mkdtemp())
+        write_gguf_data(d / "m.gguf",
+                        [("w", [256, 1], 999, bytes(8))])  # unknown type
+        r = wa.axes(d / "m.gguf")
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(r["unpriced"]), 1)
+
     def test_axis_tokens(self):
         self.assertEqual(wa._axis("model.mtp.layers.0.w"), "mtp")
         self.assertEqual(wa._axis("blk.0.nextn_head.weight"), "mtp")
@@ -121,13 +139,26 @@ class SuperblockLint(unittest.TestCase):
         self.assertEqual(t["counts"]["nonfinite_d"], 1)
 
     def test_iq4xs_zero_sub_scales(self):
+        # ls == 32 for all 8 sub-blocks is the zero multiplier: scales_l
+        # nibbles = 0, each scales_h 2-bit pair = 0b10 -> 0xAAAA.
         p = self._gguf([("w", [512, 1], IQ4_XS,
-                         iq4xs_block(1.0, scales_h=0,
+                         iq4xs_block(1.0, scales_h=0xAAAA,
                                      scales_l=b"\x00" * 4) +
                          iq4xs_block(1.0))])
         r = wa.superblock_lint(p)
         self.assertEqual(r["tensors"][0]["counts"]["zero_sub_scales"], 1)
         self.assertFalse(r["ok"])
+
+    def test_iq4xs_all_zero_scale_bits_is_not_flat(self):
+        # raw-zero scale bits give ls == 0 -> multiplier -32, a live
+        # negative scale, NOT a flattened block (regression: the lint
+        # must not flag this).
+        p = self._gguf([("w", [256, 1], IQ4_XS,
+                         iq4xs_block(1.0, scales_h=0,
+                                     scales_l=b"\x00" * 4))])
+        r = wa.superblock_lint(p)
+        self.assertTrue(r["ok"])
+        self.assertNotIn("zero_sub_scales", r["tensors"][0]["counts"])
 
     def test_iq3xxs_negative_scale(self):
         p = self._gguf([("w3", [512, 1], IQ3_XXS,
@@ -188,6 +219,34 @@ class KernelLink(unittest.TestCase):
             cli.main(["xray", "--audit-kernels", str(d)])
         self.assertEqual(ctx.exception.code, 1)
 
+    def _spv(self, name):
+        raw = name.encode() + b"\x00"
+        raw += b"\x00" * ((-len(raw)) % 4)
+        words = struct.unpack("<%dI" % (len(raw) // 4), raw)
+        wc = 3 + len(words)
+        return struct.pack("<5I", 0x07230203, 0x00010600, 0, 1, 0) + \
+            struct.pack("<%dI" % wc, (wc << 16) | 15, 5, 1, *words)
+
+    def test_same_named_spv_entries_not_collapsed(self):
+        # two .spv shaders both named "main" must both be audited
+        d = Path(tempfile.mkdtemp())
+        (d / "a.spv").write_bytes(self._spv("main"))
+        (d / "b.spv").write_bytes(self._spv("main"))
+        r = kla.audit(d)
+        names = {k["name"] for k in r["kernels"]}
+        self.assertIn("main", names)
+        self.assertIn("main@b.spv", names)
+        self.assertEqual(r["kernel_count"], 2)
+
+    def test_prototype_is_not_a_call_site(self):
+        # a forward declaration / prototype does not launch the kernel
+        d = Path(tempfile.mkdtemp())
+        (d / "k.cu").write_text("__global__ void k(float* x) {}\n")
+        (d / "hdr.h").write_text("__global__ void k(float* x);\n")
+        r = kla.audit(d)
+        self.assertEqual(r["kernels"][0]["call_sites"], 0)
+        self.assertEqual(r["findings"][0]["kind"], "dead-kernel")
+
 
 class ResidualCensus(unittest.TestCase):
     def test_census_and_findings(self):
@@ -217,6 +276,19 @@ class ResidualCensus(unittest.TestCase):
         self.assertNotIn("missing-attn-writer", kinds)
         self.assertEqual(r["extras"]["embed"], 1)
         self.assertEqual(r["extras"]["head"], 1)
+
+    def test_leading_layer_gap(self):
+        # a dropped leading layer is a gap even though min(layers) > 0
+        d = Path(tempfile.mkdtemp())
+        w = struct.pack("<4e", 1, 1, 1, 1)
+        write_st(d / "m.safetensors", [
+            ("model.layers.2.self_attn.o_proj.weight", "F16", [4], w),
+            ("model.layers.2.mlp.down_proj.weight", "F16", [4], w),
+        ])
+        r = rc.census(d)
+        self.assertFalse(r["ok"])
+        gap = [f for f in r["findings"] if f["kind"] == "layer-gap"]
+        self.assertEqual(gap[0]["missing"], [0, 1])
 
     def test_clean_model_no_findings(self):
         d = Path(tempfile.mkdtemp())

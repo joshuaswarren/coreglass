@@ -19,9 +19,10 @@ lint over the two superblock quant types (``IQ3_XXS`` 98 B/256 and
 ``block_iq4_xs``, both ``ggml_half d`` first). Per superblock the f16
 super-scale ``d`` must be finite, non-negative and non-zero (a zero or
 degenerate ``d`` collapses every weight in the 256-element block); for
-``IQ4_XS`` the per-32 sub-block scales (``scales_h`` + ``scales_l``) must
-not all be zero while ``d`` is non-zero, which silently flattens the
-block to a constant.
+``IQ4_XS`` the per-32 sub-block scales (``scales_h`` + ``scales_l``, the
+ggml ``ls`` 6-bit values whose effective multiplier is ``ls - 32``) must
+not all decode to the zero multiplier ``ls == 32`` while ``d`` is
+non-zero, which silently flattens the block to a constant.
 
 Schemas ``coreglass/weight-axes/v1`` and ``coreglass/superblock-lint/v1``.
 The axes report is informational (``ok`` is true unless a tensor cannot be
@@ -83,7 +84,10 @@ def axes(path):
     p = Path(path)
     if not p.exists():
         raise ValueError(f"no such file or directory: {p}")
-    gen = _gguf_tensors(p) if p.is_file() else _st_tensors(p)
+    if p.is_dir() or p.suffix.lower() == ".safetensors":
+        gen = _st_tensors(p)
+    else:
+        gen = _gguf_tensors(p)
     acc = {a: {"bytes": 0, "tensors": 0, "names": []}
            for a in ("trunk", "mtp", "engram_aux")}
     unpriced, total = [], 0
@@ -102,7 +106,7 @@ def axes(path):
         a["share"] = a["bytes"] / total_bytes if total_bytes else 0.0
     return {"schema": AXES_SCHEMA, "file": str(path), "tensor_count": total,
             "total_bytes": total_bytes, "axes": acc,
-            "unpriced": unpriced, "findings": [], "ok": True}
+            "unpriced": unpriced, "findings": [], "ok": not unpriced}
 
 
 # ------------------------------------------------------------------ superblock lint
@@ -151,10 +155,18 @@ def superblock_lint(path):
                     bad["zero_d"].append(i)
                 elif d < 0:
                     bad["negative_d"].append(i)
-                if t["type"] == _IQ4_XS:
+                if t["type"] == _IQ4_XS and d != 0:
                     (scales_h,) = struct.unpack_from("<H", buf, base + 2)
                     scales_l = buf[base + 4:base + 8]
-                    if d != 0 and scales_h == 0 and not any(scales_l):
+                    # ggml iq4_xs: 8 sub-blocks, per-sub 6-bit scale
+                    # ls_j = (scales_l[j/2] >> 4*(j%2)) & 0xF
+                    #        | (((scales_h >> 2*(j/2)) & 3) << 4);
+                    # the effective multiplier is (ls - 32), so a zeroed
+                    # sub-block is ls == 32, not zero bits.
+                    ls = [((scales_l[j >> 1] >> (4 * (j & 1))) & 0xF)
+                          | (((scales_h >> (2 * (j >> 1))) & 3) << 4)
+                          for j in range(8)]
+                    if all(v == 32 for v in ls):
                         bad["zero_sub_scales"].append(i)
             entry = {"name": t["name"], "type": blk, "blocks": nblocks}
             listed = {k: v[:_MAX_LISTED] for k, v in bad.items() if v}
@@ -175,9 +187,11 @@ def superblock_lint(path):
                                      "negative_d": "negative f16 super-scale",
                                      "nonfinite_d": "f16 super-scale is "
                                                     "inf/nan",
-                                     "zero_sub_scales": "all per-32 "
-                                                        "sub-block scales "
-                                                        "zero under a "
+                                     "zero_sub_scales": "every per-32 "
+                                                        "sub-block scale "
+                                                        "decodes to the "
+                                                        "zero multiplier "
+                                                        "(ls==32) under a "
                                                         "non-zero super-scale",
                                  }[kind]})
     return {"schema": LINT_SCHEMA, "file": str(path),

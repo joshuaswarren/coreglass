@@ -75,8 +75,10 @@ def census(path):
     p = Path(path)
     if not p.exists():
         raise ValueError(f"no such file or directory: {p}")
-    gen = weight_axes._gguf_tensors(p) if p.is_file() else \
-        weight_axes._st_tensors(p)
+    if p.is_dir() or p.suffix.lower() == ".safetensors":
+        gen = weight_axes._st_tensors(p)
+    else:
+        gen = weight_axes._gguf_tensors(p)
     layers, extras = {}, {"embed": 0, "head": 0, "no_layer": 0}
     for name, _label, _nbytes in gen:
         idx = _layer_of(name)
@@ -92,12 +94,13 @@ def census(path):
     findings = []
     if layers:
         lo, hi = min(layers), max(layers)
-        missing_idx = [i for i in range(lo, hi + 1) if i not in layers]
+        # scan from 0: a dropped leading layer is a gap too
+        missing_idx = [i for i in range(hi + 1) if i not in layers]
         if missing_idx:
             findings.append({"kind": "layer-gap",
                              "missing": missing_idx[:16],
-                             "detail": "layer indices absent between "
-                                       f"{lo} and {hi}"})
+                             "detail": "layer indices absent in "
+                                       f"0..{hi} (first present {lo})"})
         for i in sorted(layers):
             row = layers[i]
             if row["attn"] == 0:

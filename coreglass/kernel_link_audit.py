@@ -84,21 +84,31 @@ def _tree_files(root):
         yield p
 
 
+def _add_def(defs, name, rec):
+    """Record a definition; disambiguate same-name entries in other files
+    (e.g. every SPIR-V shader's ``main``) as ``name@file`` so a later file
+    can't hide an earlier dead kernel."""
+    key = name
+    if key in defs and defs[key]["file"] != rec["file"]:
+        key = f"{name}@{rec['file']}"
+    defs.setdefault(key, rec)
+
+
 def _kernel_defs(root):
-    """name -> {lang, file, line} kernel entry-point definitions."""
+    """key -> {lang, file, line} kernel entry-point definitions."""
     defs = {}
     for p in _tree_files(root):
         ext = p.suffix.lstrip(".").lower()
         rel = str(p.relative_to(root))
         if ext == "spv":
             for name in _spv_entry_points(p.read_bytes()):
-                defs.setdefault(name, {"lang": "spirv", "file": rel,
-                                       "line": 0})
+                _add_def(defs, name, {"lang": "spirv", "file": rel,
+                                      "line": 0})
             continue
         if ext == "comp":
             # GLSL compute: entry is "main"; the pipeline wires the file
-            defs.setdefault(p.stem, {"lang": "glsl", "file": rel,
-                                     "line": 0})
+            _add_def(defs, p.stem, {"lang": "glsl", "file": rel,
+                                    "line": 0})
             continue
         if ext not in _TEXT_EXT:
             continue
@@ -112,8 +122,8 @@ def _kernel_defs(root):
             for m in rx.finditer(text):
                 name = m.group(1)
                 line = text.count("\n", 0, m.start()) + 1
-                defs.setdefault(name, {"lang": ext, "file": rel,
-                                       "line": line})
+                _add_def(defs, name, {"lang": ext, "file": rel,
+                                      "line": line})
     return defs
 
 
@@ -136,12 +146,15 @@ def audit(root):
                 pass
     kernels, findings = [], []
     for name, d in sorted(defs.items()):
-        word = re.compile(r"\b" + re.escape(name) + r"\b")
+        bare = name.split("@", 1)[0]
+        word = re.compile(r"\b" + re.escape(bare) + r"\b")
+        # `void name(` spans the definition *and* forward declarations /
+        # prototypes — neither launches anything, so both are excluded.
+        decl = re.compile(r"\bvoid\b[^;\n]{0,80}?\b" + re.escape(bare) +
+                          r"\s*\(")
         call_sites, files = 0, set()
         for rel, text in corpus:
-            hits = len(word.findall(text))
-            if rel == d["file"]:
-                hits -= 1  # the definition itself is not a call site
+            hits = len(word.findall(text)) - len(decl.findall(text))
             if hits > 0:
                 call_sites += hits
                 files.add(rel)
