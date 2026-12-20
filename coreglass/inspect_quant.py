@@ -29,6 +29,7 @@ SCHEMA = "coreglass/inspect-quant/v1"
 
 BOOKEND_BITS = 8.0  # < Q8_0 effective bits is a crushed bookend
 _QUANT_SHARE_FLOOR = 0.5  # bf16-lm-head fires only when the body is majority sub-8-bit
+_WIDE_LM_DTYPES = frozenset({"F32", "F16", "BF16"})
 
 # name suffixes that mark the two bookend tensors, per format
 _EMBED_SUFFIXES = ("token_embd.weight",) + weights_audit.EMBED_SUFFIXES
@@ -103,7 +104,7 @@ def inspect(path):
             if bits < BOOKEND_BITS:
                 findings.append({"tensor": name, "rule": "crushed-bookend",
                                  "detail": f"LM head at {label} ({bits:.3g} bits < Q8_0)"})
-            elif bits > BOOKEND_BITS:
+            elif label in _WIDE_LM_DTYPES:
                 unembed_wide = (name, label, bits)
         if tag == "attn" and label == "IQ4_XS":
             findings.append({"tensor": name, "rule": "iq4xs-attention",

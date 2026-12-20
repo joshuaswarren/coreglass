@@ -50,6 +50,15 @@ class InspectQuant(unittest.TestCase):
         self.assertEqual(len(iq), 1)
         self.assertIn("attn_v", iq[0]["tensor"])
 
+    def test_q8_0_lm_head_not_bf16_flag(self):
+        tensors = [("token_embd.weight", (64, 8), 8),
+                   ("blk.0.attn_q.weight", (32, 32), 12),
+                   ("blk.0.ffn_gate.weight", (64, 64), 12),
+                   ("output.weight", (64, 8), 8)]  # Q8_0 head: 8.5 eff bits, not F32/F16/BF16
+        with TemporaryDirectory() as tmp:
+            report = inspect_quant.inspect(self.write(tmp, make_gguf({}, tensors)))
+        self.assertNotIn("bf16-lm-head", [f["rule"] for f in report["findings"]])
+
     def test_bf16_lm_head_on_quantized_body(self):
         # body tensors at Q4_K (sub-8-bit majority) + BF16 lm_head -> flag
         tensors = [("token_embd.weight", (64, 8), 30),     # BF16 embed: bookend rule is <8 only
