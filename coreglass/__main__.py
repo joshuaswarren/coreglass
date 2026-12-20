@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
-from . import eval as evaluator, gate, inspect_quant, locate_error, model_stats, roofline, streaming, verify_ptx
+from . import eval as evaluator, gate, gguf_inspect, inspect_quant, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -187,6 +187,16 @@ def _preflight_cmd(args):
                      for f in report["findings"]]
             message = "\n".join(lines) or "inspect-quant: clean"
             status = 0 if report["ok"] else 1
+        elif args.command == "inspect-gguf":
+            try:
+                report = gguf_inspect.inspect(args.path)
+            except gguf_inspect.InspectError as exc:
+                args.parser.error(str(exc))
+            lines = [f"{f.get('rule')}: {f['detail']}" for f in report["findings"]]
+            canary = report["rmsnorm_canary"]
+            lines.insert(0, canary["detail"])
+            message = "\n".join(lines) or "inspect-gguf: clean"
+            status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
                                          atol=args.atol, rtol=args.rtol)
@@ -200,7 +210,7 @@ def _preflight_cmd(args):
             if args.json:
                 message = payload
         print(message)
-    except (OSError, ValueError, OverflowError, model_stats.StatsError) as exc:
+    except (OSError, ValueError, OverflowError, model_stats.StatsError, gguf_inspect.InspectError) as exc:
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -561,8 +571,12 @@ def main(argv=None):
                                              "crushed <Q8_0 bookends, IQ4_XS attention (M6 Vulkan crash), "
                                              "decode-slow BF16 lm_head; exit 1 on findings")
     iq.add_argument("path", type=Path, help="GGUF file or safetensors model directory")
+    ig = sub.add_parser("inspect-gguf", help="header-only GGUF checks (Workbook #176): QAT/metadata mismatch, "
+                                             "Muse-Glimmer RMSNorm bf16(w+1) canary, NVFP4 token_embd scale guard")
+    ig.add_argument("path", nargs="?", type=Path,
+                    help="optional GGUF file for header checks (canary always runs)")
 
-    for parser in (roof, ptx, loc, gt, iq):
+    for parser in (roof, ptx, loc, gt, iq, ig):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)

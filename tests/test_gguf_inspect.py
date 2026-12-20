@@ -1,0 +1,84 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from coreglass import gguf_inspect
+
+
+def _gguf_string(s):
+    b = s.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+
+def _gguf_scalar(kind, value):
+    spec = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
+            6: "<f", 7: "<B", 10: "<Q", 11: "<q", 12: "<d"}[kind]
+    return struct.pack(spec, value)
+
+
+def make_gguf(metadata, tensors):
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
+    for key, (kind, value) in metadata.items():
+        out += _gguf_string(key) + struct.pack("<I", kind)
+        if kind == 8:
+            out += _gguf_string(value)
+        else:
+            out += _gguf_scalar(kind, value)
+    for name, dims, type_id in tensors:
+        out += _gguf_string(name)
+        out += struct.pack("<I", len(dims))
+        out += struct.pack(f"<{len(dims)}Q", *dims)
+        out += struct.pack("<IQ", type_id, 0)
+    return out
+
+
+class GgufInspect(unittest.TestCase):
+    def test_canary_in_band(self):
+        c = gguf_inspect.rmsnorm_canary_muse()
+        self.assertTrue(c["ok"])
+        self.assertGreaterEqual(c["kl_nats"], gguf_inspect.MUSE_KL_FLOOR)
+
+    def test_metadata_mismatch(self):
+        md = {
+            "general.architecture": (8, "llama"),
+            "general.name": (8, "MyModel-BF16"),
+            "general.file_type": (4, 0),
+        }
+        tensors = [("blk.0.ffn_up.weight", (256, 512), 12)] * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        rules = {f["rule"] for f in r["findings"]}
+        self.assertIn("metadata-mismatch", rules)
+
+    def test_qat_grid_dim(self):
+        md = {"general.architecture": (8, "muse-glimmer"), "general.name": (8, "Muse-QAT")}
+        tensors = [("blk.0.ffn_up.weight", (4, 300), 12)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertTrue(any(f["rule"] == "qat-grid" for f in r["findings"]))
+
+    def test_nvfp4_embed_without_scale(self):
+        md = {"general.architecture": (8, "llama")}
+        tensors = [("token_embd.weight", (8, 16), 39)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertTrue(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
+
+    def test_nvfp4_embed_with_scale_tensor(self):
+        md = {"general.architecture": (8, "llama")}
+        tensors = [
+            ("token_embd.weight", (8, 16), 39),
+            ("token_embd.weight_scale", (1,), 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertFalse(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
