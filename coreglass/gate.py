@@ -15,7 +15,10 @@ the gate certifies five cheap checks without touching a GPU:
   5. batch       — the c=1 output equals its row inside a c=N batch run
 
 Case file schema "coreglass/gate-case/1" (all sections required unless
-`checks` narrows the run; a selected check with no data fails closed):
+`checks` narrows the run). Every check fails closed: a selected check with no
+data fails, and the static check fails per kernel when the dump never
+measured spill or SMEM/threadgroup bytes — an absent counter is unmeasured,
+never zero.
 
   {
     "schema": "coreglass/gate-case/1",
@@ -53,7 +56,8 @@ import re
 import struct
 from pathlib import Path
 
-from coreglass import xray
+# xray is imported lazily inside _resource_rows: xray.py imports this module
+# for the gate-report receipt kind, and a top-level import here would cycle.
 
 CASE_SCHEMA = "coreglass/gate-case/1"
 SCHEMA = "coreglass/gate/v1"
@@ -168,17 +172,21 @@ def _metal_analyze_row(d):
           or air.get("pso_static_tg_bytes"))
     return {"name": str(name), "kind": "metal",
             "tg_bytes": tg if isinstance(tg, (int, float)) else None,
+            "smem_reported": tg is not None,
             "alloca_bytes": air.get("private_alloca_bytes")
             if isinstance(air.get("private_alloca_bytes"), (int, float)) else None,
             "spill_reported": air.get("private_alloca_bytes") is not None}
 
 
 def _metal_dispatch_rows(d):
+    from coreglass import xray
+
     rows = []
     for k in xray._dicts(d.get("kernels")):
         tg = k.get("static_tg_bytes")
         rows.append({"name": str(k.get("name") or "?"), "kind": "metal",
                      "tg_bytes": tg if isinstance(tg, (int, float)) else None,
+                     "smem_reported": isinstance(tg, (int, float)),
                      "alloca_bytes": None, "spill_reported": False})
     return rows
 
@@ -187,6 +195,8 @@ def _resource_rows(spec, base):
     """Normalize a `static` spec into per-kernel resource rows.
 
     Returns (rows, source_label). Raises ValueError on unusable input."""
+    from coreglass import xray
+
     texts = []
     if isinstance(spec.get("resources"), str):
         texts.append(spec["resources"])
@@ -221,19 +231,39 @@ def _resource_rows(spec, base):
         if kernels:
             for (name, arch), k in kernels.items():
                 label = f"{name} [{arch}]" if arch else name
+                # spill is measured when the dump actually reported a spill/local
+                # counter: ptxas "bytes spill/lmem" lines, a cuobjdump LOCAL
+                # field, or a parsed SASS section (sass_instrs > 0 means LDL/STL
+                # were counted, zero included). A ptxas -v resource block always
+                # carries the full register/spill/smem triple, so a block with
+                # registers or compile_ms but no spill lines is a measured zero;
+                # anything less is unmeasured, never assumed zero.
+                ptxas_sourced = (k.get("registers") is not None
+                                 or k.get("compile_ms") is not None)
+                spill_reported = (
+                    ptxas_sourced
+                    or k.get("spill_stores") is not None
+                    or k.get("spill_loads") is not None
+                    or k.get("lmem") is not None
+                    or k.get("sass_instrs", 0) > 0)
                 rows.append({"name": label, "kind": "cuda",
                              "registers": k.get("registers"),
-                             "smem": k.get("smem"), "lmem": k.get("lmem"),
+                             "smem": (k.get("smem") if k.get("smem") is not None
+                                      else (0 if ptxas_sourced else None)),
+                             "lmem": k.get("lmem"),
                              "spill_stores": k.get("spill_stores"),
                              "spill_loads": k.get("spill_loads"),
                              "local_ops": k.get("sass_local_ops"),
                              "stack": k.get("stack_frame"),
-                             "spill_reported": True})
+                             "spill_reported": spill_reported,
+                             "smem_reported": k.get("smem") is not None or ptxas_sourced})
             sources.append("cuda ptxas/SASS")
             continue
         cu = _cuobjdump_rows(text)
         if cu:
-            rows.extend(dict(r, kind="cuda", spill_reported=True) for r in cu)
+            rows.extend(dict(r, kind="cuda",
+                             spill_reported="local" in r,
+                             smem_reported="smem" in r) for r in cu)
             sources.append("cuobjdump resource-usage")
             continue
         raise ValueError("static: no ptxas/SASS, cuobjdump resource table, "
@@ -267,14 +297,18 @@ def static_check(case, base):
             spill_bits.append(f"private alloca={r['alloca_bytes']} B")
         if spill_bits:
             violations.append(f"{name}: spill ({'; '.join(spill_bits)})")
+        elif not r.get("spill_reported"):
+            unmeasured.append(f"{name} spill")
         smem = r.get("smem") if r.get("smem") is not None else r.get("tg_bytes")
         if smem is not None and smem > budget:
             violations.append(f"{name}: smem/threadgroup {smem} B > budget {budget} B")
-        elif smem is None and not r.get("spill_reported"):
-            unmeasured.append(name)
+        elif smem is None or not r.get("smem_reported"):
+            unmeasured.append(f"{name} smem")
     detail = f"{len(rows)} kernel(s) from {source}; budget {budget} B smem"
     if unmeasured:
-        detail += f"; spill unmeasured for {', '.join(unmeasured)}"
+        detail += f"; unmeasured: {', '.join(unmeasured)}"
+        violations.extend(f"{u} unmeasured — cannot certify LOCAL:0/ceiling"
+                          for u in unmeasured)
     return {"ok": not violations, "detail": detail,
             "violations": violations, "kernels": len(rows), "source": source,
             "smem_budget": budget}

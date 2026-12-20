@@ -190,13 +190,39 @@ class StaticTests(unittest.TestCase):
         self.assertFalse(c["ok"])
         self.assertTrue(any("alloca" in v for v in c["violations"]))
 
-    def test_metal_dispatch_profile_receipt(self):
+    def test_metal_dispatch_profile_fails_unmeasured_spill(self):
+        # dispatch-profile receipts carry threadgroup bytes but no spill counter:
+        # the LOCAL:0 half of the static check is unmeasured, so the gate fails
+        # closed even under the SMEM ceiling (w71 finding on 2ab6224).
         d = {"schema_version": "metal_xray.dispatch_profile.v1",
              "kernels": [{"name": "k", "static_tg_bytes": 8192}]}
-        self.assertTrue(gate.static_check(base_case(static={"receipt": d}), Path("."))["ok"])
-        d["kernels"][0]["static_tg_bytes"] = 1 << 20
-        case = base_case(static={"receipt": d}, smem_budget=4096)
-        self.assertFalse(gate.static_check(case, Path("."))["ok"])
+        c = gate.static_check(base_case(static={"receipt": d}), Path("."))
+        self.assertFalse(c["ok"])
+        self.assertTrue(any("spill unmeasured" in v for v in c["violations"]))
+
+    def test_metal_analyze_without_alloca_fails_unmeasured_spill(self):
+        d = {"cost_estimate": {"function_name": "k"},
+             "air_profile": {"static_tg_bytes": 2048}}
+        c = gate.static_check(base_case(static={"receipt": d}), Path("."))
+        self.assertFalse(c["ok"])
+        self.assertTrue(any("spill unmeasured" in v for v in c["violations"]))
+
+    def test_cuobjdump_reg_only_row_fails_unmeasured(self):
+        # a resource row with only REG verifies neither LOCAL nor SHARED
+        text = "\t\tFunction _Z3regv:\n\t\tREG:32 STACK:0 CONSTANT[0]:364\n"
+        c = gate.static_check(base_case(static={"resources": text}), Path("."))
+        self.assertFalse(c["ok"])
+        self.assertTrue(any("spill unmeasured" in v for v in c["violations"]))
+        self.assertTrue(any("smem unmeasured" in v for v in c["violations"]))
+
+    def test_ptxas_without_spill_lines_is_measured_zero(self):
+        # a full ptxas -v block always carries the spill triple; registers +
+        # compile_ms mark it sourced, so absent spill lines read as measured 0
+        text = ("ptxas info    : Compiling entry function '_Z3foov' for 'sm_90'\n"
+                "ptxas info    : Used 40 registers, used 1 barriers\n"
+                "ptxas info    : Compile time = 1.0 ms\n")
+        c = gate.static_check(base_case(static={"resources": text}), Path("."))
+        self.assertTrue(c["ok"], c)
 
     def test_resources_file_relative_to_case(self):
         with tempfile.TemporaryDirectory() as td:
