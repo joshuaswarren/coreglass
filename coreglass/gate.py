@@ -480,6 +480,58 @@ def batch_check(case):
 # driver
 # ---------------------------------------------------------------------------
 
+def _clone(t):
+    return {"dtype": t["dtype"], "shape": list(t["shape"]),
+            "data": list(t["data"])}
+
+
+def null_calibration(case, base=None):
+    """The gate run on synthesized null arms (candidate := reference).
+
+    A producer's end-to-end self-check (Workbook #203): every comparative
+    check evaluates identical arms, so the gate must report ``ok``. A FAIL
+    here means the case file or harness is miscalibrated, not that a kernel
+    regressed. ``static`` runs unchanged (it certifies the dump, not an arm
+    difference) and ``determinism`` keeps its captured runs — it is already
+    the null-arm check. Report schema ``coreglass/gate-null/v1``.
+    """
+    if not isinstance(case, dict):
+        raise ValueError("gate case must be a JSON object")
+    case = dict(case)
+    synthesized = []
+    for name in ("accuracy", "kl"):
+        sec = case.get(name)
+        if isinstance(sec, dict) and isinstance(sec.get("reference"), dict):
+            sec = dict(sec)
+            sec["candidate"] = _clone(sec["reference"])
+            case[name] = sec
+            synthesized.append(name)
+    bsec = case.get("batch")
+    if isinstance(bsec, dict) and isinstance(bsec.get("batched"), dict):
+        batched = bsec["batched"]
+        shape = batched.get("shape") or []
+        row = bsec.get("row", 0)
+        rowlen = 1
+        for d in shape[1:]:
+            rowlen *= d
+        data = batched.get("data") or []
+        if shape and row * rowlen + rowlen <= len(data):
+            bsec = dict(bsec)
+            bsec["single"] = {"dtype": batched["dtype"], "shape": shape[1:],
+                              "data": list(data[row * rowlen:(row + 1) * rowlen])}
+            case["batch"] = bsec
+            synthesized.append("batch")
+    report = gate(case, base)
+    report["schema"] = "coreglass/gate-null/v1"
+    report["null_calibration"] = {"synthesized_arms": synthesized}
+    return report
+
+
+def null_calibration_run(path):
+    case = json.loads(Path(path).read_text())
+    return null_calibration(case, base=Path(path).resolve().parent)
+
+
 def gate(case, base=None):
     """Run the gate over a parsed gate-case dict; `base` resolves resources_file."""
     if not isinstance(case, dict):
@@ -503,8 +555,12 @@ def gate(case, base=None):
 
 
 def describe(report):
-    lines = [f"coreglass gate: {report['name']} — "
+    null = report.get("null_calibration")
+    title = "coreglass gate null-calibration" if null else "coreglass gate"
+    lines = [f"{title}: {report['name']} — "
              + ("PASS" if report["ok"] else "FAIL")]
+    if null:
+        lines.append(f"  synthesized null arms: {', '.join(null['synthesized_arms']) or 'none'}")
     for name, c in report["checks"].items():
         mark = "ok " if c["ok"] else "FAIL"
         lines.append(f"  [{mark}] {name}: {c.get('detail', '')}")

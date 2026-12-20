@@ -11,6 +11,26 @@
 
 ### Added
 
+- `coreglass xray --vulkan-stats FILE [...]` parses Mesa
+  `RADV_DEBUG=shaderstats` and `VK_LAYER_KHRONOS_validation` text captures
+  (Workbook #202). Per shader it extracts VGPRs, SGPRs, LDS bytes, spilled
+  registers, scratch bytes and the Wave32/Wave64 mode; findings flag any
+  spill or scratch traffic and every ERROR-severity validation message with
+  its VUID. `--workset-bytes B` against `--l3-bytes B` (default 96 MiB) adds
+  an L3/Infinity-Cache hot-set aliasing flag when a benchmark tensor fits
+  inside GPU L3 — a cache-resident measurement cold inference never sees.
+  Schema `coreglass/vulkan-stats/v1`; exit 1 on findings.
+
+- `coreglass gate --null-calibration` synthesizes null arms from the case's
+  own references — `accuracy.candidate := reference`, `kl.candidate :=
+  reference`, `batch.single := batched[row]` — and runs the unchanged
+  checks: a wiring test that must pass or the gate itself is broken
+  (Workbook #203). `coreglass abba-stats --trials N` prices Winner's Curse
+  in a best-of-N ABBA pick: expected winner inflation `sigma*sqrt(2 ln N)`
+  plus the Bonferroni best-vs-runner-up significance bar, and `--advantage
+  D --sigma S` flags a measured gap sitting inside selection noise. Schemas
+  `coreglass/gate-null/v1` and `coreglass/abba-stats/v1`.
+
 - `coreglass xray --audit-hf ORG/MODEL` is a zero-download HuggingFace API
   forensic audit (Workbook #199). Three static checks over the Hub's JSON API,
   no weight bytes moved: a silent shard-overwrite detector (newest weight-shard

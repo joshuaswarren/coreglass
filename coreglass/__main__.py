@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, remote, weights_audit, xray
-from . import eval as evaluator, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, model_stats, roofline, streaming, verify_ptx
+from . import abba_stats, eval as evaluator, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, model_stats, roofline, streaming, verify_ptx, vulkan_stats
 
 
 def build(args):
@@ -28,6 +28,19 @@ def ingest_lab(args):
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)
         print(f"{args.out}: {', '.join(bundle['sources']) or 'no receipts found'}")
+
+
+def _abba_stats_cmd(args, parser):
+    try:
+        report = abba_stats.stats(args.trials, sigma=args.sigma,
+                                  advantage=args.advantage, alpha=args.alpha)
+    except ValueError as exc:
+        parser.error(f"abba-stats: {exc}")
+    out = json.dumps(report, indent=1) if args.json else abba_stats.stats_text(report)
+    if args.out:
+        Path(args.out).write_text(out)
+    print(out)
+    raise SystemExit(0 if report["ok"] else 1)
 
 
 def _xray_cmd(args, parser):
@@ -72,6 +85,21 @@ def _xray_cmd(args, parser):
         except hf_forensics.ForensicsError as exc:
             parser.error(f"audit: {exc}")
         out = json.dumps(report, indent=1) if args.json else hf_forensics.audit_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.vulkan_stats:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--vulkan-stats cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = vulkan_stats.audit(args.vulkan_stats,
+                                        workset_bytes=args.workset_bytes,
+                                        l3_bytes=args.l3_bytes)
+        except (ValueError, OSError) as exc:
+            parser.error(f"vulkan-stats: {exc}")
+        out = json.dumps(report, indent=1) if args.json else vulkan_stats.audit_text(report)
         if args.out:
             Path(args.out).write_text(out)
         print(out)
@@ -191,7 +219,8 @@ def _preflight_cmd(args):
                                 for f in report["findings"]) or "verify-ptx: clean"
             status = 0 if report["ok"] else 1
         elif args.command == "gate":
-            report = gate.run(args.case)
+            report = (gate.null_calibration_run(args.case) if args.null_calibration
+                      else gate.run(args.case))
             message = gate.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "inspect-quant":
@@ -556,6 +585,18 @@ def main(argv=None):
                         "nested base-diff detector (e.g. vision_config.rope_parameters leaf edits), "
                         "and speculative drafter-tap layer collision check vs edited/abliterated "
                         "layer sets; coreglass/hf-forensics/v1 JSON with --json; exit 1 on findings")
+    x.add_argument("--vulkan-stats", metavar="FILE", nargs="+",
+                   help="parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation "
+                        "logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B "
+                        "and Wave32/Wave64, validation severity counts, plus a working-set "
+                        "L3/Infinity-Cache hot-set aliasing flag; coreglass/vulkan-stats/v1 "
+                        "JSON with --json; exit 1 on findings")
+    x.add_argument("--workset-bytes", type=int, default=None, metavar="B",
+                   help="with --vulkan-stats: resident bytes of the benchmark working set "
+                        "(the L3 hot-set flag arms when this fits inside --l3-bytes)")
+    x.add_argument("--l3-bytes", type=int, default=vulkan_stats.DEFAULT_L3_BYTES, metavar="B",
+                   help="with --vulkan-stats: GPU L3/Infinity Cache size for the hot-set flag "
+                        f"(default {vulkan_stats.DEFAULT_L3_BYTES})")
     x.add_argument("--audit-kv-min-bpw", type=float, default=gguf_audit.DEFAULT_KV_MIN_BPW,
                    metavar="B", help="with --audit-gguf: minimum bits-per-weight allowed on "
                                      "K/V projection tensors before a warning (default 4.0)")
@@ -589,6 +630,28 @@ def main(argv=None):
                                      "ceiling, <=1 ULP accuracy, bitwise determinism, top-20 logprob "
                                      "forward-KL vs BF16, and c=1 vs c=N batch invariance; exit 1 on a failed check")
     gt.add_argument("case", type=Path, help="gate-case JSON (schema coreglass/gate-case/1)")
+    gt.add_argument("--null-calibration", action="store_true",
+                    help="run the case on synthesized null arms (candidate := reference): the gate "
+                         "must pass, so a FAIL flags a miscalibrated case file or harness "
+                         "(Workbook #203); coreglass/gate-null/v1 receipt")
+
+    ab = sub.add_parser("abba-stats", help="Winner's Curse stats for a best-of-N ABBA pick "
+                                           "(Workbook #203): expected winner inflation "
+                                           "sigma*sqrt(2 ln N) and the Bonferroni best-vs-runner-up "
+                                           "bar; --advantage flags an apparent win inside selection "
+                                           "noise; coreglass/abba-stats/v1; exit 1 on findings")
+    ab.add_argument("--trials", type=int, required=True, metavar="N",
+                    help="number of benchmark candidates the winner was picked from (>= 2)")
+    ab.add_argument("--sigma", type=float, default=None, metavar="S",
+                    help="per-arm measurement stddev in the metric's units")
+    ab.add_argument("--advantage", type=float, default=None, metavar="D",
+                    help="measured best-vs-runner-up gap in the same units as --sigma; "
+                         "flagged when below the Winner's Curse bar")
+    ab.add_argument("--alpha", type=float, default=abba_stats.DEFAULT_ALPHA, metavar="A",
+                    help="family-wise significance level split over the comparisons (default 0.05)")
+    ab.add_argument("--json", action="store_true", help="emit the abba-stats/v1 JSON report")
+    ab.add_argument("-o", "--out", help="also write the report to a file")
+    ab.set_defaults(fn=lambda a: _abba_stats_cmd(a, ab))
 
     iq = sub.add_parser("inspect-quant", help="header-only quant inspector (<2s, Workbook #171c): "
                                              "crushed <Q8_0 bookends, IQ4_XS attention (M6 Vulkan crash), "
