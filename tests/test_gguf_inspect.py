@@ -82,3 +82,21 @@ class GgufInspect(unittest.TestCase):
             p.write_bytes(make_gguf(md, tensors))
             r = gguf_inspect.inspect(p)
         self.assertFalse(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
+
+    def test_large_metadata_over_4mib(self):
+        huge = "x" * (5 << 20)
+        md = {"general.architecture": (8, "llama"), "tokenizer.blob": (8, huge)}
+        tensors = [("blk.0.weight", (64, 64), 0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "big-meta.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            header = gguf_inspect.gguf_header(p)
+        self.assertEqual(header["metadata"]["tokenizer.blob"], huge)
+        self.assertEqual(len(header["tensors"]), 1)
+
+    def test_truncated_header_struct_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.gguf"
+            p.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + struct.pack("<Q", 4))
+            with self.assertRaises(gguf_inspect.InspectError):
+                gguf_inspect.gguf_header(p)

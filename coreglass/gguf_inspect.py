@@ -52,59 +52,65 @@ class InspectError(Exception):
     pass
 
 
-def _string(buf, pos):
-    (n,) = struct.unpack_from("<Q", buf, pos)
-    pos += 8
-    return buf[pos:pos + n].decode("utf-8", "replace"), pos + n
+_GGUF_SCALAR = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2), 4: ("<I", 4),
+                5: ("<i", 4), 6: ("<f", 4), 7: ("<B", 1), 10: ("<Q", 8), 11: ("<q", 8),
+                12: ("<d", 8)}
+_MAX_METADATA_ARRAY = 1 << 20
 
 
-def _gguf_value(buf, pos, kind):
+def _read_exact(fh, n, path):
+    data = fh.read(n)
+    if len(data) != n:
+        raise InspectError(f"{path.name}: truncated GGUF header")
+    return data
+
+
+def _string_io(fh, path):
+    (n,) = struct.unpack("<Q", _read_exact(fh, 8, path))
+    return _read_exact(fh, n, path).decode("utf-8", "replace")
+
+
+def _gguf_value_io(fh, path, kind):
     if kind == 8:
-        return _string(buf, pos)
+        return _string_io(fh, path)
     if kind == 9:
-        (elem,) = struct.unpack_from("<I", buf, pos)
-        (count,) = struct.unpack_from("<Q", buf, pos + 4)
-        pos += 12
-        out = []
-        for _ in range(min(count, 1 << 20)):
-            v, pos = _gguf_value(buf, pos, elem)
-            out.append(v)
-        return out, pos
-    spec = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2), 4: ("<I", 4),
-            5: ("<i", 4), 6: ("<f", 4), 7: ("<B", 1), 10: ("<Q", 8), 11: ("<q", 8),
-            12: ("<d", 8)}.get(kind)
+        elem, count = struct.unpack("<IQ", _read_exact(fh, 12, path))
+        if count > _MAX_METADATA_ARRAY:
+            raise InspectError(f"GGUF metadata array over {_MAX_METADATA_ARRAY} elements")
+        return [_gguf_value_io(fh, path, elem) for _ in range(count)]
+    spec = _GGUF_SCALAR.get(kind)
     if spec is None:
         raise InspectError(f"unknown GGUF metadata type {kind}")
-    (v,) = struct.unpack_from(spec[0], buf, pos)
-    return (v == 1 if kind == 7 else v), pos + spec[1]
+    raw = _read_exact(fh, spec[1], path)
+    (v,) = struct.unpack(spec[0], raw)
+    return v == 1 if kind == 7 else v
 
 
 def gguf_header(path):
+    """Parse GGUF metadata + tensor-info by streaming (no fixed read cap)."""
     path = Path(path)
-    with open(path, "rb") as fh:
-        buf = fh.read(4 << 20)
-    if len(buf) < 24 or buf[:4] != b"GGUF":
-        raise InspectError(f"{path.name}: not a GGUF file")
-    version, n_tensors, n_kv = struct.unpack_from("<IQQ", buf, 4)
-    if version not in (2, 3):
-        raise InspectError(f"{path.name}: unsupported GGUF version {version}")
-    pos = 24
-    metadata = {}
-    for _ in range(n_kv):
-        key, pos = _string(buf, pos)
-        (kind,) = struct.unpack_from("<I", buf, pos)
-        pos += 4
-        metadata[key], pos = _gguf_value(buf, pos, kind)
-    tensors = []
-    for _ in range(n_tensors):
-        name, pos = _string(buf, pos)
-        (n_dims,) = struct.unpack_from("<I", buf, pos)
-        pos += 4
-        dims = list(struct.unpack_from(f"<{n_dims}Q", buf, pos))
-        pos += 8 * n_dims
-        (type_id,) = struct.unpack_from("<I", buf, pos)
-        pos += 12
-        tensors.append({"name": name, "dims": dims, "type": type_id})
+    try:
+        with open(path, "rb") as fh:
+            if _read_exact(fh, 4, path) != b"GGUF":
+                raise InspectError(f"{path.name}: not a GGUF file")
+            version, n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(fh, 20, path))
+            if version not in (2, 3):
+                raise InspectError(f"{path.name}: unsupported GGUF version {version}")
+            metadata = {}
+            for _ in range(n_kv):
+                key = _string_io(fh, path)
+                (kind,) = struct.unpack("<I", _read_exact(fh, 4, path))
+                metadata[key] = _gguf_value_io(fh, path, kind)
+            tensors = []
+            for _ in range(n_tensors):
+                name = _string_io(fh, path)
+                (n_dims,) = struct.unpack("<I", _read_exact(fh, 4, path))
+                dims = list(struct.unpack(f"<{n_dims}Q", _read_exact(fh, 8 * n_dims, path)))
+                (type_id,) = struct.unpack("<I", _read_exact(fh, 4, path))
+                fh.seek(8, 1)  # tensor data offset; payload never read
+                tensors.append({"name": name, "dims": dims, "type": type_id})
+    except struct.error as exc:
+        raise InspectError(f"{path.name}: malformed GGUF header") from exc
     return {"version": version, "metadata": metadata, "tensors": tensors}
 
 
