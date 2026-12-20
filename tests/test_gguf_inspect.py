@@ -53,14 +53,16 @@ class GgufInspect(unittest.TestCase):
         rules = {f["rule"] for f in r["findings"]}
         self.assertIn("metadata-mismatch", rules)
 
-    def test_qat_grid_dim(self):
+    def test_qat_grid_ne0(self):
         md = {"general.architecture": (8, "muse-glimmer"), "general.name": (8, "Muse-QAT")}
-        tensors = [("blk.0.ffn_up.weight", (4, 300), 12)]
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "m.gguf"
-            p.write_bytes(make_gguf(md, tensors))
-            r = gguf_inspect.inspect(p)
-        self.assertTrue(any(f["rule"] == "qat-grid" for f in r["findings"]))
+            clean = Path(tmp) / "ok.gguf"
+            clean.write_bytes(make_gguf(md, [("blk.0.ffn_up.weight", (256, 300), 12)]))
+            self.assertFalse(any(f["rule"] == "qat-grid"
+                                 for f in gguf_inspect.inspect(clean)["findings"]))
+            bad = Path(tmp) / "bad.gguf"
+            bad.write_bytes(make_gguf(md, [("blk.0.ffn_up.weight", (300, 256), 12)]))
+            self.assertTrue(any(f["rule"] == "qat-grid" for f in gguf_inspect.inspect(bad)["findings"]))
 
     def test_nvfp4_embed_without_scale(self):
         md = {"general.architecture": (8, "llama")}

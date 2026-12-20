@@ -181,10 +181,10 @@ def _qat_metadata(header):
         if t["type"] == 12:
             q4k += 1
             dims = t["dims"]
-            if len(dims) == 2 and dims[1] % 256:
+            if len(dims) == 2 and dims[0] % 256:
                 findings.append({"rule": "qat-grid",
                                  "tensor": t["name"],
-                                 "detail": f"Q4_K inner dim {dims[1]} not divisible by 256"})
+                                 "detail": f"Q4_K block axis ne0={dims[0]} not divisible by 256"})
             elif len(dims) != 2:
                 findings.append({"rule": "qat-grid", "tensor": t["name"],
                                  "detail": f"Q4_K tensor rank {len(dims)} != 2 (expected grid)"})
