@@ -1324,20 +1324,38 @@ def _pick_speedup(stats):
     return stats.get("geom_speedup_pct") if sp is None else sp
 
 
-def _llmprobe_completion_texts(d):
-    texts: list[str] = []
+def _llmprobe_completion_arms(d):
+    """Per-arm completion texts so the degeneration gate cannot let one arm's
+    long samples mask another arm's short-only output."""
+    arms: dict[str, list[str]] = {}
     gs = d.get("generation_samples")
     if isinstance(gs, dict):
-        for arm in gs.values():
+        for name, arm in gs.items():
             if isinstance(arm, list):
-                texts.extend(str(x) for x in arm if x)
+                arms[f"generation_samples.{name}"] = [str(x) for x in arm if x]
     elif isinstance(gs, list):
-        texts.extend(str(x) for x in gs if x)
+        arms["generation_samples"] = [str(x) for x in gs if x]
     for key in ("baseline_completions", "candidate_completions"):
         arm = d.get(key)
         if isinstance(arm, list):
-            texts.extend(str(x) for x in arm if x)
-    return texts
+            arms[key] = [str(x) for x in arm if x]
+    return arms
+
+
+def _llmprobe_degeneration(d):
+    """AND the gate over every recorded arm; absent sources gate an empty arm,
+    which fails closed."""
+    arms = _llmprobe_completion_arms(d)
+    if not arms:
+        arms = {"generation_samples": []}
+    ok = True
+    reasons: list[str] = []
+    for name, texts in arms.items():
+        arm_ok, arm_reasons = bench_gates.degeneration_gate(texts)
+        if not arm_ok:
+            ok = False
+            reasons.extend(f"{name}: {r}" for r in arm_reasons[:4])
+    return ok, reasons
 
 
 def _attach_dally_tax(out, d, src):
@@ -1398,7 +1416,7 @@ def _cuda_llmprobe(d, path):
             note=f"verdict {d.get('status')}; holm_significant={p_st.get('holm_significant')}"))
     _attach_dally_tax(out, d, src)
     if d.get("degeneration_check", True):
-        deg_ok, deg_reasons = bench_gates.degeneration_gate(_llmprobe_completion_texts(d))
+        deg_ok, deg_reasons = _llmprobe_degeneration(d)
         out["meta"]["degeneration_ok"] = deg_ok
         if not deg_ok:
             for reason in deg_reasons[:6]:

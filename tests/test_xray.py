@@ -1779,6 +1779,20 @@ class ParseVariantReceipts(unittest.TestCase):
         self.assertTrue(any("no output long enough" in f for f in rec["flags"]))
         self.assertTrue(any("not trustworthy" in f for f in rec["flags"]))
 
+    def test_llmprobe_degeneration_gate_fails_per_arm_not_pooled(self):
+        d = dict(
+            CUDA_LLMPROBE,
+            generation_samples={
+                "baseline": ["a clean completion long enough to check the gate on"],
+                "candidate": ["short"],
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("candidate" in f and "no output long enough" in f for f in rec["flags"]))
+
     def test_llmprobe_degeneration_gate_fails_closed_without_samples(self):
         d = {k: v for k, v in CUDA_LLMPROBE.items() if k != "generation_samples"}
         with tempfile.TemporaryDirectory() as tmp:
