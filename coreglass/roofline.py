@@ -51,7 +51,7 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
             raise ValueError("stages must be a positive integer")
         limits["launch"] = stages * _positive(profile.get("tau_graph"), "tau_graph (seconds per stage)")
     floor = _positive(max(limits.values()), "latency floor")
-    bound = max(limits, key=limits.get) if list(limits.values()).count(floor) == 1 else "balanced"
+    bound = max(limits, key=lambda k: limits[k]) if list(limits.values()).count(floor) == 1 else "balanced"
     # Do not copy unrelated machine metadata from a user-supplied calibration into a shared receipt.
     fields = ("F", "BW", "tensor_gemm_dtype", "tau_graph", "calibration", "sources", "prov")
     calibration = {key: profile[key] for key in fields if key in profile}
@@ -93,19 +93,19 @@ def model_bounds(profile, stats, context=8192):
         raise ValueError("profile requires a device name")
     _positive(profile.get("F"), "F (FLOP/s)")
     _positive(profile.get("BW"), "BW (bytes/s)")
-    pt_bytes = _positive(stats.get("per_token_bytes"), "per_token_bytes")
-    pt_params = _positive(stats.get("per_token_params"), "per_token_params")
-    kv = stats.get("kv_bytes_per_token")
-    if kv is not None:
-        _positive(kv, "kv_bytes_per_token", allow_zero=True)
+    pt_bytes = float(_positive(stats.get("per_token_bytes"), "per_token_bytes"))
+    pt_params = float(_positive(stats.get("per_token_params"), "per_token_params"))
+    kv_raw = stats.get("kv_bytes_per_token")
+    kv_bytes = 0.0
+    if kv_raw is not None:
+        kv_bytes = float(_positive(kv_raw, "kv_bytes_per_token", allow_zero=True))
     if type(context) is not int or context < 1:
         raise ValueError("context must be a positive integer")
 
-    kv_term = (kv or 0) * context
+    kv_term = kv_bytes * context
     decode_bytes = pt_bytes + kv_term
     decode = calculate(profile, 2 * pt_params, decode_bytes)
-    prefill = calculate(profile, 2 * pt_params * context,
-                        pt_bytes + (kv or 0) * context)
+    prefill = calculate(profile, 2 * pt_params * context, pt_bytes + kv_term)
     model_block = {k: stats[k] for k in
                    ("file", "format", "model", "tensor_count", "elements",
                     "weight_bytes", "per_token_bytes", "per_token_params",
@@ -125,14 +125,14 @@ def model_bounds(profile, stats, context=8192):
                    "bound": decode["bound"], "floor_ms": decode["floor_ms"],
                    "tps_ceiling": 1000.0 / decode["floor_ms"]},
         "prefill": {"context": context, "flops": 2 * pt_params * context,
-                    "bytes": pt_bytes + (kv or 0) * context,
+                    "bytes": pt_bytes + kv_term,
                     "bound": prefill["bound"], "floor_ms": prefill["floor_ms"],
                     "tps_ceiling": context * 1000.0 / prefill["floor_ms"]},
     }
-    if kv:
+    if kv_bytes:
         marks = [1024, 8192, 32768, 131072, 1048576]
-        marks = sorted(set(m for m in marks if m <= context) | {context})
-        result["kv_bytes_at"] = {str(m): kv * m for m in marks}
+        marks = sorted({m for m in marks if m <= context} | {context})
+        result["kv_bytes_at"] = {str(m): kv_bytes * m for m in marks}
     if any(isinstance(v, float) and not math.isfinite(v)
            for r in (result["decode"], result["prefill"]) for v in r.values()):
         raise ValueError("model roofline result exceeds the numeric range")

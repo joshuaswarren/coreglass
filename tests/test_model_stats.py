@@ -230,7 +230,7 @@ class ModelBounds(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, "-m", "coreglass", "roofline", "--model", str(p),
                  "--gpu", "m2", "--stages", "4"],
-                capture_output=True, text=True,
+                capture_output=True, text=True, check=False,
             )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--stages", proc.stderr or proc.stdout)
