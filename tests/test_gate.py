@@ -411,6 +411,16 @@ class XrayIngestTests(unittest.TestCase):
         self.assertTrue(out["meta"]["gate_ok"])
         self.assertEqual(out["meta"]["checks_failed"], 0)
 
+    def test_gate_report_units_follow_check_metrics(self):
+        # w70 finding: the accuracy row must carry unit "ulp" (key is
+        # max_ulp) and the kl row "nats" — not the "ok" fallback.
+        r = gate.gate(base_case())
+        out = xray._gate_report(r, "case.json")
+        units = {a["label"]: a["unit"] for a in out["attribution"]}
+        self.assertEqual(units["gate accuracy"], "ulp")
+        self.assertEqual(units["gate kl"], "nats")
+        self.assertEqual(units["gate static"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

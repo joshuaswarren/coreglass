@@ -3115,7 +3115,7 @@ def _gate_report(d, path):
         metric = c.get("max_ulp", c.get("max_kl"))
         out["attribution"].append(_att(
             "gpu", f"gate {name}", metric if isinstance(metric, (int, float)) else int(c.get("ok")),
-            "ulp" if "ulp" in c else ("nats" if "kl" in name or "max_kl" in c else "ok"), src,
+            "ulp" if "max_ulp" in c else ("nats" if "kl" in name or "max_kl" in c else "ok"), src,
             note=detail or None))
     out["meta"]["checks_failed"] = failed
     out["meta"]["checks_run"] = len(checks)
