@@ -252,6 +252,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
+| any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
 last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on
@@ -285,6 +286,16 @@ baseline (a 0→nonzero move counts as infinite, direction-aware so rate drops t
 `new`/`removed` rows are listed in the diff for review but never trip the gate: they have no
 matched baseline to measure a percent against, and kernel renames would read as infinite
 regressions. `changed` and `improvement` rows never trip the gate either.
+`xray --audit-weights DIR` is a zero-GPU weight audit, not a receipt parse: it SHA-256s every
+weight artifact under DIR (safetensors shards, bin/ckpt/pt/pth/gguf blobs, the safetensors index),
+honors git-LFS pointer files by their promised `oid sha256` instead of hashing the stub, and audits
+the W_E/W_U control boundary — per-row L2 norms of the embedding and unembedding matrices plus
+sibling-row cosines between them, scored with a median/MAD robust z (rows stream from the
+safetensors, so multi-GB shards need no big allocation; `--audit-z`, `--audit-cos-z`,
+`--audit-cos-abs` tune the thresholds). `--audit-baseline DIR_OR_MANIFEST` diffs the digests against a
+second model dir or a saved `coreglass/weights-manifest/v1` (`--audit-emit-manifest` writes one).
+Clean-room: standard library only, F64/F32/F16/BF16/int dtypes.
+
 `--summary` prints the ranked bottleneck view instead (`coreglass/xray-summary/v1`), bounded by `--top N`
 (default 10): the top attribution
 shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced
