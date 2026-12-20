@@ -73,6 +73,19 @@ class GgufInspect(unittest.TestCase):
             r = gguf_inspect.inspect(p)
         self.assertTrue(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
 
+    def test_nvfp4_embed_unrelated_metadata_not_scale(self):
+        md = {
+            "general.architecture": (8, "llama"),
+            "general.name": (8, "nvfp4"),
+            "attention.scale": (6, 2.0),
+        }
+        tensors = [("token_embd.weight", (8, 16), 39)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            r = gguf_inspect.inspect(p)
+        self.assertTrue(any(f["rule"] == "nvfp4-embed-scale" for f in r["findings"]))
+
     def test_nvfp4_embed_with_scale_tensor(self):
         md = {"general.architecture": (8, "llama")}
         tensors = [
@@ -100,5 +113,14 @@ class GgufInspect(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "bad.gguf"
             p.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + struct.pack("<Q", 4))
+            with self.assertRaises(gguf_inspect.InspectError):
+                gguf_inspect.gguf_header(p)
+
+    def test_truncated_tensor_offset(self):
+        md = {"general.architecture": (8, "llama")}
+        body = make_gguf(md, [("blk.0.weight", (4, 4), 0)])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "trunc.gguf"
+            p.write_bytes(body[:-4])
             with self.assertRaises(gguf_inspect.InspectError):
                 gguf_inspect.gguf_header(p)

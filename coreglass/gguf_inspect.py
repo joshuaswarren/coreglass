@@ -107,7 +107,7 @@ def gguf_header(path):
                 (n_dims,) = struct.unpack("<I", _read_exact(fh, 4, path))
                 dims = list(struct.unpack(f"<{n_dims}Q", _read_exact(fh, 8 * n_dims, path)))
                 (type_id,) = struct.unpack("<I", _read_exact(fh, 4, path))
-                fh.seek(8, 1)  # tensor data offset; payload never read
+                _read_exact(fh, 8, path)  # tensor data offset; payload never read
                 tensors.append({"name": name, "dims": dims, "type": type_id})
     except struct.error as exc:
         raise InspectError(f"{path.name}: malformed GGUF header") from exc
@@ -225,7 +225,6 @@ def _nvfp4_embed_scale(header):
     findings = []
     md = header["metadata"]
     names = {t["name"] for t in header["tensors"]}
-    md_text = json.dumps(md, default=str).lower()
     for t in header["tensors"]:
         if t["name"] not in _EMBED_NAMES and not t["name"].endswith("token_embd.weight"):
             continue
@@ -239,7 +238,6 @@ def _nvfp4_embed_scale(header):
             "token_embd" in k.lower() and any(h in k.lower() for h in _SCALE_HINTS)
             for k in md
         )
-        has_scale = has_scale or ("nvfp4" in md_text and "scale" in md_text)
         if not has_scale:
             findings.append({"rule": "nvfp4-embed-scale", "tensor": t["name"],
                              "detail": "NVFP4/MXFP4 token_embd without global-scale tensor/metadata"})
