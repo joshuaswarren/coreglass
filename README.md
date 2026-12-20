@@ -253,6 +253,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
 | any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
+| omarchy-mlx | stderr capture with `SDPA-ONEDISP refuse=` lines (`MLX_OMARCHY_SDPA_ONEDISP_DEBUG`) | per-clause refusal census for the one-dispatch decode-SDPA gate, with the gate-value signature behind each veto |
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
 last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on

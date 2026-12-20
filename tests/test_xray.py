@@ -1282,6 +1282,38 @@ class AneIslands(unittest.TestCase):
         self.assertTrue(any(c["unit"] == "calls" for c in rec["compile"]))
 
 
+ONEDISP_LOG = """mlx: some earlier log line
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=512 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=513 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=kv_offsets4 inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=8 kv=2 hd=128/128 k_len=4096 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+"""
+
+
+class OnedispTrace(unittest.TestCase):
+    def test_refusal_census_by_clause(self):
+        rec = parsed(ONEDISP_LOG, "decode-stderr.log")
+        self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-mlx", "onedisp-trace"))
+        self.assertEqual(rec["meta"]["refused_calls"], 3)
+        self.assertEqual(rec["meta"]["reasons"], ["heads", "kv_offsets4"])
+        heads = row(rec["attribution"], "onedisp refusals on clause `heads`")
+        self.assertEqual(heads["value"], 2)
+        self.assertAlmostEqual(heads["share"], 2 / 3, places=3)
+        self.assertIn("k_len=512", heads["note"])
+        total = row(rec["attribution"], "onedisp refused opt-in calls")
+        self.assertEqual(total["value"], 3)
+        self.assertTrue(any("accepted call" in f for f in rec["flags"]))
+
+    def test_no_marker_lines_is_not_this_receipt(self):
+        self.assertIsNone(parsed("plain stderr noise\nno markers here\n", "x.log"))
+
+    def test_malformed_marker_line_is_counted_and_flagged(self):
+        rec = parsed("SDPA-ONEDISP refused to say why\n"
+                     "SDPA-ONEDISP refuse=env inputs=3\n", "x.log")
+        self.assertEqual(rec["meta"]["malformed_lines"], 1)
+        self.assertEqual(rec["meta"]["refused_calls"], 1)
+        self.assertTrue(any("did not parse" in f for f in rec["flags"]))
+
+
 class Cli(unittest.TestCase):
     def test_xray_reads_a_trace_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:

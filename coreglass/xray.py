@@ -96,6 +96,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
                        kernel launches — flags an autotune memset injected
                        before a split_k>1 GEMM, and whether all TP ranks
                        show it (consensus) or only some (divergence)
+  onedisp trace        stderr capture with `SDPA-ONEDISP refuse=` lines
+                       (MLX_OMARCHY_SDPA_ONEDISP_DEBUG): per-clause refusal
+                       census with the gate-value signatures for each veto
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
 
@@ -2548,6 +2551,62 @@ def _ring_timeline(text, path):
     return out
 
 
+_ONEDISP_ROW = re.compile(r"^SDPA-ONEDISP refuse=(\S+)((?: +\w+=\S+)*)\s*$")
+_ONEDISP_FIELD = re.compile(r"(\w+)=(\S+)")
+
+
+def _onedisp_text(text, path):
+    """omarchy-mlx SDPA-ONEDISP debug lines (omarchy-mlx#985): a stderr capture from a
+    decode run under MLX_OMARCHY_SDPA_ONEDISP=1 + MLX_OMARCHY_SDPA_ONEDISP_DEBUG=1 prints
+    `SDPA-ONEDISP refuse=<clause> <gate fields>` once per refused opt-in call. This
+    receipt counts refusals by clause and keeps the distinct gate-value signatures, so
+    the clause that vetoes real-decode shapes is visible without a debugger. An accepted
+    call prints nothing: only refused clauses appear."""
+    src = _src(path)
+    per_reason = {}   # reason -> [count, {(fields minus refuse) signature: n}]
+    refused = 0
+    malformed = 0
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or "SDPA-ONEDISP" not in ln:
+            continue
+        m = _ONEDISP_ROW.match(ln)
+        if not m:
+            malformed += 1
+            continue
+        refused += 1
+        reason, rest = m.group(1), m.group(2)
+        fields = _ONEDISP_FIELD.findall(rest)
+        sig = " ".join(f"{k}={v}" for k, v in fields)
+        count, sigs = per_reason.setdefault(reason, [0, {}])
+        count += 1
+        sigs[sig] = sigs.get(sig, 0) + 1
+        per_reason[reason][0] = count
+    if not refused and not malformed:
+        return None
+    out = {"tool": "omarchy-mlx", "kind": "onedisp-trace", "attribution": [],
+           "headroom": [], "flags": [], "meta": {}}
+    for reason, (count, sigs) in sorted(per_reason.items(), key=lambda kv: -kv[1][0]):
+        top = sorted(sigs.items(), key=lambda kv: -kv[1])
+        note = "; ".join(f"({n}x) {s}" for s, n in top[:4])
+        out["attribution"].append(_att(
+            "gpu", f"onedisp refusals on clause `{reason}`", count, "calls", src,
+            share=round(count / refused, 4) if refused else None,
+            note=note or None))
+    out["attribution"].append(_att(
+        "gpu", "onedisp refused opt-in calls", refused, "calls", src,
+        note=f"{len(per_reason)} distinct clause(s): "
+             + ", ".join(sorted(per_reason)) if per_reason else None))
+    out["meta"] = {"refused_calls": refused, "reasons": sorted(per_reason),
+                   "malformed_lines": malformed}
+    if malformed:
+        out["flags"].append(f"{malformed} SDPA-ONEDISP lines did not parse: "
+                            "a changed debug format reads as absent refusals")
+    out["flags"].append("only refused opt-in calls print: an accepted call (or a run with "
+                        "MLX_OMARCHY_SDPA_ONEDISP_DEBUG unset) leaves no line")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # v0.3 diagnostics: ODR duplicates, spill cliffs, CP-KV, bandwidth profiler
 # ---------------------------------------------------------------------------
@@ -3404,6 +3463,9 @@ def parse(path):
                 return _sushi_timeline(records, bad, path)
             if any("counter-value" in r and "event" in r for r in records[:50]):
                 return _perf_stat(_perf_json_rows(records), path)
+    onedisp = _onedisp_text(text, path)
+    if onedisp:
+        return onedisp
     perf = _perf_stat_text(text, path)
     if perf:
         return perf
