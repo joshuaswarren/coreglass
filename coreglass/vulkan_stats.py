@@ -58,6 +58,7 @@ _STAT_KEYS = {
     "spilled sgprs": "spilled_sgprs", "spilled sgpr": "spilled_sgprs",
     "spilled": "spilled", "spills": "spilled", "spill": "spilled",
     "code size": "code_size",
+    "wave": "waves_per_cu",
     "waves per cu": "waves_per_cu", "max waves": "waves_per_cu",
     "waves": "waves_per_cu",
 }
@@ -97,9 +98,11 @@ def parse_shaderstats(text):
             unit = (kv_m.group(3) or "").lower()
             if val is None:
                 continue
-            if key in ("wave", "wavesize") or key.startswith("wave"):
-                if val in (32, 64):
-                    cur["wave"] = val
+            # wave-mode keys only — "waves"/"waves per cu"/"max waves" must
+            # fall through to _STAT_KEYS (a startswith("wave") test steals
+            # waves_per_cu before the map sees it)
+            if key in ("wave", "wavesize", "wave64", "wave32") and val in (32, 64):
+                cur["wave"] = val
                 cur["_has_stats"] = True
                 continue
             field = _STAT_KEYS.get(key)
@@ -122,14 +125,17 @@ def parse_shaderstats(text):
 
 def parse_validation(text):
     """VK_LAYER_KHRONOS_validation lines -> severity counts + quoted messages."""
-    counts, messages = {}, []
+    counts, messages, kept = {}, [], {}
     for line in text.splitlines():
         m = _VALIDATION_RE.search(line)
         if not m:
             continue
         sev = m.group(2).lower()
         counts[sev] = counts.get(sev, 0) + 1
-        if sev in ("error", "warning", "performance") and len(messages) < 10:
+        # cap per severity: a flat cap lets >=10 early warnings crowd out a
+        # later ERROR, and audit() would then report ok despite counts>0
+        if sev in ("error", "warning", "performance") and kept.get(sev, 0) < 10:
+            kept[sev] = kept.get(sev, 0) + 1
             vuid = _VUID_RE.search(line)
             messages.append({"severity": sev,
                              "vuid": vuid.group(1) if vuid else None,
@@ -186,6 +192,12 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
         if msg["severity"] == "error":
             findings.append({"kind": "validation-error",
                              "vuid": msg["vuid"], "line": msg["line"]})
+    err_count = validation["counts"].get("error", 0)
+    err_quoted = sum(1 for m in validation["messages"] if m["severity"] == "error")
+    if err_count > err_quoted:
+        findings.append({"kind": "validation-error", "vuid": None,
+                         "line": f"{err_count - err_quoted} further "
+                                 f"error-severity message(s) not quoted"})
 
     hot = hot_set_check(workset_bytes, l3_bytes)
     if hot.get("finding"):

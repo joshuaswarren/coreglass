@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, remote, weights_audit, xray
-from . import abba_stats, eval as evaluator, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, model_stats, roofline, streaming, verify_ptx, vulkan_stats
+from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kv_cert_probe, locate_error, metal_air_cert, model_stats, roofline, streaming, verify_ptx, vulkan_stats
 
 
 def build(args):
@@ -104,6 +104,35 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
+    if args.metal_air_cert:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--metal-air-cert cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = metal_air_cert.audit(args.metal_air_cert)
+        except (metal_air_cert.CertError, OSError) as exc:
+            parser.error(f"metal-air-cert: {exc}")
+        out = json.dumps(report, indent=1) if args.json else metal_air_cert.audit_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.stream_float_audit:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--stream-float-audit cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = float_audit.audit(args.stream_float_audit,
+                                       include_configs=args.include_configs)
+        except (float_audit.AuditError, OSError) as exc:
+            parser.error(f"stream-float-audit: {exc}")
+        out = json.dumps(report, indent=1) if args.json else float_audit.audit_text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if report["ok"] else 1)
+    if args.include_configs:
+        parser.error("--include-configs needs --stream-float-audit")
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
@@ -600,6 +629,30 @@ def main(argv=None):
     x.add_argument("--audit-kv-min-bpw", type=float, default=gguf_audit.DEFAULT_KV_MIN_BPW,
                    metavar="B", help="with --audit-gguf: minimum bits-per-weight allowed on "
                                      "K/V projection tensors before a warning (default 4.0)")
+    x.add_argument("--metal-air-cert", metavar="FILE", nargs="+",
+                   help="Metal AIR certification (Workbook #206, port of "
+                        "SelfHostedSI/ZeroULP air_cert.py, Apache-2.0): .metal sources are "
+                        "compiled on the host via xcrun metal -S -emit-llvm "
+                        "(-fno-fast-math -ffp-contract=off), .ll/.air files are checked "
+                        "directly — fast-math flags on FP instructions, air.fast_* and "
+                        "llvm.fmuladd.* intrinsics, fast-math fn attributes, "
+                        "air.compile.fast_math_* options, and NAX matmul2d "
+                        "relaxed_precision in all three encodings; "
+                        "coreglass/metal-air-cert/v1 JSON with --json; exit 1 on findings")
+    x.add_argument("--stream-float-audit", metavar="PATH",
+                   help="streaming integer-only BF16/F16 bit audit of a .safetensors "
+                        "shard or model directory (Workbook #206, port of "
+                        "SelfHostedSI/ModelReceipt float_audit.c, Apache-2.0): "
+                        "zero/subnormal/normal/high-scale/inf/nan class counts, "
+                        "sparse-subnormal row-cluster flagging on 2-D tensors, "
+                        "gate_proj<->down_proj pairing, and the mr-leaf-v1 tensor "
+                        "Merkle root; coreglass/stream-float-audit/v1 JSON with "
+                        "--json; exit 1 on findings")
+    x.add_argument("--include-configs", action="store_true",
+                   help="with --stream-float-audit on a model directory: hash the "
+                        "standard companion files, flag weight-capable files next to "
+                        "the shards, and fold mr-config-v1 config leaves into a "
+                        "bundle_merkle_root_sha256")
     x.set_defaults(fn=lambda a: _xray_cmd(a, x))
 
     roof = sub.add_parser("roofline", help="model a GPU throughput ceiling and latency floor without a GPU")

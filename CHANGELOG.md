@@ -4,12 +4,44 @@
 
 ### Fixed
 
+- `xray --vulkan-stats` two edge cases from the #98 review. The validation
+  message quote cap is now per severity: >=10 early WARNINGs can no longer
+  crowd out a later ERROR, and `audit()` cross-checks `counts.error` so an
+  unquoted error still produces a `validation-error` finding. And
+  `Waves:`/`Waves per CU:`/`Max Waves:` rows now reach `waves_per_cu`
+  instead of being stolen by the Wave32/Wave64 mode test that ran first
+  (exact-key match, plural keys fall through to the stat map).
+
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
 
 ### Added
+
+- `coreglass xray --metal-air-cert FILE [...]` certifies Apple Metal AIR
+  (Workbook #206, ported with attribution from SelfHostedSI/ZeroULP
+  `air_cert.py`, Apache-2.0): `.metal` sources compile on the host via
+  `xcrun -sdk macosx metal -std=metal4.0 -fno-fast-math
+  -ffp-contract=off -S -emit-llvm`, `.ll`/`.air` files check directly —
+  fast-math flags on FP instructions, `air.fast_*` and `llvm.fmuladd.*`
+  intrinsics, fast-math function attributes, `air.compile.fast_math_*`
+  options, and NAX `matmul2d` `relaxed_precision` in all three encodings
+  (descriptor constant, Itanium mangling, tensorops call arg). Schema
+  `coreglass/metal-air-cert/v1`; exit 1 on findings, 2 without a toolchain.
+
+- `coreglass xray --stream-float-audit PATH [--include-configs]` is a
+  streaming integer-only BF16/F16 bit audit of safetensors (Workbook #206,
+  ported with attribution from SelfHostedSI/ModelReceipt `float_audit.c`
+  and `modelreceipt.c`, Apache-2.0): per-tensor
+  zero/subnormal/normal/high-scale/inf/nan class counts computed from raw
+  bits (immune to FZ/rounding/fast-math), the sparse-subnormal row-cluster
+  flag on 2-D tensors (`sub>=1, no normal/inf/nan, nonzero*100 < cols`),
+  `gate_proj`<->`down_proj` pairing, per-tensor sha256 and the `mr-leaf-v1`
+  model-wide Merkle root. `--include-configs` hashes the standard
+  companion files, flags weight-capable files next to the shards, and
+  folds `mr-config-v1` leaves into `bundle_merkle_root_sha256`. Schema
+  `coreglass/stream-float-audit/v1`; exit 1 on findings.
 
 - `coreglass xray --vulkan-stats FILE [...]` parses Mesa
   `RADV_DEBUG=shaderstats` and `VK_LAYER_KHRONOS_validation` text captures
