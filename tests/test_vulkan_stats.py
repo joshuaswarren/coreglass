@@ -66,6 +66,17 @@ class ParseShaderStats(unittest.TestCase):
         self.assertEqual(second["stage"], "fs_main")
         self.assertEqual(second["lds"], 4096)
 
+    def test_blocks_without_blank_separator_kept(self):
+        # real RADV dumps don't always blank-line-separate blocks — a new
+        # stage header must flush the finished block, not drop it
+        text = ("Shader Stats for vs_main\nVGPRS: 24\nSpilled VGPRs: 0\n"
+                "Shader Stats for fs_bad\nVGPRS: 32\nSpilled VGPRs: 8\n"
+                "Shader Stats for cs_tail\nVGPRS: 16\nSpilled VGPRs: 0\n")
+        shaders = vs.parse_shaderstats(text)
+        self.assertEqual([s["stage"] for s in shaders],
+                         ["vs_main", "fs_bad", "cs_tail"])
+        self.assertEqual(shaders[1]["spilled_vgprs"], 8)
+
     def test_spill_scratch_detected(self):
         shaders = vs.parse_shaderstats(SHADERSTATS_SPILL)
         self.assertEqual(len(shaders), 1)

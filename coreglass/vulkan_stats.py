@@ -78,9 +78,13 @@ def parse_shaderstats(text):
         stage_m = _STAGE_RE.search(line)
         kv_m = _KV_RE.match(line)
         if stage_m and not kv_m:
-            # a new stage header: start a fresh shader block only once stats
-            # actually arrive under it (headers can nest e.g. "Shader: vs")
-            if cur is None or cur.get("_has_stats"):
+            # a new stage header: flush the finished block if it has stats,
+            # else rename the still-empty one (headers can nest e.g.
+            # "Shader: vs")
+            if cur is not None and cur.get("_has_stats"):
+                shaders.append(cur)
+                cur = None
+            if cur is None:
                 cur = {"stage": stage_m.group(1).strip()}
             else:
                 cur["stage"] = stage_m.group(1).strip()
