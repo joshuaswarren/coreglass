@@ -29,6 +29,10 @@
   calibration (`--context` sets the prefill length and KV table marks).
   Unknown ggml types and missing metadata refuse honestly into `unmodeled`/
   `assumptions` instead of guessing.
+- `coreglass inspect-gguf [FILE]` — header-only GGUF health checks (Workbook #176):
+  QAT/metadata mismatch and Q4_K grid traps, Muse-Glimmer-1.5 ``bf16(w+1)`` RMSNorm
+  canary (~0.0037 nats KL band), and NVFP4 ``token_embd`` global-scale guard; exit 1
+  on findings (`coreglass/gguf-inspect/v1`).
 
 - `coreglass eval` scores receipts and isolated host probes for dynamic swarm scaling
   (Workbooks #143/#145). Offline, `coreglass eval roof.json xray.json` emits NANOCLIMB_SCORE
