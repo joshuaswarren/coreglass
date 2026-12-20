@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, compare, doctor, export, guards, hawkeye, ingest, ledger, live, remote, weights_audit, xray
-from . import eval as evaluator, gate, locate_error, roofline, streaming, verify_ptx
+from . import eval as evaluator, gate, locate_error, model_stats, roofline, streaming, verify_ptx
 
 
 def build(args):
@@ -122,16 +122,40 @@ def _preflight_cmd(args):
                       "\n".join(f"{k}: {p['name']} ({p['tensor_gemm_dtype']})" for k, p in devices.items()))
                 return
             profile = roofline.load_profile(args.gpu)
-            report = roofline.calculate(profile, args.flops, args.bytes, stages=args.stages,
-                                        measured_ms=args.measured_ms)
-            chip = report["profile"]["name"]
-            precision = profile.get("tensor_gemm_dtype", "precision unspecified")
-            message = (f"{chip} ({precision}): modeled {report['bound']} limit, "
-                       f"{report['ceiling_tflops']:.6g} TFLOP/s ceiling, {report['floor_ms']:.6g} ms floor\n"
-                       f"Intensity {report['arithmetic_intensity']:.6g} FLOP/B, "
-                       f"ridge {report['ridge_flops_per_byte']:.6g} FLOP/B")
-            if args.measured_ms is not None:
-                message += f"\nMeasured {args.measured_ms:g} ms, speedup ceiling {report['speedup_ceiling']:.4g}x"
+            if args.model is not None:
+                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages)):
+                    args.parser.error("--model replaces --flops/--bytes/--measured-ms/--stages")
+                stats = model_stats.model_stats(args.model)
+                report = roofline.model_bounds(profile, stats, context=args.context)
+                chip = report["profile"]["name"]
+                dec, pre = report["decode"], report["prefill"]
+                who = stats.get("model") or args.model.name
+                gb = stats["weight_bytes"] / 1e9
+                ptb = stats["per_token_bytes"] / 1e9
+                kv_s = ""
+                if stats.get("kv_bytes_per_token"):
+                    kv_s = ", KV %.4g KB/token" % (stats["kv_bytes_per_token"] / 1e3)
+                message = ("%s on %s: decode %s limit, %.4g tok/s ceiling; "
+                           "prefill@%d %s limit, %.4g tok/s\n"
+                           "%.3g GB weights, %.3g GB/token%s"
+                           % (chip, who, dec["bound"], dec["tps_ceiling"],
+                              args.context, pre["bound"], pre["tps_ceiling"],
+                              gb, ptb, kv_s))
+                for line in stats.get("assumptions", []):
+                    message += "\nassumption: " + line
+                for line in stats.get("unmodeled", []):
+                    message += "\nunmodeled: " + line
+            else:
+                report = roofline.calculate(profile, args.flops, args.bytes, stages=args.stages,
+                                            measured_ms=args.measured_ms)
+                chip = report["profile"]["name"]
+                precision = profile.get("tensor_gemm_dtype", "precision unspecified")
+                message = (f"{chip} ({precision}): modeled {report['bound']} limit, "
+                           f"{report['ceiling_tflops']:.6g} TFLOP/s ceiling, {report['floor_ms']:.6g} ms floor\n"
+                           f"Intensity {report['arithmetic_intensity']:.6g} FLOP/B, "
+                           f"ridge {report['ridge_flops_per_byte']:.6g} FLOP/B")
+                if args.measured_ms is not None:
+                    message += f"\nMeasured {args.measured_ms:g} ms, speedup ceiling {report['speedup_ceiling']:.4g}x"
         elif args.command == "verify-ptx":
             log = args.ptxas_log
             report = verify_ptx.verify(args.path.read_text(), str(args.path),
@@ -156,7 +180,7 @@ def _preflight_cmd(args):
             if args.json:
                 message = payload
         print(message)
-    except (OSError, ValueError, OverflowError) as exc:
+    except (OSError, ValueError, OverflowError, model_stats.StatsError) as exc:
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -449,6 +473,10 @@ def main(argv=None):
     roof.add_argument("--bytes", type=float, help="total bytes read and written (required for calculation)")
     roof.add_argument("--stages", type=_positive_int, help="serial stages, for profiles with tau_graph in seconds")
     roof.add_argument("--measured-ms", type=float, help="compare an observed latency against the modeled floor")
+    roof.add_argument("--model", type=Path, help="GGUF file or safetensors model directory: derive the "
+                                                "decode/prefill memory-roofline from its header (zero-GPU)")
+    roof.add_argument("--context", type=int, default=8192,
+                      help="prompt length for the prefill bound and KV table (default %(default)s)")
 
     ptx = sub.add_parser("verify-ptx", help="gate PTX on barriers, WGMMA ordering and spill risks; exit 1 on findings")
     ptx.add_argument("path", type=Path, help="PTX assembly with one or more .entry kernels")

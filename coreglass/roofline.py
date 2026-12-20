@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 
+from . import model_stats
+
 SCHEMA = "coreglass/roofline/v1"
 _PROFILES = Path(__file__).with_name("profiles")
 
@@ -49,7 +51,7 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
             raise ValueError("stages must be a positive integer")
         limits["launch"] = stages * _positive(profile.get("tau_graph"), "tau_graph (seconds per stage)")
     floor = _positive(max(limits.values()), "latency floor")
-    bound = max(limits, key=limits.get) if list(limits.values()).count(floor) == 1 else "balanced"
+    bound = max(limits, key=lambda k: limits[k]) if list(limits.values()).count(floor) == 1 else "balanced"
     # Do not copy unrelated machine metadata from a user-supplied calibration into a shared receipt.
     fields = ("F", "BW", "tensor_gemm_dtype", "tau_graph", "calibration", "sources", "prov")
     calibration = {key: profile[key] for key in fields if key in profile}
@@ -66,4 +68,72 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
         result["speedup_ceiling"] = measured_ms / result["floor_ms"]
     if any(isinstance(v, float) and not math.isfinite(v) for v in result.values()):
         raise ValueError("roofline result exceeds the numeric range")
+    return result
+
+
+MODEL_SCHEMA = "coreglass/model-roofline/v1"
+
+
+def model_bounds(profile, stats, context=8192):
+    """Roofline bounds derived from a model header, without a GPU.
+
+    ``stats`` is a ``coreglass/model-stats/v1`` report (see model_stats.py):
+    per-token decode traffic and parameter count from the file's own header.
+    Decode models one generated token at ``context`` (weight traffic plus a
+    full KV-cache read of ``kv_bytes_per_token × context``). Prefill models
+    ``context`` prompt tokens amortizing the weight read across the batch.
+    KV traffic assumes the F16 cache the stats report declares. Prefill FLOPs
+    use ``2×params×context`` only; attention ``O(context²)`` is disclosed
+    under ``assumptions`` when dims are incomplete.
+    """
+    if not isinstance(stats, dict) or stats.get("schema") != model_stats.SCHEMA:
+        raise ValueError(f"stats must be a {model_stats.SCHEMA} report")
+    name = profile.get("name") or profile.get("device_name") or profile.get("device")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("profile requires a device name")
+    _positive(profile.get("F"), "F (FLOP/s)")
+    _positive(profile.get("BW"), "BW (bytes/s)")
+    pt_bytes = float(_positive(stats.get("per_token_bytes"), "per_token_bytes"))
+    pt_params = float(_positive(stats.get("per_token_params"), "per_token_params"))
+    kv_raw = stats.get("kv_bytes_per_token")
+    kv_bytes = 0.0
+    if kv_raw is not None:
+        kv_bytes = float(_positive(kv_raw, "kv_bytes_per_token", allow_zero=True))
+    if type(context) is not int or context < 1:
+        raise ValueError("context must be a positive integer")
+
+    kv_term = kv_bytes * context
+    decode_bytes = pt_bytes + kv_term
+    decode = calculate(profile, 2 * pt_params, decode_bytes)
+    prefill = calculate(profile, 2 * pt_params * context, pt_bytes + kv_term)
+    model_block = {k: stats[k] for k in
+                   ("file", "format", "model", "tensor_count", "elements",
+                    "weight_bytes", "per_token_bytes", "per_token_params",
+                    "kv_bytes_per_token", "dims", "assumptions", "unmodeled")
+                   if k in stats}
+    assumptions = list(model_block.get("assumptions") or [])
+    assumptions.append(
+        "prefill FLOPs use 2×per_token_params×context only; self-attention "
+        "O(context²) omitted — compute ceiling optimistic at long context on GQA models")
+    model_block["assumptions"] = assumptions
+    result = {
+        "schema": MODEL_SCHEMA, "prov": "modeled",
+        "profile": decode["profile"],
+        "model": model_block,
+        "context": context,
+        "decode": {"flops": 2 * pt_params, "bytes": decode_bytes,
+                   "bound": decode["bound"], "floor_ms": decode["floor_ms"],
+                   "tps_ceiling": 1000.0 / decode["floor_ms"]},
+        "prefill": {"context": context, "flops": 2 * pt_params * context,
+                    "bytes": pt_bytes + kv_term,
+                    "bound": prefill["bound"], "floor_ms": prefill["floor_ms"],
+                    "tps_ceiling": context * 1000.0 / prefill["floor_ms"]},
+    }
+    if kv_bytes:
+        marks = [1024, 8192, 32768, 131072, 1048576]
+        marks = sorted({m for m in marks if m <= context} | {context})
+        result["kv_bytes_at"] = {str(m): kv_bytes * m for m in marks}
+    if any(isinstance(v, float) and not math.isfinite(v)
+           for r in (result["decode"], result["prefill"]) for v in r.values()):
+        raise ValueError("model roofline result exceeds the numeric range")
     return result

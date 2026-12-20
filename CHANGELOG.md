@@ -11,6 +11,17 @@
 
 ### Added
 
+- `coreglass roofline --model FILE` prices a checkpoint before it ever reaches a GPU:
+  GGUF v2/v3 and safetensors headers are parsed clean-room (stdlib only) into a
+  `coreglass/model-stats/v1` report — weight payload bytes, per-decode-token traffic
+  (weights minus the embedding table plus the looked-up row, minus never-active
+  experts when `expert_used_count`/`num_experts_per_tok` is declared), and
+  KV-cache bytes per context position (F16 cache assumption). `model_bounds`
+  then models decode tok/s and prefill tok/s ceilings against any bundled
+  calibration (`--context` sets the prefill length and KV table marks).
+  Unknown ggml types and missing metadata refuse honestly into `unmodeled`/
+  `assumptions` instead of guessing.
+
 - `coreglass eval` scores receipts and isolated host probes for dynamic swarm scaling
   (Workbooks #143/#145). Offline, `coreglass eval roof.json xray.json` emits NANOCLIMB_SCORE
   (100 * mean climb efficiency: clamp(y*/y) over roofline cost rows, y/y* over X-ray headroom

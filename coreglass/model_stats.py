@@ -1,0 +1,326 @@
+"""Zero-GPU weight-file statistics for memory-roofline bounds.
+
+Reads only the headers of a model file — a GGUF blob or the safetensors
+shards beside a ``config.json`` — and reports the numbers a roofline needs:
+total weight payload, the bytes one decode step touches (weights minus the
+embedding table plus the one looked-up row, minus never-active experts when
+the checkpoint declares them), and the KV-cache bytes one context position
+costs. No GPU, no tensor data pages beyond the header region.
+
+Honesty rules: an unknown GGML type or missing metadata never guesses —
+the affected share lands in ``unmodeled`` with a reason, and bound-relevant
+shortcuts (e.g. counting every expert because the MoE shape is unknown)
+are recorded under ``assumptions``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+
+from . import weights_audit
+
+SCHEMA = "coreglass/model-stats/v1"
+
+
+class StatsError(Exception):
+    """An honest refusal: the header cannot answer for this input."""
+
+
+# ggml type id -> (name, elements per block, bytes per block)
+GGML_TYPES = {
+    0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20),
+    4: ("Q4_2", 32, 20), 5: ("Q4_3", 32, 20), 6: ("Q5_0", 32, 22), 7: ("Q5_1", 32, 24),
+    8: ("Q8_0", 32, 34), 9: ("Q8_1", 32, 40), 10: ("Q2_K", 256, 84),
+    11: ("Q3_K", 256, 110), 12: ("Q4_K", 256, 144), 13: ("Q5_K", 256, 176),
+    14: ("Q6_K", 256, 210), 15: ("Q8_K", 256, 292), 16: ("IQ2_XXS", 256, 66),
+    17: ("IQ2_XS", 256, 74), 18: ("IQ3_XXS", 256, 98), 19: ("IQ1_S", 256, 50),
+    20: ("IQ4_NL", 32, 18), 21: ("IQ3_S", 256, 110), 22: ("IQ2_S", 256, 82),
+    23: ("IQ4_XS", 256, 136), 24: ("I8", 1, 1), 25: ("I16", 1, 2),
+    26: ("I32", 1, 4), 27: ("I64", 1, 8), 28: ("F64", 1, 8),
+    29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 32: ("TQ1_0", 256, 54),
+    33: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17),
+}
+
+_GGUF_SCALARS = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2),
+                 4: ("<I", 4), 5: ("<i", 4), 6: ("<f", 4), 7: ("<B", 1),
+                 10: ("<Q", 8), 11: ("<q", 8), 12: ("<d", 8)}
+
+# Metadata keys each architecture prefix uses for the decode-traffic model.
+# {arch}.attention.* under GGUF; HF config.json uses the right-hand names.
+_CONFIG_KEYS = {
+    "layers": ("num_hidden_layers", "n_layers", "n_layer"),
+    "heads": ("num_attention_heads", "n_head", "n_heads"),
+    "kv_heads": ("num_key_value_heads", "n_head_kv", "n_kv_heads"),
+    "head_dim": ("head_dim",),
+    "hidden": ("hidden_size", "n_embd", "d_model"),
+    "vocab": ("vocab_size",),
+    "experts": ("n_routed_experts", "num_local_experts", "n_expert",
+                "moe_num_experts", "num_experts"),
+    "experts_used": ("num_experts_per_tok", "n_expert_used", "moe_top_k",
+                     "num_selected_experts"),
+}
+
+# Embedding tables are looked up, not streamed: HF suffixes plus the GGUF
+# `token_embd.weight`. The lm_head (`output.weight`) IS streamed per token.
+_EMBED_HINTS = weights_audit.EMBED_SUFFIXES + ("token_embd.weight",)
+# Routed expert weights only — shared experts fire every token, they count as body.
+_EXPERT_HINTS = ("_exps", ".experts.")
+
+
+def _string(buf, pos):
+    (n,) = struct.unpack_from("<Q", buf, pos)
+    pos += 8
+    return buf[pos:pos + n].decode("utf-8", "replace"), pos + n
+
+
+def _gguf_value(buf, pos, kind):
+    if kind == 8:
+        return _string(buf, pos)
+    if kind == 9:
+        (elem,) = struct.unpack_from("<I", buf, pos)
+        (count,) = struct.unpack_from("<Q", buf, pos + 4)
+        pos += 12
+        if count > 1 << 20:
+            raise StatsError(f"GGUF metadata array over {1 << 20} elements")
+        out = []
+        for _ in range(count):
+            v, pos = _gguf_value(buf, pos, elem)
+            out.append(v)
+        return out, pos
+    spec = _GGUF_SCALARS.get(kind)
+    if spec is None:
+        raise StatsError(f"unknown GGUF metadata type {kind}")
+    (v,) = struct.unpack_from(spec[0], buf, pos)
+    return (v == 1 if kind == 7 else v), pos + spec[1]
+
+
+_GGUF_HEAD = 4 << 20
+_GGUF_HEAD_MAX = 64 << 20
+
+
+def _gguf_parse(buf, path):
+    if len(buf) < 24 or buf[:4] != b"GGUF":
+        raise StatsError(f"{path.name}: not a GGUF file")
+    version, n_tensors, n_kv = struct.unpack_from("<IQQ", buf, 4)
+    if version not in (2, 3):
+        raise StatsError(f"{path.name}: unsupported GGUF version {version}")
+    pos = 24
+    metadata = {}
+    for _ in range(n_kv):
+        key, pos = _string(buf, pos)
+        (kind,) = struct.unpack_from("<I", buf, pos)
+        pos += 4
+        metadata[key], pos = _gguf_value(buf, pos, kind)
+    tensors = []
+    for _ in range(n_tensors):
+        name, pos = _string(buf, pos)
+        (n_dims,) = struct.unpack_from("<I", buf, pos)
+        pos += 4
+        dims = list(struct.unpack_from(f"<{n_dims}Q", buf, pos))
+        pos += 8 * n_dims
+        (type_id,) = struct.unpack_from("<I", buf, pos)
+        pos += 12  # 4-byte type + 8-byte offset; payload itself is never read
+        tensors.append({"name": name, "dims": dims, "type": type_id})
+    return {"version": version, "metadata": metadata, "tensors": tensors}
+
+
+def gguf_header(path):
+    """GGUF v2/v3 header: {version, metadata, tensors:[{name,dims,type,...}]}.
+
+    Reads at most the header and tensor-info region, growing a 4 MiB window to
+    64 MiB when a large metadata section (tokenizer vocab/merges) runs past the
+    first read. Tensor payload is never touched — byte counts come from the
+    declared shapes and ggml block sizes."""
+    path = Path(path)
+    with open(path, "rb") as fh:
+        size = _GGUF_HEAD
+        while True:
+            fh.seek(0)
+            buf = fh.read(size)
+            try:
+                return _gguf_parse(buf, path)
+            except struct.error:
+                if len(buf) < size or size >= _GGUF_HEAD_MAX:
+                    raise StatsError(
+                        f"{path.name}: truncated or oversized GGUF header") from None
+                size *= 2
+
+
+def _find(keys, *sources):
+    for source in sources:
+        for k in keys:
+            v = source.get(k)
+            if isinstance(v, int) and v > 0:
+                return v
+    return None
+
+
+def _hf_config(path):
+    path = Path(path)
+    cfg = (path if path.is_dir() else path.parent) / "config.json"
+    if not cfg.is_file():
+        return None
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tensor_bytes(dtype, elems):
+    spec = weights_audit._DTYPES.get(dtype)
+    return None if spec is None or spec[0] is None else spec[1] * elems
+
+
+def _classify(name):
+    lname = name.lower()
+    if any(h in lname for h in _EXPERT_HINTS):
+        return "expert"
+    if any(lname.endswith(h) for h in _EMBED_HINTS):
+        return "embed"
+    return "body"
+
+
+def model_stats(path):
+    """`coreglass/model-stats/v1` for one GGUF file or a model directory/file
+    of safetensors beside a ``config.json``."""
+    path = Path(path)
+    if path.suffix.lower() == ".safetensors" or path.is_dir():
+        return _safetensors_stats(path)
+    return _gguf_stats(path)
+
+
+def _gguf_stats(path):
+    header = gguf_header(path)
+    md = header["metadata"]
+    arch = md.get("general.architecture")
+    prefix = f"{arch}." if arch else ""
+    tensors, unmodeled = [], []
+    expert_bytes = body_bytes = embed_bytes = 0
+    expert_elems = body_elems = embed_elems = 0
+    elements = 0
+    for t in header["tensors"]:
+        elems = math.prod(t["dims"]) if t["dims"] else 1
+        spec = GGML_TYPES.get(t["type"])
+        if spec is None:
+            unmodeled.append("tensor %s: unknown ggml type %s" % (t["name"], t["type"]))
+            continue
+        tb = math.ceil(elems / spec[1]) * spec[2]
+        tensors.append({"name": t["name"], "type": spec[0], "elements": elems, "bytes": tb})
+        elements += elems
+        kind = _classify(t["name"])
+        if kind == "expert":
+            expert_bytes += tb
+            expert_elems += elems
+        elif kind == "embed":
+            embed_bytes += tb
+            embed_elems += elems
+        else:
+            body_bytes += tb
+            body_elems += elems
+    dims = {
+        "layers": _find((f"{prefix}block_count",), md),
+        "heads": _find((f"{prefix}attention.head_count",), md),
+        "kv_heads": _find((f"{prefix}attention.head_count_kv",), md),
+        "head_dim": _find((f"{prefix}attention.key_length",), md),
+        "hidden": _find((f"{prefix}embedding_length",), md),
+        "vocab": None,  # resolved below from the embedding table shape
+        "experts": _find((f"{prefix}expert_count",), md),
+        "experts_used": _find((f"{prefix}expert_used_count",), md),
+    }
+    kv_list = md.get(f"{prefix}attention.head_count_kv")
+    if isinstance(kv_list, list):
+        dims["kv_heads"] = max(kv_list) if kv_list else None
+    hidden = dims.get("hidden")
+    emb = next((t for t in header["tensors"]
+                if t["name"] == "token_embd.weight"), None)
+    if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
+        dims["vocab"] = emb["dims"][1]
+    return _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
+                   (body_elems, expert_elems, embed_elems), dims,
+                   md.get("general.name") or arch, unmodeled)
+
+
+def _safetensors_stats(path):
+    root = Path(path) if Path(path).is_dir() else Path(path).parent
+    shards = sorted(root.glob("*.safetensors"))
+    if not shards:
+        raise StatsError(f"{root}: no .safetensors shards to read")
+    tensors, unmodeled = [], []
+    elements = 0
+    expert_bytes = body_bytes = embed_bytes = 0
+    expert_elems = body_elems = embed_elems = 0
+    for shard in shards:
+        index, _hlen, _ds = weights_audit.safetensors_index(shard)
+        for name, meta in index.items():
+            elems = math.prod(meta["shape"]) if meta["shape"] else 1
+            tb = _tensor_bytes(meta["dtype"], elems)
+            if tb is None:
+                unmodeled.append("tensor %s: unmodeled dtype %s" % (name, meta["dtype"]))
+                continue
+            tensors.append({"name": name, "type": meta["dtype"], "elements": elems, "bytes": tb})
+            elements += elems
+            kind = _classify(name)
+            if kind == "expert":
+                expert_bytes += tb
+                expert_elems += elems
+            elif kind == "embed":
+                embed_bytes += tb
+                embed_elems += elems
+            else:
+                body_bytes += tb
+                body_elems += elems
+    cfg = _hf_config(root)
+    dims = {k: _find(keys, cfg or {}) for k, keys in _CONFIG_KEYS.items()}
+    if dims["head_dim"] is None and dims["hidden"] and dims["heads"]:
+        dims["head_dim"] = dims["hidden"] // dims["heads"]
+    label = None
+    if cfg:
+        label = cfg.get("model_type") or cfg.get("_name_or_path")
+    return _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
+                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled)
+
+
+def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled):
+    body_bytes, expert_bytes, embed_bytes = byt
+    body_elems, expert_elems, embed_elems = ele
+    assumptions = []
+    total = body_bytes + expert_bytes + embed_bytes
+    # Per decode step: every weight once, except the embedding table (only the
+    # looked-up row) and the routed experts (only the active share).
+    hidden = dims.get("hidden")
+    vocab = dims.get("vocab")
+    share_b = embed_bytes / vocab if embed_bytes and vocab else 0
+    share_e = embed_elems / vocab if embed_elems and vocab else 0
+    used, experts = dims.get("experts_used"), dims.get("experts")
+    if expert_bytes and used and experts:
+        frac = used / experts
+    else:
+        frac = 1.0
+        if expert_bytes:
+            assumptions.append("all expert weights counted (expert_used_count unknown): "
+                               "decode traffic is an upper bound, tps a lower bound")
+    per_token = body_bytes + int(expert_bytes * frac) + int(share_b)
+    per_token_params = body_elems + int(expert_elems * frac) + int(share_e)
+    report = {
+        "schema": SCHEMA, "prov": "measured", "file": str(Path(path)),
+        "format": fmt, "model": label, "tensor_count": len(tensors),
+        "elements": elements, "weight_bytes": total,
+        "per_token_bytes": per_token, "per_token_params": per_token_params,
+        "dims": {k: v for k, v in dims.items() if v is not None},
+        "assumptions": assumptions, "unmodeled": unmodeled,
+    }
+    kv = None
+    layers, kv_heads, head_dim = dims.get("layers"), dims.get("kv_heads"), dims.get("head_dim")
+    if layers and head_dim:
+        # KV assumes an F16 cache (the common runtime default); 2 bytes per element.
+        kv = 2 * layers * (kv_heads or dims.get("heads") or 0) * head_dim * 2
+        if not kv:
+            kv = None
+        else:
+            assumptions.append("kv_bytes_per_token assumes an F16 KV cache")
+    report["kv_bytes_per_token"] = kv
+    return report

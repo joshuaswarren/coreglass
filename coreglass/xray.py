@@ -3463,12 +3463,12 @@ def parse(path):
                 return _sushi_timeline(records, bad, path)
             if any("counter-value" in r and "event" in r for r in records[:50]):
                 return _perf_stat(_perf_json_rows(records), path)
-    onedisp = _onedisp_text(text, path)
-    if onedisp:
-        return onedisp
     perf = _perf_stat_text(text, path)
     if perf:
         return perf
+    onedisp = _onedisp_text(text, path)
+    if onedisp:
+        return onedisp
     ane = _ane_text(text, path)
     if ane:
         return ane
