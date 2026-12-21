@@ -56,7 +56,7 @@ def capture(path, cols=320):
             rows.append({"label": f"{g} busy", "group": "GPU", "lane": "gpu",
                          "values": _bins(present, cols)})
     for name in meta["irq"]:
-        if name == "gpu_fw" and "gpu" in engines:
+        if name == "gpu_fw" and any(e.startswith("gpu") for e in engines):
             continue
         raw = [s["irq"].get(name, 0.0) for s in samples]
         rate = [sum(raw[max(0, i - k + 1):i + 1]) / len(raw[max(0, i - k + 1):i + 1]) for i in range(len(raw))]
@@ -94,7 +94,9 @@ def capture(path, cols=320):
 
     p_cpus, e_cpus = remote.cpu_split(meta)
     mean = lambda s, cs: sum(s["cpu"][c] for c in cs) / len(cs)
-    gpu_busy = [s.get("eng", {}).get("gpu", {}).get("busy", 0.0) for s in samples] if "gpu" in engines else []
+    geng = [e for e in engines if e.startswith("gpu")]
+    gpu_busy = [max((s.get("eng", {}).get(e, {}).get("busy", 0.0) for e in geng), default=0.0)
+                for s in samples] if geng else []
     gpu_busy += [s["gpu"][g]["busy_pct"] / 100
                  for g in meta.get("gpus", []) for s in samples
                  if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None]
@@ -103,7 +105,9 @@ def capture(path, cols=320):
         "e_busy": peak([mean(s, e_cpus) for s in samples]) if e_cpus else None,
         "gpu_irq": peak([s["irq"].get("gpu_fw", 0.0) for s in samples]) if "gpu_fw" in meta["irq"] else None,
         "gpu_busy": peak(gpu_busy) if gpu_busy else None,
-        "ane_busy": peak([s.get("eng", {}).get("ane", {}).get("busy", 0.0) for s in samples]) if "ane" in engines
+        "ane_busy": peak([max((s.get("eng", {}).get(e, {}).get("busy", 0.0)
+                              for e in engines if e.startswith("ane")), default=0.0)
+                          for s in samples]) if any(e.startswith("ane") for e in engines)
         else None,
         "rails": {r: peak([s["w"].get(r, 0.0) for s in samples]) for r in rails},
         "temp_max": max((v for s in samples for v in s["c"].values()), default=None),
