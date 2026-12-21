@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, weights_audit, xray
-from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, locate_error, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -313,6 +313,10 @@ def _preflight_cmd(args):
         elif args.command == "kv-cert-probe":
             report = kv_cert_probe.inspect(args.path)
             message = kv_cert_probe.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "kvqsa-probe":
+            report = kvqsa_probe.inspect(args.path)
+            message = kvqsa_probe.describe(report)
             status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
@@ -869,8 +873,15 @@ def main(argv=None):
                                                "exit 1 on findings")
     kvp.add_argument("path", type=Path,
                      help="JSON telemetry receipt (schema coreglass/kv-cert-telemetry/v1)")
+    ksq = sub.add_parser("kvqsa-probe", help="hybrid SWA/Global KV sanity + QSA sparse-attention "
+                                             "diagnostics (#15733): swa_full KV bloat, Hadamard "
+                                             "rotation cosine drift, indexer-vs-gather bandwidth "
+                                             "accounting, packed-INT4 phase regression (#15724); "
+                                             "exit 1 on findings")
+    ksq.add_argument("path", type=Path,
+                     help="JSON telemetry receipt (schema coreglass/kvqsa-telemetry/v1)")
 
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp):
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
