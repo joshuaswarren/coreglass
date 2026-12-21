@@ -19,6 +19,20 @@
 
 ### Added
 
+- `guard bench-card` now enforces per-`group_id` prefix-cache hit-rate
+  attribution (ArtRL Fig B.1 group-salted caching). A bare
+  `prefix_cache_hit_rate` scalar or a `prefix_cache` object without
+  `groups` fails — a flat aggregate can hide a per-group re-prefill storm
+  after a hot weight/LoRA reload. Per-group entries take `hit_rate` or
+  `hits`+`lookups`, and a quoted aggregate must match the
+  lookups-weighted rollup.
+
+- `guard gdn-split --preset qwen-528` pins a case to the Qwen GDN launch
+  contract — `block_size=528` on every arm plus exactly one
+  `num_splits=1` reference arm — before running the split-invariance
+  comparison. `--ulp N` relaxes the bitwise check to an N-ULP bound on
+  both the plain and preset paths.
+
 - `coreglass xray --weight-axes PATH` splits a model's weight bytes across
   the three architectural axes — trunk, MTP, and Engram/auxiliary —
   (Workbook #209) so merged heads and auxiliary modules can be priced

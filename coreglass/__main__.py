@@ -435,7 +435,12 @@ def _guard_cmd(args, parser):
         elif args.guard_cmd == "vulkan-ts":
             _ok, reasons = guards.vulkan_timestamp_guard(d)
         elif args.guard_cmd == "gdn-split":
-            _ok, reasons = guards.gdn_split_invariance(d)
+            if getattr(args, "preset", None) == "qwen-528":
+                _ok, reasons = guards.gdn_parity_preset(
+                    d, ulp_bound=getattr(args, "ulp", 0))
+            else:
+                _ok, reasons = guards.gdn_split_invariance(
+                    d, ulp_bound=getattr(args, "ulp", 0))
         elif args.guard_cmd == "spark-sync":
             _ok, reasons = guards.spark_blocking_sync(d)
         elif args.guard_cmd == "vision-enc":
@@ -1078,6 +1083,12 @@ def main(argv=None):
                                            "outputs must be bitwise identical "
                                            "across split factors")
     gg.add_argument("path", help="case JSON: {\"outputs\": [{\"split\", \"tensor\"}]}")
+    gg.add_argument("--preset", choices=["qwen-528"], default=None,
+                    help="pin the case to the Qwen GDN launch contract: "
+                         "block_size=528 on every arm, exactly one "
+                         "num_splits=1 reference arm")
+    gg.add_argument("--ulp", type=int, default=0, metavar="N",
+                    help="relax the bitwise check to an N-ULP bound")
     gg.add_argument("--json", action="store_true")
     gg.set_defaults(fn=lambda a: _guard_cmd(a, gg))
     gs = gsub.add_parser("spark-sync", help="Workbook #181 DGX Spark "
