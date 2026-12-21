@@ -1337,6 +1337,14 @@ submit_count 12
 kick_count 12
 """
 
+ANE_OVERLAP_STATS = """busy_ns 92345678901
+jobs 18022
+gpu_ane_overlap_pct 62
+host_fence_stall_ms 34100
+transient_ane_bank_mib 96
+prefix_block_granularity 128
+"""
+
 
 class EngineStatsDumps(unittest.TestCase):
     def test_agx_stats_counters_and_gauges(self):
@@ -1408,6 +1416,40 @@ class EngineStatsDumps(unittest.TestCase):
         self.assertEqual(head["ceiling"], 100.0)
         self.assertEqual(head["prov"], "modeled")
         self.assertEqual(row(rec["attribution"], "kicks")["value"], 12)
+
+    def test_gpu_ane_overlap_counters(self):
+        rec = parsed(ANE_OVERLAP_STATS, "ane_stats")
+        self.assertEqual((rec["kind"], rec["meta"]["engine"]), ("ane-counters", "ane"))
+        overlap = row(rec["attribution"], "GPU/ANE busy overlap in the sampled window")
+        self.assertEqual((overlap["value"], overlap["unit"]), (62, "%"))
+        head = row(rec["headroom"], "GPU/ANE overlap of the sampled window")
+        self.assertEqual((head["value"], head["ceiling"], head["headroom_pct"]), (62, 100.0, 38.0))
+        stall = row(rec["attribution"], "host blocked on engine fences")
+        self.assertEqual((stall["value"], stall["unit"]), (34100, "ms"))
+        self.assertTrue(stall["monotonic"])
+        self.assertEqual(row(rec["attribution"], "transient ANE bank workspace")["value"], 96)
+        self.assertEqual(row(rec["attribution"], "KV prefix block granularity")["value"], 128)
+
+    def test_ane_only_keys_hint_the_engine(self):
+        # A dump with no filename cue and no GPU keys still lands on the ANE
+        # row when it carries an ANE-only counter.
+        rec = parsed("busy_ns 5\njobs 9\ntransient_ane_bank_mib 96\n", "counters.txt")
+        self.assertEqual(rec["meta"]["engine"], "ane")
+        self.assertEqual(row(rec["attribution"], "transient ANE bank workspace")["component"], "ane")
+
+    def test_overlap_pct_out_of_range_flags_and_skips_headroom(self):
+        rec = parsed("busy_ns 5\njobs 9\ngpu_ane_overlap_pct 140\n", "ane_stats")
+        self.assertTrue(any("outside 0-100" in f for f in rec["flags"]))
+        self.assertFalse(any(r["label"] == "GPU/ANE overlap of the sampled window"
+                             for r in rec["headroom"]))
+
+    def test_fence_stall_growth_never_trips_the_diff_gate(self):
+        a = parsed("busy_ns 5\njobs 9\nhost_fence_stall_ms 100\n", "ane_stats")
+        b = parsed("busy_ns 5\njobs 9\nhost_fence_stall_ms 420\n", "ane_stats")
+        d = xray.diff(a, b)
+        stall = next(r for r in d["deltas"] if r["label"] == "host blocked on engine fences")
+        self.assertEqual((stall["direction"], stall["delta"]), ("changed", 320))
+        self.assertIsNone(xray.diff_gate(d))
 
     def test_random_kv_text_not_a_stats_dump(self):
         # no contract key: stays unrecognized

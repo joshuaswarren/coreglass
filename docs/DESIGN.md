@@ -364,6 +364,10 @@ through. Coreglass reads these keys:
 | `pstate` | gauge | current performance state index (GPU) |
 | `power_mw` | gauge | firmware average power in milliwatts, if the firmware reports it |
 | `util1` .. `util4` | gauge | raw firmware `Utilization` fields, unscaled, until their meaning is validated |
+| `gpu_ane_overlap_pct` | gauge | percent of the sampled window where GPU and ANE were both executing work, 0-100; written by whichever engine can see both timelines |
+| `host_fence_stall_ms` | cumulative u64 | milliseconds the host blocked on engine fences since boot (the pipeline-bubble total; rate = delta / dt) |
+| `transient_ane_bank_mib` | gauge | MiB of SRAM bank space the ANE pipeline currently holds for transient intermediates |
+| `prefix_block_granularity` | gauge | KV prefix-cache block granularity the ANE pipeline was compiled for, in driver-defined units |
 
 Cumulative counters never reset while the device is bound. A reader at any rate computes
 `busy = Δbusy_ns / Δt` and `jobs/s = Δjobs / Δt` without missing work between reads. The ring-buffer

@@ -194,6 +194,21 @@ class Sampler(unittest.TestCase):
         self.assertEqual(sampler.engine_delta(prev, cur, 0.1), {"pstate": 4, "busy": 0.5, "jobs_s": 50.0})
         self.assertEqual(sampler.engine_delta(prev, {"busy_ns": 9_000_000_000}, 0.1)["busy"], 1.0)
 
+    def test_engine_delta_deltas_fence_stall_and_passes_overlap_gauges(self):
+        prev = {"host_fence_stall_ms": 100, "gpu_ane_overlap_pct": 40,
+                "transient_ane_bank_mib": 96, "prefix_block_granularity": 128}
+        cur = {"host_fence_stall_ms": 150, "gpu_ane_overlap_pct": 62,
+               "transient_ane_bank_mib": 96, "prefix_block_granularity": 128}
+        d = sampler.engine_delta(prev, cur, 0.5)
+        self.assertEqual(d["host_fence_stall_ms_s"], 100.0)
+        self.assertNotIn("host_fence_stall_ms", d)  # the cumulative stays out of the sample
+        self.assertEqual(d["gpu_ane_overlap_pct"], 62)
+        self.assertEqual(d["transient_ane_bank_mib"], 96)
+        self.assertEqual(d["prefix_block_granularity"], 128)
+        # first sample and a backwards counter: no rate, never negative
+        self.assertNotIn("host_fence_stall_ms_s", sampler.engine_delta({}, cur, 0.5))
+        self.assertEqual(sampler.engine_delta(cur, prev, 0.5)["host_fence_stall_ms_s"], 0.0)
+
 
 class Remote(unittest.TestCase):
     def test_ssh_preserves_binary_bytes_and_encodes_only_binary_strings(self):

@@ -2610,8 +2610,14 @@ def _cpuxray_pprof_text(text, path):
 # ---------------------------------------------------------------------------
 
 _KV_INT = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s+(-?\d+)\s*$")
+# GPU+ANE overlap counters (docs/DESIGN.md "Producer contract"): the
+# coordinating engine reports the overlap share and the host's fence-stall
+# total; the ANE reports its transient bank budget and compiled prefix-block
+# granularity.
 _STATS_KEYS = ({"busy_ns", "jobs", "pstate", "power_mw",
-                "gpu_busy_ns", "gpu_total_ns", "submit_count", "kick_count"}
+                "gpu_busy_ns", "gpu_total_ns", "submit_count", "kick_count",
+                "gpu_ane_overlap_pct", "host_fence_stall_ms",
+                "transient_ane_bank_mib", "prefix_block_granularity"}
                | {f"util{i}" for i in range(1, 5)})
 
 
@@ -2639,10 +2645,13 @@ def _engine_stats(text, path):
     src = _src(path)
     gpu_hints = {"pstate", "power_mw", "gpu_busy_ns", "gpu_total_ns",
                  "submit_count", "kick_count"} | {f"util{i}" for i in range(1, 5)}
+    ane_hints = {"transient_ane_bank_mib", "prefix_block_granularity"}
     if "ane_stats" in path.name:
         engine = "ane"
     elif "agx_stats" in path.name or set(counters) & gpu_hints:
         engine = "gpu"
+    elif set(counters) & ane_hints:
+        engine = "ane"
     else:
         engine = None  # busy_ns/jobs alone do not say which engine wrote them
     comp = engine or "host"
@@ -2688,6 +2697,34 @@ def _engine_stats(text, path):
         if isinstance(v, int):
             out["attribution"].append(_att(comp, f"firmware util{i}", v, "raw", src,
                                            note="unscaled firmware Utilization field"))
+    overlap = counters.get("gpu_ane_overlap_pct")
+    if isinstance(overlap, int):
+        out["attribution"].append(_att(
+            comp, "GPU/ANE busy overlap in the sampled window", overlap, "%", src,
+            note="share of the window where both engines executed work; "
+                 "a low share is the pipeline-bubble signal"))
+        if 0 <= overlap <= 100:
+            out["headroom"].append(_head(
+                "GPU/ANE overlap of the sampled window", overlap, 100.0, "%", src,
+                note="headroom_pct is the serial share: window where only one engine ran"))
+        else:
+            out["flags"].append(f"gpu_ane_overlap_pct {overlap} is outside 0-100")
+    stall = counters.get("host_fence_stall_ms")
+    if isinstance(stall, int):
+        out["attribution"].append(_att(
+            comp, "host blocked on engine fences", stall, "ms", src,
+            note="counter since boot", monotonic=True))
+    bank = counters.get("transient_ane_bank_mib")
+    if isinstance(bank, int):
+        out["attribution"].append(_att(
+            comp, "transient ANE bank workspace", bank, "MiB", src,
+            note="SRAM bank MiB held for transient intermediates"))
+    gran = counters.get("prefix_block_granularity")
+    if isinstance(gran, int):
+        out["attribution"].append(_att(
+            comp, "KV prefix block granularity", gran, "raw", src,
+            note="prefix-cache block granularity the engine pipeline was built for "
+                 "(driver-defined units)"))
     return out
 
 
