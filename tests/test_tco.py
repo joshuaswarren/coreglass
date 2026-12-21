@@ -70,6 +70,24 @@ class EvalIntegration(unittest.TestCase):
         rows = [{"label": "llm", "rtf": {}, "vram_drift": None}]
         return runs, rows, [], "h"
 
+    def test_eval_receipt_without_tco_ref_uses_defaults(self):
+        # omitted --tco-ref reaches eval_receipt as None: must fall back to
+        # the H100/GB300 defaults, not TypeError on iterating None.
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     self._stream(), tco_device="apple_m2",
+                                     tco_refs=None)
+        row = out["tco"]["rows"][0]
+        self.assertIn("h100_sxm", row["vs"])
+        self.assertIn("gb300_nvl72", row["vs"])
+
+    def test_eval_receipt_tolerates_a_run_without_label(self):
+        runs, rows, skipped, host = self._stream()
+        del runs[0]["label"]
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     (runs, rows, skipped, host),
+                                     tco_device="apple_m2")
+        self.assertIsNone(out["tco"]["rows"][0]["label"])
+
     def test_eval_receipt_stamps_tco_rows(self):
         out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
                                      self._stream(), tco_device="apple_m2")
@@ -80,7 +98,7 @@ class EvalIntegration(unittest.TestCase):
         self.assertGreater(block["rows"][0]["vs"]["h100_sxm"]
                            ["effective_cluster_cost_multiplier"], 1)
         lines = evaluator.summary_lines(out)
-        self.assertTrue(any(l.startswith("tco llm:") for l in lines))
+        self.assertTrue(any(line.startswith("tco llm:") for line in lines))
 
     def test_eval_receipt_flags_empty_tco_block(self):
         out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},

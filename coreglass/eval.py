@@ -176,13 +176,13 @@ def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BU
                             "bucket_s": bucket_s, "runs": streaming_rows}
         out["skipped"] = list(out.get("skipped") or []) + skipped
     if tco_device is not None:
+        refs = tco_refs or tco.DEFAULT_REFS
         tco_rows = []
         if stream:
             for run in runs:
                 rate = (run.get("result") or {}).get("decode_tok_s")
-                tco_rows.append({"label": run["label"], **tco.tco_row(
-                    rate, tco_device, refs=tco_refs, **(tco_kw or {}))})
-        refs = tco_refs or tco.DEFAULT_REFS
+                tco_rows.append({"label": run.get("label"), **tco.tco_row(
+                    rate, tco_device, refs=refs, **(tco_kw or {}))})
         out["tco"] = tco.tco_receipt(tco_rows, refs=refs, **(tco_kw or {}))
         if not tco_rows:
             out["flags"] = list(out.get("flags") or []) + [
