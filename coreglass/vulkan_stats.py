@@ -48,6 +48,74 @@ _KV_RE = re.compile(
 _WAVE_RE = re.compile(r"wave\s*(32|64)\b", re.I)
 _VALIDATION_RE = re.compile(
     r"(validation)\s+(error|warning|performance|info|verbose|debug)\b", re.I)
+# Intel Xe / Xe2 (Arc Pro B60) `INTEL_DEBUG=cs` shaderdb lines:
+# "CS SIMD32 shader: 1054 instrs, 12656 code size, 33 sends, ..., 6:6 spills:fills, 1024 scratch memory size, 128 grf registers"
+_XE_LINE = re.compile(r"^(CS\s+SIMD(?:8|16|32))\s+shader:\s*(.*)$", re.I)
+_XE_NUM = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
+_XE_SPILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
+_XE_GRF = re.compile(r"GRF registers:\s*(\d+)", re.I)
+
+
+def occupancy_amd(stage):
+    """Theoretical occupancy for a RADV/GFX1201 shader row (see coreglass.xray.occupancy_amd).
+
+    Prefers a per-SIMD cap when the row carries one (``max_waves`` /
+    ``Subgroups per SIMD`` from the RADV block), else converts the per-CU
+    ``waves_per_cu`` (``Max Waves``) by the 4 SIMDs per CU, else falls back
+    to a register-file estimate: min(256 // vgprs, cap) with cap 8 for
+    wave32 (RDNA4) or 16 for wave64 (RDNA3)."""
+    wave32 = stage.get("wave") == 32
+    cap = 8 if wave32 else 16
+    if stage.get("max_waves"):
+        subgroups = min(int(stage["max_waves"]), cap)
+    elif stage.get("waves_per_cu"):
+        subgroups = min(int(stage["waves_per_cu"]) // 4, cap)
+    elif stage.get("vgprs"):
+        subgroups = min(256 // int(stage["vgprs"]), cap)
+    else:
+        return None
+    if subgroups <= 0:
+        return None
+    return {"subgroups_per_simd": subgroups, "cap": cap,
+            "pct": round(100.0 * subgroups / cap, 1),
+            "wave_size": 32 if wave32 else 64}
+
+
+def occupancy_xe(stage):
+    """Theoretical occupancy for an Intel Xe/Xe2 shader row: warps = min(8, 256 // grf)."""
+    grf = stage.get("grf") or stage.get("grf_registers")
+    if isinstance(grf, dict):
+        grf = grf.get("grf")
+    if not grf:
+        # Xe rows nest stats under "fields" (see _parse_xe_line)
+        grf = (stage.get("fields") or {}).get("grf") or \
+            (stage.get("fields") or {}).get("grf_registers")
+    if not grf:
+        return None
+    warps = min(8, 256 // int(grf))
+    if warps <= 0:
+        return None
+    return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
+
+
+def _parse_xe_line(line):
+    """One Intel Xe ``CS SIMD* shader:`` line -> shader row, or None."""
+    m = _XE_LINE.match(line.strip())
+    if not m:
+        return None
+    stage, rest = m.group(1), m.group(2)
+    fields = {}
+    rest2 = _XE_SPILLS.sub(lambda mm: f"{mm.group(1)} spills, {mm.group(2)} fills", rest)
+    for num, label in _XE_NUM.findall(rest2):
+        key = label.strip().lower().replace(" ", "_")
+        fields.setdefault(key, int(num.replace(",", "")))
+    if "grf_registers" in fields:
+        fields["grf"] = fields.pop("grf_registers")
+    if "spills" in fields:
+        fields["spilled"] = fields.get("spills", 0) + fields.get("fills", 0)
+    if not fields:
+        return None
+    return {"stage": stage, "isa": "intel", "fields": fields}
 _VUID_RE = re.compile(r"\b(VUID[-\w]+)\b")
 
 _STAT_KEYS = {
@@ -72,10 +140,19 @@ def _num(text):
 
 
 def parse_shaderstats(text):
-    """Per-shader stat rows -> [{stage, vgprs, sgprs, lds, scratch, spilled_*, wave}]."""
+    """Per-shader stat rows -> [{stage, vgprs, sgprs, lds, scratch, spilled_*, wave}].
+
+    Parses RADV shaderstats blocks and Intel Xe ``CS SIMD* shader:`` lines."""
     shaders = []
     cur = None
     for line in text.splitlines():
+        xe = _parse_xe_line(line)
+        if xe:
+            if cur is not None and cur.get("_has_stats"):
+                shaders.append(cur)
+                cur = None
+            shaders.append(xe)
+            continue
         stage_m = _STAGE_RE.search(line)
         kv_m = _KV_RE.match(line)
         if stage_m and not kv_m:
@@ -121,6 +198,13 @@ def parse_shaderstats(text):
     for s in shaders:
         s.pop("_has_stats", None)
     return shaders
+
+
+def _occupancy_for_shader(s):
+    """Occupancy summary for one parsed shader row (AMD or Intel Xe)."""
+    if s.get("isa") == "intel":
+        return occupancy_xe(s)
+    return occupancy_amd(s)
 
 
 def parse_validation(text):
@@ -170,6 +254,7 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
     for name, text in texts:
         for s in parse_shaderstats(text):
             s["source"] = name
+            s["occupancy"] = _occupancy_for_shader(s)
             shaders.append(s)
         v = parse_validation(text)
         for sev, n in v["counts"].items():
@@ -177,6 +262,15 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
         validation["messages"].extend(v["messages"])
 
     findings = []
+    occupancy = {"worst_pct": None, "best_pct": None, "low": 0, "total": 0}
+    for s in shaders:
+        if s.get("occupancy"):
+            occupancy["total"] += 1
+            pct = s["occupancy"]["pct"]
+            occupancy["worst_pct"] = pct if occupancy["worst_pct"] is None else min(occupancy["worst_pct"], pct)
+            occupancy["best_pct"] = pct if occupancy["best_pct"] is None else max(occupancy["best_pct"], pct)
+            if pct < 50.0:
+                occupancy["low"] += 1
     for s in shaders:
         spilled = (s.get("spilled") or 0) + (s.get("spilled_vgprs") or 0) + \
                   (s.get("spilled_sgprs") or 0)
@@ -205,12 +299,17 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
 
     return {"schema": AUDIT_SCHEMA, "files": [n for n, _ in texts],
             "ok": not findings, "shaders": shaders,
-            "validation": validation, "hot_set": hot, "findings": findings}
+            "validation": validation, "hot_set": hot, "findings": findings,
+            "occupancy": occupancy}
 
 
 def audit_text(report):
     lines = [f"vulkan stats: {len(report['files'])} file(s)"]
     lines.append(f"  shaders: {len(report['shaders'])}")
+    occ = report.get("occupancy")
+    if occ and occ.get("total"):
+        lines.append(f"  occupancy: worst={occ['worst_pct']}% best={occ['best_pct']}% "
+                     f"below-50%={occ['low']}/{occ['total']}")
     for s in report["shaders"]:
         wave = f"wave{s['wave']}" if s.get("wave") else "wave?"
         lines.append(f"    {s['stage'] or '?'}: VGPRs={s.get('vgprs', '?')} "

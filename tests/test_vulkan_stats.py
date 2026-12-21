@@ -124,6 +124,54 @@ class ParseValidation(unittest.TestCase):
         self.assertEqual(sum(1 for m in out["messages"] if m["severity"] == "warning"), 10)
 
 
+class Occupancy(unittest.TestCase):
+    def test_gfx1201_wave32_max_waves(self):
+        # RDNA4 (RX 9070): wave32, Max Waves 8 per CU = 2 subgroups/SIMD of 8
+        text = ("Shader Stats for cs_gemm\nVGPRS: 44\nSGPRS: 80\n"
+                "WaveSize: 32\nMax Waves: 8\n")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(vs.occupancy_amd(s),
+                         {"subgroups_per_simd": 2, "cap": 8, "pct": 25.0,
+                          "wave_size": 32})
+
+    def test_rdnawave64_register_estimate(self):
+        # no Max Waves: 256 // 24 = 10 subgroups/SIMD of 16
+        text = ("Shader Stats for vs_main\nVGPRS: 24\nSGPRS: 104\nWaveSize: 64\n")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(vs.occupancy_amd(s)["pct"], 62.5)
+
+    def test_xe_grf_occupancy(self):
+        # Xe2 (Arc Pro B60): GRF 128 -> 2 warps of 8
+        text = ("CS SIMD32 shader: 1054 instrs, 12656 code size, 33 sends, "
+                "1 loops, 46607 cycles, 6:6 spills:fills, "
+                "1024 scratch memory size, 128 grf registers")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(s["isa"], "intel")
+        self.assertEqual(vs.occupancy_xe(s),
+                         {"warps": 2, "cap": 8, "pct": 25.0})
+
+    def test_audit_reports_occupancy_summary(self):
+        paths = self._files(a="CS SIMD32 shader: 1054 instrs, 12656 code size, "
+                              "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                              "1024 scratch memory size, 128 grf registers")
+        r = vs.audit(paths)
+        self.assertEqual(r["occupancy"]["total"], 1)
+        self.assertEqual(r["occupancy"]["worst_pct"], 25.0)
+        self.assertEqual(r["shaders"][0]["occupancy"]["pct"], 25.0)
+
+    def _files(self, **kw):
+        import tempfile
+        from pathlib import Path
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        paths = []
+        for name, text in kw.items():
+            p = Path(d.name) / name
+            p.write_text(text)
+            paths.append(str(p))
+        return paths
+
+
 class HotSetCheck(unittest.TestCase):
     def test_flags_workset_inside_l3(self):
         out = vs.hot_set_check(32 << 20, 96 << 20)
