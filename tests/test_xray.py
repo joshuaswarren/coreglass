@@ -892,6 +892,68 @@ class AnecPackage(unittest.TestCase):
         self.assertEqual((rec["kind"], rec["compile"][0]["label"]), ("anec-package", "ln (program-0.anec)"))
 
 
+# HK_FRAME_ANATOMY grammar per mesa src/asahi/vulkan/hk_frame_anatomy.c:
+# "# hk frame anatomy" header, S/R/C stream records, flush-time
+# bar=/ts=/ts_ns=/<dur|vtx|gap|frg|total>_us tails, "# end" summary. The
+# committed tests/fixtures/xray/hk-anatomy.log mirrors it verbatim.
+class HkAnatomy(unittest.TestCase):
+    FIXTURE = Path(__file__).parent / "fixtures" / "xray" / "hk-anatomy.log"
+
+    def test_real_fixture_parses(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertEqual((rec["tool"], rec["kind"]), ("honeykrisp", "frame-anatomy"))
+        self.assertEqual((rec["meta"]["chip"], rec["meta"]["chip_id"]), ("G17C", "0x6763"))
+        self.assertEqual((rec["meta"]["submits"], rec["meta"]["streams"]), (2, 3))
+        self.assertEqual((rec["meta"]["compute_streams"], rec["meta"]["render_streams"]), (2, 1))
+        self.assertEqual(rec["meta"]["matrix_streams"], 1)
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["programs"]), (8, 5))
+        self.assertEqual(rec["meta"]["stream_time_us"], 453.4)  # 91.3 + 32.1 + 330.0
+
+    def test_nax_streams_flagged_and_program_counters(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertTrue(any("NAX" in a["label"] or "NAX" in (a.get("note") or "")
+                            for a in rec["attribution"]))
+        nax = next(h for h in rec["headroom"] if h["label"] == "NAX matrix stream share")
+        self.assertEqual(nax["value"], 50.0)  # 1 of 2 compute streams
+        prog = row(rec["attribution"], "cs program 4af20c91")
+        self.assertEqual((prog["value"], prog["unit"]), (4120, "instrs"))
+        self.assertIn("48 gprs", prog["note"])
+        self.assertIn("NAX", prog["note"])
+        spill = row(rec["attribution"], "cs program 91e0d755")
+        self.assertIn("12 spill-ops, 1024 B scratch", spill["note"])
+        self.assertTrue(any("register pressure" in f for f in rec["flags"]))
+        self.assertTrue(any("NAX matrix engine" in f for f in rec["flags"]))
+        # vertex programs carry no :sc tail — parsed anyway, scratch prints 0
+        vs = row(rec["attribution"], "vs program e5f6a7b8")
+        self.assertIn("0 B scratch", vs["note"])
+
+    def test_stream_timings_become_spans(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertEqual({t["track"] for t in rec["timeline"]}, {"gpu"})
+        names = [a["label"] for a in rec["attribution"] if "stream" in a["label"]]
+        self.assertTrue(any("compute stream s2.0.9 [NAX]" == n for n in names))
+
+    def test_sliced_log_needs_two_records(self):
+        lines = self.FIXTURE.read_text().splitlines()
+        body = "\n".join(ln for ln in lines if not ln.startswith("#"))
+        rec = parsed(body, "anatomy-part.log")
+        self.assertEqual(rec["kind"], "frame-anatomy")
+        self.assertIsNone(rec["meta"].get("chip"))  # header sliced away
+        one = next(ln for ln in lines if ln.startswith("C "))
+        self.assertIsNone(parsed(one + "\n", "one.log"))
+
+    def test_submit_failures_and_ring_loss_flag(self):
+        bad = ("\n".join(self.FIXTURE.read_text().splitlines()[:9]) + "\n"
+               "S s=4 q=9 pt=90 cmds=3 recs=1 dropped=2 cpu_ns=100 result=-4\n"
+               "C s=4 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 matrix=0 "
+               "scratch=- bar=v-,c- ts=p- ts_ns=1,2 dur_us=1.0\n"
+               "# end submits=43 sampled=12 unretired=1 notes=3 dropped=2\n")
+        rec = parsed(bad, "anatomy-bad.log")
+        self.assertTrue(any("result=-4" in f for f in rec["flags"]))
+        self.assertTrue(any("dropped 2 anatomy record" in f for f in rec["flags"]))
+        self.assertTrue(any("ring lost records" in f for f in rec["flags"]))
+
+
 class Malformed(unittest.TestCase):
     """A recognized receipt with a stray field still reports; it does not fall into `skipped`."""
 

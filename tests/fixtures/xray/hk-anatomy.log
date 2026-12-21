@@ -1,0 +1,14 @@
+# hk frame anatomy pid=30142 chip=G17C(0x6763) ts_hz=24000000 every=4 ts=all ring_recs=128 features=0x82001f
+# ts=all: cross-engine steps of sampled submits wait on the host, so cross-engine gaps and durations in sampled submits are inflated; use HK_FRAME_ANATOMY_TS=edges or none for timing
+# S: sampled submit. R: render stream, C: compute stream; i: hardware command index in the submit.
+# rtN=<format>:<bg><eot>:<api load><api store>:<c|u>[/spill]  bg: -none C clear L load; eot: -none S store; api load: L C D N; api store: S D N; c compressed u uncompressed; '?' unknown
+# z/s=<fmt>:<L|-><S|->:<c|u>  (ZLS control as submitted)  pass=<B|.><E|.> B: stream begins the API pass, E: ends it; '..' is a continuation; xcb=<n>: n command buffers packed into this render at submission; rp=<H|-><T|->: the recording's head and tail for that packing, rp_head/rp_tail: why not, rp_next: why its tail did not pack with the next command buffer's head
+# bar=v<n>,c<n>: header vdm/cdm barrier as submitted ('-' = NONE, n = relative command count in the ioctl); prior=: exact-prior ordinals
+# ts=: per stamp p profiler / q query pool / - none; ts_ns: render vtx start,vtx end,frag start,frag end; compute start,end; 0 = not written
+# no TVB/partial-render indicator exists in the asahi uapi
+S s=2 q=9 pt=87 cmds=54 recs=3 dropped=0 cpu_ns=812033 result=0
+C s=2 cb=0 i=9 dispatches=6 api=8 flushes=0 merged=2 imm=0 rq=0 matrix=1 scratch=- cs=4af20c91:d6:i4120:g48:t1024:sp0:sc0:n8192:w128:x0 cs=77b31f02:d6:i2330:g44:t896:sp0:sc0:n8192:w128:x0 bar=v-,c- ts=pp ts_ns=40211388777,40211480121 dur_us=91.3
+C s=2 cb=0 i=22 dispatches=2 api=3 flushes=1 merged=0 imm=0 rq=0 matrix=0 scratch=c cs=91e0d755:d2:i880:g56:t640:sp12:sc1024:n2048:w32:x0 pre=1:d2:t256 bar=v-,c1 ts=p- ts_ns=40212005050,40212037112 dur_us=32.1
+R s=2 cb=1 i=4 fb=1600x900x1 ms=4 tile=32x32 tib=256B draws=3 api=5 pass=BE flags=0x0 z=z32f:LS:c rt0=bgra8:CL:SD:c area=1600x900+0+0 pet=0 scratch=-f fs=a1b2c3d4:d3:i1240:g32:t512:sp0:sc0:ss0 vs=e5f6a7b8:d3:i290:g24:t256:sp0 bar=v1,c- ts=pppp ts_ns=40213000000,40213050000,40213100000,40213330000 vtx_us=50.0 gap_us=50.0 frg_us=230.0 total_us=330.0
+S s=3 q=9 pt=88 cmds=12 recs=1 dropped=0 cpu_ns=22910 result=0
+# end submits=42 sampled=11 unretired=0 notes=0 dropped=0
