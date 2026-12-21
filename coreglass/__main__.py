@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, remote, weights_audit, xray
+from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, weights_audit, xray
 from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, locate_error, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
@@ -469,6 +469,59 @@ def _guard_cmd(args, parser):
     else:
         print(f"{args.guard_cmd}: clean")
     raise SystemExit(1 if findings else 0)
+
+
+def _parity_cmd(args, parser):
+    """coreglass parity logprob — Workbook #217 ArtRL GDN parity gate."""
+    try:
+        report = parity.logprob_parity(args.generator, args.trainer,
+                                       tol_nats=args.tol_nats)
+    except (OSError, KeyError, ValueError) as e:
+        parser.error(f"{e}")
+    if args.json:
+        print(json.dumps(report, indent=1))
+    elif report["ok"]:
+        print(f"{args.parity_cmd}: parity")
+    else:
+        for f in report.get("findings", []):
+            print(f"FAIL {f}")
+        print(f"FAIL {report['n_over']}/{report['n']} steps past "
+              f"{report['tol_nats']} nats "
+              f"(max |delta_logp| {report['max_abs_delta_nats']:.3f})")
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+def _cgroup_cmd(args):
+    """coreglass cgroup [DIR] — two-rung profile + headroom sizer."""
+    if args.size:
+        rung = cgroup.read_two_rung(args.root)
+        report = cgroup.size_with_headroom(
+            rung["peak_bytes"], headroom=args.headroom)
+        report["profile"] = rung
+    else:
+        if not math.isfinite(args.hz) or args.hz <= 0:
+            raise SystemExit(
+                f"cgroup: --hz must be a positive finite number, got {args.hz}")
+        if not math.isfinite(args.seconds) or args.seconds < 0:
+            raise SystemExit(
+                f"cgroup: --seconds must be a finite non-negative number, got {args.seconds}")
+        report = cgroup.profile(args.root, seconds=args.seconds,
+                                hz=args.hz)
+        report["sizing"] = cgroup.size_with_headroom(report["peak_bytes"],
+                                                   headroom=args.headroom)
+    if args.json:
+        print(json.dumps(report, indent=1))
+    else:
+        if args.size:
+            print(f"peak {report['peak_bytes']} B -> "
+                  f"memory.max {report['recommended_max_bytes']} "
+                  f"({report['headroom']}x)" if report["ok"]
+                  else f"sizing refused: {report['findings']}")
+        else:
+            print(f"{report['samples']} samples at {report['hz']} Hz, "
+                  f"peak {report['peak_bytes']} B, "
+                  f"sampled max {report['current_max_bytes']} B")
+    raise SystemExit(0 if report.get("ok", True) else 1)
 
 
 def _export_cmd(args):
@@ -1114,6 +1167,36 @@ def main(argv=None):
                                   "baseline/post decode tok/s)")
     gsr.add_argument("--json", action="store_true")
     gsr.set_defaults(fn=lambda a: _guard_cmd(a, gsr))
+
+    pr = sub.add_parser("parity", help="Workbook #217/#219 parity gates: "
+                                       "generator-vs-trainer logprob drift and "
+                                       "post-long-prompt staging-slot reset")
+    psub = pr.add_subparsers(dest="parity_cmd", required=True)
+    pl = psub.add_parser("logprob", help="ArtRL GDN parity: max |delta_logp| "
+                                       "and % steps over the nats tolerance "
+                                       "(Inductor RoPE / fused GDN gate drift)")
+    pl.add_argument("generator", help="generator logprobs JSON list or JSONL")
+    pl.add_argument("trainer", help="trainer logprobs JSON list or JSONL")
+    pl.add_argument("--tol-nats", type=float, default=5.0,
+                    help="|delta_logp| fail threshold in nats (default 5)")
+    pl.add_argument("--json", action="store_true")
+    pl.set_defaults(fn=lambda a: _parity_cmd(a, pl))
+    cg = sub.add_parser("cgroup", help="cgroup v2 memory profiler: two-rung "
+                                       "memory.current + memory.peak sampling "
+                                       "and a headroom memory.max sizer")
+    cg.add_argument("root", metavar="DIR",
+                    help="cgroup v2 directory to read (memory.current, "
+                         "memory.peak)")
+    cg.add_argument("--seconds", type=float, default=60.0,
+                    help="sample for this long (default 60)")
+    cg.add_argument("--hz", type=float, default=1.0,
+                    help="sample rate in Hz (default 1)")
+    cg.add_argument("--size", action="store_true",
+                    help="one-shot two-rung read + headroom sizing, no sampling")
+    cg.add_argument("--headroom", type=float, default=1.3,
+                    help="memory.max = peak x this factor (default 1.3)")
+    cg.add_argument("--json", action="store_true")
+    cg.set_defaults(fn=_cgroup_cmd)
 
     args = ap.parse_args(argv)
     args.fn(args)
