@@ -433,6 +433,10 @@ def _guard_cmd(args, parser):
             _ok, reasons = guards.affine_scale_guard(d)
         elif args.guard_cmd == "spde":
             _ok, reasons = guards.spde_sub4_guard(d)
+        elif args.guard_cmd == "bench-card":
+            _ok, reasons = guards.bench_card_guard(d)
+        elif args.guard_cmd == "license-lint":
+            _ok, reasons = guards.license_lint(d)
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
@@ -1048,6 +1052,22 @@ def main(argv=None):
     gs.add_argument("path", help="tensor manifest JSON: {\"tensors\": [...]} or list")
     gs.add_argument("--json", action="store_true")
     gs.set_defaults(fn=lambda a: _guard_cmd(a, gs))
+    gbc = gsub.add_parser("bench-card", help="Workbook #216 benchmark-card "
+                                             "discipline: cold fresh-prose vs "
+                                             "reused/edit decode must be "
+                                             "separated, and lookup_corpus "
+                                             "(none|public|private) disclosed")
+    gbc.add_argument("path", help="benchmark card JSON or {\"cards\": [...]}")
+    gbc.add_argument("--json", action="store_true")
+    gbc.set_defaults(fn=lambda a: _guard_cmd(a, gbc))
+    gl = gsub.add_parser("license-lint", help="Workbook #216 license provenance "
+                                              "firewall: flags AGPL-3.0, "
+                                              "LGPL-3.0, MITNC-1.0 copy traps "
+                                              "and Mistral-MaaS non-OSI terms")
+    gl.add_argument("path", help="license manifest JSON: strings, {name: lic} "
+                                 "map, or {\"models\"/\"dependencies\": [...]}")
+    gl.add_argument("--json", action="store_true")
+    gl.set_defaults(fn=lambda a: _guard_cmd(a, gl))
 
     args = ap.parse_args(argv)
     args.fn(args)
