@@ -110,6 +110,9 @@ Compile statistics:
                        manifest — per-program op/task-descriptor/byte counters
                        and the package's dispatch plan
   mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
+  hk frame anatomy     an HK_FRAME_ANATOMY log (Honeykrisp sampled submits):
+                       compute-stream NAX matrix flags, per-program
+                       instr/gpr/spill counters, stream timings
   vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
                        timed by the driver (Honeykrisp on Apple Silicon Linux),
                        with pipeline-cache hit share
@@ -2212,6 +2215,216 @@ def _shaderdb(path, rows):
 
 
 # ---------------------------------------------------------------------------
+# Honeykrisp frame anatomy: the opt-in sampled-submit profiler
+# (HK_FRAME_ANATOMY log). S = sampled submit, R = render stream, C = compute
+# stream; C records carry the NAX `matrix=` flag and `cs=` per-program
+# instr/gpr/spill counters; R records carry fb stats and `fs=`/`vs=` counters.
+# Field grammar per hk_frame_anatomy.c.
+# ---------------------------------------------------------------------------
+_HKFA_HEADER = re.compile(r"^# hk frame anatomy pid=\d+ chip=(\w+)\(0x([0-9a-fA-F]+)\)"
+                          r" ts_hz=(\d+) every=(\d+) ts=(\w+) ring_recs=(\d+)")
+_HKFA_END = re.compile(r"^# end submits=(\d+) sampled=(\d+) unretired=(\d+)"
+                       r" notes=(\d+) dropped=(\d+)")
+_HKFA_SUBMIT = re.compile(r"^S s=(\d+) q=(\d+) pt=(\d+) cmds=(\d+) recs=(\d+) dropped=(\d+)"
+                          r" cpu_ns=(-?\d+) result=(-?\d+)")
+_HKFA_COMPUTE = re.compile(r"^C s=(\d+) cb=(\d+) i=(\d+) dispatches=(\d+) api=(\d+)"
+                           r" flushes=(\d+) merged=(\d+) imm=(\d+) rq=(\d+)"
+                           r" matrix=(\d+) scratch=(\S)")
+_HKFA_RENDER = re.compile(r"^R s=(\d+) cb=(\d+) i=(\d+) fb=(\d+)x(\d+)x(\d+) ms=(\d+)"
+                          r" tile=(\d+)x(\d+) tib=(\d+)B draws=(\d+) api=(\d+)")
+# fs= entries append :ss<sample-shading>, cs= entries append :n<threads>:w<groups>
+# :x<indirect>, vs= entries stop after sp<spills+fills> — the tails are optional.
+_HKFA_PROG = re.compile(r"\b(fs|vs|cs)=([0-9a-f]{8}):d(\d+):i(\d+):g(\d+):t(\d+):sp(\d+)"
+                        r"(?::sc(\d+))?(?::ss(\d+))?(?::n(\d+):w(\d+):x(\d+))?")
+_HKFA_PRE = re.compile(r"\bpre=(\d+):d(\d+)(?::t(\d+)|:indirect)")
+_HKFA_TSNS = re.compile(r"\bts_ns=([\d,]+)")
+_HKFA_US = re.compile(r"\b(dur_us|vtx_us|gap_us|frg_us|total_us)=([\d.]+)")
+# Record fields the grammar documents but this handler does not model — they
+# are listed verbatim under evidence.unknowns, never silently dropped.
+_HKFA_UNMODELED = re.compile(
+    r"\b(pass|flags|xcb|rp|rp_head|rp_tail|rp_next|rt\d+|z|zls|area|pet|cov|st|pt|"
+    r"apibar|apibar_n|fs_other|vs_other|cs_other|pre_other|bar|prior|ts|scratch|"
+    r"prims<)=")
+
+
+def _hk_anatomy(text, path):
+    """An HK_FRAME_ANATOMY log: Honeykrisp's sampled-submit profiler (the
+    Borealis lane's capture). Compute records flag NAX (cooperative-matrix)
+    streams and bind each program's instr/gpr/thread/spill counters to the
+    dispatch that ran it; render records do the same per stage."""
+    src = _src(path)
+    lines = text.splitlines()
+    header = next((_HKFA_HEADER.match(ln) for ln in lines[:40]
+                   if _HKFA_HEADER.match(ln)), None)
+    submits, streams = [], []
+    observations, unmodeled = [], set()
+    end = None
+    for ln in lines:
+        if ln.startswith("#"):
+            end = _HKFA_END.match(ln) or end
+            continue
+        unmodeled.update(_HKFA_UNMODELED.findall(ln))
+        m = _HKFA_SUBMIT.match(ln)
+        if m:
+            submits.append({"s": int(m[1]), "cmds": int(m[4]), "recs": int(m[5]),
+                            "dropped": int(m[6]), "cpu_ns": int(m[7]), "result": int(m[8])})
+            continue
+        m = _HKFA_COMPUTE.match(ln)
+        if m:
+            ts = _HKFA_TSNS.search(ln)
+            us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
+            pre = _HKFA_PRE.findall(ln)
+            # precompute programs are a real counter surface but unmodeled —
+            # record their dispatch counts verbatim as observations.
+            for prog, d, t in pre:
+                observations.append(
+                    {"what": "precompute dispatch",
+                     "stream": f"s{m[1]}.{m[2]}.{m[3]}",
+                     "values": [f"program {prog}: {d} dispatch(es)"
+                                + (f", {t} threads" if t else ", indirect")]})
+            streams.append({"kind": "C", "s": int(m[1]), "cb": int(m[2]), "i": int(m[3]),
+                            "dispatches": int(m[4]), "api": int(m[5]), "flushes": int(m[6]),
+                            "merged": int(m[7]), "matrix": m[10] == "1",
+                            "dur_us": us.get("dur_us"),
+                            "ts": [int(t) for t in ts[1].split(",")] if ts else [],
+                            "progs": _HKFA_PROG.findall(ln)})
+            continue
+        m = _HKFA_RENDER.match(ln)
+        if m:
+            ts = _HKFA_TSNS.search(ln)
+            us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
+            # render stamps are vtx start, vtx end, frag start, frag end
+            t = [int(x) for x in ts[1].split(",")] if ts else []
+            streams.append({"kind": "R", "s": int(m[1]), "cb": int(m[2]), "i": int(m[3]),
+                            "fb": f"{m[4]}x{m[5]}x{m[6]}", "ms": int(m[7]),
+                            "draws": int(m[11]), "api": int(m[12]),
+                            "dur_us": us.get("total_us"), "us": us,
+                            "ts": t,
+                            "progs": _HKFA_PROG.findall(ln)})
+    if not header and len(streams) + len(submits) < 2:
+        return None
+    # Timed spans go through the shared decode: per-track busy share and the
+    # top stream names as attribution, in the usual (track, name, ts, dur) ns.
+    # ts_ns stamps write 0 for "not written" — a stage with a missing stamp is
+    # dropped from the range, never read as epoch 0.
+    spans = []
+    for st in streams:
+        t = st["ts"]
+        ranges = []
+        if st["kind"] == "R" and len(t) == 4:
+            ranges = [(a, b) for a, b in ((t[0], t[1]), (t[2], t[3]))
+                      if a > 0 and b > a]
+        elif st["kind"] == "C" and len(t) >= 2 and t[0] > 0 and t[1] > t[0]:
+            ranges = [(t[0], t[1])]
+        if not ranges:
+            continue
+        name = (f"{'compute' if st['kind'] == 'C' else 'render'} stream "
+                f"s{st['s']}.{st['cb']}.{st['i']}")
+        if st["kind"] == "C" and st["matrix"]:
+            name += " [NAX]"
+        spans.append(("gpu", name, ranges[0][0], ranges[-1][1] - ranges[0][0]))
+    out = _spans_record("honeykrisp", "frame-anatomy", src, spans)
+    if header:
+        out["meta"].update({"chip": header[1], "chip_id": f"0x{header[2]}",
+                            "ts_hz": int(header[3]), "every": int(header[4]),
+                            "ts_mode": header[5]})
+    # Per-program counters deduped by hash — the same binary can appear on
+    # several streams; a program seen on any matrix stream is NAX-compiled.
+    progs = {}
+    for st in streams:
+        for p in st["progs"]:
+            kind, h, d, i, g, t, sp, sc, ss, n, w, x = p
+            entry = progs.setdefault((kind, h), {"kind": kind, "hash": h, "instrs": int(i),
+                                                 "gprs": int(g), "threads": int(t),
+                                                 "spill": int(sp),
+                                                 "scratch": int(sc) if sc != "" else None,
+                                                 "ss": None, "n": None, "w": None,
+                                                 "x": None,
+                                                 "draws": 0, "streams": 0, "matrix": False})
+            entry["draws"] += int(d)
+            entry["streams"] += 1
+            entry["matrix"] = entry["matrix"] or (st["kind"] == "C" and st["matrix"])
+            # Per-occurrence launch fields aggregate across streams — the same
+            # binary can be dispatched with different geometry each time.
+            if ss != "":
+                entry["ss"] = max(entry["ss"] or 0, int(ss))
+            for key, val in (("n", n), ("w", w), ("x", x)):
+                if val != "":
+                    entry[key] = (entry[key] or 0) + int(val)
+    for (kind, h), p in sorted(progs.items(), key=lambda kv: -kv[1]["instrs"]):
+        nax = ", NAX" if p["matrix"] else ""
+        extra = (f", {p['n']} thr x {p['w']} grp, indirect x{p['x']}" if p["n"] is not None
+                 else (f", sample-shading x{p['ss']}" if p["ss"] else ""))
+        scratch = (f"{p['scratch']} B scratch" if p["scratch"] is not None
+                   else "scratch not reported")
+        out["attribution"].append(_att(
+            "gpu", f"{kind} program {h}", p["instrs"], "instrs", src,
+            note=f"{p['gprs']} gprs, {p['threads']} threads, {p['spill']} spill-ops, "
+                 f"{scratch}, {p['draws']} draws{nax}{extra}"))
+        if p["spill"]:
+            out["flags"].append(f"{kind} program {h}: {p['spill']} spill-ops, "
+                                f"{scratch} — register pressure spills to memory")
+    matrix_streams = [s for s in streams if s["kind"] == "C" and s["matrix"]]
+    if matrix_streams:
+        out["flags"].append(
+            f"{len(matrix_streams)} compute stream(s) run on the NAX matrix engine "
+            f"({sum(s['dispatches'] for s in matrix_streams)} dispatches)")
+    for s in submits:
+        if s["result"]:
+            out["flags"].append(f"submit s={s['s']} finished result={s['result']}")
+        if s["dropped"]:
+            out["flags"].append(f"submit s={s['s']} dropped {s['dropped']} anatomy record(s)")
+    if end and (end[3] != "0" or end[4] != "0" or end[5] != "0"):
+        out["flags"].append(f"anatomy ring lost records: unretired={end[3]} notes={end[4]} dropped={end[5]}")
+    n_c = sum(1 for s in streams if s["kind"] == "C")
+    n_r = len(streams) - n_c
+    spill_free = sum(1 for p in progs.values() if not p["spill"])
+    total_us = sum(s["dur_us"] for s in streams if s["dur_us"] is not None)
+    if n_c:
+        out["headroom"].append(_head(
+            "NAX matrix stream share", round(100.0 * len(matrix_streams) / n_c, 1), 100.0, "%", src,
+            prov="measured", note=f"{len(matrix_streams)} of {n_c} compute streams carry the "
+                                  "matrix=1 flag (DRM_ASAHI_COMPUTE_USES_MATRIX)"))
+    if progs:
+        out["headroom"].append(_head(
+            "spill-free program share", round(100.0 * spill_free / len(progs), 1), 100.0, "%", src,
+            prov="modeled", note=f"{spill_free} of {len(progs)} unique programs show zero spill-ops"))
+    out["meta"].update({"submits": len(submits), "streams": len(streams),
+                        "compute_streams": n_c, "render_streams": n_r,
+                        "matrix_streams": len(matrix_streams), "programs": len(progs),
+                        "dispatches": sum(s["dispatches"] for s in streams if s["kind"] == "C"),
+                        "stream_time_us": round(total_us, 1) if total_us else None,
+                        "sampled": int(end[2]) if end else None,
+                        "unretired": int(end[3]) if end else None})
+    out["compile"] = [_comp("gpu", label, value, unit, src) for label, value, unit in (
+        ("sampled submits", len(submits), "submits"),
+        ("stream records", len(streams), "streams"),
+        ("NAX (matrix) compute streams", len(matrix_streams), "streams"),
+        ("unique programs", len(progs), "programs"),
+        ("program spill ops", sum(p["spill"] for p in progs.values()), "ops"),
+        ("largest program gpr count", max((p["gprs"] for p in progs.values()), default=0), "gprs"),
+        ("total stream time", round(total_us, 1), "us")) if value or unit in ("streams", "submits")]
+    # #14477: fields the grammar documents but this handler does not model
+    # list verbatim under unknowns; vs programs emit no :sc tail, so their
+    # scratch bytes are an explicit unknown, never a silent zero.
+    unknowns = []
+    if unmodeled:
+        unknowns.append({"what": "unmodeled anatomy record fields",
+                         "values": sorted(unmodeled)})
+    no_scratch = sorted(h for (kind, h), p in progs.items() if p["scratch"] is None)
+    if no_scratch:
+        unknowns.append({"what": "program scratch bytes not emitted",
+                         "values": no_scratch})
+    if observations or unknowns:
+        out["evidence"] = {"observations": observations, "unknowns": unknowns,
+                           "limitations": [("vs= program tails carry no :sc "
+                                            "scratch counter; sync/barrier and "
+                                            "render-pass fields are named but "
+                                            "not interpreted")]}
+    return out
+
+
+# ---------------------------------------------------------------------------
 # omarchy-mlx per-op census (analysis-*.json)
 # ---------------------------------------------------------------------------
 
@@ -3639,6 +3852,9 @@ def parse(path):
     calls = _ane_calls(text, path)
     if calls:
         return calls
+    anatomy = _hk_anatomy(text, path)
+    if anatomy:
+        return anatomy
     rows = parse_shaderdb_text(text, path)
     if rows:
         return _shaderdb(path, rows)
