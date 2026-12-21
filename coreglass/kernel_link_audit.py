@@ -150,8 +150,9 @@ def audit(root):
         word = re.compile(r"\b" + re.escape(bare) + r"\b")
         # `void name(` spans the definition *and* forward declarations /
         # prototypes — neither launches anything, so both are excluded.
+        # Same for PTX `.entry name` / `.extern .entry name` directives.
         decl = re.compile(r"\bvoid\b[^;\n]{0,80}?\b" + re.escape(bare) +
-                          r"\s*\(")
+                          r"\s*\(|\.entry\s+" + re.escape(bare) + r"\b")
         call_sites, files = 0, set()
         for rel, text in corpus:
             hits = len(word.findall(text)) - len(decl.findall(text))

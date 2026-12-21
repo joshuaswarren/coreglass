@@ -149,6 +149,18 @@ class SuperblockLint(unittest.TestCase):
         self.assertEqual(r["tensors"][0]["counts"]["zero_sub_scales"], 1)
         self.assertFalse(r["ok"])
 
+    def test_iq4xs_high_pairs_are_per_subblock(self):
+        # scales_h is 8x2 bits (shift 2*j): 0xFFAA gives sub-blocks 0-3
+        # ls==32 (zero multiplier) but 4-7 ls==48 (live) -> NOT flat.
+        # Under the wrong 2*(j>>1) shift every pair decoded 0b10 and the
+        # block was falsely flagged.
+        p = self._gguf([("w", [256, 1], IQ4_XS,
+                         iq4xs_block(1.0, scales_h=0xFFAA,
+                                     scales_l=b"\x00" * 4))])
+        r = wa.superblock_lint(p)
+        self.assertTrue(r["ok"])
+        self.assertNotIn("zero_sub_scales", r["tensors"][0]["counts"])
+
     def test_iq4xs_all_zero_scale_bits_is_not_flat(self):
         # raw-zero scale bits give ls == 0 -> multiplier -32, a live
         # negative scale, NOT a flattened block (regression: the lint
@@ -246,6 +258,18 @@ class KernelLink(unittest.TestCase):
         r = kla.audit(d)
         self.assertEqual(r["kernels"][0]["call_sites"], 0)
         self.assertEqual(r["findings"][0]["kind"], "dead-kernel")
+
+    def test_ptx_entry_directive_is_not_a_call_site(self):
+        # .entry is the kernel's own declaration, not a dispatch — a lone
+        # .ptx kernel must read dead and flag the module
+        d = Path(tempfile.mkdtemp())
+        (d / "jit.ptx").write_text(
+            ".visible .entry dead_ptx(.param .u64 p) { ret; }\n")
+        r = kla.audit(d)
+        self.assertEqual(r["kernels"][0]["call_sites"], 0)
+        kinds = {f["kind"] for f in r["findings"]}
+        self.assertIn("dead-kernel", kinds)
+        self.assertIn("unwired-module", kinds)
 
 
 class ResidualCensus(unittest.TestCase):

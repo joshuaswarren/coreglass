@@ -160,11 +160,12 @@ def superblock_lint(path):
                     scales_l = buf[base + 4:base + 8]
                     # ggml iq4_xs: 8 sub-blocks, per-sub 6-bit scale
                     # ls_j = (scales_l[j/2] >> 4*(j%2)) & 0xF
-                    #        | (((scales_h >> 2*(j/2)) & 3) << 4);
-                    # the effective multiplier is (ls - 32), so a zeroed
-                    # sub-block is ls == 32, not zero bits.
+                    #        | (((scales_h >> 2*j) & 3) << 4) — scales_h
+                    # is 8x2 bits, one pair per sub-block; the effective
+                    # multiplier is (ls - 32), so a zeroed sub-block is
+                    # ls == 32, not zero bits.
                     ls = [((scales_l[j >> 1] >> (4 * (j & 1))) & 0xF)
-                          | (((scales_h >> (2 * (j >> 1))) & 3) << 4)
+                          | (((scales_h >> (2 * j)) & 3) << 4)
                           for j in range(8)]
                     if all(v == 32 for v in ls):
                         bad["zero_sub_scales"].append(i)
