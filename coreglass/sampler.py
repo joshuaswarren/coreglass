@@ -451,11 +451,13 @@ def read_kv(path):
 
 def engine_delta(prev, cur, dt):
     """busy fraction and jobs/s from cumulative counters; gauges pass through."""
-    out = {k: v for k, v in cur.items() if k not in ("busy_ns", "jobs")}
+    out = {k: v for k, v in cur.items() if k not in ("busy_ns", "jobs", "host_fence_stall_ms")}
     if "busy_ns" in cur and "busy_ns" in prev:
         out["busy"] = round(min(max((cur["busy_ns"] - prev["busy_ns"]) / 1e9 / dt, 0.0), 1.0), 3)
     if "jobs" in cur and "jobs" in prev:
         out["jobs_s"] = round((cur["jobs"] - prev["jobs"]) / dt, 1)
+    if "host_fence_stall_ms" in cur and "host_fence_stall_ms" in prev:
+        out["host_fence_stall_ms_s"] = round(max(cur["host_fence_stall_ms"] - prev["host_fence_stall_ms"], 0) / dt, 2)
     return out
 
 
