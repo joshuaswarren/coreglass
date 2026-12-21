@@ -397,6 +397,22 @@ def _guard_cmd(args, parser):
             for rec in guards.scan_fp16_scale_promotion(text, str(path)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
+    elif args.guard_cmd == "sycl-prof":
+        scanned = []
+        for p in args.paths:
+            path = Path(p)
+            if path.is_dir():
+                scanned += [f for f in sorted(path.rglob("*"))
+                            if f.suffix in guards._SYCL_SRC_EXT]
+            elif path.is_file():
+                scanned.append(path)
+            else:
+                parser.error(f"no such file: {p}")
+        for f in scanned:
+            text = f.read_text(errors="replace")
+            for rec in guards.sycl_profiling_lint(text, str(f)):
+                findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
+                                f"{rec['detail']}")
     else:
         path = Path(args.path)
         if not path.is_file():
@@ -437,6 +453,10 @@ def _guard_cmd(args, parser):
             _ok, reasons = guards.bench_card_guard(d)
         elif args.guard_cmd == "license-lint":
             _ok, reasons = guards.license_lint(d)
+        elif args.guard_cmd == "spec-ctx":
+            _ok, reasons = guards.spec_context_guard(d)
+        elif args.guard_cmd == "staging-reset":
+            _ok, reasons = guards.staging_reset_guard(d)
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
@@ -1068,6 +1088,32 @@ def main(argv=None):
                                  "map, or {\"models\"/\"dependencies\": [...]}")
     gl.add_argument("--json", action="store_true")
     gl.set_defaults(fn=lambda a: _guard_cmd(a, gl))
+    gsy = gsub.add_parser("sycl-prof", help="Workbook #217 SYCL enable_profiling "
+                                            "lint: profiling queues/events pay "
+                                            "Level Zero V2 per-launch overhead "
+                                            "on the hot path")
+    gsy.add_argument("paths", nargs="+", metavar="PATH",
+                     help="SYCL C++ sources or directories to scan")
+    gsy.add_argument("--json", action="store_true")
+    gsy.set_defaults(fn=lambda a: _guard_cmd(a, gsy))
+    gsc = gsub.add_parser("spec-ctx", help="Workbook #217 report-field check: "
+                                           "decode must be labelled plain vs "
+                                           "speculative, and both "
+                                           "context_configured and "
+                                           "context_filled must be quoted")
+    gsc.add_argument("path", help="report JSON or {\"reports\"/\"cards\": [...]}")
+    gsc.add_argument("--json", action="store_true")
+    gsc.set_defaults(fn=lambda a: _guard_cmd(a, gsc))
+    gsr = gsub.add_parser("staging-reset", help="Workbook #218 staging-slot "
+                                                "reset parity: after a "
+                                                ">=8k-token prompt the slot "
+                                                "must be reset and post-prompt "
+                                                "decode must hold baseline "
+                                                "(Strata v0.2.36.1 regression)")
+    gsr.add_argument("path", help="receipt JSON (prompt_tokens, staging_slot, "
+                                  "baseline/post decode tok/s)")
+    gsr.add_argument("--json", action="store_true")
+    gsr.set_defaults(fn=lambda a: _guard_cmd(a, gsr))
 
     args = ap.parse_args(argv)
     args.fn(args)

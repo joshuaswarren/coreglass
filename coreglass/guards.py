@@ -1420,3 +1420,242 @@ def license_lint(doc) -> tuple[bool, list[str]]:
         if hit:
             reasons.append(f"{name}: {lic!r} matches {hit[0]} — {hit[1]}")
     return not reasons, reasons
+
+# ---------------------------------------------------------------------------
+# Workbook #217 — SYCL enable_profiling() Level Zero V2 launch-overhead lint,
+# plain-vs-speculative + configured-vs-filled context report fields
+# Workbook #218 — post-long-prompt staging-slot reset parity (Strata v0.2.36.1)
+# ---------------------------------------------------------------------------
+
+_SYCL_SRC_EXT = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h")
+
+_SYCL_PROF_PROP = re.compile(
+    r"property\s*::\s*queue\s*::\s*enable_profiling"
+    r"|enable_profiling\s*(?:\(\s*\)|\{\s*\})")
+_SYCL_PROF_READ = re.compile(
+    r"get_profiling_info\s*<|get_profiling_info\s*\(")
+_SYCL_IN_ORDER = re.compile(r"in_order")
+_SYCL_ALLOW = re.compile(r"coreglass\s*:\s*allow")
+
+
+def sycl_profiling_lint(source: str, path: str = "<source>") -> list[dict]:
+    """Static scan of one SYCL C++ source for profiling-enabled launch
+    overhead under Level Zero V2.
+
+    `sycl::property::queue::enable_profiling` on a queue makes every command
+    group carry timestamp bookkeeping; under the Level Zero V2 adapter the
+    cost lands on the hot submit path — every append to the command list gets
+    profiling state, so an always-profiled in-order queue pays launch
+    overhead even when no timing is ever read. `event::get_profiling_info`
+    has the same requirement and silently re-enables that path when it is
+    called in a timing loop.
+
+    Findings carry file/line/rule/detail. A line marked
+    `coreglass: allow` suppresses the finding for deliberate,
+    review-approved profiling builds.
+    """
+    findings = []
+    in_order = bool(_SYCL_IN_ORDER.search(source))
+    for lineno, line in enumerate(source.splitlines(), 1):
+        if _SYCL_ALLOW.search(line):
+            continue
+        if _SYCL_PROF_PROP.search(line):
+            detail = ("enable_profiling on an in-order queue — Level Zero V2 "
+                      "appends timestamp commands to every launch on the hot "
+                      "path; gate profiling behind a build/runtime flag"
+                      if in_order else
+                      "enable_profiling queue property — under Level Zero V2 "
+                      "every submission carries timestamp bookkeeping; gate "
+                      "profiling behind a build/runtime flag")
+            findings.append({"file": path, "line": lineno,
+                             "rule": "sycl-enable-profiling",
+                             "detail": detail})
+        if _SYCL_PROF_READ.search(line):
+            findings.append({"file": path, "line": lineno,
+                             "rule": "sycl-get-profiling-info",
+                             "detail": "get_profiling_info requires a "
+                                       "profiling queue — keep timing reads "
+                                       "out of the submit hot path under "
+                                       "Level Zero V2"})
+    return findings
+
+
+_PLAIN_DECODE_KEYS = ("plain_decode_tok_s", "decode_plain_tok_s",
+                      "plain_tok_s", "baseline_decode_tok_s")
+_SPEC_DECODE_KEYS = ("spec_decode_tok_s", "speculative_decode_tok_s",
+                     "decode_spec_tok_s", "spec_tok_s")
+_AMBIG_DECODE_KEYS = ("decode_tok_s", "decode_tps", "generation_tps",
+                      "tok_s_decode")
+_CTX_CONFIGURED_KEYS = ("context_configured", "ctx_configured",
+                        "configured_context", "context_window")
+_CTX_FILLED_KEYS = ("context_filled", "ctx_filled", "filled_context",
+                    "prompt_tokens", "context_used")
+_AMBIG_CTX_KEYS = ("context", "ctx", "context_tokens", "context_length",
+                   "context_size")
+
+
+def _flat(d):
+    """One-level flattening: nested maps merge into the top level so
+    `decode: {plain: {tok_s}}`-style shapes are found by key scan."""
+    out = dict(d)
+    for v in d.values():
+        if isinstance(v, dict):
+            out.update(_flat(v))
+    return out
+
+
+def _has_key(d, keys) -> str | None:
+    for k in keys:
+        if k in d:
+            return k
+    return None
+
+
+def _one_spec_ctx(report, name) -> list[str]:
+    reasons = []
+    if not isinstance(report, dict):
+        return [f"{name}: not an object"]
+    d = _flat(report)
+    plain = _has_key(d, _PLAIN_DECODE_KEYS)
+    spec = _has_key(d, _SPEC_DECODE_KEYS)
+    ambig = _has_key(d, _AMBIG_DECODE_KEYS)
+    nested_decode = (d.get("decode") if isinstance(d.get("decode"), dict)
+                     else None) or {}
+    nd = _flat(nested_decode)
+    plain = plain or _has_key(nd, _PLAIN_DECODE_KEYS) or (
+        "plain" if "plain" in nd else None)
+    spec = spec or _has_key(nd, _SPEC_DECODE_KEYS) or (
+        "speculative" if "speculative" in nd else None)
+    if not (plain or spec):
+        has_decode = bool(ambig or "decode" in d or "tok_s" in d
+                          or "cold_fresh" in d or "reused_edit" in d)
+        if ambig:
+            reasons.append(f"{name}: {ambig!r} is undifferentiated — decode "
+                           "must be labelled plain vs speculative")
+        elif has_decode:
+            reasons.append(f"{name}: decode numbers present but not labelled "
+                           "plain vs speculative")
+        else:
+            reasons.append(f"{name}: no decode tok/s fields at all")
+    if spec and not plain:
+        reasons.append(f"{name}: speculative decode number without a paired "
+                       "plain decode baseline — speedup is unverifiable")
+    conf = _has_key(d, _CTX_CONFIGURED_KEYS)
+    filled = _has_key(d, _CTX_FILLED_KEYS)
+    ctx = d.get("context")
+    if isinstance(ctx, dict):
+        conf = conf or _has_key(_flat(ctx), ("configured",))
+        filled = filled or _has_key(_flat(ctx), ("filled", "used", "tokens"))
+        ctx = None
+    ambig_ctx = _has_key(d, _AMBIG_CTX_KEYS)
+    if ambig_ctx and not (conf or filled):
+        reasons.append(f"{name}: {ambig_ctx!r} does not say configured vs "
+                       "filled — quote context_configured and context_filled")
+    elif not (conf and filled):
+        missing = [k for k, have in
+                   (("context_configured", conf), ("context_filled", filled))
+                   if not have]
+        reasons.append(f"{name}: missing {', '.join(missing)} — a tok/s "
+                       "claim needs the configured window and the tokens "
+                       "actually filled")
+    else:
+        try:
+            cval = float(d.get(conf) if conf in d else _flat(ctx or {})[conf])
+            fval = float(d.get(filled) if filled in d
+                         else _flat(ctx or {})[filled])
+            if fval > cval:
+                reasons.append(f"{name}: context_filled {fval:g} exceeds "
+                               f"context_configured {cval:g} — impossible")
+        except (KeyError, TypeError, ValueError):
+            pass
+    return reasons
+
+
+def spec_context_guard(doc) -> tuple[bool, list[str]]:
+    """(ok, reasons) report-field discipline for decode and context claims.
+
+    Workbook #217: (a) decode numbers must be labelled plain vs speculative —
+    a bare `decode_tok_s` fails, and a speculative number without a paired
+    plain baseline fails; (b) every report must quote BOTH the configured
+    context window and the tokens actually filled — a bare `context` count
+    fails, and filled > configured is impossible.
+    """
+    reports = ((doc.get("reports") or doc.get("cards"))
+               if isinstance(doc, dict) else None)
+    if isinstance(reports, list):
+        if not reports:
+            return False, ["empty reports list — nothing to certify"]
+        reasons = []
+        for i, rep in enumerate(reports):
+            name = (rep.get("name") or rep.get("model")
+                    if isinstance(rep, dict) else None) or f"report[{i}]"
+            reasons += _one_spec_ctx(rep, str(name))
+        return not reasons, reasons
+    return _ret(_one_spec_ctx(doc, "report"))
+
+
+STAGING_RESET_LONG_PROMPT = 8192      # prompt tokens that make the check apply
+STAGING_RESET_PARITY_TOL = 0.10       # post-prompt decode may sag at most 10%
+
+
+def _staging_state(d) -> dict:
+    slot = d.get("staging_slot") or d.get("staging") or {}
+    return slot if isinstance(slot, dict) else {}
+
+
+def staging_reset_guard(receipt) -> tuple[bool, list[str]]:
+    """(ok, reasons) post-long-prompt staging-slot reset parity.
+
+    Workbook #218 — the Strata v0.2.36.1 regression: after a long prompt the
+    staging slot stayed populated and post-prompt decode tok/s silently
+    degraded. A receipt with a prompt >= STAGING_RESET_LONG_PROMPT tokens
+    must record an explicit staging-slot reset (and a drained slot if byte
+    counts are quoted), and post-prompt decode must hold within
+    STAGING_RESET_PARITY_TOL of the pre-prompt baseline.
+    """
+    if not isinstance(receipt, dict):
+        return False, ["receipt is not an object"]
+    d = _flat(receipt)
+    prompt = next((d[k] for k in ("prompt_tokens", "long_prompt_tokens",
+                                  "context_filled")
+                   if isinstance(d.get(k), (int, float))), None)
+    lp = d.get("long_prompt")
+    if prompt is None and isinstance(lp, dict):
+        prompt = lp.get("tokens") or lp.get("prompt_tokens")
+    if prompt is None:
+        return False, ["no prompt_tokens/long_prompt.tokens recorded — "
+                       "cannot tell whether the reset check applies"]
+    if prompt < STAGING_RESET_LONG_PROMPT:
+        return True, []
+    reasons = []
+    slot = _staging_state(d)
+    reset = slot.get("reset", slot.get("reset_after_prompt",
+                d.get("staging_reset", d.get("staging_slot_reset"))))
+    if reset is not True:
+        reasons.append("no staging-slot reset recorded after a "
+                       f"{prompt:g}-token prompt — the Strata v0.2.36.1 "
+                       "regression left the slot populated and post-prompt "
+                       "decode silently degraded")
+    resid = next((slot[k] for k in ("bytes_after_prompt", "bytes_after",
+                                    "resident_bytes")
+                  if isinstance(slot.get(k), (int, float))), None)
+    if resid is not None and resid > 0:
+        reasons.append(f"staging slot still holds {resid:g} bytes after the "
+                       "prompt — slot was not drained")
+    base = next((d[k] for k in ("baseline_decode_tok_s", "pre_decode_tok_s",
+                                "plain_decode_tok_s", "decode_tok_s_before")
+                 if isinstance(d.get(k), (int, float))), None)
+    post = next((d[k] for k in ("post_prompt_decode_tok_s",
+                                "post_decode_tok_s", "decode_tok_s_after")
+                 if isinstance(d.get(k), (int, float))), None)
+    if base is None or post is None:
+        reasons.append("missing baseline_decode_tok_s or "
+                       "post_prompt_decode_tok_s — reset parity cannot be "
+                       "verified")
+    elif post < base * (1 - STAGING_RESET_PARITY_TOL):
+        drop = 100 * (1 - post / base)
+        reasons.append(f"post-long-prompt decode regressed {drop:.1f}% "
+                       f"({base:g} -> {post:g} tok/s, tolerance "
+                       f"{STAGING_RESET_PARITY_TOL:.0%}) — consistent with "
+                       "an un-reset staging slot")
+    return not reasons, reasons
