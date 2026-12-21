@@ -1715,6 +1715,55 @@ class JayGenisaCounterNotes(unittest.TestCase):
                      "64 push const regs", "32 max dispatch width",
                      "27088 B code", "287 sends", "39903336 cycles", "4 loops"):
             self.assertIn(want, notes)
+class ShaderDbOccupancy(unittest.TestCase):
+    def test_gfx1201_wave32_occupancy(self):
+        # GFX1201 (RDNA4) block: Subgroups per SIMD is the driver's own
+        # per-SIMD wave count — used unclamped against the documented
+        # 16-wave ceiling (ac_gpu_info max_waves_per_simd, GFX10_3+).
+        text = (
+            "cs_gemm:\n*** SHADER STATS ***\n"
+            "SGPRs: 80\nVGPRs: 44\nSpilled SGPRs: 0\nSpilled VGPRs: 0\n"
+            "Code size: 16840\nLDS size: 0\nScratch size: 0\n"
+            "Subgroups per SIMD: 4\n********************\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "radv.log", text))
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 25.0)
+        self.assertIn("worst occupancy", [c["label"] for c in rec["compile"]])
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 4, "wave": 32}})["pct"], 25.0)
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 4}})["pct"], 25.0)
+        # a driver count above the documented ceiling saturates at 100
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 32}})["pct"], 100.0)
+
+    def test_rdnawave64_occupancy_register_estimate(self):
+        # no Subgroups per SIMD: radv_get_max_waves register estimate —
+        # min(16, 768 // align(24,8)) = 16 subgroups/SIMD.
+        text = (
+            "vs_main:\n*** SHADER STATS ***\n"
+            "SGPRs: 36\nVGPRs: 24\nSpilled SGPRs: 0\nSpilled VGPRs: 0\n"
+            "Code size: 6400\nLDS size: 0\nScratch size: 0\n"
+            "********************\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "radv.log", text))
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 100.0)
+
+    def test_xe_grf_occupancy_in_meta(self):
+        # 128 GRF/thread fits Xe2 small-GRF mode -> all 8 thread slots.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "xe.log",
+                      "CS SIMD32 shader: 1054 instrs, 12656 code size, "
+                      "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                      "1024 scratch memory size, 128 grf registers\n")
+            rec = xray.parse(p)
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 100.0)
+        self.assertEqual(rec["meta"]["best_occupancy_pct"], 100.0)
+        # 256 GRF/thread -> large-GRF mode -> 4 of 8 threads
+        self.assertEqual(xray.occupancy_xe({"fields": {"grf": 256}}),
+                         {"warps": 4, "cap": 8, "pct": 50.0})
 
 
 class AgxAluStats(unittest.TestCase):

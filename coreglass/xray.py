@@ -2670,6 +2670,65 @@ def parse_shaderdb_text(text, path):
     return rows
 
 
+# Per-SIMD VGPR register-file size for the occupancy estimate, in
+# wave64-VGPR units — ac_gpu_info.c num_physical_wave64_vgprs_per_simd:
+# 768 for the RDNA3 dGPUs (NAVI31/32) and all of GFX12 (RDNA4), 512 for the
+# other GFX10+ parts. We quote the dGPU figure (the parts coreglass
+# qualifies); wave32 doubles it (64 / wave_size in radv_get_max_waves).
+# GFX10_3+ allocation granularity is 8 (wave64) / 16 (wave32) and the
+# per-SIMD wave ceiling is max_waves_per_simd = 16.
+_OCC_PHYS_W64_VGPRS = 768
+_OCC_MAX_WAVES_PER_SIMD = 16
+
+
+def _occ_align(v, g):
+    return -(-v // g) * g
+
+
+def occupancy_amd(r):
+    """Theoretical occupancy for an AMD/RADV shader (GFX12/RDNA4, RDNA3).
+
+    ``max_waves`` is the driver's own ``Subgroups per SIMD`` — already the
+    per-SIMD wave count capped at the hardware ceiling, used unclamped.
+    With no driver count, the register-file estimate follows
+    radv_get_max_waves: min(16, physical_vgprs // align(vgprs, g)) with
+    physical_vgprs = 768 (wave64) / 1536 (wave32) and g = 8 / 16. pct
+    saturates at 100 when the driver count exceeds the documented
+    GFX10_3+ ceiling."""
+    f = r["fields"]
+    wave32 = f.get("wave") == 32
+    cap = _OCC_MAX_WAVES_PER_SIMD
+    if f.get("max_waves"):
+        subgroups = int(f["max_waves"])
+    elif f.get("vgprs"):
+        phys = _OCC_PHYS_W64_VGPRS * (2 if wave32 else 1)
+        subgroups = min(cap, phys // _occ_align(int(f["vgprs"]),
+                                                16 if wave32 else 8))
+    else:
+        return None
+    if subgroups <= 0:
+        return None
+    return {"subgroups_per_simd": subgroups, "cap": cap,
+            "pct": min(100.0, round(100.0 * subgroups / cap, 1)),
+            "wave_size": 32 if wave32 else 64}
+
+
+def occupancy_xe(r):
+    """Theoretical occupancy for an Intel Xe/Xe2 shader (Arc Pro B60).
+
+    A Vector Engine has 8 hardware threads and the register file is not a
+    shared pool: each thread's GRF seat is fixed — 128 registers in
+    small-GRF mode, 256 in large-GRF mode (Intel Xe GPU architecture
+    guide). grf <= 128 runs small mode (8 threads); grf > 128 must be
+    large mode (4 threads)."""
+    f = r["fields"]
+    grf = f.get("grf") or f.get("grf_registers")
+    if not grf:
+        return None
+    warps = 8 if int(grf) <= 128 else 4
+    return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
+
+
 def _shader_view(r):
     """One shader's spill and register numbers in its own ISA's terms. RADV counts spilled registers per subgroup
     and keeps SGPRs and VGPRs apart (different register files: never summed); AGX and Intel count spill and fill
@@ -2730,6 +2789,8 @@ def _shaderdb(path, rows):
         dedup[key]["count"] += 1
     for r in dedup.values():
         r["view"] = _shader_view(r)
+        r["occupancy"] = (occupancy_amd(r) if r["isa"] == "amd"
+                          else occupancy_xe(r) if r["isa"] == "intel" else None)
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)
@@ -2779,6 +2840,22 @@ def _shaderdb(path, rows):
         if alu_total:
             out["compile"].append(_comp("shader", "ALU instructions, all shaders",
                                         alu_total, "instrs", src))
+        occ_rows = [r for r in dedup.values() if r.get("occupancy")]
+        if occ_rows:
+            worst = min(occ_rows, key=lambda r: r["occupancy"]["pct"])
+            best = max(occ_rows, key=lambda r: r["occupancy"]["pct"])
+            below = sum(1 for r in occ_rows if r["occupancy"]["pct"] < 50.0)
+            out["meta"].update({"worst_occupancy_pct": worst["occupancy"]["pct"],
+                                "best_occupancy_pct": best["occupancy"]["pct"],
+                                "low_occupancy_shaders": below})
+            out["compile"].append(_comp(
+                "shader", "worst occupancy", worst["occupancy"]["pct"], "%", src,
+                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps'))} of {worst['occupancy']['cap']})"))
+            if below:
+                out["headroom"].append(_head(
+                    "occupancy below 50%", round(100.0 * below / len(occ_rows), 1),
+                    100.0, "%", src, prov="modeled",
+                    note=f"{below} of {len(occ_rows)} shaders below 50% theoretical occupancy"))
         out["headroom"].append(_head(
             "spill-free shader share", 100.0 * spill_free / unique,
             100.0, "%", src, prov="modeled",

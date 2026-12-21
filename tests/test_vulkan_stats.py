@@ -96,7 +96,9 @@ class ParseShaderStats(unittest.TestCase):
         a, b, c = vs.parse_shaderstats(text)
         self.assertEqual(a["waves_per_cu"], 20)
         self.assertNotIn("wave", a)
-        self.assertEqual(b["waves_per_cu"], 12)
+        # "Max Waves" is RADV's per-SIMD max_simd_waves stat -> max_waves
+        self.assertEqual(b["max_waves"], 12)
+        self.assertNotIn("waves_per_cu", b)
         self.assertEqual(b["wave"], 32)
         self.assertEqual(c["waves_per_cu"], 6)
 
@@ -122,6 +124,96 @@ class ParseValidation(unittest.TestCase):
         self.assertEqual(out["counts"]["error"], 1)
         self.assertTrue(any(m["severity"] == "error" for m in out["messages"]))
         self.assertEqual(sum(1 for m in out["messages"] if m["severity"] == "warning"), 10)
+
+
+class Occupancy(unittest.TestCase):
+    def test_gfx1201_wave32_max_waves(self):
+        # RDNA4 (RX 9070): RADV "Max Waves" is max_simd_waves — already the
+        # per-SIMD count (radv_shader.c), used unclamped against the
+        # documented 16-wave ceiling.
+        text = ("Shader Stats for cs_gemm\nVGPRS: 44\nSGPRS: 80\n"
+                "WaveSize: 32\nMax Waves: 8\n")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(s["max_waves"], 8)
+        self.assertEqual(vs.occupancy_amd(s),
+                         {"subgroups_per_simd": 8, "cap": 16, "pct": 50.0,
+                          "wave_size": 32})
+
+    def test_driver_max_waves_not_clamped(self):
+        # "Subgroups per SIMD" is the driver's own per-SIMD count; a value
+        # above the documented GFX10_3+ ceiling saturates pct at 100 rather
+        # than being clamped down.
+        self.assertEqual(vs.occupancy_amd({"max_waves": 32, "wave": 32}),
+                         {"subgroups_per_simd": 32, "cap": 16, "pct": 100.0,
+                          "wave_size": 32})
+
+    def test_waves_per_cu_halves_for_two_simds(self):
+        # A literal per-CU wave count halves on RDNA (2 SIMDs per CU).
+        self.assertEqual(vs.occupancy_amd({"waves_per_cu": 12})["subgroups_per_simd"], 6)
+
+    def test_rdnawave64_register_estimate(self):
+        # no driver count: radv_get_max_waves — min(16, 768 // align(24,8))
+        # = min(16, 32) = 16 subgroups/SIMD.
+        text = ("Shader Stats for vs_main\nVGPRS: 24\nSGPRS: 104\nWaveSize: 64\n")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(vs.occupancy_amd(s),
+                         {"subgroups_per_simd": 16, "cap": 16, "pct": 100.0,
+                          "wave_size": 64})
+
+    def test_rdnawave64_register_pressure(self):
+        # VGPRS 100, wave64: align(100,8)=104, 768//104=7 -> 43.8%.
+        self.assertEqual(vs.occupancy_amd({"vgprs": 100, "wave": 64})["pct"], 43.8)
+
+    def test_xe_grf_occupancy(self):
+        # Xe2 (Arc Pro B60): 128 GRF/thread fits small-GRF mode -> all 8
+        # thread slots resident.
+        text = ("CS SIMD32 shader: 1054 instrs, 12656 code size, 33 sends, "
+                "1 loops, 46607 cycles, 6:6 spills:fills, "
+                "1024 scratch memory size, 128 grf registers")
+        (s,) = vs.parse_shaderstats(text)
+        self.assertEqual(s["isa"], "intel")
+        self.assertEqual(vs.occupancy_xe(s),
+                         {"warps": 8, "cap": 8, "pct": 100.0})
+
+    def test_xe_large_grf_mode_halves_threads(self):
+        # 256 GRF/thread needs large-GRF mode -> 4 of 8 thread slots.
+        self.assertEqual(vs.occupancy_xe({"grf": 256}),
+                         {"warps": 4, "cap": 8, "pct": 50.0})
+
+    def test_audit_reports_occupancy_summary(self):
+        paths = self._files(a="CS SIMD32 shader: 1054 instrs, 12656 code size, "
+                              "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                              "1024 scratch memory size, 128 grf registers")
+        r = vs.audit(paths)
+        self.assertEqual(r["occupancy"]["total"], 1)
+        self.assertEqual(r["occupancy"]["worst_pct"], 100.0)
+        self.assertEqual(r["shaders"][0]["occupancy"]["pct"], 100.0)
+
+    def test_audit_xe_spill_and_scratch_reach_findings(self):
+        # _parse_xe_line nests stats under "fields"; audit() must still see
+        # the spill and scratch counts (fields are hoisted to the row).
+        paths = self._files(a="CS SIMD32 shader: 1054 instrs, 12656 code size, "
+                              "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                              "1024 scratch memory size, 128 grf registers")
+        r = vs.audit(paths)
+        kinds = {f["kind"] for f in r["findings"]}
+        self.assertIn("shader-spill", kinds)
+        self.assertIn("shader-scratch", kinds)
+        spill = next(f for f in r["findings"] if f["kind"] == "shader-spill")
+        self.assertEqual(spill["spilled"], 12)
+        self.assertEqual(r["shaders"][0]["spilled_total"], 12)
+
+    def _files(self, **kw):
+        import tempfile
+        from pathlib import Path
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        paths = []
+        for name, text in kw.items():
+            p = Path(d.name) / name
+            p.write_text(text)
+            paths.append(str(p))
+        return paths
 
 
 class HotSetCheck(unittest.TestCase):
