@@ -56,33 +56,61 @@ _XE_SPILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 _XE_GRF = re.compile(r"GRF registers:\s*(\d+)", re.I)
 
 
-def occupancy_amd(stage):
-    """Theoretical occupancy for a RADV/GFX1201 shader row (see coreglass.xray.occupancy_amd).
+# Per-SIMD VGPR register-file size used by the occupancy estimate, in
+# wave64-VGPR units: ac_gpu_info.c reports num_physical_wave64_vgprs_per_simd
+# = 768 for the RDNA3 dGPUs (NAVI31/32) and all of GFX12 (RDNA4), 512 for the
+# other GFX10+ parts. We quote the dGPU figure — coreglass's qualified
+# targets — and the wave32 count doubles it (64 / wave_size in
+# radv_get_max_waves). Allocation granularity on GFX10_3+ is 8 (wave64) /
+# 16 (wave32); the per-SIMD wave ceiling is max_waves_per_simd = 16.
+_PHYS_W64_VGPRS_PER_SIMD = 768
+_MAX_WAVES_PER_SIMD = 16
 
-    Prefers a per-SIMD cap when the row carries one (``max_waves`` /
-    ``Subgroups per SIMD`` from the RADV block), else converts the per-CU
-    ``waves_per_cu`` (``Max Waves``) by the 4 SIMDs per CU, else falls back
-    to a register-file estimate: min(256 // vgprs, cap) with cap 8 for
-    wave32 (RDNA4) or 16 for wave64 (RDNA3)."""
+
+def _align(v, g):
+    return -(-v // g) * g
+
+
+def occupancy_amd(stage):
+    """Theoretical occupancy for a RADV/GFX10_3+ shader row (see coreglass.xray.occupancy_amd).
+
+    ``max_waves`` is the driver's own ``Subgroups per SIMD`` and is already
+    the per-SIMD wave count capped at the hardware ceiling, so it is used
+    unclamped. ``waves_per_cu`` is a per-CU count and halves on RDNA
+    (2 SIMDs per CU). With neither, the register-file estimate follows
+    radv_get_max_waves: min(16, physical_vgprs // align(vgprs, g)) with
+    physical_vgprs = 768 (wave64) / 1536 (wave32) and g = 8 / 16."""
     wave32 = stage.get("wave") == 32
-    cap = 8 if wave32 else 16
+    cap = _MAX_WAVES_PER_SIMD
     if stage.get("max_waves"):
-        subgroups = min(int(stage["max_waves"]), cap)
+        subgroups = int(stage["max_waves"])
     elif stage.get("waves_per_cu"):
-        subgroups = min(int(stage["waves_per_cu"]) // 4, cap)
+        subgroups = int(stage["waves_per_cu"]) // 2
     elif stage.get("vgprs"):
-        subgroups = min(256 // int(stage["vgprs"]), cap)
+        phys = _PHYS_W64_VGPRS_PER_SIMD * (2 if wave32 else 1)
+        subgroups = min(cap, phys // _align(int(stage["vgprs"]),
+                                            16 if wave32 else 8))
     else:
         return None
     if subgroups <= 0:
         return None
+    # pct saturates at 100: a driver count above the documented GFX10_3+
+    # ceiling (e.g. a GFX12 wave32 part) is at/above full occupancy, not
+    # a >100% reading.
     return {"subgroups_per_simd": subgroups, "cap": cap,
-            "pct": round(100.0 * subgroups / cap, 1),
+            "pct": min(100.0, round(100.0 * subgroups / cap, 1)),
             "wave_size": 32 if wave32 else 64}
 
 
 def occupancy_xe(stage):
-    """Theoretical occupancy for an Intel Xe/Xe2 shader row: warps = min(8, 256 // grf)."""
+    """Theoretical occupancy for an Intel Xe/Xe2 shader row.
+
+    A Vector Engine has 8 hardware threads and the register file is not a
+    shared pool: each thread's GRF seat is fixed — 128 registers in
+    small-GRF mode, 256 in large-GRF mode (Intel Xe GPU architecture
+    guide, "Small Register Mode vs. Large Register Mode"). Register
+    pressure therefore does not slide occupancy: grf <= 128 runs small
+    mode (8 threads resident), grf > 128 must be large mode (4 threads)."""
     grf = stage.get("grf") or stage.get("grf_registers")
     if isinstance(grf, dict):
         grf = grf.get("grf")
@@ -92,9 +120,7 @@ def occupancy_xe(stage):
             (stage.get("fields") or {}).get("grf_registers")
     if not grf:
         return None
-    warps = min(8, 256 // int(grf))
-    if warps <= 0:
-        return None
+    warps = 8 if int(grf) <= 128 else 4
     return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
 
 
@@ -111,11 +137,19 @@ def _parse_xe_line(line):
         fields.setdefault(key, int(num.replace(",", "")))
     if "grf_registers" in fields:
         fields["grf"] = fields.pop("grf_registers")
+    if "scratch_memory_size" in fields:
+        fields["scratch"] = fields.pop("scratch_memory_size")
     if "spills" in fields:
         fields["spilled"] = fields.get("spills", 0) + fields.get("fills", 0)
     if not fields:
         return None
-    return {"stage": stage, "isa": "intel", "fields": fields}
+    row = {"stage": stage, "isa": "intel", "fields": fields}
+    # audit() reads spilled/scratch/grf at row level; keep "fields" for
+    # callers that want the raw dump.
+    row.update(fields)
+    return row
+
+
 _VUID_RE = re.compile(r"\b(VUID[-\w]+)\b")
 
 _STAT_KEYS = {
@@ -127,8 +161,10 @@ _STAT_KEYS = {
     "spilled": "spilled", "spills": "spilled", "spill": "spilled",
     "code size": "code_size",
     "wave": "waves_per_cu",
-    "waves per cu": "waves_per_cu", "max waves": "waves_per_cu",
-    "waves": "waves_per_cu",
+    "waves per cu": "waves_per_cu", "waves": "waves_per_cu",
+    # RADV's "Max Waves" stat is max_simd_waves — already per-SIMD
+    # (radv_shader.c generate_shader_stats), unlike a literal per-CU count.
+    "max waves": "max_waves",
 }
 
 
