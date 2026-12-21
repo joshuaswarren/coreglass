@@ -499,6 +499,12 @@ def _cgroup_cmd(args):
             rung["peak_bytes"], headroom=args.headroom)
         report["profile"] = rung
     else:
+        if not math.isfinite(args.hz) or args.hz <= 0:
+            raise SystemExit(
+                f"cgroup: --hz must be a positive finite number, got {args.hz}")
+        if not math.isfinite(args.seconds) or args.seconds < 0:
+            raise SystemExit(
+                f"cgroup: --seconds must be a finite non-negative number, got {args.seconds}")
         report = cgroup.profile(args.root, seconds=args.seconds,
                                 hz=args.hz)
         report["sizing"] = cgroup.size_with_headroom(report["peak_bytes"],
@@ -515,7 +521,7 @@ def _cgroup_cmd(args):
             print(f"{report['samples']} samples at {report['hz']} Hz, "
                   f"peak {report['peak_bytes']} B, "
                   f"sampled max {report['current_max_bytes']} B")
-    raise SystemExit(0)
+    raise SystemExit(0 if report.get("ok", True) else 1)
 
 
 def _export_cmd(args):

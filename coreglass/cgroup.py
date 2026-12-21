@@ -51,6 +51,10 @@ def profile(root=CGROUP_ROOT, seconds: float = 10.0, hz: float = DEFAULT_HZ,
             sleep=time.sleep, clock=time.monotonic) -> dict:
     """1 Hz two-rung profile: `memory.current` each tick plus the running
     `memory.peak` watermark. `sleep`/`clock` are injectable for tests."""
+    if not math.isfinite(hz) or hz <= 0:
+        raise ValueError(f"hz must be a positive finite number, got {hz!r}")
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"seconds must be a finite non-negative number, got {seconds!r}")
     root = Path(root)
     current = []
     t0 = clock()
@@ -80,15 +84,20 @@ def size_with_headroom(peak_bytes: int,
     """Recommended memory.max from a measured peak: ceil(peak * headroom).
     peak 0 or unknown refuses — a limit sized on no measurement is worse
     than none."""
-    if not peak_bytes or peak_bytes <= 0 or headroom <= 1.0:
+    if (not isinstance(peak_bytes, (int, float))
+            or not math.isfinite(peak_bytes) or peak_bytes <= 0
+            or not isinstance(headroom, (int, float))
+            or not math.isfinite(headroom) or headroom <= 1.0):
         return {"schema": "coreglass/cgroup-size/v1",
                 "ok": False,
                 "peak_bytes": peak_bytes,
                 "headroom": headroom,
                 "recommended_max_bytes": None,
                 "findings": [
-                    "no usable peak" if not peak_bytes or peak_bytes <= 0
-                    else "headroom must exceed 1.0"]}
+                    "no usable peak"
+                    if not isinstance(peak_bytes, (int, float))
+                    or not math.isfinite(peak_bytes) or peak_bytes <= 0
+                    else "headroom must be a finite value greater than 1.0"]}
     return {"schema": "coreglass/cgroup-size/v1",
             "ok": True,
             "peak_bytes": peak_bytes,

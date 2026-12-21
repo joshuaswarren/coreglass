@@ -71,7 +71,9 @@ def logprob_parity(gen_records, ref_records,
         ref_records = load_logprob_records(ref_records)
     findings = []
     n = min(len(gen_records), len(ref_records))
-    if len(gen_records) != len(ref_records):
+    if n == 0:
+        findings.append("no paired records — parity cannot be certified on an empty set")
+    elif len(gen_records) != len(ref_records):
         findings.append(
             f"record count differs: generator {len(gen_records)} vs "
             f"trainer {len(ref_records)} — paired on the first {n}")
@@ -91,7 +93,9 @@ def logprob_parity(gen_records, ref_records,
             max_abs = math.inf
         deltas.append({"i": i, "step": _step(gen_records[i], i),
                        "gen": g, "ref": r, "delta": d})
-    worst = sorted(deltas, key=lambda d: abs(d["delta"]),
+    worst = sorted(deltas,
+                   key=lambda d: abs(d["delta"]) if math.isfinite(d["delta"])
+                                 else math.inf,
                    reverse=True)[:worst_k]
     return {
         "schema": "coreglass/logprob-parity/v1",
