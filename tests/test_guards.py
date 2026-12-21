@@ -976,3 +976,87 @@ class KiloRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnecQuantLint(unittest.TestCase):
+    """Workbook #224 (@anemll): static quant lint on ANEC manifests — silent
+    FP16 fallback, FP8 groups >64, and zp=-128 must all flag, by name."""
+
+    def test_silent_fp16_fallback_flagged(self):
+        manifest = {"programs": [{"operation": "matmul", "inputs": [
+            {"name": "w", "dtype": "float16",
+             "quantization": {"scheme": "fp8_e4m3", "groupSize": 64}}]}]}
+        (v,) = guards.anec_quant_lint(manifest)
+        self.assertIn("w", v)
+        self.assertIn("FP16 fallback", v)
+        self.assertIn("fp8_e4m3", v)
+
+    def test_requested_precision_vs_emitted_dtype(self):
+        manifest = {"programs": [{"file": "program-0.anec",
+                                  "requestedPrecision": "int8", "precision": "f16"}]}
+        (v,) = guards.anec_quant_lint(manifest)
+        self.assertIn("program-0.anec", v)
+        self.assertIn("FP16 fallback", v)
+
+    def test_fp8_group_over_64_flagged(self):
+        manifest = {"programs": [{"inputs": [
+            {"name": "w", "dtype": "fp8_e4m3",
+             "quantization": {"scheme": "fp8", "groupSize": 128}}]}]}
+        vs = guards.anec_quant_lint(manifest)
+        self.assertTrue(any("groupSize=128" in v for v in vs))
+
+    def test_fp8_group_64_is_clean(self):
+        manifest = {"programs": [{"inputs": [
+            {"name": "w", "dtype": "fp8_e4m3",
+             "quantization": {"scheme": "fp8", "groupSize": 64}}]}]}
+        self.assertEqual(guards.anec_quant_lint(manifest), [])
+
+    def test_zero_point_edge_flagged(self):
+        manifest = {"constantInputs": {
+            "w": {"quant": {"scheme": "int8", "zeroPoint": -128, "scale": 0.02}}}}
+        (v,) = guards.anec_quant_lint(manifest)
+        self.assertIn("-128", v)
+        self.assertIn("zeroPoint", v)
+
+    def test_clean_manifest_silent(self):
+        manifest = {"programs": [{"inputs": [
+            {"name": "w", "dtype": "int8",
+             "quantization": {"scheme": "int8", "groupSize": 32, "zeroPoint": 0}}]}]}
+        self.assertEqual(guards.anec_quant_lint(manifest), [])
+
+    def test_xray_anec_package_surfaces_flags(self):
+        pkg = {"schema": "mil-hwxc.h13-anec-package.v1", "target": "H13",
+               "artifactFormat": "anec", "dispatchPlan": [0],
+               "programs": [{"file": "program-0.anec", "operation": "matmul",
+                             "taskDescriptors": 1, "bytes": 100, "constantBytes": 10,
+                             "inputs": [{"name": "w", "dtype": "float16",
+                                         "quantization": {"scheme": "fp8_e4m3",
+                                                          "groupSize": 128,
+                                                          "zeroPoint": -128}}],
+                             "outputs": []}]}
+        with tempfile.TemporaryDirectory() as td:
+            path = write(td, "pkg.json", pkg)
+            rec = xray.parse(str(path))
+        self.assertEqual(rec["kind"], "anec-package")
+        self.assertTrue(any("FP16 fallback" in f for f in rec["flags"]))
+        self.assertTrue(any("groupSize=128" in f for f in rec["flags"]))
+        self.assertTrue(any("-128" in f for f in rec["flags"]))
+
+
+class MacosThermalGuardCLI(unittest.TestCase):
+    def test_guard_exits_1_on_silent_throttle(self):
+        receipt = {"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 80}]}
+        with tempfile.TemporaryDirectory() as td:
+            path = write(td, "cap.json", receipt)
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["guard", "macos-thermal", str(path)])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_guard_clean_on_nominal_full_speed(self):
+        receipt = {"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 100,
+                                "cpu_scheduler_limit": 100, "power_source": "AC Power"}]}
+        with tempfile.TemporaryDirectory() as td:
+            path = write(td, "cap.json", receipt)
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["guard", "macos-thermal", str(path)])
+        self.assertEqual(cm.exception.code, 0)

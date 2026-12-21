@@ -1806,3 +1806,113 @@ def staging_reset_guard(receipt) -> tuple[bool, list[str]]:
                        f"{STAGING_RESET_PARITY_TOL:.0%}) — consistent with "
                        "an un-reset staging slot")
     return not reasons, reasons
+
+# ---------------------------------------------------------------------------
+# Workbook #224 (@anemll findings): ANEC program-pack static quant lint
+#
+# Three silent quantization faults a mil-hwxc ANEC manifest carries without
+# ever warning: a low-precision tensor compiled down to float16 surfaces (the
+# HWX silent-FP16 fallback — the emitted dtype reads float16 and the
+# requested quant path is simply gone), an FP8 scale group wider than 64
+# lanes, and a zero-point pinned at the int8 edge (-128). `xray` runs this
+# over every parsed anec-package receipt; `guard anec-quant` lints a manifest
+# file directly.
+# ---------------------------------------------------------------------------
+
+_FP16_SURFACE = re.compile(r"^(fp16|f16|float16|float_16|half)$", re.IGNORECASE)
+_FP8_SCHEME = re.compile(r"fp8|float8|e4m3|e5m2", re.IGNORECASE)
+_QUANT_LOW = re.compile(
+    r"fp8|fp4|float8|float4|int4|int8|uint4|uint8|nf4|w4|w8|q4|q8|e4m3|e5m2|"
+    r"mxfp|nvfp|lut\d+|palette", re.IGNORECASE)
+FP8_MAX_GROUP = 64
+ZP_EDGE = -128
+
+# Fields that declare what precision was *requested* of the compiler.
+_DECLARED_DT_KEYS = ("sourceDtype", "sourcePrecision", "requestedDtype",
+                     "requestedPrecision", "declaredDtype", "milDtype",
+                     "scheme", "kind", "format")
+# Fields that record the dtype the compiler *emitted* on a surface/tensor.
+_EMITTED_DT_KEYS = ("dtype", "dataType", "precision", "computeDtype",
+                    "computePrecision", "surfaceDtype")
+# Nested descriptors that carry the quant scheme for their parent tensor.
+_QUANT_DESC_KEYS = ("quantization", "quant", "compression", "quantScheme",
+                    "quantize", "dequantize")
+_GROUP_KEYS = ("groupSize", "group_size", "blockSize", "block_size",
+               "clusterSize", "cluster_size", "quantGroupSize")
+_ZP_KEYS = ("zeroPoint", "zero_point", "zp", "zeroPt", "zeroPtValue")
+
+
+def _anec_nodes(node):
+    """Every dict in the manifest tree (surfaces, constantInputs, descriptors)."""
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _anec_nodes(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _anec_nodes(v)
+
+
+def _anec_declared(d):
+    """Low-precision spellings a dict declares, including its quant descriptors."""
+    found = []
+    for k in _DECLARED_DT_KEYS + ("dtype", "dataType"):
+        v = d.get(k)
+        if isinstance(v, str) and _QUANT_LOW.search(v):
+            found.append(v)
+    for k in _QUANT_DESC_KEYS:
+        sub = d.get(k)
+        if isinstance(sub, dict):
+            for kk in ("scheme", "kind", "format", "dtype", "dataType", "type"):
+                v = sub.get(kk)
+                if isinstance(v, str) and _QUANT_LOW.search(v):
+                    found.append(str(v))
+            bits = sub.get("numBits", sub.get("bits"))
+            if isinstance(bits, (int, float)) and not isinstance(bits, bool) and bits <= 8:
+                found.append(f"numBits={bits:g}")
+    return found
+
+
+def _anec_emitted(d):
+    for k in _EMITTED_DT_KEYS:
+        v = d.get(k)
+        if isinstance(v, str):
+            return v
+    return None
+
+
+def anec_quant_lint(manifest) -> list[str]:
+    """Static quant lint over an ANEC program-pack manifest dict.
+
+    Returns violation strings (empty when clean). Each check names the tensor/
+    program node it fired on so the flag lands next to the failing artifact.
+    """
+    violations = []
+    for i, d in enumerate(_anec_nodes(manifest)):
+        label = d.get("name") or d.get("file") or d.get("operation") or f"node[{i}]"
+        declared = _anec_declared(d)
+        emitted = _anec_emitted(d)
+        if declared and emitted and _FP16_SURFACE.match(emitted):
+            violations.append(
+                f"{label}: HWX silent FP16 fallback — declared {declared[0]} "
+                f"but the emitted surface dtype is {emitted}; the quant path "
+                "was compiled away without a warning")
+        schemes = " ".join(declared)
+        if _FP8_SCHEME.search(schemes) or any(
+                isinstance(d.get(k), str) and _FP8_SCHEME.search(d[k])
+                for k in ("scheme", "kind", "format", "dtype", "dataType")):
+            for k in _GROUP_KEYS:
+                g = d.get(k)
+                if isinstance(g, (int, float)) and not isinstance(g, bool) and g > FP8_MAX_GROUP:
+                    violations.append(
+                        f"{label}: FP8 {k}={g:g} > {FP8_MAX_GROUP} — a scale "
+                        "group that wide smears the error across lanes the "
+                        "hardware quantizes together")
+        for k in _ZP_KEYS:
+            z = d.get(k)
+            if isinstance(z, (int, float)) and not isinstance(z, bool) and z == ZP_EDGE:
+                violations.append(
+                    f"{label}: {k}=-128 sits on the int8 edge — an asymmetric "
+                    "zero-point at the range floor is the @anemll saturation "
+                    "pattern, not a valid offset")
+    return violations

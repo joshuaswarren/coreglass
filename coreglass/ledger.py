@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import cells, remote
+from . import cells, mac_thermal, remote
 
 CONFIG = Path.home() / ".config/coreglass/ledger.toml"
 DOCS = Path(__file__).resolve().parent.parent / "docs"
@@ -336,6 +336,8 @@ def measure_macos(cfg, ref, log):
             "llm_runs": llm_runs(cfg, base, {})}
     steps = [s for s in remote.probe_steps(host, {"clusters": []}, 10) if s[2]]
     reps, digests, skipped, failed = [], [], [], []
+    throttle = []
+    thermal_guard = ref.get("thermal_guard", True)
     limit = ref.get("gpu_busy_max")
     for i in range(ref.get("reps", cfg.get("reps", 3))):
         if limit is not None:  # the reference Mac serves other work: measure only on a quiet GPU
@@ -345,6 +347,10 @@ def measure_macos(cfg, ref, log):
                 skipped.append(busy)
                 continue
         out, sha, ran = {}, {}, False
+        # Workbook #224: sample the Mac's power/thermal evidence around each
+        # rep — a nominal-looking rep measured under a CLPC/PMU speed-limit
+        # sag is not a baseline.
+        before = mac_thermal.probe_host(host) if thermal_guard else {}
         for label, cmd, _ in steps:
             p = remote.ssh(host, "bash -s", cmd, timeout=1800)
             if p.returncode:
@@ -362,6 +368,9 @@ def measure_macos(cfg, ref, log):
                         out[f"{label} · {name}"] = r[key]
             elif m := re.search(r"tflops=([\d.]+)", p.stdout):
                 out["GPU matmul TFLOPS"] = float(m[1])
+        if thermal_guard:
+            after = mac_thermal.probe_host(host)
+            throttle += mac_thermal.analyze([s for s in (before, after) if s])
         if ran:  # every step failing (an unreachable Mac) is no rep: the merger keeps the row with more reps
             reps.append(out)
             digests.append(sha)
@@ -380,6 +389,11 @@ def measure_macos(cfg, ref, log):
            "failed_steps": sorted(set(failed)), "stat": "best" if ref.get("stat") == "best" else "median",
            "metrics": metrics,
            "digests": digest_sets(digests), "skipped_busy": skipped}
+    if throttle:
+        # Like two power states: a rep with throttle/power evidence is never
+        # a baseline or a regression — it is flagged for the reader.
+        row["throttle_findings"] = sorted(set(throttle))
+        row["noisy"] = "throttle/power evidence: " + "; ".join(sorted(set(throttle))[:3])
     if limit is not None and not reps:
         row["contaminated"] = f"GPU never quiet (last readings {skipped}% busy)"
     return row

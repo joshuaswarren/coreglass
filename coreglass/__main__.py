@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, weights_audit, xray
-from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -401,6 +401,22 @@ def _guard_cmd(args, parser):
             for rec in guards.scan_fp16_scale_promotion(text, str(path)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
+    elif args.guard_cmd == "macos-thermal":
+        path = Path(args.path)
+        if not path.is_file():
+            parser.error(f"no such file: {args.path}")
+        text = path.read_text(errors="replace")
+        try:
+            d = json.loads(text)
+        except json.JSONDecodeError:
+            d = None
+        if isinstance(d, dict):
+            samples = d.get("samples") or [d]
+        elif isinstance(d, list):
+            samples = d
+        else:
+            samples = [mac_thermal.parse_probe(text)]
+        findings += mac_thermal.analyze(samples)
     elif args.guard_cmd == "sycl-prof":
         scanned = []
         for p in args.paths:
@@ -466,6 +482,8 @@ def _guard_cmd(args, parser):
             _ok, reasons = guards.spec_context_guard(d)
         elif args.guard_cmd == "staging-reset":
             _ok, reasons = guards.staging_reset_guard(d)
+        elif args.guard_cmd == "anec-quant":
+            _ok, reasons = True, guards.anec_quant_lint(d)
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
@@ -1189,6 +1207,22 @@ def main(argv=None):
                                   "baseline/post decode tok/s)")
     gsr.add_argument("--json", action="store_true")
     gsr.set_defaults(fn=lambda a: _guard_cmd(a, gsr))
+    gaq = gsub.add_parser("anec-quant", help="Workbook #224 (@anemll) ANEC "
+                                           "manifest lint: HWX silent FP16 "
+                                           "fallback, FP8 scale groups >64, "
+                                           "and zero-point=-128 saturation")
+    gaq.add_argument("path", help="ANEC manifest JSON (mil-hwxc *-anec-package)")
+    gaq.add_argument("--json", action="store_true")
+    gaq.set_defaults(fn=lambda a: _guard_cmd(a, gaq))
+    gmt = gsub.add_parser("macos-thermal", help="Workbook #224 macOS silent-"
+                                              "throttle guard: PMU/CLPC "
+                                              "speed-limit + GPU clock evidence "
+                                              "and AC-wattage sag under a "
+                                              "nominal thermal state")
+    gmt.add_argument("path", help="probe capture: {samples: [...]} JSON or raw "
+                                  "CGT_*/thermlog text")
+    gmt.add_argument("--json", action="store_true")
+    gmt.set_defaults(fn=lambda a: _guard_cmd(a, gmt))
 
     pr = sub.add_parser("parity", help="Workbook #217/#219 parity gates: "
                                        "generator-vs-trainer logprob drift and "
