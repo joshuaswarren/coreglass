@@ -923,9 +923,10 @@ class HkAnatomy(unittest.TestCase):
         self.assertIn("12 spill-ops, 1024 B scratch", spill["note"])
         self.assertTrue(any("register pressure" in f for f in rec["flags"]))
         self.assertTrue(any("NAX matrix engine" in f for f in rec["flags"]))
-        # vertex programs carry no :sc tail — parsed anyway, scratch prints 0
+        # vertex programs carry no :sc tail — parsed anyway, scratch is an
+        # explicit unknown, never a silent zero
         vs = row(rec["attribution"], "vs program e5f6a7b8")
-        self.assertIn("0 B scratch", vs["note"])
+        self.assertIn("scratch not reported", vs["note"])
 
     def test_stream_timings_become_spans(self):
         rec = xray.parse(str(self.FIXTURE))
@@ -952,6 +953,62 @@ class HkAnatomy(unittest.TestCase):
         self.assertTrue(any("result=-4" in f for f in rec["flags"]))
         self.assertTrue(any("dropped 2 anatomy record" in f for f in rec["flags"]))
         self.assertTrue(any("ring lost records" in f for f in rec["flags"]))
+
+    def test_zero_timestamps_never_make_bogus_spans(self):
+        # ts_ns=0 is "not written" per the emitter — a missing stamp must drop
+        # its stage, not read as epoch 0 and emit a multi-second span.
+        log = (
+            "C s=1 cb=0 i=0 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- ts=p- ts_ns=0,40211480121 dur_us=1.0\n"
+            "C s=1 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- ts=-p ts_ns=40211480121,0 dur_us=1.0\n"
+            "R s=1 cb=1 i=0 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 ts=--pp ts_ns=0,0,40213100000,40213330000 "
+            "total_us=10.0\n"
+            "R s=1 cb=1 i=1 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 ts=pp-- ts_ns=40214000000,40214050000,0,0 "
+            "total_us=5.0\n")
+        rec = parsed(log, "anatomy-zero-ts.log")
+        labels = [a["label"] for a in rec["attribution"]]
+        # both compute streams have a zeroed stamp — neither emits a span
+        self.assertNotIn("compute stream s1.0.0", labels)
+        self.assertNotIn("compute stream s1.0.1", labels)
+        # vertex-only and frag-only renders still emit their valid stage span
+        frag = row(rec["attribution"], "render stream s1.1.0")
+        self.assertAlmostEqual(frag["value"], 0.23, places=4)  # 230 us, not ~40 s from epoch 0
+        vtx = row(rec["attribution"], "render stream s1.1.1")
+        self.assertAlmostEqual(vtx["value"], 0.05, places=4)  # vtx stage kept, frag 0s dropped
+
+    def test_unmodeled_fields_land_in_evidence(self):
+        rec = xray.parse(str(self.FIXTURE))
+        ev = rec["evidence"]
+        unk = {u["what"]: u["values"] for u in ev["unknowns"]}
+        self.assertIn("unmodeled anatomy record fields", unk)
+        for field in ("pass", "flags", "rt0", "z", "area", "bar"):
+            self.assertIn(field, unk["unmodeled anatomy record fields"])
+        # pre= precompute dispatches record verbatim as observations
+        obs = [o for o in ev["observations"] if o["what"] == "precompute dispatch"]
+        self.assertTrue(obs)
+        self.assertIn("program 1: 2 dispatch(es), 256 threads", obs[0]["values"])
+        # vs= tails emit no :sc — the absent scratch counter is an unknown
+        self.assertIn("e5f6a7b8", unk["program scratch bytes not emitted"])
+
+    def test_dedup_aggregates_launch_counters(self):
+        log = (
+            "C s=1 cb=0 i=0 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- cs=aa112233:d1:i100:g10:t64:sp0:sc0:n128:w4:x0\n"
+            "C s=1 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- cs=aa112233:d2:i100:g10:t64:sp0:sc0:n64:w2:x1\n"
+            "R s=1 cb=1 i=0 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 fs=bb445566:d1:i50:g8:t32:sp0:sc0:ss0\n"
+            "R s=1 cb=1 i=1 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 fs=bb445566:d2:i50:g8:t32:sp0:sc0:ss1\n")
+        rec = parsed(log, "anatomy-dedup.log")
+        cs = row(rec["attribution"], "cs program aa112233")
+        self.assertIn("3 draws", cs["note"])
+        self.assertIn("192 thr x 6 grp, indirect x1", cs["note"])  # 128+64, 4+2, 0+1
+        fs = row(rec["attribution"], "fs program bb445566")
+        self.assertIn("sample-shading x1", fs["note"])  # any ss=1 occurrence
 
 
 class Malformed(unittest.TestCase):

@@ -2239,6 +2239,12 @@ _HKFA_PROG = re.compile(r"\b(fs|vs|cs)=([0-9a-f]{8}):d(\d+):i(\d+):g(\d+):t(\d+)
 _HKFA_PRE = re.compile(r"\bpre=(\d+):d(\d+)(?::t(\d+)|:indirect)")
 _HKFA_TSNS = re.compile(r"\bts_ns=([\d,]+)")
 _HKFA_US = re.compile(r"\b(dur_us|vtx_us|gap_us|frg_us|total_us)=([\d.]+)")
+# Record fields the grammar documents but this handler does not model — they
+# are listed verbatim under evidence.unknowns, never silently dropped.
+_HKFA_UNMODELED = re.compile(
+    r"\b(pass|flags|xcb|rp|rp_head|rp_tail|rp_next|rt\d+|z|zls|area|pet|cov|st|pt|"
+    r"apibar|apibar_n|fs_other|vs_other|cs_other|pre_other|bar|prior|ts|scratch|"
+    r"prims<)=")
 
 
 def _hk_anatomy(text, path):
@@ -2251,11 +2257,13 @@ def _hk_anatomy(text, path):
     header = next((_HKFA_HEADER.match(ln) for ln in lines[:40]
                    if _HKFA_HEADER.match(ln)), None)
     submits, streams = [], []
+    observations, unmodeled = [], set()
     end = None
     for ln in lines:
         if ln.startswith("#"):
             end = _HKFA_END.match(ln) or end
             continue
+        unmodeled.update(_HKFA_UNMODELED.findall(ln))
         m = _HKFA_SUBMIT.match(ln)
         if m:
             submits.append({"s": int(m[1]), "cmds": int(m[4]), "recs": int(m[5]),
@@ -2265,12 +2273,20 @@ def _hk_anatomy(text, path):
         if m:
             ts = _HKFA_TSNS.search(ln)
             us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
+            pre = _HKFA_PRE.findall(ln)
+            # precompute programs are a real counter surface but unmodeled —
+            # record their dispatch counts verbatim as observations.
+            for prog, d, t in pre:
+                observations.append(
+                    {"what": "precompute dispatch",
+                     "stream": f"s{m[1]}.{m[2]}.{m[3]}",
+                     "values": [f"program {prog}: {d} dispatch(es)"
+                                + (f", {t} threads" if t else ", indirect")]})
             streams.append({"kind": "C", "s": int(m[1]), "cb": int(m[2]), "i": int(m[3]),
                             "dispatches": int(m[4]), "api": int(m[5]), "flushes": int(m[6]),
                             "merged": int(m[7]), "matrix": m[10] == "1",
                             "dur_us": us.get("dur_us"),
                             "ts": [int(t) for t in ts[1].split(",")] if ts else [],
-                            "pre": _HKFA_PRE.findall(ln),
                             "progs": _HKFA_PROG.findall(ln)})
             continue
         m = _HKFA_RENDER.match(ln)
@@ -2283,20 +2299,30 @@ def _hk_anatomy(text, path):
                             "fb": f"{m[4]}x{m[5]}x{m[6]}", "ms": int(m[7]),
                             "draws": int(m[11]), "api": int(m[12]),
                             "dur_us": us.get("total_us"), "us": us,
-                            "ts": [t[0], t[-1]] if len(t) == 4 else t,
+                            "ts": t,
                             "progs": _HKFA_PROG.findall(ln)})
     if not header and len(streams) + len(submits) < 2:
         return None
     # Timed spans go through the shared decode: per-track busy share and the
     # top stream names as attribution, in the usual (track, name, ts, dur) ns.
+    # ts_ns stamps write 0 for "not written" — a stage with a missing stamp is
+    # dropped from the range, never read as epoch 0.
     spans = []
     for st in streams:
-        if len(st["ts"]) >= 2 and st["ts"][1] > st["ts"][0]:
-            name = (f"{'compute' if st['kind'] == 'C' else 'render'} stream "
-                    f"s{st['s']}.{st['cb']}.{st['i']}")
-            if st["kind"] == "C" and st["matrix"]:
-                name += " [NAX]"
-            spans.append(("gpu", name, st["ts"][0], st["ts"][1] - st["ts"][0]))
+        t = st["ts"]
+        ranges = []
+        if st["kind"] == "R" and len(t) == 4:
+            ranges = [(a, b) for a, b in ((t[0], t[1]), (t[2], t[3]))
+                      if a > 0 and b > a]
+        elif st["kind"] == "C" and len(t) >= 2 and t[0] > 0 and t[1] > t[0]:
+            ranges = [(t[0], t[1])]
+        if not ranges:
+            continue
+        name = (f"{'compute' if st['kind'] == 'C' else 'render'} stream "
+                f"s{st['s']}.{st['cb']}.{st['i']}")
+        if st["kind"] == "C" and st["matrix"]:
+            name += " [NAX]"
+        spans.append(("gpu", name, ranges[0][0], ranges[-1][1] - ranges[0][0]))
     out = _spans_record("honeykrisp", "frame-anatomy", src, spans)
     if header:
         out["meta"].update({"chip": header[1], "chip_id": f"0x{header[2]}",
@@ -2310,26 +2336,34 @@ def _hk_anatomy(text, path):
             kind, h, d, i, g, t, sp, sc, ss, n, w, x = p
             entry = progs.setdefault((kind, h), {"kind": kind, "hash": h, "instrs": int(i),
                                                  "gprs": int(g), "threads": int(t),
-                                                 "spill": int(sp), "scratch": int(sc) if sc else 0,
-                                                 "ss": int(ss) if ss else None,
-                                                 "n": int(n) if n else None,
-                                                 "w": int(w) if w else None,
-                                                 "x": int(x) if x else None,
+                                                 "spill": int(sp),
+                                                 "scratch": int(sc) if sc != "" else None,
+                                                 "ss": None, "n": None, "w": None,
+                                                 "x": None,
                                                  "draws": 0, "streams": 0, "matrix": False})
             entry["draws"] += int(d)
             entry["streams"] += 1
             entry["matrix"] = entry["matrix"] or (st["kind"] == "C" and st["matrix"])
+            # Per-occurrence launch fields aggregate across streams — the same
+            # binary can be dispatched with different geometry each time.
+            if ss != "":
+                entry["ss"] = max(entry["ss"] or 0, int(ss))
+            for key, val in (("n", n), ("w", w), ("x", x)):
+                if val != "":
+                    entry[key] = (entry[key] or 0) + int(val)
     for (kind, h), p in sorted(progs.items(), key=lambda kv: -kv[1]["instrs"]):
         nax = ", NAX" if p["matrix"] else ""
         extra = (f", {p['n']} thr x {p['w']} grp, indirect x{p['x']}" if p["n"] is not None
                  else (f", sample-shading x{p['ss']}" if p["ss"] else ""))
+        scratch = (f"{p['scratch']} B scratch" if p["scratch"] is not None
+                   else "scratch not reported")
         out["attribution"].append(_att(
             "gpu", f"{kind} program {h}", p["instrs"], "instrs", src,
             note=f"{p['gprs']} gprs, {p['threads']} threads, {p['spill']} spill-ops, "
-                 f"{p['scratch']} B scratch, {p['draws']} draws{nax}{extra}"))
+                 f"{scratch}, {p['draws']} draws{nax}{extra}"))
         if p["spill"]:
             out["flags"].append(f"{kind} program {h}: {p['spill']} spill-ops, "
-                                f"{p['scratch']} B scratch — register pressure spills to memory")
+                                f"{scratch} — register pressure spills to memory")
     matrix_streams = [s for s in streams if s["kind"] == "C" and s["matrix"]]
     if matrix_streams:
         out["flags"].append(
@@ -2370,6 +2404,23 @@ def _hk_anatomy(text, path):
         ("program spill ops", sum(p["spill"] for p in progs.values()), "ops"),
         ("largest program gpr count", max((p["gprs"] for p in progs.values()), default=0), "gprs"),
         ("total stream time", round(total_us, 1), "us")) if value or unit in ("streams", "submits")]
+    # #14477: fields the grammar documents but this handler does not model
+    # list verbatim under unknowns; vs programs emit no :sc tail, so their
+    # scratch bytes are an explicit unknown, never a silent zero.
+    unknowns = []
+    if unmodeled:
+        unknowns.append({"what": "unmodeled anatomy record fields",
+                         "values": sorted(unmodeled)})
+    no_scratch = sorted(h for (kind, h), p in progs.items() if p["scratch"] is None)
+    if no_scratch:
+        unknowns.append({"what": "program scratch bytes not emitted",
+                         "values": no_scratch})
+    if observations or unknowns:
+        out["evidence"] = {"observations": observations, "unknowns": unknowns,
+                           "limitations": [("vs= program tails carry no :sc "
+                                            "scratch counter; sync/barrier and "
+                                            "render-pass fields are named but "
+                                            "not interpreted")]}
     return out
 
 
