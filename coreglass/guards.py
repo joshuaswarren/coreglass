@@ -46,6 +46,7 @@ Workbook #88 (#14252, TensorLean PTX semantics — lean/PtxSem):
 from __future__ import annotations
 
 import ast
+import math
 import re
 import struct
 
@@ -870,6 +871,51 @@ def gdn_split_invariance(case, *, ulp_bound=0) -> tuple[bool, list[str]]:
     return not findings, findings
 
 
+QWEN_GDN_BLOCK_SIZE = 528
+QWEN_GDN_REFERENCE_SPLITS = 1
+
+
+def gdn_parity_preset(case, *, block_size=QWEN_GDN_BLOCK_SIZE,
+                      reference_split=QWEN_GDN_REFERENCE_SPLITS,
+                      ulp_bound=0) -> tuple[bool, list[str]]:
+    """Qwen GDN launch-config parity preset (block_size=528, num_splits=1
+    reference arm).
+
+    On top of `gdn_split_invariance`, the preset pins the case to the known
+    Qwen GDN launch contract so a case file cannot silently validate a
+    different kernel configuration:
+      - every arm is launched at ``block_size`` (top-level ``block_size`` or
+        per-output, all equal to 528), and
+      - exactly one output is the ``num_splits`` reference arm (``split`` ==
+        ``reference_split``), which anchors the bitwise/ULP comparison.
+    """
+    if not isinstance(case, dict):
+        return False, ["case must be a JSON object"]
+    outs = case.get("outputs")
+    if not isinstance(outs, list) or not outs:
+        return False, ["need an outputs list of {split, tensor} arms"]
+    reasons = []
+    bs = case.get("block_size")
+    for i, o in enumerate(outs):
+        # A per-output block_size is checked on its own: a top-level
+        # block_size must not shadow a wrong per-output value.
+        arm_bs = (o.get("block_size") if isinstance(o, dict) and "block_size" in o
+                  else bs)
+        if arm_bs != block_size:
+            reasons.append(f"outputs[{i}]: block_size {arm_bs!r} != preset {block_size}")
+    ref = [o for o in outs if isinstance(o, dict) and o.get("split") == reference_split]
+    if len(ref) != 1:
+        reasons.append(f"need exactly one num_splits={reference_split} reference arm, "
+                       f"got {len(ref)}")
+    if reasons:
+        return False, reasons
+    # Anchor the comparison on the num_splits=1 arm wherever it sits in the
+    # file — gdn_split_invariance takes outputs[0] as the reference.
+    ordered = dict(case)
+    ordered["outputs"] = ref + [o for o in outs if o is not ref[0]]
+    return gdn_split_invariance(ordered, ulp_bound=ulp_bound)
+
+
 def spark_blocking_sync(receipt) -> tuple[bool, list[str]]:
     """DGX Spark (GB10) timing guard (Workbook #181): without
     CU_CTX_SCHED_BLOCKING_SYNC (or ctx flag SCHED_BLOCKING_SYNC) kernel
@@ -1203,6 +1249,103 @@ _BARE_DECODE_KEYS = ("decode_tok_s", "decode_tps", "decode_tokens_per_s",
                     "generation_tps", "decode_rate", "decode_speed_tok_s")
 _DECODE_MODE_KEYS = ("decode_mode", "decode_context", "decode_kind")
 
+# Prefix-cache hit-rate attribution (ArtRL Fig B.1 group-salted caching): a
+# card may report a KV prefix-cache hit-rate, but never as one flat number —
+# under hot weight/LoRA reloads a single aggregate hides a per-group
+# re-prefill storm. The metric must be broken out per group_id.
+_BARE_PREFIX_CACHE_KEYS = ("prefix_cache_hit_rate", "prefix_hit_rate",
+                           "kv_prefix_hit_rate", "prompt_cache_hit_rate")
+
+
+def _num(v):
+    """A finite number (NaN/Inf rejected: comparisons against them are all
+    False, so they would otherwise slip past the range checks below)."""
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
+def _prefix_group_stats(gid: str, stats) -> list[str]:
+    """Field-level findings for one group's prefix-cache counters."""
+    if not isinstance(stats, dict):
+        return [f"group {gid!r}: stats must be an object"]
+    reasons = []
+    hits, lookups, rate = stats.get("hits"), stats.get("lookups"), stats.get("hit_rate")
+    if rate is None and (hits is None or lookups is None):
+        return [f"group {gid!r}: needs hit_rate or hits+lookups"]
+    if rate is not None and (not _num(rate) or not 0.0 <= rate <= 1.0):
+        reasons.append(f"group {gid!r}: hit_rate {rate!r} must be in [0, 1]")
+    for key, val in (("hits", hits), ("lookups", lookups)):
+        if val is not None and (not _num(val) or val < 0):
+            reasons.append(f"group {gid!r}: {key} {val!r} must be a non-negative number")
+    if _num(hits) and _num(lookups):
+        if lookups == 0:
+            reasons.append(f"group {gid!r}: lookups is 0 — hit_rate is undefined")
+        elif hits > lookups:
+            reasons.append(f"group {gid!r}: hits {hits} > lookups {lookups}")
+        elif _num(rate) and abs(rate - hits / lookups) > 1e-3:
+            reasons.append(f"group {gid!r}: hit_rate {rate} does not match "
+                           f"hits/lookups ({hits}/{lookups})")
+    return reasons
+
+
+def _prefix_cache_findings(card: dict, name: str) -> list[str]:
+    """ArtRL Fig B.1 prefix-cache discipline for one benchmark card.
+
+    Absent prefix-cache fields are fine — the metric is optional. But a card
+    that reports one reports it per group_id, so a group whose namespace a
+    hot reload just flushed cannot hide inside a healthy aggregate."""
+    reasons = []
+    for key in _BARE_PREFIX_CACHE_KEYS:
+        # Any present numeric value (NaN/Inf included) is a flat
+        # hit-rate: _num alone would let a non-finite one slip through.
+        if isinstance(card.get(key), (int, float)) and not isinstance(card.get(key), bool):
+            reasons.append(
+                f"{name}: undifferentiated prefix-cache hit-rate ({key}) — "
+                "report the metric per group_id (ArtRL Fig B.1 group-salted "
+                "prefix caching)")
+    pc = card.get("prefix_cache")
+    if pc is None:
+        return reasons
+    if not isinstance(pc, dict):
+        return reasons + [f"{name}: prefix_cache must be an object of per-group stats"]
+    # Resolve the {group_id, ...} single-group shorthand before the
+    # "hit_rate without groups" guard: a shorthand carrying its own
+    # hit_rate is a clean per-group report, not a flat aggregate.
+    groups = pc.get("groups")
+    if groups is None and "group_id" in pc:
+        if not isinstance(pc["group_id"], str) or not pc["group_id"]:
+            return reasons + [f"{name}: prefix_cache.group_id must be a non-empty string"]
+        groups = {pc["group_id"]: pc}   # single-group shorthand
+    if _num(pc.get("hit_rate")) and groups is None:
+        reasons.append(
+            f"{name}: prefix_cache.hit_rate without groups — "
+            "report the metric per group_id")
+        return reasons
+    if not isinstance(groups, dict) or not groups:
+        return reasons + [
+            f"{name}: prefix_cache declares no groups — "
+            "report hit-rate per group_id"]
+    for gid, stats in groups.items():
+        for r in _prefix_group_stats(str(gid), stats):
+            reasons.append(f"{name}: {r}")
+    # A quoted aggregate must equal the lookups-weighted per-group rollup —
+    # otherwise the headline number is computed from different data than the
+    # per-group rows it summarizes.
+    agg = pc.get("hit_rate")
+    if isinstance(agg, (int, float)) and not isinstance(agg, bool) and not _num(agg):
+        reasons.append(
+            f"{name}: prefix_cache.hit_rate {agg!r} is not a finite number")
+    if _num(agg) and all(
+            isinstance(s, dict) and _num(s.get("lookups")) and _num(s.get("hits"))
+            for s in groups.values()):
+        total_lookups = sum(s["lookups"] for s in groups.values())
+        total_hits = sum(s["hits"] for s in groups.values())
+        if total_lookups > 0 and abs(agg - total_hits / total_lookups) > 0.01:
+            reasons.append(
+                f"{name}: prefix_cache.hit_rate {agg} does not match the "
+                f"per-group rollup {total_hits}/{total_lookups}")
+    return reasons
+
 
 def _norm_label(value) -> str | None:
     """Canonical decode-mode label for a free-form mode/context value."""
@@ -1287,6 +1430,7 @@ def _one_bench_card(card, name: str) -> list[str]:
     elif not isinstance(corpus, str) or corpus.strip().lower() not in LOOKUP_CORPUS_VALUES:
         reasons.append(f"{name}: {ckey}={corpus!r} is not one of "
                        f"{'|'.join(LOOKUP_CORPUS_VALUES)}")
+    reasons += _prefix_cache_findings(card, name)
     return reasons
 
 
@@ -1296,7 +1440,10 @@ def bench_card_guard(doc) -> tuple[bool, list[str]]:
     Workbook #216: every card must (a) separate cold fresh-prose decode from
     reused/edit decode — a bare `decode_tok_s` fails — and (b) disclose the
     lookup corpus as `lookup_corpus: none|public|private` so a retrieval-
-    assisted number can never pass as a pure model number.
+    assisted number can never pass as a pure model number. A card that reports
+    a KV prefix-cache hit-rate must report it per group_id (ArtRL Fig B.1):
+    a bare `prefix_cache_hit_rate` or a `prefix_cache` object without groups
+    fails, and a quoted aggregate must match the per-group rollup.
     """
     cards = doc.get("cards") if isinstance(doc, dict) else None
     if isinstance(cards, list):
