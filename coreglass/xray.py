@@ -1872,7 +1872,7 @@ _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 _RADV_NAME = re.compile(r"^(\S[^:]*):\s*$")
 _RADV_OPEN = re.compile(r"^\*+\s*SHADER STATS\s*\*+\s*$")
 _RADV_CLOSE = re.compile(r"^\*{5,}\s*$")
-_RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z -]*?):\s*(.+?)\s*$")
+_RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z0-9 _-]*?):\s*(.+?)\s*$")
 # RADV stat names (the AMD isa of src/util/shader_stats.xml) -> shaderdb field
 # keys. The hashes are not counters and stay out. "Subgroups per SIMD" is the
 # per-SIMD occupancy cap and maps to the shared max_waves note field; the ACO
@@ -1884,8 +1884,23 @@ _RADV_KEY = {"SGPRs": "sgprs", "VGPRs": "vgprs", "Spilled SGPRs": "spilled_sgprs
              "Branches": "branches", "Latency": "latency", "Inverse Throughput": "inv_throughput",
              "VMEM Clause": "vmem_clauses", "SMEM Clause": "smem_clauses", "Pre-Sched SGPRs": "presched_sgprs",
              "Pre-Sched VGPRs": "presched_vgprs", "VALU": "valu", "SALU": "salu", "VMEM": "vmem",
-             "SMEM": "smem", "VOPD": "vopd"}
+             "SMEM": "smem", "VOPD": "vopd",
+             "Combined inputs": "inputs", "Combined outputs": "outputs"}
+# RADV_DEBUG=shaders additionally emits a header between the optional name
+# line and the stats block: "shader: MESA_SHADER_*", "source_blake3: {...}",
+# "workgroup_size: x, y, z", "num_ssbos: n" (radv_shader.c dump path). Those
+# lines must not break block detection; workgroup_size/num_ssbos are
+# occupancy counters and source_blake3 is the join key back to the SPIR-V.
+_RADV_HEADER_NUM = {"num_ssbos": "num_ssbos"}
 # brw_to_binary.cpp: "... Promoted N constants. GRF registers: N. Compacted A to B bytes (P%)"
+
+
+def _radv_stage(header):
+    """Stage label for a nameless stats block, from its `shader: MESA_SHADER_*` header."""
+    ms = (header.get("shader") or "").removeprefix("MESA_SHADER_").lower()
+    return f"{ms} shader" if ms else "shader"
+
+
 _BRW_GRF = re.compile(r"GRF registers:\s*(\d+)")
 _BRW_COMPACT = re.compile(r"Compacted (\d+) to (\d+) bytes")
 _BRW_PROMOTED = re.compile(r"Promoted (\d+) constants")
@@ -1917,19 +1932,32 @@ def _brw_fields(rest):
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
     Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows."""
-    src = _src(path)
     rows = []
     lines = text.splitlines()
     i = 0
     while i < len(lines):
         stripped = lines[i].strip()
-        # RADV block: "<name>:" then "*** SHADER STATS ***", Name: value lines,
-        # closed by a line of asterisks.
-        name = _RADV_NAME.match(stripped)
-        if name and i + 1 < len(lines) and _RADV_OPEN.match(lines[i + 1].strip()):
-            stage = name.group(1).strip().lower()
+        # RADV block: "*** SHADER STATS ***", "Name: value" stat rows, then an
+        # asterisk closer. Above the open line sits an optional "<name>:" line
+        # and — with RADV_DEBUG=shaders — "key: value" header lines
+        # (shader:/source_blake3:/workgroup_size:/num_ssbos:). Scan back
+        # through that header so it never swallows the block.
+        if _RADV_OPEN.match(stripped):
+            name, header = "", {}
+            j = i - 1
+            while j >= 0 and i - j <= 6:
+                prev = lines[j].strip()
+                nm = _RADV_NAME.match(prev)
+                fm = _RADV_FIELD.match(prev)
+                if nm:
+                    name = name or nm.group(1).strip().lower()
+                elif fm:
+                    header[fm.group(1).strip().lower()] = fm.group(2)
+                else:
+                    break
+                j -= 1
             fields = {}
-            j = i + 2
+            j = i + 1
             while j < len(lines) and not _RADV_CLOSE.match(lines[j].strip()):
                 fm = _RADV_FIELD.match(lines[j].strip())
                 if fm and fm.group(1) in _RADV_KEY:
@@ -1941,8 +1969,18 @@ def parse_shaderdb_text(text, path):
             if fields:
                 if "valu" in fields or "salu" in fields:
                     fields["alu"] = fields.get("valu", 0) + fields.get("salu", 0)
-                rows.append({"stage": stage, "isa": "amd", "fields": fields,
-                             "raw": f"{name.group(1)}: SHADER STATS"})
+                for hk, fk in _RADV_HEADER_NUM.items():
+                    try:
+                        fields[fk] = int(header[hk])
+                    except (KeyError, ValueError):
+                        pass
+                stage = name or _radv_stage(header)
+                row = {"stage": stage, "isa": "amd", "fields": fields,
+                       "raw": f"{stage}: SHADER STATS"}
+                for hk in ("workgroup_size", "source_blake3"):
+                    if header.get(hk):
+                        row[hk] = header[hk]
+                rows.append(row)
             i = j + 1
             continue
         i += 1
@@ -1991,10 +2029,32 @@ def _shader_view(r):
             "regs": regs, "regs_unit": unit, "regs_note": f"{regs} {unit}" if regs else None}
 
 
-_SHADER_NOTES = (("alu", "alu"), ("valu", "VALU"), ("salu", "SALU"), ("vmem", "VMEM"), ("smem", "SMEM"),
+# Field keys -> note labels, shared across ISAs. Covers the counters Mesa's
+# shader_stats.xml can emit that used to parse but never surface: AGX2's
+# cost-model and AGX3 fields (fscib/ic, native code, wait carriers, control-
+# flow drains, staging copies, in-loop copies — what M5/Borealis NAX kernels
+# spend), GenISA's occupancy fields (workgroup/shared memory, live registers,
+# VRT, push constants, dispatch width — the B60 Jay backend emits all of
+# them), and RADV's header/ACO extras.
+_SHADER_NOTES = (("alu", "alu"), ("fscib", "fscib"), ("ic", "ic"), ("valu", "VALU"), ("salu", "SALU"),
+                 ("vmem", "VMEM"), ("smem", "SMEM"), ("vopd", "VOPD"),
+                 ("vmem_clauses", "VMEM clauses"), ("smem_clauses", "SMEM clauses"),
+                 ("copies", "copies"), ("branches", "branches"), ("loops", "loops"),
+                 ("presched_sgprs", "pre-sched SGPRs"), ("presched_vgprs", "pre-sched VGPRs"),
+                 ("inputs", "inputs"), ("outputs", "outputs"), ("num_ssbos", "SSBOs"),
+                 ("native", "native instrs"), ("native_ldimm", "native ldimm"),
+                 ("carriers", "wait carriers"), ("cf_drains", "CF drains"),
+                 ("loop_cf_drains", "loop CF drains"), ("staging_copies", "staging copies"),
+                 ("loop_immediates", "loop immediates"), ("loop_uniform_copies", "loop uniform copies"),
+                 ("texture_operations", "texture ops"),
                  ("latency", "latency cycles"), ("inv_throughput", "inverse throughput"), ("sends", "sends"),
                  ("cycles", "cycles"), ("uniforms", "uniforms"), ("threads", "threads"),
-                 ("preamble_inst", "preamble inst"), ("max_waves", "max waves"), ("lds", "B LDS"))
+                 ("preamble_inst", "preamble inst"), ("max_waves", "max waves"), ("lds", "B LDS"),
+                 ("code_size", "B code"),
+                 ("workgroup_memory_size", "B workgroup mem"), ("max_live_registers", "max live regs"),
+                 ("vrt_size", "B VRT"), ("vrt_threads", "vrt threads"),
+                 ("push_constant_ranges", "push const ranges"), ("push_constant_registers", "push const regs"),
+                 ("dispatch_width", "dispatch width"), ("max_dispatch_width", "max dispatch width"))
 
 
 def _shaderdb(path, rows):
@@ -2003,8 +2063,11 @@ def _shaderdb(path, rows):
     # identical stat lines and keep the multiplicity in the note.
     dedup = {}
     for r in rows:
-        key = (r["stage"], r.get("isa"), tuple(sorted(r["fields"].items())))
-        dedup.setdefault(key, {"stage": r["stage"], "isa": r.get("isa", "agx"), "fields": r["fields"], "count": 0})
+        key = (r["stage"], r.get("isa"), tuple(sorted(r["fields"].items())),
+               r.get("workgroup_size"), r.get("source_blake3"))
+        dedup.setdefault(key, {"stage": r["stage"], "isa": r.get("isa", "agx"), "fields": r["fields"],
+                               "workgroup_size": r.get("workgroup_size"),
+                               "source_blake3": r.get("source_blake3"), "count": 0})
         dedup[key]["count"] += 1
     for r in dedup.values():
         r["view"] = _shader_view(r)
@@ -2027,6 +2090,10 @@ def _shaderdb(path, rows):
                  else f"{r['stage']} shader ({f.get('code_size', '?')} B)")
         note_bits = [b for b in (v["spill_note"], f"{scratch} B scratch" if scratch else None, v["regs_note"]) if b]
         note_bits += [f"{f[k]} {name}" for k, name in _SHADER_NOTES if f.get(k)]
+        if r.get("workgroup_size"):
+            note_bits.append(f"workgroup {r['workgroup_size']}")
+        if r.get("source_blake3"):
+            note_bits.append(f"blake3 {r['source_blake3'].strip('{} ').split(',')[0]}")
         if r["count"] > 1:
             note_bits.append(f"x{r['count']} compiles")
         value, unit = ((v["spill"], v["spill_unit"]) if v["spill"] else (v["regs"], v["regs_unit"]) if v["regs"]

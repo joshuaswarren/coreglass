@@ -1241,6 +1241,129 @@ class ShaderDbRadv(unittest.TestCase):
         self.assertIn("spill-free shaders", compile_labels)
 
 
+# Format-faithful synthetic RADV_DEBUG=shaders,shaderstats text: the dump header
+# (shader:/source_blake3:/workgroup_size:/num_ssbos:, radv_shader.c) between the
+# optional name line and the stats block. Synthetic values, not a capture.
+RADV_HEADER_SHADERS = """shader: MESA_SHADER_COMPUTE
+source_blake3: {0x8df1c910, 0x1c383d24, 0xf5ae0e79, 0xb49dab3f, 0xf833d80d, 0xf79dd7db, 0x4518f3fd, 0x7f0e9411}
+workgroup_size: 128, 1, 1
+num_ssbos: 9
+*** SHADER STATS ***
+Driver pipeline hash: 1099652667948954836
+SGPRs: 108
+VGPRs: 72
+Spilled SGPRs: 0
+Spilled VGPRs: 4
+Code size: 1860
+LDS size: 13312
+Scratch size: 64
+Subgroups per SIMD: 8
+Combined inputs: 3
+Combined outputs: 2
+Hash: 1245096535
+Instructions: 325
+Copies: 23
+Branches: 9
+Latency: 27142
+Inverse Throughput: 8742
+VMEM Clause: 9
+SMEM Clause: 7
+Pre-Sched SGPRs: 24
+Pre-Sched VGPRs: 46
+VALU: 156
+SALU: 41
+VMEM: 15
+SMEM: 8
+VOPD: 41
+********************
+cs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x11a4c0de
+SGPRs: 80
+VGPRs: 44
+Code size: 16840
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 4
+********************
+"""
+
+# Format-faithful synthetic AGX3 shaderdb line (src/util/shader_stats.xml AGX2
+# fields incl. the AGX3-only counters Mesa emits for newer silicon):
+# carriers/cf drains/loop cf drains/staging copies/in-loop copies/native code.
+AGX3_SHADERDB = """CS shader: 1991 instrs, 1810 alu, 1810 fscib, 905 ic, 15216 code size, 199 gprs, 96 uniforms, 0 scratch, 512 threads, 3 loops, 0:0 spills:fills, 88 preamble inst, 1987 native, 41 native ldimm, 17 carriers, 5 cf drains, 2 loop cf drains, 12 staging copies, 6 loop immediates, 9 loop uniform copies, 3 texture operations
+"""
+
+# Format-faithful synthetic GenISA (B60 "Jay" backend) line, per
+# shader_stats.xml GenISA — the occupancy fields INTEL_DEBUG=cs emits.
+JAY_SHADERDB = """CS SIMD32 shader: 1674 instrs, 27088 code size, 287 sends, 4 loops, 39903336 cycles, 9:9 spills:fills, 2048 scratch memory size, 128 grf registers, 128 vrt size, 4294967295 vrt threads, 2 push constant ranges, 64 push constant registers, 32 max dispatch width, 96 max live registers, 49152 workgroup memory size
+"""
+
+
+class ShaderDbRadvHeader(unittest.TestCase):
+    def test_dump_header_does_not_swallow_stats_block(self):
+        # RADV_DEBUG=shaders,shaderstats puts shader:/source_blake3:/
+        # workgroup_size:/num_ssbos: lines between the optional name and the
+        # stats block; the block must still parse and the header must surface.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_HEADER_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "shaderdb")
+        self.assertEqual(rec["meta"]["shaders"], 2)
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("compute shader" in lbl and "325" in lbl for lbl in labels), labels)
+        self.assertTrue(any("cs_main" in lbl for lbl in labels), labels)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("workgroup 128, 1, 1", notes)
+        self.assertIn("blake3 0x8df1c910", notes)
+        self.assertIn("9 SSBOs", notes)
+        self.assertIn("3 inputs", notes)
+        self.assertIn("2 outputs", notes)
+        self.assertIn("23 copies", notes)
+        self.assertIn("9 branches", notes)
+        self.assertIn("24 pre-sched SGPRs", notes)
+        self.assertIn("41 VOPD", notes)
+        flags = " ".join(rec["flags"])
+        self.assertIn("4 spilled VGPRs", flags)
+
+    def test_named_only_block_still_parses(self):
+        # The plain shaderstats shape (name line immediately before the open)
+        # must keep working alongside the header form in the same file.
+        rec = None
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["meta"]["shaders"], 2)
+
+
+class Agx3CounterNotes(unittest.TestCase):
+    def test_agx3_fields_reach_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "agx3.log", AGX3_SHADERDB)
+            rec = xray.parse(p)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("1991 instrs", rec["attribution"][0]["label"])
+        for want in ("1810 alu", "1810 fscib", "905 ic", "1987 native instrs",
+                     "41 native ldimm", "17 wait carriers", "5 CF drains",
+                     "2 loop CF drains", "12 staging copies", "6 loop immediates",
+                     "9 loop uniform copies", "3 texture ops", "3 loops",
+                     "15216 B code"):
+            self.assertIn(want, notes)
+
+
+class JayGenisaCounterNotes(unittest.TestCase):
+    def test_jay_occupancy_fields_reach_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "jay.log", JAY_SHADERDB)
+            rec = xray.parse(p)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        for want in ("49152 B workgroup mem", "96 max live regs", "128 B VRT",
+                     "4294967295 vrt threads", "2 push const ranges",
+                     "64 push const regs", "32 max dispatch width",
+                     "27088 B code", "287 sends", "39903336 cycles", "4 loops"):
+            self.assertIn(want, notes)
+
+
 class AgxAluStats(unittest.TestCase):
     def test_agx_fields_reach_notes_and_compile(self):
         # Format-faithful synthetic Honeykrisp AGX stderr (src/util/shader_stats.xml
