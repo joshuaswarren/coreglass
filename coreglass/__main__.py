@@ -175,6 +175,36 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
+    if args.validate is not None:
+        if args.diff or args.paths:
+            parser.error("--validate takes one saved report or receipt JSON, not receipt "
+                         "paths or --diff")
+        for flag in ("bundle", "summary"):
+            if getattr(args, flag, None):
+                parser.error(f"--validate cannot be combined with --{flag}")
+        try:
+            doc = json.loads(Path(args.validate).read_text())
+        except (OSError, ValueError) as exc:
+            parser.error(f"--validate: {exc}")
+        from coreglass import xray_schema
+        # A saved report is a report; anything else that parses as a receipt goes through
+        # the record contract, so both halves of the shape are checkable from the CLI.
+        if isinstance(doc, dict) and doc.get("schema") == xray.REPORT_SCHEMA:
+            findings = xray_schema.report_findings(doc)
+        else:
+            try:
+                rec = xray.parse(Path(args.validate))
+            except Exception as exc:  # noqa: BLE001 — an unparseable file is a finding
+                parser.error(f"--validate: cannot parse as a report or receipt: {exc}")
+            if rec is None:
+                parser.error(f"--validate: unrecognized report or receipt format: {args.validate}")
+            findings = xray_schema.receipt_findings(rec)
+        out = (json.dumps(xray_schema.summarize(findings), indent=1) if args.json
+               else xray_schema.text(findings))
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if not xray_schema.has_errors(findings) else 1)
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
@@ -771,6 +801,11 @@ def main(argv=None):
                         "gate scope (no baseline for a percent)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
+    x.add_argument("--validate", metavar="REPORT.json",
+                   help="check one saved xray-report/v2 report or a single receipt against the "
+                        "structured schema contract (coreglass/xray-schema/v1): required keys, "
+                        "types, prov/share domains and cross-section invariants. Prints findings; "
+                        "exit 1 on any error (warnings do not fail)")
     x.add_argument("--bundle", metavar="OUT.json", help="also write a coreglass/v1 bundle of the headroom rows "
                                                        "for `coreglass build`")
     x.add_argument("--audit-weights", metavar="DIR",

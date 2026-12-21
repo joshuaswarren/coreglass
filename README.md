@@ -218,18 +218,25 @@ headroom (largest factor first), one timeline row per traced device, and compile
 ```sh
 coreglass xray cuda-analyze.json metal-analyze.json cpu-receipt.json shaderdb.log census/analysis-ctx512.json
 coreglass xray gpu-profile.ndjson ane-run.log plan.json      # a Vulkan trace, ANE timings, an ANE compile plan
+coreglass xray --validate report.json                       # check a saved report against the JSON contract
 ```
+
+`--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
+`coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
+through the per-receipt one, and every finding names its JSON path. Exit is 1 on an error (a missing section, a
+`prov` or `share` outside its domain, a row whose `src` is not in `sources`, an inference the report never marked
+`modeled`) and 0 with warnings only. `--json` prints the same verdict as machine-readable findings for a CI gate.
 
 Recognized receipts (sniffed by content, any mix in one call):
 
 | Producer | Receipt | What it contributes |
 |---|---|---|
-| cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy, labeled heuristics |
+| cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy and labeled heuristics; the SASS instruction census (global/shared load and store widths, async/TMA/PDL/atomics/SHFL by class, tensor-op and FP8 classes) with its narrow-global-load share; the occupancy cliff as headroom (registers to cut for another block per SM); `unavailable_fields` as evidence unknowns |
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
-| metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays, MMA/SIMD ops |
-| cpu-xray | live receipt (`memory_probe` + `static_discovery`) | stream GB/s, MLP probe, hotspot exclusive % and Amdahl speedup ceilings |
+| metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
+| cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |

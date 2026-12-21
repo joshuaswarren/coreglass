@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- `xray` three counter/provenance defects the new schema validator found in the
+  target parsers. A `cuobjdump --dump-sass`-only receipt no longer emits a
+  fabricated `0 registers` row (the register count is now an evidence unknown,
+  since a dump-sass section carries none); the SASS counters stay readable on
+  that receipt by hanging on its instruction row. An `omarchy-mlx` GPU profile
+  whose host-cost sums exceed the profiled host window (a 5 ms begin inside a
+  4 ms window) no longer publishes a 1250% share — the share is dropped and the
+  timestamps are flagged. And `cuda-xray analyze` now counts SASS local-memory
+  ops when the ptxas spill block is unavailable: those receipts report null
+  spills with 90 real local loads/stores, and reading only the null keys lost
+  the spill entirely.
+
 - `xray --vulkan-stats` two edge cases from the #98 review. The validation
   message quote cap is now per severity: >=10 early WARNINGs can no longer
   crowd out a later ERROR, and `audit()` cross-checks `counts.error` so an
@@ -18,6 +30,30 @@
   it unchecked.
 
 ### Added
+
+- `coreglass xray --validate REPORT.json` (`coreglass/xray_schema.py`,
+  `coreglass/xray-schema/v1`) checks a saved report or a single receipt against
+  the documented record contract: required sections, types, the `prov` and
+  unit-share domains, `src` membership in `sources`, `evidence.inferences`
+  matching the report's own `prov: modeled` rows, and busy time against its own
+  window. Findings carry a JSON path and a severity; errors exit 1, warnings do
+  not. Standard library only, no `jsonschema` dependency.
+
+- The three xray target parsers now read the counters their producers actually
+  emit. `cuda-xray analyze`: the SASS instruction census (load/store widths,
+  async/TMA/PDL/atomics/SHFL, tensor-op and FP8 classes) summed per kernel name
+  with a narrow-global-load share, the occupancy cliff as modeled headroom, and
+  `unavailable_fields` as evidence unknowns. `metal-xray analyze`: loop/CFG
+  shape, per-loop access classification, per-iteration byte volumes, barriers
+  and atomics by space, the FP32/FP16/int/transcendental mix with shares, bank
+  conflict padding suggestions, compile provenance and unspecialized
+  `[[function_constant]]` flags, and a sub-float4 load-width caveat.
+  `cpu-xray`: host topology and cache sizes, PMU availability, the
+  pointer-chase latency ladder behind the MLP figure, live `live_*` exec
+  counters, and the provenance of `static_discovery` — a `static_scan` receipt
+  now ranks as `modeled` with no measured share and never claims an Amdahl
+  ceiling the producer did not compute. `tests/test_xray_counters.py` pins each
+  against producer-shaped fixtures in `tests/fixtures/xray-counters/`.
 
 - `guard bench-card` now enforces per-`group_id` prefix-cache hit-rate
   attribution (ArtRL Fig B.1 group-salted caching). A bare
