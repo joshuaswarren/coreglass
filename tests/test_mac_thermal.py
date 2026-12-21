@@ -47,6 +47,22 @@ class ParseProbe(unittest.TestCase):
                                           "cpu_available": 10,
                                           "cpu_speed_limit": 100}])
 
+    def test_battery_watts_captured_under_own_key(self):
+        s = mac_thermal.parse_probe(
+            PROBE_TEXT.replace("ac_watts=140", "ac_watts=140\nbattery_watts=8"))
+        self.assertEqual(s["ac_watts"], 140)
+        self.assertEqual(s["battery_watts"], 8)
+
+    def test_ioreg_watts_cannot_fabricate_adapter_wattage(self):
+        block = "CGT_BEGIN\nthermal_pressure=0\nbattery_watts=12\nCGT_END"
+        s = mac_thermal.parse_probe(block)
+        self.assertNotIn("ac_watts", s)
+        self.assertEqual(s["battery_watts"], 12)
+
+    def test_probe_reads_adapter_wattage_from_pmset_adapter(self):
+        self.assertIn("pmset -g adapter", mac_thermal.PROBE)
+        self.assertNotIn("pmset -g ac ", mac_thermal.PROBE)
+
     def test_non_probe_text_is_unknown_not_clean(self):
         self.assertEqual(mac_thermal.parse_probe('{"coreglass_result": {}}'), {})
         self.assertEqual(mac_thermal.parse_probe(""), {})
@@ -82,6 +98,14 @@ class Analyze(unittest.TestCase):
         s["thermlog"] = [{"stamp": "12/21/26 07:33:00", "cpu_speed_limit": 70}]
         findings = mac_thermal.analyze([s])
         self.assertTrue(any("thermlog" in f and "70" in f for f in findings))
+
+    def test_thermlog_scheduler_limit_flagged_when_speed_limit_full(self):
+        s = mac_thermal.parse_probe(PROBE_TEXT)
+        s["thermlog"] = [{"stamp": "12/21/26 07:33:00",
+                          "cpu_scheduler_limit": 60,
+                          "cpu_speed_limit": 100}]
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("thermlog" in f and "60" in f for f in findings))
 
     def test_battery_run_flagged(self):
         s = mac_thermal.parse_probe(PROBE_TEXT)

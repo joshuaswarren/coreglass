@@ -22,8 +22,8 @@ sysctl -n kern.thermalPressureLevel 2>/dev/null | sed 's/^/thermal_pressure=/'
 pmset -g therm 2>/dev/null | grep -oE '(CPU_Scheduler_Limit|CPU_Available_CPUs|CPU_Speed_Limit)[ =]+[0-9]+' | sed -E 's/[ =]+/=/'
 pmset -g thermlog 2>/dev/null | tail -40 | grep -E '^[0-9]{2}/' | sed 's/^/thermlog: /'
 pmset -g ps 2>/dev/null | sed -n "s/^Now drawing from '\(.*\)'/power_source=\1/p"
-pmset -g ac 2>/dev/null | grep -oE '[0-9]+ ?W' | head -1 | sed -E 's/ ?W//; s/^/ac_watts=/'
-ioreg -rc AppleSmartBattery -d1 2>/dev/null | grep -oE '"Watts"=[0-9]+' | head -1 | sed 's/.*=//; s/^/ac_watts=/'
+pmset -g adapter 2>/dev/null | grep -oE '[0-9]+ ?W' | head -1 | sed -E 's/ ?W//; s/^/ac_watts=/'
+ioreg -rc AppleSmartBattery -d1 2>/dev/null | grep -oE '"Watts"=[0-9]+' | head -1 | sed 's/.*=//; s/^/battery_watts=/'
 ioreg -r -d 1 -c IOAccelerator 2>/dev/null | grep -oE '"Device Utilization %"=[0-9]+' | head -1 | sed 's/.*=//; s/^/gpu_util=/'
 ioreg -l -w0 -c IOAccelerator 2>/dev/null | grep -ioE '"[a-z_ ]*(clock|mhz|hz)[a-z_ ]*"=[0-9.]+' | head -4 | sed 's/^/clock:/'
 echo CGT_END"""
@@ -40,6 +40,7 @@ _KEY = {"cpu_scheduler_limit": "cpu_scheduler_limit",
         "thermal_pressure": "thermal_pressure",
         "power_source": "power_source",
         "ac_watts": "ac_watts",
+        "battery_watts": "battery_watts",
         "gpu_util": "gpu_util"}
 _CLOCK_KEY = re.compile(r'"?([a-z_ ]*(?:clock|mhz|hz)[a-z_ ]*)"?=([0-9.]+)', re.I)
 _THERMLOG_ROW = re.compile(
@@ -132,10 +133,13 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
                          else "thermal state not captured")
                 findings.append(f"PMU throttle [{i}]: {k}={v:g}% ({state})")
         for row in s.get("thermlog") or []:
-            v = row.get("cpu_speed_limit", row.get("cpu_scheduler_limit"))
-            if isinstance(v, (int, float)) and v < speed_full:
+            hit = next(
+                ((k, row[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
+                 if isinstance(row.get(k), (int, float)) and row[k] < speed_full),
+                None)
+            if hit:
                 findings.append(
-                    f"thermlog [{i}]: speed limit dropped to {v:g}% at "
+                    f"thermlog [{i}]: {hit[0]} dropped to {hit[1]:g}% at "
                     f"{row.get('stamp', '?')} — a mid-run throttle the "
                     "current reading alone would miss")
                 break  # one line per sample is enough evidence
