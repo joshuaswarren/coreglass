@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, weights_audit, xray
+from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, tco_diff, weights_audit, xray
 from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
@@ -549,6 +549,29 @@ def _cgroup_cmd(args):
                   f"peak {report['peak_bytes']} B, "
                   f"sampled max {report['current_max_bytes']} B")
     raise SystemExit(0 if report.get("ok", True) else 1)
+
+
+def _tco_diff_cmd(args, parser):
+    """coreglass tco-diff BASELINE CANDIDATE — throughput-per-dollar regression diff."""
+    if args.fail_on_regression is not None and (
+            not math.isfinite(args.fail_on_regression) or args.fail_on_regression < 0):
+        parser.error("--fail-on-regression needs a finite percent >= 0")
+    try:
+        report = tco_diff.diff(tco_diff.load_receipt(args.baseline),
+                               tco_diff.load_receipt(args.candidate))
+    except tco_diff.ReceiptError as exc:
+        parser.error(f"tco-diff: {exc}")
+    out = json.dumps(report, indent=1) if args.json else tco_diff.markdown(report)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(out + "\n")
+        print(f"{args.out}: worst regression "
+              f"{report['worst_regression_pct'] if report['worst_regression_pct'] is not None else 'none'}")
+    else:
+        print(out)
+    worst = report["worst_regression_pct"]
+    if args.fail_on_regression is not None and worst is not None and -worst > args.fail_on_regression:
+        raise SystemExit(3)
 
 
 def _export_cmd(args):
@@ -1293,6 +1316,21 @@ def main(argv=None):
                     help="memory.max = peak x this factor (default 1.3)")
     cg.add_argument("--json", action="store_true")
     cg.set_defaults(fn=_cgroup_cmd)
+
+    td = sub.add_parser("tco-diff", help="throughput-per-dollar TCO regression diff between two "
+                        "coreglass/tco/v1 receipts (Joshua #15800): per-device decode_tok_s, "
+                        "tok/$ and J/tok deltas across Apple Silicon, Arc B60, RX 9070, "
+                        "RTX 5060 Ti and GB10, plus a worst-regression CI gate")
+    td.add_argument("baseline", metavar="BASELINE.json")
+    td.add_argument("candidate", metavar="CANDIDATE.json")
+    td.add_argument("--json", action="store_true",
+                    help="print the coreglass/tco-diff/v1 report instead of the markdown table")
+    td.add_argument("--fail-on-regression", type=float, metavar="PCT", default=None,
+                    help="exit 3 when the worst regression row fell more than PCT percent "
+                         "(matched devices only; 'new'/'removed' rows stay informational)")
+    td.add_argument("-o", "--out", help="write the report to a file instead of stdout "
+                                      "(markdown, or JSON with --json)")
+    td.set_defaults(fn=lambda a: _tco_diff_cmd(a, td))
 
     args = ap.parse_args(argv)
     args.fn(args)
