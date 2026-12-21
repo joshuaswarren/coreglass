@@ -463,6 +463,22 @@ def _guard_cmd(args, parser):
             for rec in guards.sycl_profiling_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
+    elif args.guard_cmd == "cuda-barrier":
+        scanned = []
+        for p in args.paths:
+            path = Path(p)
+            if path.is_dir():
+                scanned += [f for f in sorted(path.rglob("*"))
+                            if f.suffix in guards._CUDA_BARRIER_EXT]
+            elif path.is_file():
+                scanned.append(path)
+            else:
+                parser.error(f"no such file: {p}")
+        for f in scanned:
+            text = f.read_text(errors="replace")
+            for rec in guards.cuda_barrier_lint(text, str(f)):
+                findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
+                                f"{rec['detail']}")
     else:
         path = Path(args.path)
         if not path.is_file():
@@ -1287,6 +1303,13 @@ def main(argv=None):
                      help="SYCL C++ sources or directories to scan")
     gsy.add_argument("--json", action="store_true")
     gsy.set_defaults(fn=lambda a: _guard_cmd(a, gsy))
+    gcb = gsub.add_parser("cuda-barrier", help="Workbook #246 static CUDA "
+                                               "barrier and shared-memory "
+                                               "hazard lint")
+    gcb.add_argument("paths", nargs="+", metavar="PATH",
+                     help="CUDA sources or directories to scan")
+    gcb.add_argument("--json", action="store_true")
+    gcb.set_defaults(fn=lambda a: _guard_cmd(a, gcb))
     gsc = gsub.add_parser("spec-ctx", help="Workbook #217 report-field check: "
                                            "decode must be labelled plain vs "
                                            "speculative, and both "

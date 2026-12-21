@@ -1916,3 +1916,204 @@ def anec_quant_lint(manifest) -> list[str]:
                     "zero-point at the range floor is the @anemll saturation "
                     "pattern, not a valid offset")
     return violations
+
+
+_CUDA_BARRIER_EXT = (".cu", ".cuh", ".cc", ".cpp", ".cxx", ".h", ".hpp")
+_CUDA_ALLOW = re.compile(r"coreglass\s*:\s*allow")
+_CUDA_PROVEN = re.compile(r"coreglass\s*:\s*proven")
+_BLOCK_BARRIER = re.compile(
+    r"__syncthreads(?:_count|_and|_or)?\s*\(|"
+    r"__barrier_sync\s*\(|"
+    r"\bbarrier\.sync\b|"
+    r"this_thread_block\s*\(\s*\)\s*\.sync\s*\(|"
+    r"this_grid\s*\(\s*\)\s*\.sync\s*\(")
+_THREAD_VARY = re.compile(r"\b(?:threadIdx|laneid|lane_id)\b")
+_SHARED_DECL = re.compile(
+    r"__shared__\s+(?:extern\s+)?(?:const\s+|volatile\s+|unsigned\s+|signed\s+)*"
+    r"[\w:]+\s+(\w+)\s*[\[;]")
+_ASSERT_STMT = re.compile(r"\bassert\s*\((.*)\)\s*;")
+_SKIP_ID = frozenset({
+    "true", "false", "threadIdx", "blockIdx", "blockDim", "gridDim",
+    "assert", "sizeof",
+})
+
+
+def _cuda_code(line: str) -> str:
+    return line.split("//", 1)[0]
+
+
+def _if_condition(code: str) -> str | None:
+    i = 0
+    while True:
+        j = code.find("if", i)
+        if j < 0:
+            return None
+        before = code[j - 1] if j else ""
+        after = code[j + 2] if j + 2 < len(code) else ""
+        if (before.isalnum() or before == "_" or after.isalnum() or after == "_"):
+            i = j + 2
+            continue
+        k = code.find("(", j)
+        if k < 0:
+            return None
+        depth = 0
+        for n in range(k, len(code)):
+            if code[n] == "(":
+                depth += 1
+            elif code[n] == ")":
+                depth -= 1
+                if depth == 0:
+                    return code[k + 1:n]
+        return code[k + 1:]
+
+
+def _shared_names(source: str) -> set[str]:
+    names = set()
+    for raw in source.splitlines():
+        m = _SHARED_DECL.search(_cuda_code(raw))
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def _assert_var(expr: str) -> str | None:
+    for tok in re.findall(r"\b[A-Za-z_]\w*\b", expr):
+        if tok not in _SKIP_ID:
+            return tok
+    return None
+
+
+def _shared_writes(code: str, shared: set[str]) -> set[str]:
+    return {m.group(1) for m in re.finditer(
+        r"\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\])+\s*[-+*/|&^]?=", code)
+        if m.group(1) in shared}
+
+
+def _shared_reads(code: str, shared: set[str], writes: set[str]) -> set[str]:
+    found = set()
+    for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\[", code):
+        name = m.group(1)
+        if name not in shared:
+            continue
+        compound = re.search(
+            rf"\b{re.escape(name)}\s*(?:\[[^\]]*\])+\s*[-+*/|&^]=", code)
+        if name not in writes or compound:
+            found.add(name)
+    return found
+
+
+def cuda_barrier_lint(source: str, path: str = "<source>") -> list[dict]:
+    """Static CUDA scan for three barrier and shared-memory hazards.
+
+    uniform-barriers: a CTA barrier inside a threadIdx or lane branch, or
+    after a thread-varying return, so not every participant reaches it.
+    shared-race: a shared-memory read in the same barrier phase as an
+    earlier write of that symbol.
+    unproven-assert-elision: an assert is the only guard before that
+    variable is used as an index. A `coreglass: proven` mark means the
+    assert was discharged and may be erased. `coreglass: allow` suppresses
+    the line.
+    """
+    findings = []
+    shared = _shared_names(source)
+    ifs = []
+    depth = 0
+    divergent_return = False
+    written = {}
+    pending_assert = None
+    elision_fired = False
+
+    for lineno, raw in enumerate(source.splitlines(), 1):
+        allow = bool(_CUDA_ALLOW.search(raw))
+        proven = bool(_CUDA_PROVEN.search(raw))
+        code = _cuda_code(raw)
+        if re.search(r"\b__(?:global|device)__\b", code):
+            ifs.clear()
+            depth = 0
+            divergent_return = False
+            written.clear()
+            pending_assert = None
+            elision_fired = False
+
+        cond = _if_condition(code)
+        varying_if = bool(cond is not None and _THREAD_VARY.search(cond))
+        has_barrier = bool(_BLOCK_BARRIER.search(code))
+        has_return = bool(re.search(r"\breturn\b", code))
+        opens = code.count("{")
+        closes = code.count("}")
+
+        if varying_if and opens == 0 and not allow:
+            if has_barrier:
+                findings.append({
+                    "file": path, "line": lineno, "rule": "uniform-barriers",
+                    "detail": "block barrier sits in a thread-varying branch; "
+                              "every participant must reach it"})
+            if has_return:
+                divergent_return = True
+        elif cond is not None and opens:
+            ifs.append({"depth": depth + 1, "varying": varying_if,
+                        "saw_return": False})
+
+        inside_varying = any(fr["varying"] for fr in ifs)
+        if has_return and inside_varying:
+            for fr in reversed(ifs):
+                if fr["varying"]:
+                    fr["saw_return"] = True
+                    break
+
+        if not allow and shared and "__shared__" not in code:
+            writes = _shared_writes(code, shared)
+            for name in sorted(_shared_reads(code, shared, writes)):
+                if name in written:
+                    findings.append({
+                        "file": path, "line": lineno, "rule": "shared-race",
+                        "detail": f"same-phase read of shared {name} after a "
+                                  "write with no block barrier"})
+            for name in writes:
+                written.setdefault(name, lineno)
+
+        if (not allow and pending_assert and not elision_fired
+                and pending_assert[1] and re.search(
+                    rf"\w+\s*\[\s*{re.escape(pending_assert[1])}\s*\]", code)):
+            findings.append({
+                "file": path, "line": lineno,
+                "rule": "unproven-assert-elision",
+                "detail": f"assert on {pending_assert[1]} is the only guard "
+                          "before this index; erasing an unproven assert "
+                          "leaves the access unchecked"})
+            elision_fired = True
+            pending_assert = None
+
+        if has_barrier and not allow:
+            if divergent_return and not inside_varying:
+                findings.append({
+                    "file": path, "line": lineno, "rule": "uniform-barriers",
+                    "detail": "a thread-varying return already left this "
+                              "barrier unreached"})
+            elif inside_varying and not (varying_if and opens == 0):
+                findings.append({
+                    "file": path, "line": lineno, "rule": "uniform-barriers",
+                    "detail": "block barrier sits in a thread-varying branch; "
+                              "every participant must reach it"})
+            written.clear()
+            pending_assert = None
+
+        depth += opens - closes
+        if depth < 0:
+            depth = 0
+        while ifs and ifs[-1]["depth"] > depth:
+            closed = ifs.pop()
+            if closed["varying"] and closed["saw_return"]:
+                divergent_return = True
+
+        asserted = _ASSERT_STMT.search(code)
+        if asserted:
+            if proven:
+                pending_assert = None
+            else:
+                pending_assert = (lineno, _assert_var(asserted.group(1)))
+                elision_fired = False
+        elif pending_assert and lineno - pending_assert[0] > 3:
+            pending_assert = None
+
+    return findings
