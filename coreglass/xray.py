@@ -99,6 +99,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
   onedisp trace        stderr capture with `SDPA-ONEDISP refuse=` lines
                        (MLX_OMARCHY_SDPA_ONEDISP_DEBUG): per-clause refusal
                        census with the gate-value signatures for each veto
+  looped MoE           schema "coreglass/looped-moe/v1": per-layer, per-loop
+                       expert amplification, adjacent Jaccard and router entropy
+                       (see coreglass.looped_moe for an example receipt)
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
 
@@ -129,7 +132,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, gate, guards, locate_error, roofline
+from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -3535,6 +3538,37 @@ def _ptx_gate_report(d, path):
     return out
 
 
+def _looped_moe(d, path):
+    """Compute routing metrics from captured selections, not saved summaries."""
+    rows = looped_moe.profile(d)
+    src = _src(path)
+    # Even for measured input IDs, the ratios and entropies are derived.
+    source = d.get("prov")
+    prov = source if source in ("demo", "replay") else "modeled"
+    metrics = (
+        ("unique_experts", "U_R", "experts/token", "mean distinct experts through R"),
+        ("amplification", "U_R / k", "x", "mean distinct experts through R / k"),
+        ("jaccard", "Jaccard", "ratio", "mean token intersection / union of loops R-1 and R"),
+        ("h_route_bits", "H_route", "bits", "mean token entropy of full router probabilities"),
+        ("selection_entropy_bits", "selection entropy", "bits", "entropy of top-k dispatch frequencies"),
+    )
+    attribution, flags = [], []
+    model = d.get("model", "MoE")
+    for row in rows:
+        label = f"{model} layer {row['layer']} loop {row['loop']}"
+        context = f"{row['tokens']} tokens, k={d['k']} of {d['num_experts']}"
+        if source:
+            context += f", {source} input"
+        for key, name, unit, rule in metrics:
+            if row[key] is not None:
+                attribution.append(_att("moe", f"{label} {name}", row[key], unit, src,
+                                        prov=prov, note=f"{rule}; {context}"))
+        if row["h_route_bits"] is None:
+            flags.append(f"{label}: H_route not captured (no router_probs)")
+    return {"tool": "coreglass", "kind": "looped-moe", "meta": {"model": d.get("model")},
+            "attribution": attribution, "headroom": [], "flags": flags}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.calculate(d["profile"], d["flops"], d["bytes"], stages=d.get("stages"),
@@ -3775,6 +3809,8 @@ def _detect_json(d):
         return "ptx-gate-report"
     if schema == "coreglass/splitk-trace/v1":
         return "splitk-trace"
+    if schema == looped_moe.SCHEMA:
+        return "looped-moe"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == locate_error.SCHEMA:
@@ -3851,6 +3887,7 @@ def parse(path):
                       "quant-manifest": _quant_manifest,
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
+                      "looped-moe": _looped_moe,
                       "roofline": _roofline_report,
                       "locate-error": _locate_report,
                       "gate-report": _gate_report}[kind]
