@@ -847,6 +847,9 @@ def _anec_package(d, path):
         out["evidence"] = {"observations": observations, "unknowns": unknowns,
                            "limitations": [("ANE op semantics are not modeled; op names print "
                                             "verbatim from the manifest")]}
+    # Workbook #224 (@anemll findings): static quant lint — silent FP16
+    # fallback, FP8 groups wider than 64, and edge-of-range zero-points.
+    out["flags"].extend(guards.anec_quant_lint(d))
     return out
 
 
