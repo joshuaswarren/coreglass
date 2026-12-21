@@ -1,4 +1,5 @@
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +67,47 @@ class PrefixCacheHitRate(unittest.TestCase):
         ok, reasons = guards.bench_card_guard(self.card(prefix_cache={
             "group_id": "lora-alpha@v12", "hits": 92, "lookups": 100}))
         self.assertTrue(ok, reasons)
+
+    def test_single_group_hit_rate_shorthand_passes(self):
+        # {group_id, hit_rate} alone is a clean per-group report, not a
+        # flat aggregate: it must not trip the "without groups" guard.
+        ok, reasons = guards.bench_card_guard(self.card(prefix_cache={
+            "group_id": "lora-alpha@v12", "hit_rate": 0.92}))
+        self.assertTrue(ok, reasons)
+
+    def test_single_group_hit_rate_shorthand_must_be_valid(self):
+        ok, reasons = guards.bench_card_guard(self.card(prefix_cache={
+            "group_id": "lora-alpha@v12", "hit_rate": 1.5}))
+        self.assertFalse(ok)
+        self.assertTrue(any("hit_rate" in r for r in reasons))
+
+    def test_single_group_shorthand_group_id_must_be_a_name(self):
+        for bad in ("", 42, None):
+            ok, reasons = guards.bench_card_guard(self.card(prefix_cache={
+                "group_id": bad, "hit_rate": 0.92}))
+            self.assertFalse(ok, bad)
+            self.assertTrue(any("group_id" in r for r in reasons), bad)
+
+    def test_nan_and_inf_hit_rates_fail(self):
+        for bad in (math.nan, math.inf, -math.inf):
+            ok, reasons = guards.bench_card_guard(self.card(prefix_cache={"groups": {
+                "g1": {"hit_rate": bad}}}))
+            self.assertFalse(ok, bad)
+            self.assertTrue(any("hit_rate" in r for r in reasons), bad)
+            ok, reasons = guards.bench_card_guard(self.card(prefix_cache={"groups": {
+                "g1": {"hits": bad, "lookups": 100}}}))
+            self.assertFalse(ok, bad)
+            self.assertTrue(any("hits" in r for r in reasons), bad)
+
+    def test_nan_and_inf_bare_and_aggregate_fail(self):
+        for bad in (math.nan, math.inf):
+            ok, _ = guards.bench_card_guard(
+                self.card(prefix_cache_hit_rate=bad))
+            self.assertFalse(ok, bad)
+            ok, _ = guards.bench_card_guard(self.card(prefix_cache={
+                "groups": {"g1": {"hits": 90, "lookups": 100}},
+                "hit_rate": bad}))
+            self.assertFalse(ok, bad)
 
     def test_group_needs_counters(self):
         ok, reasons = guards.bench_card_guard(self.card(prefix_cache={"groups": {
@@ -144,6 +186,16 @@ class GdnParityPreset(unittest.TestCase):
         case["outputs"][1]["block_size"] = 256
         ok, reasons = guards.gdn_parity_preset(case)
         self.assertFalse(ok)
+
+    def test_top_level_block_size_does_not_shadow_per_output(self):
+        # A correct top-level block_size must not mask a wrong
+        # per-output block_size on one arm.
+        case = self.case()
+        case["outputs"][1]["block_size"] = 256
+        ok, reasons = guards.gdn_parity_preset(case)
+        self.assertFalse(ok)
+        self.assertTrue(any("outputs[1]" in r and "block_size" in r
+                            for r in reasons), reasons)
 
     def test_missing_reference_arm_fails(self):
         ok, reasons = guards.gdn_parity_preset(self.case(outputs=[

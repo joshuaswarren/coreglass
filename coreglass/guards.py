@@ -46,6 +46,7 @@ Workbook #88 (#14252, TensorLean PTX semantics — lean/PtxSem):
 from __future__ import annotations
 
 import ast
+import math
 import re
 import struct
 
@@ -896,7 +897,10 @@ def gdn_parity_preset(case, *, block_size=QWEN_GDN_BLOCK_SIZE,
     reasons = []
     bs = case.get("block_size")
     for i, o in enumerate(outs):
-        arm_bs = bs if bs is not None else (o.get("block_size") if isinstance(o, dict) else None)
+        # A per-output block_size is checked on its own: a top-level
+        # block_size must not shadow a wrong per-output value.
+        arm_bs = (o.get("block_size") if isinstance(o, dict) and "block_size" in o
+                  else bs)
         if arm_bs != block_size:
             reasons.append(f"outputs[{i}]: block_size {arm_bs!r} != preset {block_size}")
     ref = [o for o in outs if isinstance(o, dict) and o.get("split") == reference_split]
@@ -1254,7 +1258,10 @@ _BARE_PREFIX_CACHE_KEYS = ("prefix_cache_hit_rate", "prefix_hit_rate",
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """A finite number (NaN/Inf rejected: comparisons against them are all
+    False, so they would otherwise slip past the range checks below)."""
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
 
 
 def _prefix_group_stats(gid: str, stats) -> list[str]:
@@ -1289,7 +1296,9 @@ def _prefix_cache_findings(card: dict, name: str) -> list[str]:
     hot reload just flushed cannot hide inside a healthy aggregate."""
     reasons = []
     for key in _BARE_PREFIX_CACHE_KEYS:
-        if _num(card.get(key)):
+        # Any present numeric value (NaN/Inf included) is a flat
+        # hit-rate: _num alone would let a non-finite one slip through.
+        if isinstance(card.get(key), (int, float)) and not isinstance(card.get(key), bool):
             reasons.append(
                 f"{name}: undifferentiated prefix-cache hit-rate ({key}) — "
                 "report the metric per group_id (ArtRL Fig B.1 group-salted "
@@ -1299,14 +1308,19 @@ def _prefix_cache_findings(card: dict, name: str) -> list[str]:
         return reasons
     if not isinstance(pc, dict):
         return reasons + [f"{name}: prefix_cache must be an object of per-group stats"]
-    if _num(pc.get("hit_rate")) and "groups" not in pc:
+    # Resolve the {group_id, ...} single-group shorthand before the
+    # "hit_rate without groups" guard: a shorthand carrying its own
+    # hit_rate is a clean per-group report, not a flat aggregate.
+    groups = pc.get("groups")
+    if groups is None and "group_id" in pc:
+        if not isinstance(pc["group_id"], str) or not pc["group_id"]:
+            return reasons + [f"{name}: prefix_cache.group_id must be a non-empty string"]
+        groups = {pc["group_id"]: pc}   # single-group shorthand
+    if _num(pc.get("hit_rate")) and groups is None:
         reasons.append(
             f"{name}: prefix_cache.hit_rate without groups — "
             "report the metric per group_id")
         return reasons
-    groups = pc.get("groups")
-    if groups is None and "group_id" in pc:
-        groups = {pc["group_id"]: pc}   # single-group shorthand
     if not isinstance(groups, dict) or not groups:
         return reasons + [
             f"{name}: prefix_cache declares no groups — "
@@ -1318,6 +1332,9 @@ def _prefix_cache_findings(card: dict, name: str) -> list[str]:
     # otherwise the headline number is computed from different data than the
     # per-group rows it summarizes.
     agg = pc.get("hit_rate")
+    if isinstance(agg, (int, float)) and not isinstance(agg, bool) and not _num(agg):
+        reasons.append(
+            f"{name}: prefix_cache.hit_rate {agg!r} is not a finite number")
     if _num(agg) and all(
             isinstance(s, dict) and _num(s.get("lookups")) and _num(s.get("hits"))
             for s in groups.values()):
