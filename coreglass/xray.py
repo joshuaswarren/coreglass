@@ -106,6 +106,9 @@ Compile statistics:
 
   mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
                        task descriptors per MIL operation
+  anec package         schema "mil-hwxc.h<T>-anec-package.v<N>": ANEC program-pack
+                       manifest — per-program op/task-descriptor/byte counters
+                       and the package's dispatch plan
   mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
   vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
                        timed by the driver (Honeykrisp on Apple Silicon Linux),
@@ -765,6 +768,82 @@ def _hwxc_plan(d, path):
                                            "verbatim from the plan"]}
     if d.get("deviceCalls") is False:
         out["flags"].append("dry-run plan: no device calls were made")
+    return out
+
+
+# ANEC program-pack manifest (mil-hwxc `--format anec` output): schema
+# "mil-hwxc.h<T>-anec-package.v<N>" — per-program op type, task descriptors,
+# program/constant/scratch bytes and surface allocations.
+_ANEC_SCHEMA = re.compile(r"^mil-[a-z0-9]+\.[a-z0-9]+-anec-package\.v\d+$")
+
+
+def _anec_package(d, path):
+    """An ANEC program-pack manifest: per-program op/TD/byte counters plus the
+    package's dispatch plan and fused-chain intermediates."""
+    src = _src(path)
+    # v2 manifests mirror the single program's fields at top level; v1 packs
+    # list programs only. Never double-count the mirror.
+    programs = _dicts(d.get("programs")) or ([d] if d.get("operation") else [])
+    out = {"tool": "mil-hwxc", "kind": "anec-package", "attribution": [], "headroom": [],
+           "flags": [], "meta": {}, "timeline": [], "compile": []}
+    prog_bytes = sum(p.get("bytes") or 0 for p in programs)
+    const_bytes = sum(p.get("constantBytes") or 0 for p in programs)
+    scratch_bytes = sum(p.get("scratchBytes") or 0 for p in programs)
+    alloc_bytes = 0
+    logical_bytes = 0
+    scratchy = 0
+    observations, unknowns = [], []
+    for i, p in enumerate(programs):
+        surfaces = _dicts(p.get("inputs")) + _dicts(p.get("outputs"))
+        surf_alloc = sum(s.get("allocationBytes") or 0 for s in surfaces)
+        surf_logical = sum(s.get("logicalBytes") or 0 for s in surfaces)
+        alloc_bytes += surf_alloc
+        logical_bytes += surf_logical
+        if p.get("scratchBytes"):
+            scratchy += 1
+        note = (f"{p.get('encoder') or '?'}, {p.get('bytes')} B program "
+                f"({p.get('constantBytes')} B constants, {p.get('scratchBytes')} B scratch), "
+                f"{len(_dicts(p.get('inputs')))} in / {len(_dicts(p.get('outputs')))} out, "
+                f"{surf_alloc} B surfaces")
+        out["compile"].append(_comp("ane", f"{p.get('operation', '?')} ({p.get('file', '?')})",
+                                    p.get("taskDescriptors"), "TDs", src, note=note))
+        # knife anti-fabrication (#14477): op names record verbatim; absent
+        # fields are explicit unknowns, never silent zeros.
+        if p.get("operation"):
+            observations.append({"what": "ANE operation", "program": i, "values": [p["operation"]]})
+        missing = [f for f in ("operation", "encoder", "taskDescriptors") if p.get(f) is None]
+        if missing:
+            unknowns.append({"what": "package program fields absent", "program": i, "values": missing})
+    # v1 lists intermediate names; v2 marks tensors role=intermediate.
+    tensors = d.get("tensors")
+    tensor_map = tensors.values() if isinstance(tensors, dict) else _dicts(tensors)
+    intermediates = max(
+        sum(1 for t in tensor_map if isinstance(t, dict) and t.get("role") == "intermediate"),
+        len(d.get("intermediates") or []))
+    if scratchy:
+        out["flags"].append(f"{scratchy} of {len(programs)} programs carry scratch workspace "
+                            f"({scratch_bytes} B SRAM-resident spill space)")
+    package_bytes = d.get("bytes") or prog_bytes
+    if package_bytes and const_bytes:
+        out["headroom"].append(_head(
+            "constant share of package", round(100.0 * const_bytes / package_bytes, 1), 100.0, "%", src,
+            prov="modeled", note=f"{const_bytes} B of constants baked into {package_bytes} B of program image"))
+    if alloc_bytes and logical_bytes and alloc_bytes > 2 * logical_bytes:
+        out["headroom"].append(_head(
+            "surface allocation expansion", round(alloc_bytes / logical_bytes, 1), 1.0, "x logical", src,
+            prov="measured", note=f"nchw tiling pads {logical_bytes} B of logical tensors to "
+                                  f"{alloc_bytes} B of allocated surfaces"))
+    out["meta"] = {"schema": d.get("schema"), "target": d.get("target"), "encoder": d.get("encoder"),
+                   "artifact_format": d.get("artifactFormat"), "programs": len(programs),
+                   "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs),
+                   "package_bytes": package_bytes or None, "constant_bytes": const_bytes or None,
+                   "scratch_bytes": scratch_bytes or None,
+                   "intermediates": intermediates,
+                   "dispatch_plan": d.get("dispatchPlan")}
+    if observations or unknowns:
+        out["evidence"] = {"observations": observations, "unknowns": unknowns,
+                           "limitations": [("ANE op semantics are not modeled; op names print "
+                                            "verbatim from the manifest")]}
     return out
 
 
@@ -3391,6 +3470,8 @@ def _detect_json(d):
         return "hwxc-benchmark"
     if schema == "mil-hwxc.h13-linux-plan.v1":
         return "hwxc-plan"
+    if isinstance(schema, str) and _ANEC_SCHEMA.match(schema):
+        return "anec-package"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
     if schema == "vulkan-compile-stats/1":
@@ -3494,6 +3575,7 @@ def parse(path):
                       "cuda-world": _cuda_world, "cuda-wall": _cuda_wall,
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
+                      "anec-package": _anec_package,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,

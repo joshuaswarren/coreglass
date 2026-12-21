@@ -34,7 +34,7 @@ class FixtureIngest(unittest.TestCase):
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
             "cuda-xray:verify-sync",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
-            "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
+            "mil-hwxc:benchmark", "mil-hwxc:plan", "mil-hwxc:anec-package", "metal-xray:analyze",
             "metal-xray:timeline", "metal-xray:dispatch-profile", "perf:stat",
             "shaderdb:agx/xe-stats", "vulkan:compile-stats",
             "vulkan:timeline"})
@@ -303,10 +303,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 32)
+        self.assertEqual(s["counts"]["receipts"], 33)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 32)
+        self.assertEqual(len(s["tools"]), 33)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -364,7 +364,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 32)
+        self.assertEqual(out["counts"]["receipts"], 33)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

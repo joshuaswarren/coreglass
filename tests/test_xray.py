@@ -815,6 +815,83 @@ class Compile(unittest.TestCase):
             "ALU instructions, all shaders": 3410})
 
 
+# mil-hwx-compiler emits `mil-hwxc.h<T>-anec-package.v<N>` manifests for real
+# `--format anec` compiles. The shape below mirrors the committed v1 research
+# manifest (add -> mul chain sharing the `sum` intermediate); the committed
+# tests/fixtures/xray/ane-package-v2.json is a real v2 compiler manifest.
+ANEC_PACKAGE_V1 = {
+    "schema": "mil-hwxc.h13-anec-package.v1", "target": "H13", "artifactFormat": "anec",
+    "dispatchPlan": [0, 1], "intermediates": ["sum"],
+    "programs": [
+        {"file": "program-0.anec", "operation": "add", "encoder": "h13-oracle-parity",
+         "taskDescriptors": 1, "bytes": 20992, "constantBytes": 16384, "scratchBytes": 0,
+         "inputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "a"},
+                    {"allocationBytes": 16384, "logicalBytes": 128, "name": "b"}],
+         "outputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "sum",
+                      "role": "intermediate"}]},
+        {"file": "program-1.anec", "operation": "mul", "encoder": "h13-oracle-parity",
+         "taskDescriptors": 1, "bytes": 20992, "constantBytes": 16384, "scratchBytes": 0,
+         "inputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "sum",
+                     "role": "intermediate"},
+                    {"allocationBytes": 16384, "logicalBytes": 128, "name": "b"}],
+         "outputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "y"}]}],
+    "tensors": {"a": {"role": "input", "logicalBytes": 128},
+                "b": {"role": "input", "logicalBytes": 128},
+                "sum": {"role": "intermediate", "logicalBytes": 128},
+                "y": {"role": "output", "logicalBytes": 128}},
+}
+
+
+class AnecPackage(unittest.TestCase):
+    def test_v1_package_lists_programs_op_counters(self):
+        rec = parsed(ANEC_PACKAGE_V1)
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "anec-package"))
+        self.assertEqual([c["label"] for c in rec["compile"]],
+                         ["add (program-0.anec)", "mul (program-1.anec)"])
+        self.assertEqual([(c["target"], c["value"], c["unit"]) for c in rec["compile"]],
+                         [("ane", 1, "TDs"), ("ane", 1, "TDs")])
+        self.assertEqual(rec["meta"]["dispatch_plan"], [0, 1])
+        self.assertEqual(rec["meta"]["intermediates"], 1)
+        self.assertEqual((rec["meta"]["programs"], rec["meta"]["task_descriptors"]), (2, 2))
+
+    def test_v2_real_manifest_parses(self):
+        path = Path(__file__).parent / "fixtures" / "xray" / "ane-package-v2.json"
+        rec = xray.parse(str(path))
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "anec-package"))
+        (c,) = rec["compile"]
+        self.assertEqual((c["label"], c["value"], c["unit"]), ("matmul (program-0.anec)", 1, "TDs"))
+        self.assertIn("h13-source-qualified", c["note"])
+        self.assertEqual(rec["meta"]["encoder"], "h13-source-qualified")
+        # the real matvec manifest bakes 512 KiB of constants into a 516 KiB
+        # program and pads 2 KiB of logical tensors to 64 KiB of surfaces
+        self.assertEqual([h["label"] for h in rec["headroom"]],
+                         ["constant share of package", "surface allocation expansion"])
+        self.assertEqual(rec["headroom"][0]["value"], 99.1)
+        self.assertEqual(rec["headroom"][1]["value"], 32.0)
+
+    def test_scratch_workspace_is_flagged(self):
+        pkg = {**ANEC_PACKAGE_V1,
+               "programs": [{**ANEC_PACKAGE_V1["programs"][0], "scratchBytes": 65536}]}
+        rec = parsed(pkg)
+        self.assertEqual(rec["flags"],
+                         ["1 of 1 programs carry scratch workspace (65536 B SRAM-resident spill space)"])
+
+    def test_missing_fields_are_unknowns_not_zeros(self):
+        pkg = {**ANEC_PACKAGE_V1,
+               "programs": [{"file": "program-0.anec", "operation": "nop",
+                             "inputs": [], "outputs": []}]}
+        rec = parsed(pkg)
+        (u,) = rec["evidence"]["unknowns"]
+        self.assertEqual(u["values"], ["encoder", "taskDescriptors"])
+
+    def test_top_level_v2_shape_without_a_programs_list(self):
+        rec = parsed({"schema": "mil-hwxc.h13-anec-package.v2", "operation": "ln",
+                      "file": "program-0.anec", "encoder": "h14-oracle",
+                      "taskDescriptors": 3, "bytes": 1000, "constantBytes": 500,
+                      "inputs": [], "outputs": []})
+        self.assertEqual((rec["kind"], rec["compile"][0]["label"]), ("anec-package", "ln (program-0.anec)"))
+
+
 class Malformed(unittest.TestCase):
     """A recognized receipt with a stray field still reports; it does not fall into `skipped`."""
 
