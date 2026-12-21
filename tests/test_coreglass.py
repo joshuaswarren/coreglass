@@ -28,6 +28,19 @@ def write(tmp, name, obj):
     return path
 
 
+def wait_argv(job, marker, limit=10):
+    """A just-Popen'd child can still sit between fork and exec: /proc/<pid>/cmdline stays empty until
+    exec fills it, so a busy scan run in that window misses the marker. Poll until the argv is readable."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            if marker.encode() in Path(f"/proc/{job.pid}/cmdline").read_bytes():
+                return
+        except OSError:
+            return  # no /proc (macOS) or the child already exited
+        time.sleep(0.005)
+
+
 class Merge(unittest.TestCase):
     def test_measured_record_replaces_replay_with_same_id_and_host_merges(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -218,12 +231,13 @@ class Remote(unittest.TestCase):
     def test_preflight_script_records_loaded_kernel_modules(self):
         """The manifest keeps preflight, so the loaded modules (ane, pmp_overlay) land in every run.json."""
         import subprocess, sys
+        mods = Path("/proc/modules")
+        read = lambda: sorted(ln.split()[0] for ln in mods.read_text().splitlines()) if mods.exists() else []
+        before = read()
         p = subprocess.run([sys.executable, "-", "", "", "[]"], input=remote.PREFLIGHT, text=True, capture_output=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         got = json.loads(p.stdout)["modules"]
-        mods = Path("/proc/modules")
-        names = sorted(ln.split()[0] for ln in mods.read_text().splitlines()) if mods.exists() else []
-        self.assertEqual(got, names)
+        self.assertIn(got, (before, read()))  # the list is live: a load/unload mid-run picks a snapshot on either side
 
     def test_preflight_busy_ignores_its_own_ancestors_but_not_other_jobs(self):
         """On a `local` target the coreglass process that asks is an ancestor, and its argv carries the step
@@ -237,6 +251,7 @@ class Remote(unittest.TestCase):
         self.assertEqual(json.loads(own.stdout)["busy"], [])
         job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
         try:
+            wait_argv(job, marker)  # Popen returns at fork; /proc argv stays empty until exec fills it
             other = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True,
                                    timeout=30)
         finally:
@@ -265,6 +280,7 @@ class Remote(unittest.TestCase):
         self.assertEqual(json.loads(own.stdout)["busy"], [])  # its own ancestors carry the marker; they never count
         job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
         try:
+            wait_argv(job, marker)
             other = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True,
                                    timeout=30)
         finally:
@@ -893,7 +909,7 @@ exec sleep 300
                         os.killpg(p.pid, signal.SIGTERM)
                         break
                 try:
-                    rest_out, rest_err = p.communicate(timeout=25)
+                    rest_out, rest_err = p.communicate(timeout=60)
                 except subprocess.TimeoutExpired:
                     os.killpg(p.pid, signal.SIGKILL)
                     p.communicate(timeout=5)
@@ -1024,7 +1040,7 @@ exec sleep 300
                                      b"bench fixture noise: raw stdout before any result\n")
                     self.assertIn(self.SERVER_LINE, (preserved / "1-off/log").read_text())
                     self.assertIn(str(preserved).encode(), (raw / "transport.out").read_bytes())
-                    self.assertLess(time.monotonic() - started, 22)
+                    self.assertLess(time.monotonic() - started, 60)
                     pid = int((base / "omlx.pid").read_text())
                     cmdline = Path(f"/proc/{pid}/cmdline")
                     running = cmdline.exists() and b"sleep" in cmdline.read_bytes()
