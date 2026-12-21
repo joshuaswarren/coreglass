@@ -32,6 +32,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
 | Same, safe to post publicly | add `--anonymize` |
 | Shareable comparison frame (engines, versions, before/after) | `coreglass compare 'captures/<a>.jsonl#STEP=LABEL' ... --png --anonymize` |
+| Throughput-per-dollar TCO regression diff between two receipts | `coreglass tco-diff baseline.json candidate.json` (`--json`, `--fail-on-regression PCT`) |
 | Tests | `python3 -m unittest discover -s tests` |
 
 Targets come from `~/.config/coreglass/hosts.toml` (format: `hosts.example.toml`). Each entry has
