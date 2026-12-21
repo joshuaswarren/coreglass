@@ -122,9 +122,16 @@ def _gguf_parse(buf, path):
         dims = list(struct.unpack_from(f"<{n_dims}Q", buf, pos))
         pos += 8 * n_dims
         (type_id,) = struct.unpack_from("<I", buf, pos)
+        (rel_off,) = struct.unpack_from("<Q", buf, pos + 4)
         pos += 12  # 4-byte type + 8-byte offset; payload itself is never read
-        tensors.append({"name": name, "dims": dims, "type": type_id})
-    return {"version": version, "metadata": metadata, "tensors": tensors}
+        tensors.append({"name": name, "dims": dims, "type": type_id,
+                        "offset": rel_off})
+    alignment = metadata.get("general.alignment")
+    if not isinstance(alignment, int) or alignment <= 0:
+        alignment = 32
+    data_start = pos + (-pos % alignment)
+    return {"version": version, "metadata": metadata, "tensors": tensors,
+            "data_start": data_start}
 
 
 def gguf_header(path):
