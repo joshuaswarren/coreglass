@@ -1,0 +1,136 @@
+import io
+import json
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from coreglass import eval as evaluator, tco
+from coreglass.__main__ import main
+
+
+class CostModel(unittest.TestCase):
+    def test_every_dispatched_device_is_in_the_table(self):
+        for name in ("apple_m1", "apple_m2", "apple_m5", "arc_b60",
+                     "rx_9070", "rx_7600", "gb10", "rtx_5060_ti",
+                     "h100_sxm", "gb300_nvl72"):
+            self.assertGreater(tco.cost_per_hour_usd(name), 0.0)
+
+    def test_cost_model_components(self):
+        # apple_m2: $500 / 26280h + 30W * $0.15/kWh, x1.10 overhead
+        want = (500.0 / 26280 + 0.030 * 0.15) * 1.10
+        self.assertAlmostEqual(tco.cost_per_hour_usd("apple_m2"), want, places=6)
+        # overrides move the number honestly
+        cheaper = tco.cost_per_hour_usd("apple_m2", usd_per_kwh=0.0)
+        self.assertLess(cheaper, want)
+        longer = tco.cost_per_hour_usd("apple_m2", amort_hours=26280 * 2)
+        self.assertLess(longer, want)
+
+    def test_datacenter_parts_cost_more_than_desk_parts(self):
+        self.assertGreater(tco.cost_per_hour_usd("h100_sxm"),
+                           tco.cost_per_hour_usd("rtx_5060_ti"))
+        self.assertGreater(tco.cost_per_hour_usd("gb300_nvl72"),
+                           tco.cost_per_hour_usd("h100_sxm"))
+
+    def test_unknown_device_is_refused(self):
+        with self.assertRaises(ValueError):
+            tco.cost_per_hour_usd("a100")
+
+
+class RowAndReceipt(unittest.TestCase):
+    def test_row_math_and_multiplier_direction(self):
+        row = tco.tco_row(100.0, "rtx_5060_ti")
+        self.assertEqual(row["prov"], "modeled")
+        tpd = row["tokens_per_dollar"]
+        self.assertGreater(tpd, 0)
+        h = row["vs"]["h100_sxm"]
+        self.assertAlmostEqual(h["tokens_per_dollar"] * h["effective_cluster_cost_multiplier"],
+                               tpd, delta=tpd * 0.001)
+        # a desk card at the same tok/s delivers far more tokens per dollar
+        self.assertGreater(h["effective_cluster_cost_multiplier"], 10)
+
+    def test_zero_rate_stays_none_not_fabricated(self):
+        row = tco.tco_row(0.0, "apple_m5")
+        self.assertIsNone(row["tokens_per_dollar"])
+        self.assertIsNone(row["vs"]["h100_sxm"]["effective_cluster_cost_multiplier"])
+
+    def test_receipt_declares_assumptions(self):
+        rec = tco.tco_receipt([tco.tco_row(10.0, "gb10")], refs=["h100_sxm"])
+        self.assertEqual(rec["schema"], "coreglass/tco/v1")
+        self.assertEqual(rec["prov"], "modeled")
+        self.assertEqual(rec["assumptions"]["amortization_hours"], 26280)
+
+
+class EvalIntegration(unittest.TestCase):
+    def _stream(self):
+        runs = [{"label": "llm", "host": "h", "rc": 0,
+                 "result": {"decode_tok_s": 45.0, "prefill_tok_s": 300.0},
+                 "tokens": 10, "mem_samples": 0, "end_unix": 1.0}]
+        rows = [{"label": "llm", "rtf": {}, "vram_drift": None}]
+        return runs, rows, [], "h"
+
+    def test_eval_receipt_without_tco_ref_uses_defaults(self):
+        # omitted --tco-ref reaches eval_receipt as None: must fall back to
+        # the H100/GB300 defaults, not TypeError on iterating None.
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     self._stream(), tco_device="apple_m2",
+                                     tco_refs=None)
+        row = out["tco"]["rows"][0]
+        self.assertIn("h100_sxm", row["vs"])
+        self.assertIn("gb300_nvl72", row["vs"])
+
+    def test_eval_receipt_tolerates_a_run_without_label(self):
+        runs, rows, skipped, host = self._stream()
+        del runs[0]["label"]
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     (runs, rows, skipped, host),
+                                     tco_device="apple_m2")
+        self.assertIsNone(out["tco"]["rows"][0]["label"])
+
+    def test_eval_receipt_stamps_tco_rows(self):
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     self._stream(), tco_device="apple_m2")
+        block = out["tco"]
+        self.assertEqual(block["prov"], "modeled")
+        self.assertEqual(len(block["rows"]), 1)
+        self.assertEqual(block["rows"][0]["tok_s"], 45.0)
+        self.assertGreater(block["rows"][0]["vs"]["h100_sxm"]
+                           ["effective_cluster_cost_multiplier"], 1)
+        lines = evaluator.summary_lines(out)
+        self.assertTrue(any(line.startswith("tco llm:") for line in lines))
+
+    def test_eval_receipt_flags_empty_tco_block(self):
+        out = evaluator.eval_receipt({"schema": "coreglass/eval/v1"},
+                                     tco_device="apple_m2")
+        self.assertEqual(out["tco"]["rows"], [])
+        self.assertTrue(any("tco" in f for f in out["flags"]))
+
+
+class Cli(unittest.TestCase):
+    def test_tco_command_prints_and_emits_json(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["tco", "--tok-s", "45", "--device", "apple_m2"])
+        line = buf.getvalue()
+        self.assertIn("apple_m2", line)
+        self.assertIn("tok/$", line)
+        self.assertIn("h100_sxm x", line)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["tco", "--tok-s", "45", "--device", "apple_m2",
+                  "--ref", "rx_9070", "--json"])
+        rec = json.loads(buf.getvalue())
+        self.assertEqual(rec["schema"], "coreglass/tco/v1")
+        self.assertEqual(rec["refs"], ["rx_9070"])
+        self.assertEqual(rec["rows"][0]["tok_s"], 45.0)
+
+    def test_tco_command_rejects_bad_rate(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(SystemExit):
+            main(["tco", "--tok-s", "0", "--device", "apple_m2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

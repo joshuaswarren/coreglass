@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, weights_audit, xray
-from . import abba_stats, eval as evaluator, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -614,6 +614,20 @@ def _stream_rows(path, rate, bucket_s):
     return row, skipped
 
 
+def _tco_cmd(args):
+    """Price one measured tok/s on a device and against the TCO refs."""
+    if args.tok_s <= 0:
+        args.parser.error("--tok-s must be positive")
+    kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
+    refs = args.ref or list(tco.DEFAULT_REFS)
+    receipt = tco.tco_receipt([tco.tco_row(args.tok_s, args.device, refs=refs, **kw)],
+                              refs=refs, **kw)
+    if args.json:
+        sys.stdout.write(json.dumps(receipt, indent=1) + "\n")
+    else:
+        sys.stdout.write(tco.summary_line(receipt["rows"][0]) + "\n")
+
+
 def _eval_cmd(args):
     """Score receipts offline, run an isolated host probe, or both; print text or the
     coreglass/eval/v1 JSON, and write the same receipt to --emit."""
@@ -631,7 +645,10 @@ def _eval_cmd(args):
     if args.host:
         stream = evaluator.host_eval(args.host, force=args.force, prompt_tokens=args.prompt_tokens,
                                      gen_tokens=args.gen_tokens, realtime_tok_s=args.realtime_tok_s)
-    out = evaluator.eval_receipt(receipt, stream, args.realtime_tok_s, args.bucket_s)
+    tco_kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
+    out = evaluator.eval_receipt(receipt, stream, args.realtime_tok_s, args.bucket_s,
+                                 tco_device=args.device, tco_refs=args.tco_ref,
+                                 tco_kw=tco_kw)
     offline = []
     for path in args.stream or []:
         try:
@@ -920,9 +937,32 @@ def main(argv=None):
     ev.add_argument("--gen-tokens", type=_positive_int, help="override the host's llm_gen_tokens")
     ev.add_argument("--force", action="store_true",
                     help="eval despite blockers (held GPU lock, load, running engine)")
+    ev.add_argument("--device", choices=tco.device_names(),
+                    help="stamp measured decode tok/s with tokens-per-dollar + "
+                         "cluster-cost multipliers for this device")
+    ev.add_argument("--tco-ref", action="append", metavar="NAME",
+                    choices=tco.device_names(), default=None,
+                    help="TCO reference device (repeatable; default H100 + GB300)")
+    ev.add_argument("--amortization-hours", type=int, default=tco.AMORTIZATION_HOURS,
+                    help="TCO write-off window (default %(default)s = 3y 24/7)")
+    ev.add_argument("--usd-per-kwh", type=float, default=tco.USD_PER_KWH,
+                    help="electricity price for TCO (default %(default)s)")
     ev.add_argument("--emit", type=Path, help="write the coreglass/eval/v1 receipt here")
     ev.add_argument("--json", action="store_true", help="print the eval receipt as JSON")
     ev.set_defaults(fn=_eval_cmd, parser=ev)
+
+    tc = sub.add_parser("tco", help="throughput-per-dollar: tokens/$ and the effective "
+                                    "cluster-cost multiplier vs H100/GB300 for a device")
+    tc.add_argument("--tok-s", type=float, required=True,
+                    help="measured decode rate to price")
+    tc.add_argument("--device", required=True, choices=tco.device_names(),
+                    help="device the rate was measured on")
+    tc.add_argument("--ref", action="append", metavar="NAME", choices=tco.device_names(),
+                    default=None, help="reference device (repeatable; default H100 + GB300)")
+    tc.add_argument("--amortization-hours", type=int, default=tco.AMORTIZATION_HOURS)
+    tc.add_argument("--usd-per-kwh", type=float, default=tco.USD_PER_KWH)
+    tc.add_argument("--json", action="store_true", help="print the coreglass/tco/v1 receipt")
+    tc.set_defaults(fn=_tco_cmd, parser=tc)
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")

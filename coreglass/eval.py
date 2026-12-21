@@ -27,7 +27,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import remote, streaming
+from . import remote, streaming, tco
 
 EVAL_SCHEMA = "coreglass/eval/v1"
 FORMULA = "100 * mean(clamp(y_star / y, 0, 1) for cost rows, y / y_star for share rows)"
@@ -162,9 +162,11 @@ def host_eval(name, *, force=False, prompt_tokens=None, gen_tokens=None, realtim
     return runs, streaming_rows, skipped, host["name"]
 
 
-def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BUCKET_S):
+def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BUCKET_S,
+                 tco_device=None, tco_refs=tco.DEFAULT_REFS, tco_kw=None):
     """One `coreglass/eval/v1` dict from `score_receipts` output plus an optional
-    (runs, streaming_rows, skipped, host) host-eval tuple."""
+    (runs, streaming_rows, skipped, host) host-eval tuple. tco_device adds a
+    modeled throughput-per-dollar block over the measured decode tok/s."""
     out = dict(scored)
     if stream:
         runs, streaming_rows, skipped, host = stream
@@ -173,6 +175,18 @@ def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BU
         out["streaming"] = {"prov": "measured", "realtime_tok_s": realtime_tok_s,
                             "bucket_s": bucket_s, "runs": streaming_rows}
         out["skipped"] = list(out.get("skipped") or []) + skipped
+    if tco_device is not None:
+        refs = tco_refs or tco.DEFAULT_REFS
+        tco_rows = []
+        if stream:
+            for run in runs:
+                rate = (run.get("result") or {}).get("decode_tok_s")
+                tco_rows.append({"label": run.get("label"), **tco.tco_row(
+                    rate, tco_device, refs=refs, **(tco_kw or {}))})
+        out["tco"] = tco.tco_receipt(tco_rows, refs=refs, **(tco_kw or {}))
+        if not tco_rows:
+            out["flags"] = list(out.get("flags") or []) + [
+                "--device given but no measured decode_tok_s rows: tco block is empty"]
     if not (out.get("nanoclimb") or {}).get("rows"):
         out["flags"] = list(out.get("flags") or []) + ["no scoreable rows: nanoclimb score is None"]
     return out
@@ -201,6 +215,12 @@ def summary_lines(receipt):
                 line += (f"; vram drift up +{drift['drift_max_up_gb']} GB,"
                          f" end {drift['drift_end_gb']:+g} GB ({drift['samples']} samples)")
             lines.append(line)
+    tco_block = receipt.get("tco")
+    if tco_block is not None:
+        for row in tco_block.get("rows") or []:
+            lines.append(f"tco {tco.summary_line(row)}")
+        if not tco_block.get("rows"):
+            lines.append("tco -")
     for skip in receipt.get("skipped") or []:
         lines.append(f"skipped: {skip}")
     return lines
