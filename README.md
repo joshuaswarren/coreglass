@@ -377,6 +377,8 @@ coreglass guard kv-bf16 receipt.json         # Workbook #179
 coreglass guard moe-war trace.json           # Workbook #181
 coreglass guard affine-scale spec.json       # Workbook #186
 coreglass guard spde manifest.json           # Workbook #183
+coreglass guard bench-card card.json         # Workbook #216
+coreglass guard license-lint manifest.json   # Workbook #216
 coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
 
@@ -435,6 +437,16 @@ coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 - `guard spde` is the #183 sub-4-bit SPDE safety check on tensor manifests: prompt-
   critical tensors (embeddings, norms/head, attn K/V) below the 4 bpw floor — or with
   no readable bpw/type — are flagged; an empty manifest fails closed.
+- `guard bench-card` enforces #216 benchmark discipline on a card JSON (or
+  `{"cards": [...]}`): decode throughput must be separated into cold fresh-prose vs
+  reused/edit decode — a bare undifferentiated `decode_tok_s` fails — and every card
+  must disclose `lookup_corpus: none|public|private` so a retrieval-assisted number
+  can never pass as a pure model number.
+- `guard license-lint` is the #216 license provenance firewall: it reads license
+  strings, `{name: license}` maps, or `{"models"/"dependencies": [...]}` manifests
+  and flags AGPL-3.0 (network copyleft), LGPL-3.0 (weak copyleft), MITNC-1.0
+  (non-commercial rider), and the Mistral-MaaS family of non-OSI
+  research/non-production terms. Entries with no declared license fail too.
 
 `xray --audit-gguf` is GGUF header intake + quant audits with no GPU and no weight reads —
 the v2/v3 header (metadata KV + tensor infos) is parsed with the standard library alone

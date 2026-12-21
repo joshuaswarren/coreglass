@@ -1178,3 +1178,245 @@ def spde_sub4_guard(manifest, *, min_bpw=4.0,
         findings.append(f"{name}: prompt-critical tensor has no readable bpw/type — "
                         f"cannot certify it above {min_bpw:g}")
     return not findings, findings
+
+
+# ---------------------------------------------------------------------------
+# Workbook #216: benchmark-card discipline + license provenance firewall
+# ---------------------------------------------------------------------------
+
+LOOKUP_CORPUS_VALUES = ("none", "public", "private")
+
+# Decode-mode separation (Workbook #216): a benchmark card may never quote one
+# undifferentiated decode tok/s. Cold fresh-prose decode (new prose the model
+# has never seen) and reused/edit decode (re-decode of reused or edited
+# context, e.g. a prefix the engine already holds) are different numbers and
+# must appear as separate labelled cells — or the card must declare exactly
+# which mode its single number covers.
+_DECODE_MODE_LABELS = ("cold_fresh", "reused_edit")
+_DECODE_MODE_ALIASES = {
+    "cold_fresh": ("cold_fresh", "cold-fresh", "cold", "fresh", "fresh_prose",
+                   "cold_fresh_prose", "new_prose"),
+    "reused_edit": ("reused_edit", "reused-edit", "reused", "edit", "edited",
+                    "re-decode", "redecode", "cached"),
+}
+_BARE_DECODE_KEYS = ("decode_tok_s", "decode_tps", "decode_tokens_per_s",
+                    "generation_tps", "decode_rate", "decode_speed_tok_s")
+_DECODE_MODE_KEYS = ("decode_mode", "decode_context", "decode_kind")
+
+
+def _norm_label(value) -> str | None:
+    """Canonical decode-mode label for a free-form mode/context value."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower().replace(" ", "_").replace("/", "_")
+    for canon, aliases in _DECODE_MODE_ALIASES.items():
+        if v in aliases:
+            return canon
+    return None
+
+
+def _decode_sections(card: dict) -> dict:
+    """Decode numbers found on the card: {mode: [field paths]}, plus any bare
+    undifferentiated decode field under ``bare``."""
+    found = {"bare": []}
+    # nested decode section: {"decode": {"cold_fresh": ..., "reused_edit": ...}}
+    dec = card.get("decode")
+    if isinstance(dec, dict):
+        for key, val in dec.items():
+            mode = _norm_label(key)
+            if mode:
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    found.setdefault(mode, []).append(f"decode.{key}")
+                elif isinstance(val, dict) and any(
+                        isinstance(v, (int, float)) and not isinstance(v, bool)
+                        for v in val.values()):
+                    found.setdefault(mode, []).append(f"decode.{key}")
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                found["bare"].append(f"decode.{key}")
+    for k in _BARE_DECODE_KEYS:
+        if isinstance(card.get(k), (int, float)) and not isinstance(card[k], bool):
+            found["bare"].append(k)
+        # split form: decode_cold_fresh_tok_s / decode_reused_edit_tok_s
+    for mode, aliases in _DECODE_MODE_ALIASES.items():
+        for a in aliases:
+            for key in (f"decode_{a}_tok_s", f"{a}_decode_tok_s", f"{a}_tok_s"):
+                if isinstance(card.get(key), (int, float)) and not isinstance(card[key], bool):
+                    found.setdefault(mode, []).append(key)
+    return found
+
+
+def _lookup_corpus(card: dict):
+    """The lookup-corpus disclosure value, wherever it is declared."""
+    for key in ("lookup_corpus", "lookup_corpus_disclosure"):
+        if key in card:
+            return card[key], key
+    dec = card.get("lookup")
+    if isinstance(dec, dict) and "corpus" in dec:
+        return dec["corpus"], "lookup.corpus"
+    return None, None
+
+
+def _one_bench_card(card, name: str) -> list[str]:
+    """Discipline findings for one benchmark card."""
+    reasons = []
+    if not isinstance(card, dict):
+        return [f"{name}: card must be a JSON object"]
+    sections = _decode_sections(card)
+    if sections["bare"]:
+        reasons.append(
+            f"{name}: undifferentiated decode rate ({', '.join(sections['bare'])}) — "
+            "benchmark cards must separate cold fresh-prose decode from "
+            "reused/edit decode")
+    modes = [m for m in _DECODE_MODE_LABELS if sections.get(m)]
+    declared = None
+    for k in _DECODE_MODE_KEYS:
+        if card.get(k) is not None:
+            declared = _norm_label(card[k])
+            if declared is None:
+                reasons.append(f"{name}: {k}={card[k]!r} is not a known decode mode "
+                               f"({'/'.join(_DECODE_MODE_LABELS)})")
+            break
+    if not modes and not sections["bare"] and declared is None:
+        reasons.append(f"{name}: no decode disclosure at all — declare "
+                       f"decode_mode ({'/'.join(_DECODE_MODE_LABELS)}) or "
+                       "split cold_fresh/reused_edit decode cells")
+    corpus, ckey = _lookup_corpus(card)
+    if corpus is None:
+        reasons.append(f"{name}: no lookup-corpus disclosure — add "
+                       f"lookup_corpus: {'|'.join(LOOKUP_CORPUS_VALUES)}")
+    elif not isinstance(corpus, str) or corpus.strip().lower() not in LOOKUP_CORPUS_VALUES:
+        reasons.append(f"{name}: {ckey}={corpus!r} is not one of "
+                       f"{'|'.join(LOOKUP_CORPUS_VALUES)}")
+    return reasons
+
+
+def bench_card_guard(doc) -> tuple[bool, list[str]]:
+    """(ok, reasons) for a benchmark card or a {"cards": [...]} file.
+
+    Workbook #216: every card must (a) separate cold fresh-prose decode from
+    reused/edit decode — a bare `decode_tok_s` fails — and (b) disclose the
+    lookup corpus as `lookup_corpus: none|public|private` so a retrieval-
+    assisted number can never pass as a pure model number.
+    """
+    cards = doc.get("cards") if isinstance(doc, dict) else None
+    if isinstance(cards, list):
+        if not cards:
+            return False, ["empty cards list — nothing to certify"]
+        reasons = []
+        for i, card in enumerate(cards):
+            name = (card.get("name") or card.get("model")
+                    if isinstance(card, dict) else None) or f"card[{i}]"
+            reasons += _one_bench_card(card, str(name))
+        return not reasons, reasons
+    return _ret(_one_bench_card(doc, "card"))
+
+
+def _ret(reasons):
+    return not reasons, reasons
+
+
+# License provenance firewall (Workbook #216). Each entry maps a license
+# family to the reason it is flagged on a redistribution/serving surface.
+LICENSE_FIREWALL = (
+    # (id, patterns, why it is a copy trap)
+    ("AGPL-3.0", ("agpl", "affero"),
+     "network copyleft: serving the model over a network triggers source "
+     "offering obligations for the covered work"),
+    ("LGPL-3.0", ("lgpl", "lesser general public license", "gnu lesser"),
+     "weak copyleft: derivative/combined works carry relinking and "
+     "notice obligations; not a drop-in permissive weight license"),
+    ("MITNC-1.0", ("mitnc", "mit-nc", "mit non-commercial", "mit noncommercial",
+                   "non-commercial mit", "noncommercial mit"),
+     "non-commercial restriction: the MITNC rider forbids commercial use — "
+     "not OSI, blocks hosted/paid serving and bundling"),
+    ("Mistral-MaaS", ("mistral-maas", "mistral maas", "maas",
+                      "mistral research license", "mrl",
+                      "mistral ai non-production", "mnpl",
+                      "mistral non-production"),
+     "Mistral non-OSI restriction: research/non-production terms forbid "
+     "production use and redistribution outside the MaaS terms"),
+)
+
+_LICENSE_ENTRY_KEYS = ("name", "id", "model", "package", "repo")
+
+
+def _license_entries(doc) -> list[tuple[str, str | None]]:
+    """(name, license-string) pairs from any manifest shape: a bare license
+    string, a list of strings or {name, license} records, a {name: license}
+    map, or {"models"/"dependencies"/"licenses": [...]}."""
+    out = []
+
+    def rec(entry, i):
+        if isinstance(entry, str):
+            out.append((entry, entry))
+        elif isinstance(entry, dict):
+            name = next((str(entry[k]) for k in _LICENSE_ENTRY_KEYS
+                         if entry.get(k)), f"entry[{i}]")
+            lic = entry.get("license") or entry.get("license_id") or entry.get("spdx")
+            if isinstance(lic, dict):
+                lic = lic.get("id") or lic.get("name") or lic.get("spdx")
+            out.append((name, lic if isinstance(lic, str) else None))
+
+    if isinstance(doc, str):
+        return [(_LICENSE_ENTRY_KEYS[0], doc)]
+    if isinstance(doc, list):
+        for i, e in enumerate(doc):
+            rec(e, i)
+        return out
+    if isinstance(doc, dict):
+        for key in ("models", "dependencies", "licenses", "entries", "weights"):
+            if isinstance(doc.get(key), list):
+                for i, e in enumerate(doc[key]):
+                    rec(e, i)
+                return out
+        if "license" in doc or "license_id" in doc or "spdx" in doc:
+            rec(doc, 0)
+            return out
+        # flat {name: license} map
+        for k, v in doc.items():
+            if isinstance(v, str):
+                out.append((k, v))
+    return out
+
+
+def _license_family(lic: str) -> tuple[str, str] | None:
+    """(family, reason) for a flagged license string, else None."""
+    v = re.sub(r"[^a-z0-9.\- ]+", " ", lic.lower())
+    v = re.sub(r"\s+", " ", v).strip()
+    words = set(v.replace("-", " ").split())
+    compact = re.sub(r"[^a-z0-9]+", "", v)
+    for family, patterns, why in LICENSE_FIREWALL:
+        for pat in patterns:
+            pl = pat.lower()
+            if " " in pl or "-" in pl:
+                # multi-word pattern: compare punctuation-free forms
+                pc = re.sub(r"[^a-z0-9]+", "", pl)
+                if pc and pc in compact:
+                    return family, why
+            elif pl in words or pl in compact:
+                return family, why
+    return None
+
+
+def license_lint(doc) -> tuple[bool, list[str]]:
+    """(ok, reasons) license-provenance firewall.
+
+    Flags copy-trap and non-OSI licenses that must never reach a
+    redistribution or serving surface without review: AGPL-3.0 (network
+    copyleft), LGPL-3.0 (weak copyleft), MITNC-1.0 (non-commercial rider),
+    and the Mistral-MaaS family of non-OSI research/non-production terms.
+    Entries with no declared license fail too — provenance requires a
+    license string, not a guess.
+    """
+    entries = _license_entries(doc)
+    if not entries:
+        return False, ["no license entries found — nothing to certify"]
+    reasons = []
+    for name, lic in entries:
+        if not lic:
+            reasons.append(f"{name}: no license declared — provenance unknown")
+            continue
+        hit = _license_family(lic)
+        if hit:
+            reasons.append(f"{name}: {lic!r} matches {hit[0]} — {hit[1]}")
+    return not reasons, reasons
