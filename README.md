@@ -249,6 +249,8 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | `pick --out` (`cuda-xray-pick/3`) | palindromic ABBA variant pick: per-candidate paired speedup vs baseline with significance, winner verdict and refusal flags |
 | cuda-xray | pick cache `pick.json` (`cuda-xray-pick-cache/3`) | per-SM index of cached pick winners |
 | cuda-xray | `diff-test` receipt (`cuda-xray-diff-receipt/3`) | parity outcome, pick eligibility and bug-category flags for a variant set |
+| cuda-xray | `tile-ir --out` (`cuda-xray-tile-ir/1`) | Tile IR / cubin visibility: per-kernel Tile IR provenance, target-SM coverage, registers/spill/SASS footprint per cubin entry |
+| cuda-xray | `safe-kernel --out` (`cuda-xray-safe-kernel/1`) | safe-kernel gate: zero-spill cubin and cuBLASLt output parity verdicts (derived fail-closed when unreported), parity margin and share of cuBLASLt throughput |
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
