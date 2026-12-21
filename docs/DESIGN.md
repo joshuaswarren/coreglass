@@ -470,6 +470,18 @@ skipped receipts. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
 
+`coreglass xray --validate REPORT.json` (`coreglass/xray_schema.py`, `coreglass/xray-schema/v1`) checks that
+shape mechanically instead of trusting it: a saved report goes through the report contract, anything else that
+parses as a receipt goes through the per-receipt one. It reports `{path, severity, message}` findings at the
+offending JSON path and exits 1 on any `error` (warnings never fail). Errors are structural — a missing section,
+a wrong type, a `prov` outside `measured|modeled|replay|demo|reflection`, a `share` outside `[0, 1]`, a row whose
+`src` is missing from `sources`, an `evidence.inferences` entry the report did not mark `prov: modeled`, busy
+time past its own window. Warnings are advisory: an attribution key one receipt emits twice, a report with no
+rows. The three target parsers (`cuda-xray analyze`, `metal-xray analyze`, `cpu-xray` live receipt) are held to
+it by `tests/test_xray_counters.py`, which also pins the counters each producer emits and this parser had been
+dropping — the SASS census and the occupancy cliff (cuda-xray), the loop/CFG shape and per-iteration byte
+volumes (metal-xray), the latency ladder and the `static_score` provenance of a source scan (cpu-xray).
+
 ## Eval receipts (`coreglass eval`)
 
 `coreglass eval` (`coreglass/eval.py`) scores roofline distance and stream quality for dynamic swarm scaling

@@ -434,8 +434,19 @@ def _mlx_gpu_profile(records, bad, path):
     host_wall = end["t"] - meta["host_t0"] if "t" in end and "host_t0" in meta else 0
     for label, ns in host.items():
         if ns:
+            # Each host cost is summed over the window's records, so on a short or
+            # misaligned window the sum can pass the window itself (a 5 ms
+            # command-buffer begin inside a 4 ms host window, say). That is a
+            # broken receipt, not a 1250% share: `_share01` drops the share
+            # instead of letting it skew a ranking, and the overflow is flagged.
+            share = _share01(ns / host_wall) if host_wall else None
+            if host_wall and share is None:
+                out["flags"].append(
+                    f"host {label} {round(ns / 1e6, 3)} ms exceeds the "
+                    f"{round(host_wall / 1e6, 3)} ms host window: the receipt's host "
+                    f"timestamps do not line up, so its host shares are left out")
             out["attribution"].append(_att(
-                "host", label, round(ns / 1e6, 3), "ms", src, share=round(ns / host_wall, 4) if host_wall else None,
+                "host", label, round(ns / 1e6, 3), "ms", src, share=share,
                 note="share of the process's profiled host time"
                      + ("; includes waiting for the GPU" if label == "join wait" else "")))
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
@@ -970,16 +981,24 @@ def _cuda_ptxas_sass_text(text, path):
             out["flags"].append(f"{label}: {k['sass_local_ops']} LDL/STL ops in SASS — "
                                 "local-memory traffic")
         # One stable unit per metric so --diff never hides a spill drop behind
-        # a unit flip: registers always, spill bytes always, SASS instrs only
-        # when a dump-sass section was actually seen.
+        # a unit flip: spill bytes and SASS instrs always (when seen), and a
+        # registers row only when a ptxas -v block or a cuobjdump table actually
+        # reported one. A `--dump-sass` section carries no register count, and
+        # `cuda_resources` leaves the key unset there — emitting it would print
+        # a fabricated "0 registers" that reads as a measured zero.
         note = "; ".join(note_bits) or None
-        out["attribution"].append(_att("gpu", label, regs, "registers", src,
-                                       share=None, note=note))
+        has_regs = k.get("registers") is not None
+        if has_regs:
+            out["attribution"].append(_att("gpu", label, regs, "registers", src,
+                                           share=None, note=note))
         out["attribution"].append(_att("gpu", f"{label} spill bytes", spills,
                                        "spill-B", src, share=None))
         if k["sass_instrs"]:
+            # the SASS counters (instrs, local ops, BAR ops) stay readable even
+            # when there is no register row to hang them on.
             out["attribution"].append(_att("gpu", f"{label} SASS instrs",
-                                           k["sass_instrs"], "instrs", src, share=None))
+                                           k["sass_instrs"], "instrs", src, share=None,
+                                           note=None if has_regs else note))
         if k.get("compile_ms"):
             compile_ms_total += k["compile_ms"]
 
@@ -1002,6 +1021,13 @@ def _cuda_ptxas_sass_text(text, path):
                              "kernel": label,
                              "values": ["analysis not run — no dump-sass "
                                         "section for this kernel"]})
+        if k.get("registers") is None:
+            # A dump-sass section alone carries no register count. Say so
+            # rather than let the absent key read as a measured zero.
+            unknowns.append({"what": "register count",
+                             "kernel": label,
+                             "values": ["unmeasured — no ptxas -v block or "
+                                        "cuobjdump resource table for this kernel"]})
     if unknowns or limitations:
         limitations.append("opcode model reads LDL/STL and BAR only; every "
                            "other SASS mnemonic is recorded verbatim under "
@@ -1158,13 +1184,50 @@ def _cuda_trace(d, path):
     return out
 
 
+def _cuda_inst_count(inst, key):
+    """One SASS instruction counter (`local_loads`, `tma_count`, `fp8_ops`, ...) as a number or None."""
+    if not isinstance(inst, dict):
+        return None
+    v = inst.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _cuda_width_total(inst, key):
+    """The `total` of a width-bucketed counter (`global_loads`, `shared_stores`, ...) or None."""
+    if not isinstance(inst, dict):
+        return None
+    bucket = inst.get(key)
+    if not isinstance(bucket, dict):
+        return None
+    v = bucket.get("total")
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def _cuda_analyze(d, path):
+    """cuda-xray `analyze --out` (`cuda-xray-analyze/1`): per-kernel resources, the SASS instruction
+    census, the occupancy ladder and labeled heuristics.
+
+    The producer reports more than the spill/register pressure rows this parser ranks: a kernel whose
+    ptxas block was unavailable still carries SASS local-load/store counts, an occupancy model that says
+    how many registers to cut to gain a block per SM, and an `unavailable_fields` /
+    `unavailable_reasons` map naming every counter it could not measure. Those land here as rows,
+    headroom and evidence unknowns — a null counter is an unknown, never a zero."""
     src = _src(path)
     out = {"tool": "cuda-xray", "kind": "analyze", "attribution": [], "headroom": [],
            "flags": [], "meta": {"arch": d.get("arch"), "chip": d.get("chip")}}
     total_spills = 0
+    unknowns, limitations = [], []
+    kernel_facts = []
     for k in d.get("kernels") or []:
+        if not isinstance(k, dict):
+            continue
         name = k.get("short_name") or k.get("name") or k.get("kernel", "?")
+        inst = k.get("instructions") if isinstance(k.get("instructions"), dict) else {}
+        local_ops = (_cuda_inst_count(inst, "local_loads") or 0) + (_cuda_inst_count(inst, "local_stores") or 0)
+        # ptxas spills and SASS local ops are two independent measurements of the
+        # same traffic. A receipt whose ptxas block was unavailable reports null
+        # spill counts but real local-load/store instructions; reading only the
+        # null spill keys loses the spill entirely.
         spills = (k.get("spill_stores") or 0) + (k.get("spill_loads") or 0)
         total_spills += spills
         occ = k.get("occupancy") or {}
@@ -1173,6 +1236,12 @@ def _cuda_analyze(d, path):
             occ_pct = occ
         regs = k.get("registers")
         local_b = k.get("local_mem_bytes") or 0
+        if not spills and local_ops:
+            out["flags"].append(f"{name}: {local_ops} SASS local-memory ops (loads "
+                                f"{_cuda_inst_count(inst, 'local_loads')}, stores "
+                                f"{_cuda_inst_count(inst, 'local_stores')}) with no ptxas spill count — "
+                                f"{k.get('stack_bytes') or 0} B stack frame; local traffic is real even "
+                                "when the spill bytes are unmeasured")
         if spills:
             out["flags"].append(f"{name}: {spills} spill ops (stores {k.get('spill_stores')}, "
                                 f"loads {k.get('spill_loads')}), {local_b} B local memory")
@@ -1205,6 +1274,131 @@ def _cuda_analyze(d, path):
                 spills or (regs if regs and regs >= 128 else 0) or local_b,
                 "spill-ops" if spills else ("registers" if regs and regs >= 128 else "bytes"),
                 src, note=note))
+        kernel_facts.append((name, k, occ, occ_pct, inst))
+
+    # The producer reports one record per *template instantiation*, and demangles them
+    # all to one short_name (a fattn cubin yields 36 records named flash_attn_ext_vec).
+    # One row per record would repeat the same label a dozen times and bury the rest of
+    # the report, so the census sums per name — the kernel the lane patches is the name.
+    census, narrow_by_name = {}, {}
+    for name, _k, _occ, _pct, inst in kernel_facts:
+        if not inst:
+            continue
+        slot = census.setdefault(name, {"instantiations": 0, "source": inst.get("source"),
+                                       "counters": {}, "tensor": {}, "widths": {}})
+        slot["instantiations"] += 1
+        for key in ("async_copy_count", "tma_count", "tma_control_count", "pdl_count",
+                    "shfl_count", "atomic_count", "bar_sync_count", "total_instructions",
+                    "fp8_ops", "nvfp4_ops"):
+            n = _cuda_inst_count(inst, key)
+            if n is not None:
+                slot["counters"][key] = slot["counters"].get(key, 0) + n
+        for bucket_key in ("global_loads", "global_stores", "shared_loads", "shared_stores"):
+            bucket = inst.get(bucket_key) if isinstance(inst.get(bucket_key), dict) else {}
+            for width in ("128b", "64b", "32b", "16b", "8b", "other"):
+                n = bucket.get(width)
+                if isinstance(n, int) and not isinstance(n, bool):
+                    slot["widths"][f"{bucket_key}.{width}"] = (
+                        slot["widths"].get(f"{bucket_key}.{width}", 0) + n)
+        tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
+        for cls, n in tensor.items():
+            if isinstance(n, int) and not isinstance(n, bool) and n:
+                slot["tensor"][cls] = slot["tensor"].get(cls, 0) + n
+        # narrow global loads per name, for the coalescing share below
+        slots = narrow_by_name.setdefault(name, [0, 0])
+        gl = inst.get("global_loads") if isinstance(inst.get("global_loads"), dict) else {}
+        for width in ("64b", "32b", "16b", "8b", "other"):
+            n = gl.get(width)
+            if isinstance(n, int) and not isinstance(n, bool):
+                slots[0] += n
+        total_loads = _cuda_width_total(inst, "global_loads")
+        if total_loads:
+            slots[1] += total_loads
+
+    for name, slot in census.items():
+        bits = []
+        for key, label in (("async_copy_count", "async copies"), ("tma_count", "TMA ops"),
+                           ("tma_control_count", "TMA control ops"), ("pdl_count", "PDL ops"),
+                           ("shfl_count", "SHFL ops"), ("atomic_count", "atomics"),
+                           ("bar_sync_count", "BAR.SYNC ops")):
+            n = slot["counters"].get(key)
+            if n:
+                bits.append(f"{n} {label}")
+        for key, label in (("global_loads", "global loads"), ("global_stores", "global stores"),
+                           ("shared_loads", "shared loads"), ("shared_stores", "shared stores")):
+            total = sum(v for kk, v in slot["widths"].items() if kk.startswith(key + "."))
+            if total:
+                bits.append(f"{total} {label}")
+        if slot["tensor"]:
+            bits.append("tensor: " + ", ".join(f"{n} {cls}" for cls, n in
+                                               sorted(slot["tensor"].items(), key=lambda kv: -kv[1])))
+        for key, label in (("fp8_ops", "FP8 ops"), ("nvfp4_ops", "NVFP4 ops")):
+            n = slot["counters"].get(key)
+            if n:
+                bits.append(f"{n} {label}")
+        total = slot["counters"].get("total_instructions")
+        if total is None:
+            continue
+        note = "; ".join(bits) or "no bucketed ops"
+        if slot["instantiations"] > 1:
+            note += f"; summed over {slot['instantiations']} instantiations"
+        if slot["source"]:
+            note += f" [{slot['source']}]"
+        out["attribution"].append(_att("gpu", f"{name} SASS census", total, "instrs", src, note=note))
+    for name, (narrow, gl_total) in narrow_by_name.items():
+        # A narrow-access share is the coalescing smell the producer's heuristic names
+        # but does not quantify: loads narrower than 128 b as a share of all global loads.
+        if not (narrow and gl_total):
+            continue
+        out["attribution"].append(_att(
+            "gpu", f"{name} narrow global loads", narrow, "loads", src,
+            share=round(narrow / gl_total, 4),
+            note=f"{round(100.0 * narrow / gl_total, 1)}% of {gl_total} global loads are "
+                 "under 128 b; rule: width buckets / total"))
+    # The occupancy model names the cliff: how many registers to cut to gain a block
+    # per SM, and what still caps it afterwards. That is the actionable headroom, and
+    # it is already a factor (blocks after / active blocks). Instantiations of one
+    # kernel share a short_name, so keep one row per name: the worst (lowest) occupancy,
+    # since that is the one a lane must fix first.
+    cliffs = {}
+    for name, k, occ, occ_pct, _inst in kernel_facts:
+        cliff = occ.get("next_register_cliff") if isinstance(occ, dict) else None
+        if not isinstance(cliff, dict):
+            continue
+        after = cliff.get("net_occupancy_after_pct")
+        if not isinstance(after, (int, float)) or isinstance(after, bool):
+            continue
+        if not isinstance(occ_pct, (int, float)) or isinstance(occ_pct, bool) or after <= occ_pct:
+            continue
+        prev = cliffs.get(name)
+        if prev is None or occ_pct < prev[1]:
+            cliffs[name] = (k, occ_pct, cliff, occ)
+    for name, (k, occ_pct, cliff, occ) in cliffs.items():
+        out["headroom"].append(_head(
+            f"occupancy at {cliff.get('target_registers')} regs ({name})",
+            occ_pct, round(cliff["net_occupancy_after_pct"], 2), "%", src, prov="modeled",
+            note=(f"cap {cliff.get('target_registers')} regs from {k.get('registers')} "
+                  f"(-{cliff.get('registers_to_save')}), giving "
+                  f"{cliff.get('net_active_blocks_after')}/{occ.get('max_blocks_per_sm')} blocks/SM"
+                  + (f"; still capped by {', '.join(cliff['other_constraints_blocking'])}"
+                     if cliff.get("other_constraints_blocking") else ""))))
+
+    # `unavailable_fields` / `unavailable_reasons` name every counter this receipt could
+    # not measure: unknowns, one entry per distinct (kernel, field set), never a zero.
+    unmeasured = {}
+    for name, k, _occ, _pct, _inst in kernel_facts:
+        missing = [f for f in (k.get("unavailable_fields") or []) if isinstance(f, str)]
+        if not missing:
+            continue
+        reasons = k.get("unavailable_reasons") or {}
+        key = (k.get("short_name") or k.get("kernel") or name, tuple(missing))
+        unmeasured.setdefault(key, [f"{f} ({reasons[f]})" if reasons.get(f) else f
+                                    for f in missing])
+    for (kernel, missing), values in unmeasured.items():
+        unknowns.append({"what": "analyze counters unavailable",
+                         "kernel": kernel, "values": values})
+        limitations.append(f"{kernel}: {len(missing)} counter(s) unmeasured in this receipt "
+                           f"({', '.join(missing[:6])}{', ...' if len(missing) > 6 else ''})")
     if total_spills:
         out["flags"].insert(0, f"{total_spills} total spill ops across {d.get('kernel_count', '?')} kernels")
     vsg = d.get("verify_sync_gate")
@@ -1224,6 +1418,8 @@ def _cuda_analyze(d, path):
         cmds = kg.get("recommended_commands") or []
         if cmds:
             out["flags"].append(f"{name}: suggested — {cmds[0][:200]}")
+    if unknowns or limitations:
+        out["evidence"] = {"unknowns": unknowns, "limitations": limitations}
     return out
 
 
@@ -1669,14 +1865,71 @@ def _metal_analyze(d, path):
                                              if names else "")))
         out["flags"].append("TG-SRAM bank conflicts suspected (static layout hypothesis) "
                             "— pad or reorder: " + ", ".join(str(n) for n in names))
-    if air.get("mma_ops"):
-        out["attribution"].append(_att("gpu", "MMA ops", air["mma_ops"], "ops", src))
-    if air.get("simd_collectives"):
-        out["attribution"].append(_att("gpu", "SIMD collectives", air["simd_collectives"],
-                                       "ops", src))
-    if air.get("barriers_in_loop"):
-        out["attribution"].append(_att("gpu", "barriers in loop", air["barriers_in_loop"],
-                                       "count", src))
+    # The compute mix the AIR profile counts per kernel: tensor/MMA work, SIMD-group
+    # collectives, the FP32 / FP16 / int / transcendental split inside loops, and the
+    # Metal 4 tensor ops. A kernel whose loop body is all transcendentals reads very
+    # differently from one that is all HMMA, and the regime split alone does not say.
+    for key, label in (("mma_ops", "MMA ops"), ("metal4_tensor_ops", "Metal 4 tensor ops"),
+                       ("simd_collectives", "SIMD collectives")):
+        if air.get(key):
+            out["attribution"].append(_att("gpu", label, air[key], "ops", src))
+    loop_mix = [("loop_fp32_ops", "loop FP32 ops"), ("loop_fp16_bf16_ops", "loop FP16/BF16 ops"),
+                ("loop_int_bitops", "loop int/bit ops"),
+                ("loop_fdiv_transcendentals", "loop div/transcendental ops"),
+                ("loop_dtype_conversions", "loop dtype conversions")]
+    mix = [(label, air[key]) for key, label in loop_mix if isinstance(air.get(key), (int, float))
+           and not isinstance(air.get(key), bool)]
+    if mix:
+        total_ops = sum(v for _, v in mix) or 1
+        for label, n in mix:
+            if n:
+                out["attribution"].append(_att(
+                    "gpu", label, n, "ops", src, share=round(n / total_ops, 4),
+                    note=f"{round(100.0 * n / total_ops, 1)}% of counted loop ops; "
+                         "rule: op class / loop op total"))
+    # Synchronization and atomics: barriers inside vs outside the loop (a barrier in the
+    # loop stalls every iteration), device-wide barriers, and atomic traffic by space.
+    for key, label in (("barriers_total", "barriers"), ("barriers_in_loop", "barriers in loop"),
+                       ("device_barriers", "device barriers"),
+                       ("global_atomics", "global atomics"), ("tg_atomics", "threadgroup atomics")):
+        if air.get(key):
+            out["attribution"].append(_att("gpu", label, air[key], "count", src))
+    # The loop/CFG shape and the global-memory access classification inside vs outside loops.
+    cfg = [("num_basic_blocks", "basic blocks"), ("num_loops", "loops"),
+           ("max_loop_depth", "max loop depth"), ("loop_step_hint", "loop step hint")]
+    for key, label in cfg:
+        if air.get(key):
+            out["attribution"].append(_att("gpu", label, air[key], "count", src))
+    access = [("loop_vec_coalesced_loads", "loop vector coalesced loads"),
+              ("loop_scalar_coalesced_loads", "loop scalar coalesced loads"),
+              ("loop_strided_or_gather_loads", "loop strided/gather loads"),
+              ("loop_uniform_loads", "loop uniform loads"),
+              ("loop_global_stores", "loop global stores"),
+              ("loop_tg_loads", "loop threadgroup loads"),
+              ("loop_tg_stores", "loop threadgroup stores"),
+              ("outer_global_loads", "outer global loads"),
+              ("outer_global_stores", "outer global stores")]
+    for key, label in access:
+        if air.get(key):
+            out["attribution"].append(_att("gpu", label, air[key], "ops", src))
+    # Per-iteration byte volume: the algorithmic tile-reuse numbers a roofline lane needs.
+    for key, label in (("loop_coalesced_bytes_per_iter", "coalesced B/iter"),
+                       ("loop_gather_bytes_per_iter", "gather B/iter"),
+                       ("loop_uniform_bytes_per_iter", "uniform B/iter"),
+                       ("loop_store_bytes_per_iter", "store B/iter")):
+        if air.get(key):
+            out["attribution"].append(_att("gpu", label, air[key], "B", src,
+                                           prov="modeled",
+                                           note="per loop iteration, per thread"))
+    if air.get("max_vec_load_bytes"):
+        # the widest single load the loop body issues; 16 B is one `float4`, below that the
+        # accesses are narrower than the cache line and coalescing pays for it.
+        width = air["max_vec_load_bytes"]
+        out["attribution"].append(_att("gpu", "max vector load width", width, "B", src,
+                                       prov="modeled"))
+        if width < 16:
+            out["flags"].append(f"widest loop load is {width} B — below one 16 B float4; "
+                                "vectorize the load to lift coalescing")
     # per-workload regime split: mem vs compute vs launch microseconds
     wcs = est.get("workload_costs") or []
     if wcs:
@@ -1693,6 +1946,40 @@ def _metal_analyze(d, path):
     out["meta"]["primary_bottleneck"] = est.get("primary_bottleneck")
     out["meta"]["geomean_est_us"] = est.get("geomean_est_us")
     out["meta"]["worst_workload_est_us"] = est.get("worst_workload_est_us")
+    # Compile provenance travels with the receipt: which backend derived the AIR, the
+    # Metal standard it targeted, and whether the kernel ranked at all. A source-text
+    # fallback (`evidence_kind: source_fallback`) is hints, not compiler evidence.
+    out["meta"]["evidence_kind"] = d.get("backend") or air.get("evidence_kind")
+    out["meta"]["metal_std"] = air.get("metal_std")
+    prov = air.get("compile_provenance") if isinstance(air.get("compile_provenance"), dict) else {}
+    if prov:
+        out["meta"]["compile_provenance"] = {
+            k: prov.get(k) for k in ("origin", "compiler_identity_available", "compile_succeeded",
+                                    "effective_metal_std", "requested_metal_std")
+            if prov.get(k) is not None}
+        if prov.get("compile_succeeded") is False:
+            out["flags"].append("AIR profile did not come from a successful compile — "
+                                "counts are source-text heuristics, not compiler evidence")
+    # Two caveats the producer attaches to a profile and this report must not lose: an
+    # unresolved [[function_constant]] makes the TG/switch numbers union-summed guesses,
+    # and unranked specialization evidence means the profile cannot pick a winner.
+    if air.get("unspecialized_fc") is True or air.get("unresolved_function_constants"):
+        fcs = air.get("unresolved_function_constants") or []
+        names = [str(fc.get("name") if isinstance(fc, dict) else fc) for fc in fcs][:8]
+        out["flags"].append("unspecialized [[function_constant]]s"
+                            + (f" ({', '.join(names)})" if names else "")
+                            + " — static TG bytes may union-sum mutually exclusive FC tiers")
+    unknown_fields = sorted(k for k, v in (air.get("field_evidence") or {}).items()
+                            if isinstance(v, str) and v.startswith(("unavailable", "unmeasured")))
+    if unknown_fields:
+        out["evidence"] = {"unknowns": [{"what": "AIR profile fields unavailable",
+                                         "kernel": air.get("function_name"),
+                                         "values": unknown_fields}],
+                           "limitations": [f"derived by: {air['field_evidence'][f]}"
+                                           for f in unknown_fields[:8]]}
+    for arr in air.get("bank_conflict_details") or []:
+        if isinstance(arr, dict) and arr.get("suggestion"):
+            out["flags"].append(f"{arr.get('array', '?')}: {arr['suggestion']}")
     if est.get("eligible_for_ranking") is False:
         out["flags"].append("cost estimate not eligible for ranking: "
                             + "; ".join(est.get("limitations") or []))
@@ -1901,43 +2188,152 @@ def _metal_stream_xray(d, path):
 # ---------------------------------------------------------------------------
 
 def _cpu_xray(d, path):
+    """cpu-xray live receipt (`{"host", "memory_probe", "static_discovery"}`): the host's measured
+    memory hierarchy, the pointer-chase ladder behind the MLP figure, and the statically ranked
+    hotspots with their Amdahl ceilings.
+
+    Two provenance traps live in this receipt. `static_discovery` is usually a *source scan*
+    (`mode: static_scan`, `weight_unit: static_score`), so its `exclusive_pct` is a heuristic
+    score share, not a measured CPU-work share — the producer says so in its own warnings and
+    sets every Amdahl field to None. Ranking those rows as sampled percentages, or printing an
+    occupancy ceiling the file does not contain, invents evidence; both are handled here."""
     src = _src(path)
+    host = d.get("host") if isinstance(d.get("host"), dict) else {}
     out = {"tool": "cpu-xray", "kind": "live-receipt", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"host": (d.get("host") or {}).get("brand")}}
+           "flags": [], "meta": {"host": host.get("brand")}}
+    # Host topology the receipt measured: cores, memory, caches, PMU availability and the
+    # load the probe ran under. `quiet_for_timing` is the producer's own verdict.
+    for key, label, unit in (("p_cores", "P-cores", "cores"), ("e_cores", "E-cores", "cores"),
+                             ("affinity_cpus", "allowed CPUs", "cpus"),
+                             ("mem_bytes", "host memory", "B"),
+                             ("l3_bytes", "L3", "B"), ("p_l2_bytes", "P-core L2", "B"),
+                             ("cacheline_bytes", "cache line", "B")):
+        v = host.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v:
+            out["attribution"].append(_att("host", label, v, unit, src,
+                                           note=f"host-info: {host.get('os') or '?'}"))
+    for key, label in (("pmu_counters_available", "PMU hardware counters"),
+                       ("task_clock_available", "task-clock accounting")):
+        if host.get(key) is not None:
+            out["meta"][key] = bool(host[key])
+            if host[key] is False:
+                out["flags"].append(f"{label} unavailable on this host — cycle/IPC numbers "
+                                    "from a probe here are wall-clock estimates, not PMU counts")
+    if host.get("quiet_for_timing") is False:
+        out["flags"].append(f"host was not quiet for timing (load1 {host.get('loadavg_1m')}); "
+                            "wall-clock comparisons on this receipt are contended")
+    if host.get("counter_source"):
+        out["meta"]["counter_source"] = host["counter_source"]
     probe = d.get("memory_probe") or {}
     gbs = probe.get("stream_read_gbs")
     if gbs:
         out["headroom"].append(_head("stream read bandwidth", gbs, None, "GB/s", src,
                                      note="no DRAM ceiling in the receipt; compare to the "
                                           "chip's spec by hand"))
-        mlp = (probe.get("mlp_probe") or {}).get("mlp8_speedup")
-        if mlp:
-            out["attribution"].append(_att("cpu", "MLP-8 speedup", mlp, "x", src,
-                                           note="parallel-chain MSHR probe"))
-    disc = d.get("static_discovery") or {}
-    hotspots = disc.get("hotspots") or []
-    for h in hotspots[:8]:
+        mlp = probe.get("mlp_probe") or {}
+        if mlp.get("mlp8_speedup"):
+            detail = [f"{mlp['size_kb']} KiB" if mlp.get("size_kb") else None,
+                      (f"{mlp['serial_ns_per_load']} -> {mlp['mlp8_effective_ns_per_load']} ns/load"
+                       if mlp.get("serial_ns_per_load") is not None
+                       and mlp.get("mlp8_effective_ns_per_load") is not None else None)]
+            out["attribution"].append(_att(
+                "cpu", "MLP-8 speedup", mlp["mlp8_speedup"], "x", src,
+                note="parallel-chain MSHR probe"
+                     + (f" at {detail[0]}" if detail[0] else "")
+                     + (f": {detail[1]}" if detail[1] else "")))
+        # The pointer-chase ladder is the measurement behind the MLP figure: one
+        # ns/load per tier, with the producer's own cliff annotation where a tier
+        # steps up >1.75x. Without it the receipt carries a speedup and no curve.
+        ladder = _dicts(probe.get("ladder"))
+        peak_kb = None
+        for r in ladder:
+            ns = r.get("ns_per_load")
+            if not isinstance(ns, (int, float)) or isinstance(ns, bool):
+                continue
+            bits = []
+            if r.get("cycles_per_load") is not None:
+                bits.append(f"{r['cycles_per_load']} cyc/load")
+            if r.get("latency_cliff_ratio"):
+                bits.append(f"cliff x{r['latency_cliff_ratio']}")
+            if r.get("pmu_ok") is False:
+                bits.append("no PMU: ns from the wall clock")
+            out["attribution"].append(_att(
+                "cpu", f"latency at {r.get('size_kb')} KiB", ns, "ns/load", src,
+                note="; ".join(bits) or None))
+            if isinstance(r.get("size_kb"), (int, float)) and (
+                    peak_kb is None or ns >= peak_kb[1]):
+                peak_kb = (r["size_kb"], ns)
+        if peak_kb:
+            out["meta"]["latency_peak_tier_kb"] = peak_kb[0]
+    if probe.get("ok") is False:
+        # a failed probe carries no stream_read_gbs, so this must not sit inside that branch
+        out["flags"].append(f"memory probe failed ({probe.get('error_kind') or '?'}): "
+                            f"{str(probe.get('error') or 'no error text')[:160]}")
+    disc = d.get("static_discovery") if isinstance(d.get("static_discovery"), dict) else {}
+    # `weight_unit` names what `exclusive_pct` is a share *of*. `static_score` is a
+    # heuristic source scan: real ranking signal, but not measured CPU work.
+    weight_unit = disc.get("weight_unit")
+    mode = str(disc.get("mode") or "")
+    modeled = weight_unit in ("static_score", "static_weight") or mode.startswith(
+        ("static_scan", "static_entry"))
+    for h in _dicts(disc.get("hotspots"))[:8]:
         pct = h.get("exclusive_pct")
-        if pct is None:
+        if not isinstance(pct, (int, float)) or isinstance(pct, bool):
             continue
         ceiling = h.get("amdahl_max_ceiling")
+        note = h.get("source_location") or None
+        if isinstance(ceiling, (int, float)) and not isinstance(ceiling, bool):
+            note = f"{note}; Amdahl ceiling {ceiling}" if note else f"Amdahl ceiling {ceiling}"
+        if modeled:
+            note = (f"{weight_unit or 'static'} score share, not measured CPU work"
+                    + (f"; {note}" if note else ""))
         out["attribution"].append(_att(
             "cpu", h.get("bare_name") or h.get("symbol") or "?", pct, "%", src,
-            share=round(pct / 100.0, 4),
-            note=(f"{h.get('source_location', '?')}; Amdahl ceiling {ceiling}"
-                  if ceiling else h.get("source_location", ""))))
-        if ceiling:
+            prov="modeled" if modeled else "measured",
+            share=None if modeled else _share01(pct / 100.0), note=note))
+        if isinstance(ceiling, (int, float)) and not isinstance(ceiling, bool) and ceiling > 1:
             # amdahl_max_ceiling is a whole-program speedup multiplier S=1/(1-p).
             # Emit it as speedup headroom: 1.0x today vs Sx if the function vanished.
-            if ceiling > 1:
-                out["headroom"].append(_head(
-                    f"Amdahl ceiling {h.get('bare_name') or h.get('symbol')}",
-                    1.0, ceiling, "x program", src,
-                    prov="modeled",
-                    note="exclusive share "
-                         f"{pct}%; cap if this function got infinitely fast"))
-    if disc.get("static_weight") is not None:
-        out["meta"]["static_weight"] = disc["static_weight"]
+            out["headroom"].append(_head(
+                f"Amdahl ceiling {h.get('bare_name') or h.get('symbol')}",
+                1.0, ceiling, "x program", src, prov="modeled",
+                note=f"exclusive share {pct}%; cap if this function got infinitely fast"))
+    for w in disc.get("warnings") or []:
+        out["flags"].append(str(w))
+    for key, label in (("static_weight", "static_weight"), ("mode", "mode"),
+                       ("weight_unit", "weight_unit"), ("total_weight", "total_weight")):
+        if disc.get(key) is not None:
+            out["meta"][label] = disc[key]
+    if modeled and not disc.get("warnings"):
+        out["flags"].append("static discovery is a source scan; its shares rank candidate "
+                            "functions, they are not measured CPU work")
+    # Live receipts the producer writes next to the probe (its walkthrough emits
+    # `live_compress_hc9` / `live_decode_l9`): their exec counters are real measurements
+    # and the parser used to drop them whole.
+    for key, rep in d.items():
+        if not (str(key).startswith("live_") and isinstance(rep, dict)):
+            continue
+        tag = str(key)[len("live_"):]
+        ec = rep.get("exec_counters") if isinstance(rep.get("exec_counters"), dict) else {}
+        for ckey, label, unit2 in (("wall_ms", "wall", "ms"), ("cycles", "cycles", "cycles"),
+                                   ("instructions", "instructions", "insns"),
+                                   ("ipc", "IPC", "insns/cycle"), ("energy_mj", "energy", "mJ"),
+                                   ("peak_rss_mb", "peak RSS", "MB")):
+            v = ec.get(ckey)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v:
+                out["attribution"].append(_att("cpu", f"{tag} {label}", v, unit2, src,
+                                               note=f"exec counters over {ec.get('label') or '?'}"))
+        if ec.get("pmu_ok") is False:
+            out["flags"].append(f"{tag}: PMU counters unavailable in this run — wall time only")
+        for h in _dicts(rep.get("hotspots"))[:4]:
+            pct = h.get("exclusive_pct")
+            if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                out["attribution"].append(_att(
+                    "cpu", f"{tag} {h.get('bare_name') or h.get('symbol') or '?'}", pct, "%", src,
+                    share=_share01(pct / 100.0),
+                    note=f"{h.get('source_location') or '?'}; live sampled share"))
+        for w in rep.get("warnings") or []:
+            out["flags"].append(f"{tag}: {w}")
     return out
 
 

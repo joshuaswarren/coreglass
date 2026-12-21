@@ -1,0 +1,392 @@
+"""Structured JSON contract for `coreglass xray` reports and receipt records.
+
+`coreglass/xray.py` builds two shapes: a per-receipt *record* (`tool`, `kind`,
+`attribution`, `headroom`, `flags`, optional `timeline`/`compile`/`meta`/
+`evidence`) and the aggregate *report* (`coreglass/xray-report/v2`). Both are
+consumed by downstream lanes (`--summary`, `--diff`, `--ci-gate`, `--bundle`,
+`--validate`) and by other tools that read a saved report, so a parser that
+drops a required key or writes a share of 1.4 breaks them silently — the
+report still serializes, it just ranks and diffs nonsense.
+
+This module is the machine-checkable half of that contract. It is a small
+hand-rolled validator (standard library only, like the rest of the package)
+so it ships without a `jsonschema` dependency, and it reports findings as
+`{path, severity, message}` where `path` is a JSONPath-ish pointer into the
+document (`$.attribution[3].share`).
+
+Severity split:
+
+- `error`   — a structural violation: a missing report section, a wrong type, a
+               value outside its domain (`prov`, `share`, `headroom_pct`), a row
+               whose `src` is not in `sources`, a `tool_kind` that does not
+               start with its `tool_name`, an `evidence.inferences` entry the
+               report did not mark `prov: modeled`, busy time past its own
+               window. A report with an error is not safe to gate on.
+- `warning` — advisory: one receipt emitting the same attribution key twice
+               (those rows fold in `--diff`, so it is usually a duplicated
+               counter), a report with no rows at all, an unrecognized
+               `evidence` key.
+
+Provenance is an enum here on purpose. `measured`, `modeled`, `replay` and
+`demo` are the bundle vocabulary from docs/DESIGN.md; `reflection` is the
+extra value xray uses for driver-reported PSO threadgroup reflection (a
+number the driver reported about the pipeline, which is neither a runtime
+counter nor a model).
+
+Import direction: `xray` never imports this module, so importing `xray` here
+to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
+"""
+
+import math
+
+from coreglass import xray
+
+SCHEMA = "coreglass/xray-schema/v1"
+
+ERROR = "error"
+WARNING = "warning"
+
+PROV = ("measured", "modeled", "replay", "demo", "reflection")
+COMPONENTS = ("gpu", "cpu", "ane", "ssd", "mem", "host")
+
+# The report sections build_report always emits, and their row validators.
+_LIST_SECTIONS = ("attribution", "headroom", "timeline", "compile", "skipped")
+_EVIDENCE_KEYS = ("observations", "inferences", "unknowns", "limitations")
+_NUM = (int, float)
+
+
+def _is_num(v):
+    """A finite JSON number; bool is an int subclass and NaN/inf are not JSON."""
+    return isinstance(v, _NUM) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_str(v, *, nonempty=False):
+    if not isinstance(v, str):
+        return False
+    return bool(v.strip()) if nonempty else True
+
+
+def _finding(findings, path, message, severity=ERROR):
+    findings.append({"path": path, "severity": severity, "message": message})
+    return findings
+
+
+def _field(findings, obj, key, path, *, kinds, required=True, nonempty=False):
+    """Check one key against a tuple of predicates; returns the value when it is safe to keep reading."""
+    where = f"{path}.{key}"
+    if key not in obj or obj[key] is None:
+        if required:
+            _finding(findings, where, f"missing required key {key!r}")
+        return None
+    value = obj[key]
+    for kind, label in kinds:
+        if kind(value):
+            return value
+    _finding(findings, where, f"expected {label}, got {type(value).__name__}: {value!r}"[:200])
+    return None
+
+
+_STR = ((lambda v: _is_str(v, nonempty=True), "a non-empty string"),)
+_STR_ANY = ((lambda v: _is_str(v), "a string"),)
+_NUMBER = ((_is_num, "a finite number"),)
+_INT = ((_is_int, "an integer"),)
+_OBJECT = ((lambda v: isinstance(v, dict), "an object"),)
+_LIST = ((lambda v: isinstance(v, list), "a list"),)
+
+
+def _optional(findings, obj, key, path, check):
+    """A key that may be absent or null; when present it must satisfy `check`."""
+    if obj.get(key) is None:
+        return None
+    return check(obj[key], f"{path}.{key}")
+
+
+def _prov(findings, row, path, *, required=True):
+    value = _field(findings, row, "prov", path, kinds=_STR, required=required)
+    if value is not None and value not in PROV:
+        _finding(findings, f"{path}.prov",
+                 f"prov {value!r} is not one of {', '.join(PROV)}")
+    return value
+
+
+def _share(findings, obj, key, path, *, high=1.0):
+    value = _optional(findings, obj, key,
+                      path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_NUMBER)
+                      and v)
+    if value is not None and not 0.0 <= value <= high:
+        _finding(findings, f"{path}.{key}", f"{key} {value!r} is outside [0, {high}]")
+    return value
+
+
+def attribution_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected an attribution object, got {type(row).__name__}")
+        return
+    comp = _field(findings, row, "component", path, kinds=_STR)
+    if comp is not None and comp not in COMPONENTS:
+        _finding(findings, f"{path}.component",
+                 f"component {comp!r} is not one of {', '.join(COMPONENTS)}")
+    _field(findings, row, "label", path, kinds=_STR)
+    _field(findings, row, "value", path, kinds=_NUMBER)
+    _field(findings, row, "unit", path, kinds=_STR)
+    _field(findings, row, "src", path, kinds=_STR)
+    _prov(findings, row, path)
+    _share(findings, row, "share", path)
+    # build_report stamps all three names; a hand-written or legacy row may carry `tool` only.
+    _optional(findings, row, "tool", path,
+              lambda v, p: _field(findings, {"tool": v}, "tool", path, kinds=_STR))
+    _optional(findings, row, "tool_name", path,
+              lambda v, p: _field(findings, {"tool_name": v}, "tool_name", path, kinds=_STR))
+    kind = _optional(findings, row, "tool_kind", path,
+                     lambda v, p: _field(findings, {"tool_kind": v}, "tool_kind", path, kinds=_STR))
+    name = row.get("tool_name")
+    if isinstance(kind, str) and isinstance(name, str) and not kind.startswith(name + ":"):
+        _finding(findings, f"{path}.tool_kind",
+                 f"tool_kind {kind!r} does not start with tool_name {name!r} + ':'")
+    _optional(findings, row, "note", path,
+              lambda v, p: _field(findings, {"note": v}, "note", path, kinds=_STR_ANY))
+
+
+def headroom_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a headroom object, got {type(row).__name__}")
+        return
+    _field(findings, row, "label", path, kinds=_STR)
+    _field(findings, row, "value", path, kinds=_NUMBER)
+    _optional(findings, row, "ceiling", path,
+              lambda v, p: _field(findings, {"ceiling": v}, "ceiling", path, kinds=_NUMBER))
+    _field(findings, row, "unit", path, kinds=_STR)
+    _field(findings, row, "src", path, kinds=_STR)
+    _prov(findings, row, path)
+    # `headroom_pct` is `100 * (ceiling - value) / ceiling`, so it is bounded above by 100
+    # but has no floor: a value past its ceiling is negative headroom (an ANEC package
+    # whose allocated surfaces are 32x its logical bytes renders -3100%). Bounding it at
+    # 0 would reject that legitimate over-budget row. `factor` = ceiling/value is the
+    # ratio and is likewise unbounded below 1.
+    pct = _optional(findings, row, "headroom_pct", path,
+                    lambda v, p: _field(findings, {"headroom_pct": v}, "headroom_pct",
+                                        path, kinds=_NUMBER))
+    if pct is not None and pct > 100.0:
+        _finding(findings, f"{path}.headroom_pct",
+                 f"headroom_pct {pct!r} exceeds 100 (100 * (ceiling - value) / ceiling "
+                 "cannot pass it for a non-negative value)")
+    _optional(findings, row, "factor", path,
+              lambda v, p: _field(findings, {"factor": v}, "factor", path, kinds=_NUMBER))
+    # A row claiming a ceiling of 100% and a value of 0 renders "0x" in markdown;
+    # `_head` guards that, so a factor without a ceiling means a parser bypassed it.
+    if row.get("ceiling") is None and row.get("factor") is not None:
+        _finding(findings, f"{path}.factor", "factor present without a ceiling")
+
+
+def timeline_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a timeline object, got {type(row).__name__}")
+        return
+    _field(findings, row, "track", path, kinds=_STR)
+    for key in ("spans",):
+        _optional(findings, row, key, path,
+                  lambda v, p: _field(findings, {key: v}, key, path, kinds=_INT))
+    for key in ("busy_ms", "wall_ms", "median_us", "p99_us"):
+        _optional(findings, row, key, path,
+                  lambda v, p: _field(findings, {key: v}, key, path, kinds=_NUMBER))
+    pct = _share(findings, row, "busy_pct", path, high=100.0)
+    busy, wall = row.get("busy_ms"), row.get("wall_ms")
+    if _is_num(busy) and _is_num(wall) and wall > 0 and busy > wall * 1.001:
+        _finding(findings, f"{path}.busy_ms",
+                 f"busy {busy} ms exceeds the window {wall} ms (overlapping spans must count once)")
+    if pct is not None and not _is_num(busy):
+        _finding(findings, f"{path}.busy_pct", "busy_pct present without a busy_ms")
+    _field(findings, row, "src", path, kinds=_STR)
+    _prov(findings, row, path)
+
+
+def compile_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a compile object, got {type(row).__name__}")
+        return
+    _field(findings, row, "target", path, kinds=_STR)
+    _field(findings, row, "label", path, kinds=_STR)
+    _field(findings, row, "value", path, kinds=_NUMBER)
+    _field(findings, row, "unit", path, kinds=_STR)
+    _field(findings, row, "src", path, kinds=_STR)
+    _prov(findings, row, path)
+
+
+def skipped_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a skipped object, got {type(row).__name__}")
+        return
+    _field(findings, row, "src", path, kinds=_STR)
+    _field(findings, row, "error", path, kinds=_STR)
+
+
+_ROWS = {"attribution": attribution_row, "headroom": headroom_row,
+         "timeline": timeline_row, "compile": compile_row, "skipped": skipped_row}
+
+
+def receipt_findings(rec, *, path="$"):
+    """Findings for one `parse()` record: the shape `build_report` folds into the report."""
+    findings = []
+    if not isinstance(rec, dict):
+        _finding(findings, path, f"expected a record object, got {type(rec).__name__}")
+        return findings
+    _field(findings, rec, "tool", path, kinds=_STR)
+    _field(findings, rec, "kind", path, kinds=_STR)
+    for key in ("attribution", "headroom", "flags"):
+        rows = _field(findings, rec, key, path, kinds=_LIST)
+        if rows is None or key == "flags":
+            continue
+        for i, row in enumerate(rows):
+            _ROWS[key](findings, row, f"{path}.{key}[{i}]")
+    for key in ("timeline", "compile"):
+        rows = _optional(findings, rec, key, path,
+                         lambda v, p: _field(findings, {key: v}, key, path, kinds=_LIST))
+        if rows is None:
+            continue
+        for i, row in enumerate(rows):
+            _ROWS[key](findings, row, f"{path}.{key}[{i}]")
+    meta = _optional(findings, rec, "meta", path,
+                     lambda v, p: _field(findings, {"meta": v}, "meta", path, kinds=_OBJECT))
+    if isinstance(meta, dict):
+        for key in meta:
+            if not _is_str(key):
+                _finding(findings, f"{path}.meta", f"non-string meta key {key!r}")
+    evidence = _optional(findings, rec, "evidence", path,
+                         lambda v, p: _field(findings, {"evidence": v}, "evidence", path,
+                                             kinds=_OBJECT))
+    if isinstance(evidence, dict):
+        _evidence(findings, evidence, f"{path}.evidence")
+    return findings
+
+
+def _evidence(findings, evidence, path):
+    for key in evidence:
+        if key not in _EVIDENCE_KEYS:
+            _finding(findings, f"{path}.{key}",
+                     f"unknown evidence key {key!r}; expected one of {', '.join(_EVIDENCE_KEYS)}",
+                     WARNING)
+    for key in _EVIDENCE_KEYS:
+        rows = evidence.get(key)
+        if rows is None:
+            continue
+        if not isinstance(rows, list):
+            _finding(findings, f"{path}.{key}",
+                     f"expected a list of strings or objects, got {type(rows).__name__}")
+            continue
+        for i, row in enumerate(rows):
+            if not isinstance(row, (str, dict)):
+                _finding(findings, f"{path}.{key}[{i}]",
+                         f"expected a string or object, got {type(row).__name__}")
+
+
+def report_findings(report, *, path="$"):
+    """Findings for a full `coreglass/xray-report/v2` document."""
+    findings = []
+    if not isinstance(report, dict):
+        _finding(findings, path, f"expected a report object, got {type(report).__name__}")
+        return findings
+    schema = _field(findings, report, "schema", path, kinds=_STR)
+    if isinstance(schema, str) and schema != xray.REPORT_SCHEMA:
+        _finding(findings, f"{path}.schema",
+                 f"schema {schema!r} is not {xray.REPORT_SCHEMA!r}")
+    tools = _field(findings, report, "tools", path, kinds=_LIST)
+    if isinstance(tools, list):
+        for i, tool in enumerate(tools):
+            if not _is_str(tool, nonempty=True):
+                _finding(findings, f"{path}.tools[{i}]", f"expected a tool:kind string, got {tool!r}")
+        if not tools:
+            _finding(findings, f"{path}.tools", "the report lists no tools", WARNING)
+    sources = _field(findings, report, "sources", path, kinds=_LIST)
+    if isinstance(sources, list):
+        for i, src in enumerate(sources):
+            if not _is_str(src, nonempty=True):
+                _finding(findings, f"{path}.sources[{i}]", f"expected a path string, got {src!r}")
+    for key in _LIST_SECTIONS:
+        rows = _field(findings, report, key, path, kinds=_LIST)
+        if rows is None:
+            continue
+        for i, row in enumerate(rows):
+            _ROWS[key](findings, row, f"{path}.{key}[{i}]")
+    # `flags` is a flat list of caveat strings a lane reads first: one non-string and
+    # `xray.markdown` raises on it, so the type is part of the contract.
+    flags = _field(findings, report, "flags", path, kinds=_LIST)
+    for i, flag in enumerate(flags or []):
+        if not isinstance(flag, str):
+            _finding(findings, f"{path}.flags[{i}]", f"expected a string, got {type(flag).__name__}")
+    evidence = _field(findings, report, "evidence", path, kinds=_OBJECT)
+    if isinstance(evidence, dict):
+        missing = [k for k in _EVIDENCE_KEYS if k not in evidence]
+        if missing:
+            _finding(findings, f"{path}.evidence",
+                     f"missing evidence key(s): {', '.join(missing)}")
+        _evidence(findings, evidence, f"{path}.evidence")
+    _cross_checks(findings, report)
+    return findings
+
+
+def _cross_checks(findings, report):
+    """Invariants that span report sections."""
+    rows = [r for key in ("attribution", "headroom", "timeline", "compile")
+            for r in report.get(key) or [] if isinstance(r, dict)]
+    known = set(report.get("sources") or [])
+    if known:
+        for i, row in enumerate(rows):
+            src = row.get("src")
+            if isinstance(src, str) and src and src not in known:
+                _finding(findings, f"$.rows[{i}].src",
+                         f"src {src!r} is missing from $.sources")
+    # build_report lists exactly the prov=modeled rows under evidence.inferences,
+    # keyed by the row's `tool` (the tool:kind flavor on attribution and headroom
+    # rows, the bare name on timeline and compile rows).
+    modeled = {(r.get("tool"), r.get("label"))
+               for r in rows if r.get("prov") == "modeled"}
+    for i, inf in enumerate((report.get("evidence") or {}).get("inferences") or []):
+        if not isinstance(inf, dict):
+            continue
+        key = (inf.get("tool"), inf.get("label"))
+        if key not in modeled:
+            _finding(findings, f"$.evidence.inferences[{i}]",
+                     f"inference {key!r} is not a prov=modeled row in the report")
+    # One receipt emitting the same (component, label, tool_kind, unit) twice is a
+    # duplicated counter and --diff folds the two together. The same key from two
+    # different files is two receipts agreeing (perf-stat repeat runs do this), so
+    # the source is part of the key. Advisory only.
+    seen = {}
+    for i, row in enumerate(report.get("attribution") or []):
+        if not isinstance(row, dict):
+            continue
+        key = (row.get("component"), row.get("label"), row.get("tool_kind") or row.get("tool"),
+               row.get("src"))
+        if key in seen and row.get("unit") == seen[key][1]:
+            _finding(findings, f"$.attribution[{i}]",
+                     f"duplicate attribution key {key!r} with the same unit "
+                     f"(first at $.attribution[{seen[key][0]}])", WARNING)
+        else:
+            seen.setdefault(key, (i, row.get("unit")))
+
+
+def has_errors(findings):
+    return any(f["severity"] == ERROR for f in findings)
+
+
+def summarize(findings):
+    """`coreglass/xray-schema/v1`: the validator's own machine-readable verdict."""
+    errors = sum(1 for f in findings if f["severity"] == ERROR)
+    warnings = sum(1 for f in findings if f["severity"] == WARNING)
+    return {"schema": SCHEMA, "ok": errors == 0,
+            "counts": {"error": errors, "warning": warnings},
+            "findings": list(findings)}
+
+
+def text(findings):
+    """Human-readable findings, one line each, then a verdict line."""
+    counts = summarize(findings)["counts"]
+    if not findings:
+        return f"xray schema: ok — no findings ({SCHEMA})\n"
+    lines = [f"{f['severity']}: {f['path']}: {f['message']}" for f in findings]
+    lines.append(f"xray schema: {counts['error']} error(s), {counts['warning']} warning(s) ({SCHEMA})")
+    return "\n".join(lines) + "\n"
