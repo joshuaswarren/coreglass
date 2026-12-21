@@ -301,6 +301,9 @@ Clean-room: standard library only, F64/F32/F16/BF16/int dtypes.
 (default 10): the top attribution
 shares, the largest headroom factors, and the busiest device tracks, each tagged with the receipt that produced
 it — the shape an agent or script asks "what is the bottleneck" in.
+On Apple Silicon, `coreglass xray ane_stats vulkan-trace.json --summary` keeps the ANE `power_mw` gauge as a
+measured `mW` row and the Vulkan GPU spans as timeline/headroom rows in that same JSON. A Vulkan trace carries no
+power samples, so xray never invents watts for it; only the driver-stats receipt supplies the ANE power row.
 Every row carries `prov` (`measured` for parsed counters, `modeled` for derived headroom with the rule stated) and
 `src`. Unrecognized files are listed under "Skipped", never guessed at.
 
