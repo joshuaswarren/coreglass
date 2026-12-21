@@ -379,6 +379,9 @@ coreglass guard affine-scale spec.json       # Workbook #186
 coreglass guard spde manifest.json           # Workbook #183
 coreglass guard bench-card card.json         # Workbook #216
 coreglass guard license-lint manifest.json   # Workbook #216
+coreglass guard sycl-prof src/               # Workbook #217
+coreglass guard spec-ctx report.json         # Workbook #217
+coreglass guard staging-reset receipt.json   # Workbook #218
 coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
 
@@ -447,6 +450,22 @@ coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
   and flags AGPL-3.0 (network copyleft), LGPL-3.0 (weak copyleft), MITNC-1.0
   (non-commercial rider), and the Mistral-MaaS family of non-OSI
   research/non-production terms. Entries with no declared license fail too.
+- `guard sycl-prof` is the #217 SYCL profiling lint: `enable_profiling` queue
+  properties (in-order queues get the stronger finding — Level Zero V2 appends
+  timestamp commands to every launch on the hot path) and `get_profiling_info`
+  reads are flagged in `.cpp/.cc/.cxx/.hpp/.hh/.h` sources; a `coreglass: allow`
+  comment suppresses a deliberate profiling build.
+- `guard spec-ctx` is the #217 report-field check on a report JSON (or
+  `{"reports"/"cards": [...]}`): decode must be labelled plain vs speculative —
+  a bare `decode_tok_s` fails and a speculative number without a paired plain
+  baseline fails — and every report must quote both `context_configured` and
+  `context_filled` (nested `context: {configured, filled}` accepted); a bare
+  `context` count fails, and filled > configured is impossible.
+- `guard staging-reset` is the #218 Strata v0.2.36.1 regression check: a receipt
+  with a prompt ≥ 8192 tokens must record an explicit staging-slot reset (a
+  non-zero `bytes_after_prompt` means the slot was not drained) and post-prompt
+  decode must hold within 10% of the pre-prompt baseline — the un-reset slot
+  silently degraded post-long-prompt decode.
 
 `xray --audit-gguf` is GGUF header intake + quant audits with no GPU and no weight reads —
 the v2/v3 header (metadata KV + tensor infos) is parsed with the standard library alone
