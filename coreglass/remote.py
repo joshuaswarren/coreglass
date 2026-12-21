@@ -653,7 +653,7 @@ def phases(capture):
         for e in meta.get("engines", []):
             row[f"{e}_busy"] = mean([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in ss])
             row[f"{e}_jobs_s"] = mean([s.get("eng", {}).get(e, {}).get("jobs_s", 0.0) for s in ss])
-        if "gpu" not in meta.get("engines", []) and meta.get("gpus"):
+        if not any(e.startswith("gpu") for e in meta.get("engines", [])) and meta.get("gpus"):
             gvals = [max((s["gpu"][g]["busy_pct"] / 100 for g in meta["gpus"]
                           if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None), default=None) for s in ss]
             row["gpu_busy"] = mean(gvals)

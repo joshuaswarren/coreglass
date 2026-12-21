@@ -143,7 +143,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 | `irq{name}` | `/proc/interrupts` | events/s on the GPU firmware mailbox (`<gpu base + 0x8000>.mbox-recv`) and any ANE line |
 | `psi`, `mem_gb` | `/proc/pressure/*`, `/proc/meminfo` | pressure and free memory |
 | `sys` | `/proc/stat`, `/proc/vmstat`, `/proc/diskstats` | context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk read/write MB/s |
-| `eng{gpu,ane}` | `agx_stats`, `ane_stats` | driver busy fraction and jobs/s (see "Producer contract") |
+| `eng{name}` | `agx_stats`, `ane_stats` | driver busy fraction and jobs/s per device, keyed `gpu0`/`ane0`/`ane1`/… by sysfs device index (see "Producer contract") |
 | `gpu{card}` | DRM sysfs (`gpu_busy_percent`, `mem_info_vram_*`) for amdgpu/xe/i915/nouveau; `nvidia-smi` gauges refreshed ~1 Hz | per-eGPU busy %, VRAM, temp, power, SM clock |
 | `proc` | the pid in `/tmp/coreglass-watch.pid`; `/proc/<pid>/stat`, `task/*/schedstat` | the workload's CPU cores busy and run-queue wait, top threads, faults/s, RSS |
 
@@ -353,6 +353,9 @@ Each driver exports one read-only sysfs file (mode 0444, no root needed) on its 
 |---|---|---|
 | GPU | `/sys/class/drm/card*/device/agx_stats` (the card bound to the linux-aurora GPU driver) | linux-aurora GPU driver |
 | ANE | `/sys/class/accel/accel*/device/ane_stats` | omarchy-ane |
+
+The sampler reads every match, not just the first: `card0` samples as `gpu0`, `accel0`/`accel1` as
+`ane0`/`ane1`, so a dual-ANE host reports both engines.
 
 Format: one `key value` pair per line, ASCII, integers only. Unknown keys are allowed and passed
 through. Coreglass reads these keys:

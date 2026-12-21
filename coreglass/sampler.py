@@ -436,8 +436,14 @@ def darwin_gpu_refresher(model="", period=1.0):
 
 
 def engines():
-    """Driver busy-time files (docs/DESIGN.md "Producer contract"), when the drivers export them."""
-    return {name: hits[0] for name, pat in ENGINE_FILES.items() if (hits := sorted(glob.glob(pat)))}
+    """Driver busy-time files (docs/DESIGN.md "Producer contract"), one key per device."""
+    out = {}
+    for name, pat in ENGINE_FILES.items():
+        for p in sorted(glob.glob(pat)):
+            dev = os.path.basename(os.path.dirname(os.path.dirname(p)))
+            m = re.search(r"(\d+)$", dev)
+            out[f"{name}{m.group(1) if m else dev}"] = p
+    return out
 
 
 def read_kv(path):
