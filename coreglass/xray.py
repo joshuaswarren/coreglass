@@ -29,6 +29,14 @@ Supported receipts (content-sniffed, any mix in one invocation):
   cuda-xray dev-check  schema "cuda-xray-dev-check/1" (`cuda-xray dev-check --out`):
                        fast CPU inner-loop verdict plus gated verify_sync block,
                        register/spill resources, and FIX_BEFORE_GPU blockers
+  cuda-xray tile-ir    schema "cuda-xray-tile-ir/1" (`cuda-xray tile-ir --out`):
+                       Tile IR / cubin visibility — per-kernel Tile IR
+                       provenance, target-SM coverage, registers/spill/SASS
+                       footprint
+  cuda-xray safe-kernel schema "cuda-xray-safe-kernel/1" (`cuda-xray safe-kernel
+                       --out`): the safe-kernel gate — zero-spill cubin plus
+                       cuBLASLt output parity, verdict and perf share of the
+                       cuBLASLt reference
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -1790,6 +1798,173 @@ def _cuda_pick_cache(d, path):
         out["attribution"].append(_att(
             "gpu", "cached pick winners", total, "count", src,
             note="; ".join(winners[:12])))
+    return out
+
+
+def _cuda_tile_ir(d, path):
+    """cuda-xray `tile-ir --out` (schema "cuda-xray-tile-ir/1"): Tile IR / cubin
+    visibility — which kernels a cubin carries, which were lowered through
+    Tile IR, and each one's registers/spill/SASS footprint per SM."""
+    src = _src(path)
+    kernels = _dicts(d.get("kernels"))
+    out = {"tool": "cuda-xray", "kind": "tile-ir", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"cubin": d.get("cubin"), "producer": d.get("producer"),
+                                 "target_archs": d.get("target_archs"),
+                                 "kernels": len(kernels)}}
+    targets = [a for a in (d.get("target_archs") or []) if isinstance(a, str)]
+    tile_ir_count, archs_seen, unknowns = 0, set(), []
+    for k in kernels:
+        name = k.get("short_name") or k.get("name") or "?"
+        arch = k.get("arch")
+        label = f"{name} [{arch}]" if arch else str(name)
+        if arch:
+            archs_seen.add(arch)
+        spills = (k.get("spill_stores") or 0) + (k.get("spill_loads") or 0)
+        regs = k.get("registers") or 0
+        note_bits = []
+        for key, lab in (("registers", "regs"), ("smem_bytes", "B smem"),
+                         ("local_mem_bytes", "B lmem"), ("barriers", "barriers"),
+                         ("sass_instrs", "SASS instrs"), ("sass_local_ops", "local mem ops")):
+            if k.get(key):
+                note_bits.append(f"{k[key]} {lab}")
+        ts = k.get("tile_shape")
+        if isinstance(ts, dict):
+            note_bits.append("tile " + "x".join(str(ts.get(x, "?")) for x in ("m", "n", "k")))
+        if spills:
+            out["flags"].append(f"{label}: {spills} B spill stores+loads — Tile IR kernel spills registers")
+        if regs >= 128:
+            out["flags"].append(f"{label}: {regs} registers — occupancy cliff risk")
+        if k.get("sass_local_ops"):
+            out["flags"].append(f"{label}: {k['sass_local_ops']} LDL/STL ops in SASS — "
+                                "local-memory traffic")
+        if k.get("tile_ir") is True:
+            tile_ir_count += 1
+        elif k.get("tile_ir") is False:
+            out["flags"].append(f"{label}: no Tile IR provenance — PTX/SASS-only entry "
+                                "inside a Tile IR cubin")
+        out["attribution"].append(_att("gpu", label, regs, "registers", src,
+                                       share=None, note="; ".join(note_bits) or None))
+        out["attribution"].append(_att("gpu", f"{label} spill bytes", spills,
+                                       "spill-B", src, share=None))
+        if k.get("sass_instrs"):
+            out["attribution"].append(_att("gpu", f"{label} SASS instrs",
+                                           k["sass_instrs"], "instrs", src, share=None))
+        else:
+            unknowns.append({"what": "SASS instruction mix", "kernel": label,
+                             "values": ["analysis not run — no dump-sass section "
+                                        "for this kernel"]})
+    if kernels:
+        out["headroom"].append(_head(
+            "Tile IR provenance share", tile_ir_count, len(kernels), "kernels", src,
+            note=f"{tile_ir_count} of {len(kernels)} cubin entries carry Tile IR provenance"))
+    for arch in targets:
+        if arch not in archs_seen:
+            out["flags"].append(f"target {arch}: no cubin entry — no kernel image for this SM")
+    if not kernels:
+        out["flags"].append("tile-ir receipt lists no kernels — cubin visibility unavailable")
+    if unknowns:
+        out["evidence"] = {"unknowns": unknowns,
+                           "limitations": ["opcode mix is not dumped per kernel; only "
+                                           "SASS instruction and local-op counts are carried"]}
+    if d.get("compile_ms"):
+        out["compile"] = [_comp("gpu", "Tile IR compile time", d["compile_ms"], "ms", src)]
+    return out
+
+
+def _cuda_safe_kernel(d, path):
+    """cuda-xray `safe-kernel --out` (schema "cuda-xray-safe-kernel/1"): the
+    safe-kernel gate — zero register spills in the cubin plus output parity
+    against the cuBLASLt reference, with a PASS/FAIL verdict. The verdict is
+    derived from the gate evidence when the receipt omits it, and never
+    upgrades past what the gates prove."""
+    src = _src(path)
+    gates = d.get("gates") or {}
+    out = {"tool": "cuda-xray", "kind": "safe-kernel", "attribution": [], "headroom": [],
+           "flags": [], "meta": {"kernel": d.get("kernel"), "arch": d.get("arch"),
+                                 "tile_ir": d.get("tile_ir")}}
+
+    zs = gates.get("zero_spill")
+    if isinstance(zs, dict) and any(k in zs for k in ("spill_stores", "spill_loads",
+                                                    "local_mem_bytes", "ok")):
+        spills = (zs.get("spill_stores") or 0) + (zs.get("spill_loads") or 0)
+        lmem = zs.get("local_mem_bytes")
+        zs_ok = zs.get("ok")
+        if zs_ok is None:
+            zs_ok = spills == 0 and lmem in (None, 0)
+        out["meta"]["zero_spill_ok"] = zs_ok
+        out["attribution"].append(_att("gpu", "spill bytes", spills, "spill-B", src))
+        if not zs_ok:
+            out["flags"].append(f"[GATE] zero_spill FAIL: {spills} B spill stores+loads "
+                                f"({lmem} B lmem) — the safe kernel leaves the "
+                                "zero-spill contract")
+
+    par = gates.get("cublaslt_parity")
+    if isinstance(par, dict) and par:
+        par_ok = par.get("ok")
+        mismatches = par.get("mismatches")
+        max_abs = par.get("max_abs_err")
+        abs_tol = par.get("abs_tol") if par.get("abs_tol") is not None else par.get("tolerance")
+        if par_ok is None:
+            if mismatches is not None:
+                par_ok = mismatches == 0
+            elif max_abs is not None and abs_tol is not None:
+                par_ok = max_abs <= abs_tol
+        out["meta"]["cublaslt_parity_ok"] = par_ok
+        ref = par.get("reference") or "cublasLt"
+        for key, unit in (("max_abs_err", "abs-err"), ("max_rel_err", "rel-err")):
+            if par.get(key) is not None:
+                out["attribution"].append(_att("gpu", f"cuBLASLt parity {key}",
+                                               par[key], unit, src))
+        if isinstance(par.get("elements_checked"), (int, float)):
+            out["attribution"].append(_att("gpu", "parity elements checked",
+                                           par["elements_checked"], "elements", src,
+                                           note=f"reference {ref}"))
+        if par_ok is False:
+            out["flags"].append(f"[GATE] cublaslt_parity FAIL: max_abs_err {max_abs} "
+                                f"vs tol {abs_tol} ({mismatches} mismatch(es)) — "
+                                "the safe kernel diverges from the cuBLASLt reference")
+        elif par_ok is True and mismatches:
+            out["flags"].append(f"cuBLASLt parity passed with {mismatches} tolerated "
+                                "mismatch(es)")
+        if max_abs is not None and abs_tol:
+            out["headroom"].append(_head("cuBLASLt parity margin", max_abs, abs_tol,
+                                         "abs-err", src, note=f"reference {ref}"))
+
+    res = d.get("resources") or {}
+    if res.get("registers") is not None:
+        out["attribution"].append(_att("gpu", "registers", res["registers"], "regs", src))
+    if res.get("smem_bytes"):
+        out["attribution"].append(_att("gpu", "static smem", res["smem_bytes"], "B", src))
+    if res.get("theoretical_occupancy_pct") is not None:
+        out["attribution"].append(_att("gpu", "theoretical occupancy",
+                                       res["theoretical_occupancy_pct"], "%", src,
+                                       note=res.get("occupancy_limiter")))
+
+    perf = d.get("perf") or {}
+    if perf.get("gflops") is not None:
+        out["attribution"].append(_att("gpu", "safe kernel throughput", perf["gflops"],
+                                       "GFLOP/s", src))
+    pct = perf.get("pct_of_cublaslt")
+    if pct is not None:
+        out["headroom"].append(_head("safe kernel vs cuBLASLt", pct, 100.0, "%", src,
+                                     note="share of cuBLASLt reference throughput"))
+
+    verdict = d.get("verdict")
+    if verdict is None:
+        oks = [out["meta"][k] for k in ("zero_spill_ok", "cublaslt_parity_ok")
+               if out["meta"].get(k) is not None]
+        if any(v is False for v in oks):
+            verdict = "FAIL"
+        elif len(oks) == 2:
+            verdict = "PASS"
+        else:
+            verdict = "UNKNOWN"
+    out["meta"]["verdict"] = verdict
+    if verdict != "PASS":
+        out["flags"].insert(0, f"safe-kernel verdict {verdict} — not eligible to "
+                               "replace the reference GEMM path")
+    if not gates:
+        out["flags"].append("safe-kernel receipt carries no gates — verdict is unverified")
     return out
 
 
@@ -4175,6 +4350,10 @@ def _detect_json(d):
         return "cuda-verify-sync"
     if schema == "cuda-xray-dev-check/1":
         return "cuda-dev-check"
+    if schema == "cuda-xray-tile-ir/1":
+        return "cuda-tile-ir"
+    if schema == "cuda-xray-safe-kernel/1":
+        return "cuda-safe-kernel"
     if d.get("schema_version") == "metal_xray.dispatch_profile.v1":
         return "metal-dispatch-profile"
     if schema == "coreglass/odr-elfmap/1":
@@ -4269,6 +4448,8 @@ def parse(path):
                       "cuda-llmprobe": _cuda_llmprobe, "cuda-pick": _cuda_pick,
                       "cuda-pick-cache": _cuda_pick_cache,
                       "cuda-diff-receipt": _cuda_diff_receipt,
+                      "cuda-tile-ir": _cuda_tile_ir,
+                      "cuda-safe-kernel": _cuda_safe_kernel,
                       "metal-shader-profile": _metal_shader_profile,
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,

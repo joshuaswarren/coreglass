@@ -192,6 +192,121 @@ class Parse(unittest.TestCase):
         self.assertTrue(any("verify-sync applicable" in f for f in rec["flags"]))
         self.assertTrue(any("mbarrier-tma-ring" in f for f in rec["flags"]))
 
+    def test_cuda_tile_ir_missing_target_arch_flagged(self):
+        receipt = {
+            "schema": "cuda-xray-tile-ir/1",
+            "cubin": "k.cubin",
+            "target_archs": ["sm_120", "sm_121"],
+            "kernels": [
+                {"name": "gemm", "arch": "sm_120", "tile_ir": True,
+                 "registers": 64, "spill_stores": 0, "spill_loads": 0,
+                 "sass_instrs": 100},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tileir.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "tile-ir")
+        self.assertTrue(any("sm_121" in f and "no cubin entry" in f
+                            for f in rec["flags"]))
+        h = rec["headroom"][0]
+        self.assertEqual((h["value"], h["ceiling"]), (1, 1))
+        self.assertEqual(h["headroom_pct"], 0.0)
+
+    def test_cuda_tile_ir_empty_kernels_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tileir.json",
+                      {"schema": "cuda-xray-tile-ir/1", "cubin": "empty.cubin"})
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "tile-ir")
+        self.assertTrue(any("no kernels" in f for f in rec["flags"]))
+        self.assertEqual(rec["headroom"], [])
+
+    def test_cuda_safe_kernel_fail_flags_and_verdict_order(self):
+        receipt = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120",
+            "verdict": "FAIL",
+            "gates": {
+                "zero_spill": {"ok": False, "spill_stores": 24,
+                               "spill_loads": 8, "local_mem_bytes": 128},
+                "cublaslt_parity": {"ok": False, "max_abs_err": 0.4,
+                                    "abs_tol": 0.01, "mismatches": 512},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "safe.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "safe-kernel")
+        self.assertEqual(rec["meta"]["verdict"], "FAIL")
+        # the verdict flag leads; per-gate failures follow
+        self.assertTrue(rec["flags"][0].startswith("safe-kernel verdict FAIL"))
+        self.assertTrue(any("zero_spill FAIL" in f and "32 B" in f
+                            for f in rec["flags"]))
+        self.assertTrue(any("cublaslt_parity FAIL" in f and "512" in f
+                            for f in rec["flags"]))
+        att = {a["label"]: a["value"] for a in rec["attribution"]}
+        self.assertEqual(att["spill bytes"], 32)
+        self.assertEqual(att["cuBLASLt parity max_abs_err"], 0.4)
+
+    def test_cuda_safe_kernel_verdict_derived_fail_closed(self):
+        # no explicit verdict: derived from gate evidence only
+        base = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120",
+            "gates": {
+                "zero_spill": {"spill_stores": 0, "spill_loads": 0,
+                               "local_mem_bytes": 0},
+                "cublaslt_parity": {"max_abs_err": 0.002, "abs_tol": 0.01,
+                                    "mismatches": 0},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "a.json", base))
+        self.assertEqual(rec["meta"]["verdict"], "PASS")
+        self.assertTrue(rec["meta"]["zero_spill_ok"])
+        self.assertTrue(rec["meta"]["cublaslt_parity_ok"])
+        # a spill makes the same receipt a FAIL with no declared verdict
+        failing = json.loads(json.dumps(base))
+        failing["gates"]["zero_spill"]["spill_stores"] = 4
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "b.json", failing))
+        self.assertEqual(rec["meta"]["verdict"], "FAIL")
+        # parity evidence present but inconclusive: never upgrades to PASS
+        inconclusive = json.loads(json.dumps(base))
+        inconclusive["gates"]["cublaslt_parity"] = {"reference": "cublasLt"}
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "c.json", inconclusive))
+        self.assertIsNone(rec["meta"]["cublaslt_parity_ok"])
+        self.assertNotEqual(rec["meta"]["verdict"], "PASS")
+
+    def test_cuda_safe_kernel_no_gates_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "safe.json",
+                      {"schema": "cuda-xray-safe-kernel/1", "kernel": "k",
+                       "verdict": "PASS"})
+            rec = xray.parse(p)
+        self.assertTrue(any("no gates" in f and "unverified" in f
+                            for f in rec["flags"]))
+        # even a declared PASS keeps the unverified flag visible
+        self.assertEqual(rec["meta"]["verdict"], "PASS")
+
+    def test_cuda_safe_kernel_tolerated_mismatches_noted(self):
+        receipt = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120", "verdict": "PASS",
+            "gates": {
+                "zero_spill": {"ok": True, "spill_stores": 0,
+                               "spill_loads": 0, "local_mem_bytes": 0},
+                "cublaslt_parity": {"ok": True, "max_abs_err": 0.008,
+                                    "abs_tol": 0.01, "mismatches": 3},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "safe.json", receipt))
+        self.assertTrue(any("3 tolerated mismatch" in f for f in rec["flags"]))
+        self.assertFalse(any("verdict FAIL" in f for f in rec["flags"]))
+
     def test_metal_analyze_regime_split_and_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "metal.json", METAL_ANALYZE)

@@ -1,0 +1,24 @@
+{
+  "schema": "cuda-xray-safe-kernel/1",
+  "kernel": "safe_gemm_sol",
+  "arch": "sm_120",
+  "tile_ir": true,
+  "verdict": "PASS",
+  "gates": {
+    "zero_spill": {
+      "ok": true,
+      "spill_stores": 0, "spill_loads": 0, "local_mem_bytes": 0
+    },
+    "cublaslt_parity": {
+      "ok": true, "reference": "cublasLt",
+      "max_abs_err": 0.00042, "max_rel_err": 0.00011,
+      "abs_tol": 0.01, "rel_tol": 0.01,
+      "elements_checked": 1048576, "mismatches": 0
+    }
+  },
+  "resources": {
+    "registers": 168, "smem_bytes": 98304,
+    "theoretical_occupancy_pct": 50.0
+  },
+  "perf": {"gflops": 1820.5, "pct_of_cublaslt": 96.4}
+}

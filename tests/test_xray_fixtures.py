@@ -32,7 +32,7 @@ class FixtureIngest(unittest.TestCase):
             "cpu-xray:live-receipt", "cpu-xray:pprof-text",
             "cuda-xray:analyze", "cuda-xray:dev-check", "cuda-xray:dossier", "cuda-xray:ptxas-sass",
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
-            "cuda-xray:verify-sync",
+            "cuda-xray:safe-kernel", "cuda-xray:tile-ir", "cuda-xray:verify-sync",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
             "mil-hwxc:benchmark", "mil-hwxc:plan", "mil-hwxc:anec-package", "honeykrisp:frame-anatomy",
             "metal-xray:analyze",
@@ -134,6 +134,47 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("1 BAR ops", notes)
         flags = " ".join(self.report["flags"])
         self.assertIn("LDL/STL", flags)
+
+    def test_cuda_tile_ir_cubin_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool_kind") == "cuda-xray:tile-ir"]
+        labels = {r["label"]: r for r in rows}
+        # per-(kernel, arch) register + spill rows; SASS rows only where dumped
+        self.assertEqual(labels["gemm_sol [sm_120]"]["value"], 168)
+        self.assertIn("tile 128x128x64", labels["gemm_sol [sm_120]"]["note"])
+        self.assertEqual(labels["gemm_sol [sm_121]"]["value"], 172)
+        self.assertEqual(labels["gemm_tail [sm_120] spill bytes"]["value"], 20)
+        self.assertIn("gemm_sol [sm_121] SASS instrs", labels)
+        self.assertNotIn("gemm_tail [sm_120] SASS instrs", labels)
+        heads = [h for h in self.report["headroom"]
+                 if h.get("tool_kind") == "cuda-xray:tile-ir"]
+        self.assertEqual(heads[0]["label"], "Tile IR provenance share")
+        self.assertEqual((heads[0]["value"], heads[0]["ceiling"]), (2, 3))
+        flags = " ".join(self.report["flags"])
+        self.assertIn("no Tile IR provenance", flags)
+        self.assertIn("gemm_tail [sm_120]: 20 B spill", flags)
+        unk = [u["kernel"] for u in self.report["evidence"]["unknowns"]
+               if u["what"] == "SASS instruction mix"]
+        self.assertIn("gemm_tail [sm_120]", unk)
+
+    def test_cuda_safe_kernel_gate_rows(self):
+        rows = [a for a in self.report["attribution"]
+                if a.get("tool_kind") == "cuda-xray:safe-kernel"]
+        labels = {r["label"]: r for r in rows}
+        self.assertEqual(labels["spill bytes"]["value"], 0)
+        self.assertEqual(labels["cuBLASLt parity max_abs_err"]["value"], 0.00042)
+        self.assertEqual(labels["parity elements checked"]["value"], 1048576)
+        self.assertEqual(labels["registers"]["value"], 168)
+        self.assertEqual(labels["safe kernel throughput"]["unit"], "GFLOP/s")
+        heads = {h["label"]: h for h in self.report["headroom"]
+                 if h.get("tool_kind") == "cuda-xray:safe-kernel"}
+        self.assertEqual(heads["safe kernel vs cuBLASLt"]["value"], 96.4)
+        margin = heads["cuBLASLt parity margin"]
+        self.assertEqual((margin["value"], margin["ceiling"]), (0.00042, 0.01))
+        self.assertAlmostEqual(margin["headroom_pct"], 95.8)
+        # a clean PASS emits no gate flags from this receipt
+        self.assertFalse(any(f.startswith("[safe-kernel]")
+                             for f in self.report["flags"]))
 
     def test_evidence_envelope_present_and_partitioned(self):
         ev = self.report["evidence"]
@@ -304,10 +345,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 34)
+        self.assertEqual(s["counts"]["receipts"], 36)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 34)
+        self.assertEqual(len(s["tools"]), 36)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -365,7 +406,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 34)
+        self.assertEqual(out["counts"]["receipts"], 36)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:
