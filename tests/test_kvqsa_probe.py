@@ -84,6 +84,33 @@ class SwaFullFindings(unittest.TestCase):
         rules = [f["rule"] for f in report["findings"]]
         self.assertNotIn(kq.RULE_SWA_FULL_MEASURED, rules)
 
+    def test_measured_allocation_on_global_only_model_is_clean(self):
+        # No SWA layers -> optimal == full; a full allocation is the correct size.
+        report = kq.probe(telemetry(
+            model={**MODEL, "swa_layers": 0, "swa_window": 0},
+            swa_full=True, measured_kv_bytes=FULL))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["findings"], [])
+
+    def test_measured_allocation_on_short_context_model_is_clean(self):
+        # swa_window >= context_tokens -> optimal == full (wasted_bytes == 0).
+        report = kq.probe(telemetry(
+            model={**MODEL, "swa_window": 32768},
+            swa_full=True, measured_kv_bytes=FULL))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["findings"], [])
+
+    def test_measured_full_with_swa_full_off_still_flags_live_bloat(self):
+        report = kq.probe(telemetry(model=MODEL, swa_full=False,
+                                    measured_kv_bytes=FULL))
+        rules = [f["rule"] for f in report["findings"]]
+        self.assertEqual(rules, [kq.RULE_SWA_FULL_MEASURED])
+
+    def test_model_without_swa_full_defaults_to_off(self):
+        report = kq.probe(telemetry(model=MODEL))
+        self.assertTrue(report["ok"])
+        self.assertIs(report["kv"]["swa_full"], False)
+
     def test_bloat_threshold_is_honored(self):
         report = kq.probe(telemetry(model=MODEL, swa_full=True,
                                     swa_bloat_threshold=4.0))
@@ -116,6 +143,20 @@ class HadamardDrift(unittest.TestCase):
             "drift_threshold": 0.9999,
             "layers": [{"layer": 3, "cosine": 0.9998}]}))
         self.assertFalse(report["ok"])
+
+    def test_negative_cosine_is_drift_not_a_malformed_receipt(self):
+        # A sign-flipped Hadamard rotation yields cosine in [-1, 0): a finding,
+        # not a ProbeError (exit 2).
+        report = kq.probe(telemetry(hadamard={
+            "layers": [{"layer": 3, "cosine": -0.2}]}))
+        self.assertFalse(report["ok"])
+        self.assertEqual([f["rule"] for f in report["findings"]],
+                         [kq.RULE_HADAMARD_DRIFT])
+        self.assertEqual(report["hadamard"]["worst_cosine"], -0.2)
+
+    def test_cosine_below_negative_one_is_an_error(self):
+        with self.assertRaises(kq.ProbeError):
+            kq.probe(telemetry(hadamard={"layers": [{"layer": 0, "cosine": -1.5}]}))
 
     def test_cosine_above_one_is_an_error(self):
         with self.assertRaises(kq.ProbeError):
@@ -193,6 +234,10 @@ class PackedInt4Guard(unittest.TestCase):
         with self.assertRaises(kq.ProbeError):
             kq.probe(telemetry(throughput={"decode_tps": 1.0}))
 
+    def test_throughput_without_a_measured_phase_is_an_error(self):
+        with self.assertRaises(kq.ProbeError):
+            kq.probe(telemetry(throughput={"format": "packed-int4"}))
+
 
 class ProbeEnvelope(unittest.TestCase):
     def test_empty_receipt_is_ok_with_null_sections(self):
@@ -255,6 +300,16 @@ class Cli(unittest.TestCase):
             with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 cli.main(["kvqsa-probe", str(path)])
             self.assertEqual(cm.exception.code, 2)
+
+    def test_negative_cosine_exits_one_not_two(self):
+        with TemporaryDirectory() as tmp:
+            path = _write(tmp, telemetry(hadamard={
+                "layers": [{"layer": 3, "cosine": -0.2}]}))
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+                cli.main(["kvqsa-probe", str(path)])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn(kq.RULE_HADAMARD_DRIFT, out.getvalue())
 
 
 if __name__ == "__main__":

@@ -23,8 +23,9 @@ it checks the four failure shapes that silently erase the sparse/KV wins.
        floor; prefill and decode are guarded separately because the
        packed-unpack cost lands differently on each.
 
-Telemetry receipt (all sections optional except ``model`` when ``swa_full``
-is set; sections not present are skipped)::
+Telemetry receipt (all sections optional; the ``kv`` section is checked when
+``model`` is present, and ``swa_full`` defaults to ``false``; sections not
+present are skipped.  ``throughput`` requires at least one measured phase)::
 
     {
       "schema": "coreglass/kvqsa-telemetry/v1",
@@ -44,6 +45,10 @@ is set; sections not present are skipped)::
                      "baseline_decode_tps": 42.0,
                      "max_phase_regression": 0.10}
     }
+
+Tunables (optional): ``swa_bloat_threshold`` defaults to 1.25,
+``hadamard.drift_threshold`` to 0.995, ``throughput.max_phase_regression``
+to 0.10.
 
 Usage: ``coreglass kvqsa-probe <telemetry.json>`` prints one line per check
 and exits 1 when any finding fires.
@@ -146,6 +151,8 @@ def _check_swa(telemetry: dict[str, Any], findings: list[dict[str, Any]]) -> dic
     raw_model = telemetry.get("model")
     if swa_full is None and raw_model is None:
         return None
+    if swa_full is None:
+        swa_full = False
     if not isinstance(swa_full, bool):
         raise ProbeError("swa_full must be a boolean")
     if not isinstance(raw_model, dict):
@@ -169,12 +176,17 @@ def _check_swa(telemetry: dict[str, Any], findings: list[dict[str, Any]]) -> dic
     if measured is not None:
         measured = _int(measured, "measured_kv_bytes")
         fp["measured_kv_bytes"] = measured
-        if swa_full and measured >= MEASURED_MATCH_FRACTION * fp["full_bytes"]:
+        # Only a model that can actually save bytes (some SWA layers, ratio above
+        # the bloat threshold) has a full-context allocation to flag: an all-global
+        # or short-context model (bloat_ratio == 1.0, wasted_bytes == 0) is correct.
+        bloated = fp["swa_layers"] > 0 and fp["bloat_ratio"] > threshold
+        if bloated and measured >= MEASURED_MATCH_FRACTION * fp["full_bytes"]:
             findings.append({
                 "rule": RULE_SWA_FULL_MEASURED,
                 "detail": (f"measured KV allocation {measured} B matches the full-context "
-                           f"footprint {fp['full_bytes']} B: the live cache is bloated, "
-                           f"not just the config"),
+                           f"footprint {fp['full_bytes']} B on a {fp['bloat_ratio']:.2f}x "
+                           f"bloat-capable model (swa_full={'on' if swa_full else 'off'}): "
+                           f"the live cache is bloated, not just the config"),
             })
     return fp
 
@@ -202,7 +214,7 @@ def _check_hadamard(telemetry: dict[str, Any], findings: list[dict[str, Any]]) -
             raise ProbeError(f"duplicate hadamard layer id {name}")
         seen.add(name)
         cosine = _float(entry.get("cosine"), f"hadamard layer {name}.cosine",
-                        maximum=1.0)
+                        minimum=-1.0, maximum=1.0)
         drifted = cosine < threshold
         row = {"layer": name, "cosine": cosine, "drifted": drifted}
         layers.append(row)
@@ -284,6 +296,9 @@ def _check_throughput(telemetry: dict[str, Any], findings: list[dict[str, Any]])
                            f"{raw.get('baseline_format', 'baseline')} {base:g} tok/s, "
                            f"below the {1.0 - max_reg:.0%} floor (#15724)"),
             })
+    if not phases:
+        raise ProbeError("throughput must include at least one measured phase "
+                         "(prefill_tps/baseline_prefill_tps or decode_tps/baseline_decode_tps)")
     return {"format": fmt, "baseline_format": raw.get("baseline_format"),
             "max_phase_regression": max_reg, "phases": phases}
 
