@@ -349,7 +349,9 @@ def test_probe_real_server_ignoring_range_fails_closed():
         report = rh.probe(server.url)
     assert report["ok"] is False
     assert report["findings"][0]["kind"] == "range_unsupported"
-    assert report["probe"]["requests"] == 1, "only the 8-byte head probe may be attempted"
+    assert report["probe"]["requests"] == 1, (
+        "only the 8-byte head probe may be attempted"
+    )
     assert report["probe"]["bytes_fetched"] == 0
 
 
@@ -429,3 +431,19 @@ def test_run_survives_mid_probe_range_unsupported(range_url, monkeypatch):
     assert doc["ok"] is False
     assert doc["probes"][0]["ok"] is False
     assert doc["probes"][0]["findings"][0]["kind"] == "probe_error"
+
+
+def test_probe_path_reports_original_strided_expert_indices(range_url):
+    """w7M round 2: the PROBE path must forward sampled row indices so
+    router_duplicate names true expert ids, not 0..n-1 over fetched rows."""
+    # 128 experts -> probe stride 4 (MAX_ROW_PROBES_PER_TENSOR=32); sampled
+    # experts are 0,4,...,124 so the duplicate pair must be even ids.
+    experts = 128
+    router = [[float(e + c + 1) for c in range(8)] for e in range(experts)]
+    router[124] = list(router[120])  # both stride-4 sampled: true ids 120/124
+    tensors = {"moe.router.weight": ("F32", [experts, 8], f32_rows(router))}
+    data = build_safetensors(tensors)
+    with RangeServer(data) as server:
+        report = rh.probe(server.url, max_probe_bytes=2**30)
+    dup = next(f for f in report["findings"] if f["kind"] == "router_duplicate")
+    assert dup["experts"] == [120, 124]

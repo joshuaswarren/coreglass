@@ -16,7 +16,7 @@ import json
 import math
 import struct
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
@@ -109,18 +109,26 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 
 def check_router(
-    name: str, blob: bytes, experts: int, width: int, dtype: str = "F32"
+    name: str,
+    blob: bytes,
+    experts: int,
+    width: int,
+    dtype: str = "F32",
+    indices: Sequence[int] | None = None,
 ) -> list[dict[str, Any]]:
     """MoE router health over expert rows: starvation, skew and duplicate experts.
 
     Cosine sampling is strided so wide routers cost a bounded number of comparisons.
+    `experts` is the number of rows in `blob`; `indices` maps row r to its
+    original expert position in the real router (defaults to 0..experts-1),
+    so strided or truncated sampling still reports true expert ids.
     """
     values = _decode(dtype, blob)
     rows = [values[e * width : (e + 1) * width] for e in range(experts)]
     norms = _row_norms(rows)
-    # Row r of `rows` is expert indices[r] of the real router: strided or
-    # truncated sampling must report original expert positions, not 0..n-1.
-    indices = list(range(experts))
+    indices = list(indices) if indices is not None else list(range(experts))
+    if len(indices) != experts:
+        raise ValueError("indices length must match the fetched row count")
     findings: list[dict[str, Any]] = []
     starved = [e for e, norm in enumerate(norms) if norm == 0.0]
     if starved:
@@ -354,7 +362,12 @@ def probe(
         flattened = b"".join(rows_bytes)
         try:
             if "router" in lowered or "gate" in lowered:
-                findings.extend(check_router(name, flattened, row_total, width, dtype))
+                fetched_idx = sampled[:row_total]
+                findings.extend(
+                    check_router(
+                        name, flattened, row_total, width, dtype, indices=fetched_idx
+                    )
+                )
             if "norm" in lowered and len(shape) == 1:
                 findings.extend(check_rmsnorm_gamma(name, flattened, width, dtype))
             if (
