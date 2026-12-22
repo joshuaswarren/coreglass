@@ -240,6 +240,8 @@ def _xray_cmd(args, parser):
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
+    if args.diff and (args.device or args.tco_ref):
+        parser.error("--device and --tco-ref apply to a report, not --diff")
     if args.diff:
         report = None
         if args.bundle or args.summary or args.json:
@@ -268,7 +270,11 @@ def _xray_cmd(args, parser):
                     f"(threshold {args.ci_gate}%)\n")
                 raise SystemExit(3)
     else:
-        report = xray.ingest(args.paths)
+        tco_kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
+        try:
+            report = xray.ingest(args.paths, device=args.device, refs=args.tco_ref, tco_kw=tco_kw)
+        except ValueError as exc:
+            parser.error(str(exc))
         if args.bundle:
             Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
         if args.summary:
@@ -680,6 +686,13 @@ def _positive_int(text):
     return n
 
 
+def _non_negative_float(text):
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("must be a finite number >= 0")
+    return value
+
+
 def duration(text):
     """Seconds from '600', '45m', or '3h'."""
     scale = {"s": 1, "m": 60, "h": 3600}.get(text[-1:].lower())
@@ -845,6 +858,17 @@ def main(argv=None):
                         "gate scope (no baseline for a percent)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
+    x.add_argument("--device", metavar="NAME",
+                   help="stamp each measured tok/s attribution row with modeled tokens-per-dollar "
+                        "and effective cluster-cost multipliers: a TCO device key (apple_m5, rx_9070, ...) "
+                        "or a hardware-profile name/stem (m5-max, 'Apple M5 Max', rx7600, GB10, ...). "
+                        "When omitted, a receipt's own device metadata resolves the profile if it matches")
+    x.add_argument("--tco-ref", action="append", metavar="NAME", choices=tco.device_names(), default=None,
+                   help="TCO reference device (repeatable; default H100 + GB300)")
+    x.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS,
+                   help="TCO write-off window (default %(default)s = 3y 24/7)")
+    x.add_argument("--usd-per-kwh", type=_non_negative_float, default=tco.USD_PER_KWH,
+                   help="electricity price for TCO (default %(default)s)")
     x.add_argument("--validate", metavar="REPORT.json",
                    help="check one saved xray-report/v2 report or a single receipt against the "
                         "structured schema contract (coreglass/xray-schema/v1): required keys, "
@@ -1056,9 +1080,9 @@ def main(argv=None):
     ev.add_argument("--tco-ref", action="append", metavar="NAME",
                     choices=tco.device_names(), default=None,
                     help="TCO reference device (repeatable; default H100 + GB300)")
-    ev.add_argument("--amortization-hours", type=int, default=tco.AMORTIZATION_HOURS,
+    ev.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS,
                     help="TCO write-off window (default %(default)s = 3y 24/7)")
-    ev.add_argument("--usd-per-kwh", type=float, default=tco.USD_PER_KWH,
+    ev.add_argument("--usd-per-kwh", type=_non_negative_float, default=tco.USD_PER_KWH,
                     help="electricity price for TCO (default %(default)s)")
     ev.add_argument("--emit", type=Path, help="write the coreglass/eval/v1 receipt here")
     ev.add_argument("--json", action="store_true", help="print the eval receipt as JSON")
@@ -1072,8 +1096,8 @@ def main(argv=None):
                     help="device the rate was measured on")
     tc.add_argument("--ref", action="append", metavar="NAME", choices=tco.device_names(),
                     default=None, help="reference device (repeatable; default H100 + GB300)")
-    tc.add_argument("--amortization-hours", type=int, default=tco.AMORTIZATION_HOURS)
-    tc.add_argument("--usd-per-kwh", type=float, default=tco.USD_PER_KWH)
+    tc.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS)
+    tc.add_argument("--usd-per-kwh", type=_non_negative_float, default=tco.USD_PER_KWH)
     tc.add_argument("--json", action="store_true", help="print the coreglass/tco/v1 receipt")
     tc.set_defaults(fn=_tco_cmd, parser=tc)
 

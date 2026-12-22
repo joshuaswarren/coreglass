@@ -219,7 +219,18 @@ headroom (largest factor first), one timeline row per traced device, and compile
 coreglass xray cuda-analyze.json metal-analyze.json cpu-receipt.json shaderdb.log census/analysis-ctx512.json
 coreglass xray gpu-profile.ndjson ane-run.log plan.json      # a Vulkan trace, ANE timings, an ANE compile plan
 coreglass xray --validate report.json                       # check a saved report against the JSON contract
+coreglass xray llmprobe.json --device rx9070                # measured tok/s + modeled tokens/$ multipliers
 ```
+
+`--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
+(`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
+and the effective cluster-cost multiplier against the H100/GB300 references (a top-level `tco` block states the
+assumptions once; `--tco-ref`, `--amortization-hours` must be >= 1, `--usd-per-kwh` must be >= 0, and both
+override the defaults). NAME takes a TCO device key or the exact hardware-profile name/stem listed in the cost
+table (`apple_m1`/`apple_m2`/`apple_m5`, `b60`, `rx9070`, `rx7600`, `gb10`, `rtx_5060_ti`); a tier variant the
+table does not price (an Ultra or Max Mac, an H100 PCIe/NVL) is refused instead of borrowing its family's base
+price, and a receipt with no positive tok/s row gets an empty, flagged block rather than a fabricated multiplier.
+Without `--device`, a receipt's own device/chip metadata resolves the profile when it matches.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt

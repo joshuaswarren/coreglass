@@ -39,7 +39,7 @@ to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
 
 import math
 
-from coreglass import xray
+from coreglass import tco, xray
 
 SCHEMA = "coreglass/xray-schema/v1"
 
@@ -149,6 +149,14 @@ def attribution_row(findings, row, path):
                  f"tool_kind {kind!r} does not start with tool_name {name!r} + ':'")
     _optional(findings, row, "note", path,
               lambda v, p: _field(findings, {"note": v}, "note", path, kinds=_STR_ANY))
+    modeled = row.get("tco")
+    if modeled is not None:
+        if not isinstance(modeled, dict):
+            _finding(findings, f"{path}.tco",
+                     f"expected a TCO row object, got {type(modeled).__name__}")
+        elif modeled.get("prov") != "modeled":
+            _finding(findings, f"{path}.tco.prov",
+                     f"prov {modeled.get('prov')!r} is not 'modeled'")
 
 
 def headroom_row(findings, row, path):
@@ -324,8 +332,60 @@ def report_findings(report, *, path="$"):
             _finding(findings, f"{path}.evidence",
                      f"missing evidence key(s): {', '.join(missing)}")
         _evidence(findings, evidence, f"{path}.evidence")
+    _tco_block(findings, report, path)
     _cross_checks(findings, report)
     return findings
+
+
+def _tco_block(findings, report, path):
+    """The optional `tco` receipt: modeled tokens-per-dollar multipliers attached
+    next to measured tok/s rows. Multipliers are always `prov: modeled` — a row
+    that claims otherwise is an error, and a device outside the declared cost
+    table is refused rather than priced by guesswork."""
+    block = report.get("tco")
+    if block is None:
+        return
+    if not isinstance(block, dict):
+        _finding(findings, f"{path}.tco",
+                 f"expected a TCO receipt object, got {type(block).__name__}")
+        return
+    if block.get("schema") != tco.SCHEMA:
+        _finding(findings, f"{path}.tco.schema",
+                 f"schema {block.get('schema')!r} is not {tco.SCHEMA!r}")
+    if block.get("prov") != "modeled":
+        _finding(findings, f"{path}.tco.prov", f"prov {block.get('prov')!r} is not 'modeled'")
+    rows = block.get("rows")
+    if not isinstance(rows, list):
+        _finding(findings, f"{path}.tco.rows", "expected a list of TCO rows")
+        return
+    for i, row in enumerate(rows):
+        rpath = f"{path}.tco.rows[{i}]"
+        if not isinstance(row, dict):
+            _finding(findings, rpath, f"expected a TCO row object, got {type(row).__name__}")
+            continue
+        if row.get("device") not in tco.DEVICES:
+            _finding(findings, f"{rpath}.device",
+                     f"device {row.get('device')!r} is not a TCO device; known: "
+                     f"{', '.join(tco.device_names())}")
+        if row.get("prov") != "modeled":
+            _finding(findings, f"{rpath}.prov", f"prov {row.get('prov')!r} is not 'modeled'")
+        for key in ("tok_s", "tokens_per_dollar"):
+            value = row.get(key)
+            if value is not None and not _is_num(value):
+                _finding(findings, f"{rpath}.{key}",
+                         f"expected a finite number or null, got {value!r}")
+        vs = row.get("vs")
+        if not isinstance(vs, dict):
+            _finding(findings, f"{rpath}.vs", "expected a reference map object")
+            continue
+        for ref, m in vs.items():
+            if not isinstance(m, dict):
+                _finding(findings, f"{rpath}.vs.{ref}", "expected a reference object")
+                continue
+            mult = m.get("effective_cluster_cost_multiplier")
+            if mult is not None and not _is_num(mult):
+                _finding(findings, f"{rpath}.vs.{ref}.effective_cluster_cost_multiplier",
+                         f"expected a finite number or null, got {mult!r}")
 
 
 def _cross_checks(findings, report):

@@ -140,7 +140,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline
+from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline, tco
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -4636,8 +4636,37 @@ def parse(path):
     return None
 
 
-def ingest(paths):
-    """Parse every receipt; returns the xray report dict."""
+def _tok_s_rate(row):
+    """The rate a TCO multiplier can price: a finite positive tok/s attribution
+    row, else None (zero or absent rates stay unpriced, never fabricated)."""
+    if row.get("unit") != "tok/s":
+        return None
+    value = row.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value if value > 0 else None
+
+
+def _record_device(rec):
+    """The TCO device key a record's own metadata names (device/chip fields a
+    receipt carries), or None when nothing in it resolves to a known part.
+    `host` is deliberately not read: a host name is where a run happened, not
+    which device it measured."""
+    meta = rec.get("meta") or {}
+    for key in ("device", "device_name", "gpu", "chip", "chip_id"):
+        value = meta.get(key)
+        if isinstance(value, dict):
+            value = value.get("display_name") or value.get("name") or value.get("chip_id")
+        device = tco.device_for_profile(value) if isinstance(value, str) else None
+        if device:
+            return device
+    return None
+
+
+def ingest(paths, device=None, refs=None, tco_kw=None):
+    """Parse every receipt; returns the xray report dict. `device` names the
+    hardware profile or TCO device to price measured tok/s rows against; when
+    omitted, a receipt's own device metadata is used when it resolves."""
     records, skipped = [], []
     for p in paths:
         try:
@@ -4649,20 +4678,38 @@ def ingest(paths):
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
-    return build_report(records, skipped)
+    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw)
 
 
-def build_report(records, skipped):
+def build_report(records, skipped, device=None, refs=None, tco_kw=None):
+    resolved_device = None
+    if device is not None:
+        resolved_device = tco.device_for_profile(device)
+        if resolved_device is None:
+            raise ValueError(
+                f"unknown TCO device or hardware profile {device!r}; known devices: "
+                f"{', '.join(tco.device_names())}")
+    ref_list = list(refs or tco.DEFAULT_REFS)
+    kw = dict(tco_kw or {})
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled = [], [], []
+    tco_rows = []
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
+        rec_device = resolved_device or _record_device(rec)
         tools.append(tool_kind)
         for row in rec["attribution"]:
             row.setdefault("prov", "measured")
             row.setdefault("tool", tool_kind)          # v2 value, unchanged
             row.setdefault("tool_name", rec["tool"])   # bare name, for grouping
             row.setdefault("tool_kind", tool_kind)     # flavor key, for filtering
+            row.pop("tco", None)                       # a prior build never leaks in
+            rate = _tok_s_rate(row)
+            if rate is not None and rec_device is not None:
+                modeled = tco.tco_row(rate, rec_device, refs=ref_list, **kw)
+                row["tco"] = modeled
+                tco_rows.append({"label": row.get("label"), "component": row.get("component"),
+                                 "tool_kind": tool_kind, "src": row.get("src"), **modeled})
             attribution.append(row)
         for row in rec["headroom"]:
             row.setdefault("tool", tool_kind)
@@ -4707,9 +4754,15 @@ def build_report(records, skipped):
         limitations.append(f"{s['src']}: {s['error']}")
     evidence = {"observations": observations, "inferences": inferences,
                 "unknowns": unknowns, "limitations": limitations}
-    return {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
-            "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
-            "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
+              "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
+              "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if resolved_device is not None or tco_rows:
+        report["tco"] = tco.tco_receipt(tco_rows, refs=ref_list, **kw)
+        if resolved_device is not None and not tco_rows:
+            report["flags"].append(
+                "--device given but no measured tok/s attribution rows: tco block is empty")
+    return report
 
 
 SUMMARY_SCHEMA = "coreglass/xray-summary/v1"
@@ -4753,14 +4806,17 @@ def summarize(report, top=10):
                        "p99_us": t.get("p99_us"), "tool": t.get("tool"),
                        "tool_name": t.get("tool_name"),
                        "tool_kind": t.get("tool_kind"), "src": t.get("src")})
-    return {"schema": SUMMARY_SCHEMA, "tools": report["tools"], "sources": report["sources"],
-            "counts": {"receipts": len(report["tools"]), "attribution": len(report["attribution"]),
-                       "headroom": len(report["headroom"]), "timeline": len(report["timeline"]),
-                       "compile": len(report["compile"]), "skipped": len(report["skipped"])},
-            "bottlenecks": [{"rank": i + 1, **b} for i, b in enumerate(bottlenecks)],
-            "headroom": [{"rank": i + 1, **h} for i, h in enumerate(headroom)],
-            "tracks": [{"rank": i + 1, **t} for i, t in enumerate(tracks)],
-            "caveats": report["flags"], "skipped": report["skipped"]}
+    summary = {"schema": SUMMARY_SCHEMA, "tools": report["tools"], "sources": report["sources"],
+               "counts": {"receipts": len(report["tools"]), "attribution": len(report["attribution"]),
+                          "headroom": len(report["headroom"]), "timeline": len(report["timeline"]),
+                          "compile": len(report["compile"]), "skipped": len(report["skipped"])},
+               "bottlenecks": [{"rank": i + 1, **b} for i, b in enumerate(bottlenecks)],
+               "headroom": [{"rank": i + 1, **h} for i, h in enumerate(headroom)],
+               "tracks": [{"rank": i + 1, **t} for i, t in enumerate(tracks)],
+               "caveats": report["flags"], "skipped": report["skipped"]}
+    if isinstance(report.get("tco"), dict):
+        summary["tco"] = report["tco"]
+    return summary
 
 
 DIFF_SCHEMA = "coreglass/xray-diff/v1"
@@ -5039,6 +5095,27 @@ def markdown(report, title="xray"):
             note = _cell(a.get("note"))
             lines.append(f"| {share} | {_fmt(a['value'], a['unit'])} | {_cell(a['component'])} | "
                          f"{_cell(a['label'])} | {note} | `{a['src']}` |")
+        lines.append("")
+    tco_block = report.get("tco")
+    if isinstance(tco_block, dict) and tco_block.get("rows"):
+        refs = list(tco_block.get("refs") or [])
+        lines.append("## Throughput per dollar (modeled)")
+        lines.append("tok/s is measured; $/hr, tokens/$ and the multipliers are modeled against "
+                     + ", ".join(refs) + ".")
+        lines.append("| tok/s | device | $/hr | tokens/$ | " + " | ".join(f"vs {r}" for r in refs)
+                     + " | label | src |")
+        lines.append("|" + "---|" * (6 + len(refs)))
+        for r in tco_block["rows"]:
+            vs = r.get("vs") or {}
+            mults = []
+            for ref in refs:
+                m = (vs.get(ref) or {}).get("effective_cluster_cost_multiplier")
+                mults.append(f"x{m:g}" if isinstance(m, (int, float)) and not isinstance(m, bool) else "–")
+            tpd = r.get("tokens_per_dollar")
+            tpd_s = f"{tpd:,.0f}" if isinstance(tpd, (int, float)) and not isinstance(tpd, bool) else "–"
+            lines.append(f"| {_fmt(r.get('tok_s'), 'tok/s')} | {_cell(r.get('device'))} | "
+                         f"${r.get('cost_per_hour_usd')}/hr | {tpd_s} | " + " | ".join(mults) +
+                         f" | {_cell(r.get('label'))} | `{r.get('src')}` |")
         lines.append("")
     if report["timeline"]:
         show = lambda v, unit="": "–" if v is None else f"{v:g}{unit}"

@@ -19,9 +19,20 @@ tokens_per_dollar(ref): 5.0 means the device delivers five times the
 tokens per dollar of the reference — i.e. the reference's per-token cost
 is 5x the device's. It says nothing about absolute speed; the raw tok/s
 stays in the same row.
+
+`coreglass xray --device NAME` stamps the same modeled multipliers next to
+every measured `tok/s` attribution row (report block `tco` plus a `tco` object
+on the row). NAME may be a DEVICES key or a hardware-profile name / profile
+stem ("rx9070", "b60", "GB10", "Apple M5", ...) — `device_for_profile` maps
+the exact names the cost table describes and returns None for anything else
+(an Ultra/Max/Pro tier, a different H100 variant, a card not in the table)
+rather than guessing a price onto the wrong part.
 """
 
 from __future__ import annotations
+
+import math
+import re
 
 SCHEMA = "coreglass/tco/v1"
 AMORTIZATION_HOURS = 3 * 365 * 24
@@ -43,15 +54,69 @@ DEVICES = {
 }
 DEFAULT_REFS = ("h100_sxm", "gb300_nvl72")
 
+# Hardware-profile names and profile stems (coreglass/profiles/*.json) mapped
+# to DEVICES keys. Each entry lists only the exact names it prices; the whole
+# normalised string must match (runs of non-alphanumerics collapse to one
+# space). A tier variant — Apple M1 Ultra / M5 Max, H100 PCIe/NVL, a card the
+# table does not list — matches nothing and resolves to None instead of
+# borrowing its family's base-machine price.
+PROFILE_ALIASES = {
+    "apple_m1": ("apple m1",),
+    "apple_m2": ("apple m2",),
+    "apple_m5": ("apple m5",),
+    "arc_b60": ("intel arc pro b60", "arc pro b60", "arc b60", "b60"),
+    "rx_9070": ("amd radeon rx 9070", "radeon rx 9070", "rx 9070", "rx9070"),
+    "rx_7600": ("amd radeon rx 7600", "radeon rx 7600", "rx 7600", "rx7600"),
+    "gb10": ("nvidia dgx spark gb10", "dgx spark gb10", "dgx spark", "gb10"),
+    "rtx_5060_ti": ("nvidia geforce rtx 5060 ti", "geforce rtx 5060 ti",
+                    "rtx 5060 ti", "rtx5060ti", "5060 ti", "5060ti"),
+    "h100_sxm": ("nvidia h100 sxm", "h100 sxm"),
+    "gb300_nvl72": ("nvidia gb300 nvl72", "gb300 nvl72"),
+}
+
+
+def _normalise(name):
+    return re.sub(r"[^a-z0-9]+", " ", str(name).lower()).strip()
+
+
+def _profile_lookup():
+    lookup = {}
+    for device, aliases in PROFILE_ALIASES.items():
+        for alias in (*aliases, _normalise(device)):
+            lookup[_normalise(alias)] = device
+    return lookup
+
+
+PROFILE_LOOKUP = _profile_lookup()
+
 
 def device_names():
     return sorted(DEVICES)
+
+
+def device_for_profile(name):
+    """Resolve a hardware-profile name, profile stem, or DEVICES key to the
+    DEVICES key whose exact name it matches. Returns None for anything else —
+    a Max/Ultra tier or a different card variant gets no multiplier rather
+    than a price borrowed from a cheaper machine."""
+    if not isinstance(name, str):
+        return None
+    low = name.strip().lower()
+    if low in DEVICES:
+        return low
+    return PROFILE_LOOKUP.get(_normalise(name))
 
 
 def cost_per_hour_usd(name, amort_hours=AMORTIZATION_HOURS,
                       usd_per_kwh=USD_PER_KWH):
     if name not in DEVICES:
         raise ValueError(f"unknown device {name!r}; known: {', '.join(device_names())}")
+    if (isinstance(amort_hours, bool) or not isinstance(amort_hours, (int, float))
+            or not math.isfinite(amort_hours) or amort_hours < 1):
+        raise ValueError(f"amortization hours must be >= 1, got {amort_hours!r}")
+    if (isinstance(usd_per_kwh, bool) or not isinstance(usd_per_kwh, (int, float))
+            or not math.isfinite(usd_per_kwh) or usd_per_kwh < 0):
+        raise ValueError(f"usd_per_kwh must be >= 0, got {usd_per_kwh!r}")
     price, watts, overhead = DEVICES[name]
     return (price / amort_hours + watts / 1000.0 * usd_per_kwh) * overhead
 
