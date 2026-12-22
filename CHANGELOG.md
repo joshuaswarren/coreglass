@@ -23,6 +23,12 @@
 
 ### Fixed
 
+- `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
+  so it showed up as the top bottleneck and cut every kernel's share. Only the
+  pass time outside dispatches counts now, in metal-xray timelines and in its
+  Perfetto exports. `gpu.wait*` and `gpu.idle` no longer count as GPU busy.
+- `xray` on a metal-xray stream report names each variant of a Metal 4 kernel by
+  its function constants when the kernel appears more than once.
 - `xray --context-meter` on macOS used total RAM as the limit unless
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize

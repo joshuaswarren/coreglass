@@ -252,7 +252,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
-| metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes |
+| metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes. A `gpu.pass` counts only outside its dispatches; `gpu.wait*` and `gpu.idle` are shown but are not busy time |
 | metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
 | cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel, dominant warp stall with the stall-to-transform hint, L1/L2 hit and DRAM bytes |
 | cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
