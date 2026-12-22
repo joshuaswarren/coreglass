@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from coreglass import baselines
 
@@ -40,6 +41,17 @@ class KnnBaseline(unittest.TestCase):
         result = baselines.knn_baseline(rows)
         self.assertEqual(result["accuracy"], 1.0)
 
+    def test_the_outcome_is_never_a_feature(self):
+        # score is the label's source here: as a feature it would make the floor perfect with no signal.
+        rows = [{"id": f"s{i}", "score": score} for i, score in enumerate([0, 0, 1, 1])]
+        result = baselines.knn_baseline(rows)
+        self.assertIsNone(result["accuracy"])
+        self.assertEqual(result["skipped"], 4)
+        labelled = [{"label": "a", "score": 0.0, "x": 0.0}, {"label": "a", "score": 0.0, "x": 0.1},
+                    {"label": "b", "score": 1.0, "x": 0.05}, {"label": "b", "score": 1.0, "x": 0.06}]
+        self.assertEqual(baselines._features(labelled[0]), [0.0])
+        self.assertLess(baselines.knn_baseline(labelled)["accuracy"], 1.0)
+
     def test_rows_without_features_are_skipped(self):
         result = baselines.knn_baseline([{"label": "a"}, {"label": "b"}])
         self.assertIsNone(result["accuracy"])
@@ -71,6 +83,14 @@ class WordgramBaseline(unittest.TestCase):
         ]
         result = baselines.wordgram_baseline(rows, n=1)
         self.assertLessEqual(result["accuracy"], baselines.majority_baseline(rows)["accuracy"])
+
+    def test_the_backoff_majority_comes_from_the_training_fold(self):
+        # The only training row has the other label and no shared word: leave-one-out must score 0.
+        rows = [{"label": "A", "text": "red apple"}, {"label": "B", "text": "blue sky"}]
+        for n in (1, 2):
+            self.assertEqual(baselines.wordgram_baseline(rows, n=n)["accuracy"], 0.0)
+        same = [{"label": "A", "text": "red apple"}, {"label": "A", "text": "blue sky"}]
+        self.assertEqual(baselines.wordgram_baseline(same, n=1)["accuracy"], 1.0)
 
     def test_bad_n_raises(self):
         with self.assertRaises(ValueError):
@@ -112,6 +132,34 @@ class ContaminationAudit(unittest.TestCase):
         result = baselines.contamination_audit(records)
         self.assertEqual(result["skipped"], 1)
         self.assertTrue(result["ok"])
+
+    def test_a_long_shared_prefix_is_judged_on_the_full_records(self):
+        # 519 shared words, then 1,024 words of each record's own: full 8-gram Jaccard is 512/2560 = 0.2,
+        # though the first 512 shingles of each are identical.
+        prefix = [f"p{i}" for i in range(519)]
+        records = [{"id": tag, "text": " ".join(prefix + [f"{tag}{i}" for i in range(1024)])} for tag in "ab"]
+        result = baselines.contamination_audit(records)
+        self.assertTrue(result["ok"], result["findings"])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["near_duplicates"], [])
+
+    def test_a_long_near_duplicate_is_still_found(self):
+        words = [f"w{i}" for i in range(2000)]
+        records = [{"id": "a", "text": " ".join(words)}, {"id": "b", "text": " ".join(words + ["tail"])}]
+        result = baselines.contamination_audit(records)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["near_duplicates"][0]["ids"], ["a", "b"])
+
+    def test_too_many_candidate_pairs_is_incomplete_not_clean(self):
+        # Five records that share every band would make 10 pairs; a budget of 3 cannot hold them.
+        records = [{"id": f"r{i}", "text": f"one two three four five six seven eight x{i}"} for i in range(5)]
+        with mock.patch.object(baselines, "MAX_CANDIDATE_PAIRS", 3), \
+                mock.patch.object(baselines, "_minhash", lambda shingles: (0,) * baselines._NUM_HASHES):
+            result = baselines.contamination_audit(records)
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["near_duplicates"], [])
+        self.assertTrue(any("audit incomplete" in f for f in result["findings"]))
 
     def test_truncation_is_reported(self):
         records = [{"id": f"r{i}", "text": f"unique text number {i}"} for i in range(3)]

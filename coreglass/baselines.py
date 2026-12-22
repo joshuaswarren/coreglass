@@ -11,23 +11,28 @@ Baselines (all computed from the eval rows themselves, never from a model):
   per-item score mean/std. A model score at or below the majority floor carries
   no signal beyond picking the most common label.
 - kNN floor: a 1-nearest-neighbour classifier over the receipt's own
-  (features, label) rows, scored with leave-one-out. It is an upper bound on
+  (features, label) rows, scored with leave-one-out. Outcome fields (``label``,
+  ``answer``, ``score``) are never features: ``score`` can be the label itself. It is an upper bound on
   what a no-model, pure-retrieval baseline can do with the same rows.
 - Word-gram baseline: most-common label per word n-gram (n=1 and n=2) with
-  backoff to the majority label, scored leave-one-out. A model that cannot beat
+  backoff to the training fold's majority label, scored leave-one-out. A model that cannot beat
   the word-gram floor has not learned anything the surface forms do not already
   give away.
 
 Contamination audit: records are hashed by SHA-256 and near-duplicate
 detection runs on word 8-gram shingles via MinHash-style banding (128 64-bit
-hashes, 16 bands of 8 rows). Records that share an ID, or that are near
+hashes, 32 bands of 4 rows). Every candidate pair is verified on its full
+shingle sets. Records that share an ID, or that are near
 duplicates (Jaccard >= 0.8) across *different* IDs, are flagged. The audit
 fails closed when two different IDs share identical text, or when a single
 record appears under more than one ID.
 
-Memory bound: the module holds at most ``MAX_RECORDS`` records and caps each
-record's shingle set at ``MAX_SHINGLES_PER_RECORD``. Larger inputs are
-truncated, and truncation is reported (never silently).
+Memory bound: the module holds at most ``MAX_RECORDS`` records, signs each
+record from at most ``MAX_SHINGLES_PER_RECORD`` shingles (a longer record's full
+set is rebuilt from its text only to verify a candidate pair), and keeps at most
+``MAX_CANDIDATE_PAIRS`` candidate pairs. Larger inputs are truncated, and an
+audit that could not check every pair says so (``complete`` false, ``ok``
+false) rather than passing or reporting contamination it did not verify.
 
 Schema: ``coreglass/baseline-audit/v1``. All reported numbers are computed from
 the supplied rows; nothing here is measured on hardware.
@@ -45,6 +50,7 @@ BASELINE_SCHEMA = "coreglass/baseline-audit/v1"
 # audit's working set bounded regardless of receipt size.
 MAX_RECORDS = 100_000
 MAX_SHINGLES_PER_RECORD = 512
+MAX_CANDIDATE_PAIRS = 2_000_000  # ~0.3 GiB of pair tuples in the candidate set
 _NUM_HASHES = 128
 _BANDS = 32
 _ROWS_PER_BAND = _NUM_HASHES // _BANDS  # 4
@@ -76,7 +82,7 @@ def _features(row):
     """Numeric feature vector: every non-label numeric field, in sorted key order."""
     vector = []
     for key in sorted(row):
-        if key in ("label", "answer", "id", "record_id", "text", "prompt", "output"):
+        if key in ("label", "answer", "score", "id", "record_id", "text", "prompt", "output"):
             continue
         value = _finite(row.get(key))
         if value is not None:
@@ -166,9 +172,12 @@ def wordgram_baseline(rows, n=2):
             labelled.append((label, _ngrams(_words(text), n)))
     if len(labelled) < 2:
         return {"n": n, "n_rows": len(labelled), "accuracy": None}
-    majority = Counter(label for label, _ in labelled).most_common(1)[0][0]
+    counts = Counter(label for label, _ in labelled)
     correct = 0
     for i, (label, grams) in enumerate(labelled):
+        # The backoff is the training fold's majority: the held-out row's own label must not count.
+        fold = counts - Counter([label])
+        majority = fold.most_common(1)[0][0]
         votes = Counter()
         for gram in grams:
             for j, (other_label, other_grams) in enumerate(labelled):
@@ -180,12 +189,18 @@ def wordgram_baseline(rows, n=2):
     return {"n": n, "n_rows": len(labelled), "accuracy": round(correct / len(labelled), 4)}
 
 
-def _shingles(text, n=8):
-    """Word n-gram shingles of a text; capped at MAX_SHINGLES_PER_RECORD."""
+def _shingles(text, n=8, cap=None):
+    """Word n-gram shingles of a text, from at most ``cap`` positions (all when None)."""
     words = _words(text)
     if len(words) < n:
         return set()
-    return {" ".join(words[i : i + n]) for i in range(min(MAX_SHINGLES_PER_RECORD, len(words) - n + 1))}
+    count = len(words) - n + 1
+    return {" ".join(words[i : i + n]) for i in range(count if cap is None else min(cap, count))}
+
+
+def _capped(text, n=8):
+    """Whether the signature of ``text`` was built from fewer positions than it has."""
+    return len(_words(text)) - n + 1 > MAX_SHINGLES_PER_RECORD
 
 
 def _mix64(value):
@@ -243,7 +258,7 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
         indexed.append((_id_of(record, index), str(text)))
     if not indexed:
         return {"schema": BASELINE_SCHEMA, "ok": False, "n_records": 0,
-                "skipped": skipped, "truncated": truncated,
+                "skipped": skipped, "truncated": truncated, "complete": False,
                 "exact_duplicates": [], "near_duplicates": [],
                 "findings": ["no record with text to audit"]}
     findings = []
@@ -256,7 +271,8 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
             exact.append({"text_sha256": digest, "ids": sorted(set(ids))})
             findings.append(
                 f"exact duplicate across ids: {sorted(set(ids))} share text {digest[:12]}")
-    shingle_sets = [(record_id, _shingles(text)) for record_id, text in indexed]
+    shingle_sets = [(record_id, _shingles(text, cap=MAX_SHINGLES_PER_RECORD)) for record_id, text in indexed]
+    capped = [_capped(text) for _, text in indexed]
     signatures = [_minhash(shingles) for _, shingles in shingle_sets]
     bands = {}
     for position, signature in enumerate(signatures):
@@ -266,15 +282,28 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
             key = (band, signature[band * _ROWS_PER_BAND : (band + 1) * _ROWS_PER_BAND])
             bands.setdefault(key, []).append(position)
     candidates = set()
+    complete = True
     for positions in bands.values():
+        # A bucket's pairs are counted before they are made: one shared band over many records must not
+        # grow the set past its budget (100,000 records in one bucket would be ~5e9 pairs).
+        if len(candidates) + len(positions) * (len(positions) - 1) // 2 > MAX_CANDIDATE_PAIRS:
+            complete = False
+            continue
         for i in range(len(positions)):
             for j in range(i + 1, len(positions)):
                 candidates.add((positions[i], positions[j]))
+    if not complete:
+        findings.append(
+            f"audit incomplete: candidate pairs exceed {MAX_CANDIDATE_PAIRS}; "
+            "near-duplicates were not checked for every pair")
     near = []
     for i, j in sorted(candidates):
         if indexed[i][0] == indexed[j][0]:
             continue
-        score = _jaccard(shingle_sets[i][1], shingle_sets[j][1])
+        # A capped signature only nominates the pair; the verdict is the full shingle sets' Jaccard.
+        a = _shingles(indexed[i][1]) if capped[i] else shingle_sets[i][1]
+        b = _shingles(indexed[j][1]) if capped[j] else shingle_sets[j][1]
+        score = _jaccard(a, b)
         if score >= near_dup_jaccard:
             near.append({"ids": [indexed[i][0], indexed[j][0]],
                          "jaccard": round(score, 4)})
@@ -282,7 +311,7 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
                 f"near-duplicate across ids: {indexed[i][0]} vs {indexed[j][0]} "
                 f"jaccard {score:.3f}")
     return {"schema": BASELINE_SCHEMA, "ok": not findings, "n_records": len(indexed),
-            "skipped": skipped, "truncated": truncated,
+            "skipped": skipped, "truncated": truncated, "complete": complete,
             "exact_duplicates": exact, "near_duplicates": near, "findings": findings}
 
 
