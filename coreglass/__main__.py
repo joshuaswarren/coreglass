@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, tco_diff, weights_audit, xray
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -44,6 +44,30 @@ def _abba_stats_cmd(args, parser):
 
 
 def _xray_cmd(args, parser):
+    if args.attest or args.attest_verify:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            if args.attest_verify:
+                doc = json.loads(Path(args.attest_verify).read_text(encoding="utf-8"))
+                ok = kernel_attest.check(doc)
+                print("attestation ok" if ok else "attestation failed")
+                raise SystemExit(0 if ok else 1)
+            if not args.attest_key:
+                parser.error("--attest requires --attest-key")
+            doc = kernel_attest.attest(
+                kernel_attest.load_profile(Path(args.attest)),
+                kernel_attest.load_seed(Path(args.attest_key)),
+                only=args.attest_kernel,
+            )
+        except (kernel_attest.AttestError, OSError, json.JSONDecodeError) as exc:
+            parser.error(f"attest: {exc}")
+        out = json.dumps(doc, indent=1) if args.json else kernel_attest.attest_text(doc)
+        if args.out:
+            Path(args.out).write_text(out + "\n")
+        print(out)
+        raise SystemExit(0)
     if args.audit_weights:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--audit-weights cannot be combined with receipt paths, --diff, --bundle, "
@@ -835,6 +859,17 @@ def main(argv=None):
                         "nested base-diff detector (e.g. vision_config.rope_parameters leaf edits), "
                         "and speculative drafter-tap layer collision check vs edited/abliterated "
                         "layer sets; coreglass/hf-forensics/v1 JSON with --json; exit 1 on findings")
+    x.add_argument("--attest", metavar="PROFILE.json",
+                   help="export an Ed25519-signed kernel-profile attestation "
+                        "(ISA, spill and occupancy) with a canonical little-endian "
+                        "float64 digest; coreglass/kernel-attest/v1 JSON with --json")
+    x.add_argument("--attest-key", metavar="SEED",
+                   help="with --attest: 32-byte Ed25519 seed as hex, or JSON seed_hex")
+    x.add_argument("--attest-kernel", metavar="NAME",
+                   help="with --attest: sign one named kernel instead of the whole profile")
+    x.add_argument("--attest-verify", metavar="ATTEST.json",
+                   help="check a kernel-attest/v1 document; exit 1 if the signature "
+                        "or canonical digest does not match")
     x.add_argument("--vulkan-stats", metavar="FILE", nargs="+",
                    help="parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation "
                         "logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B "
