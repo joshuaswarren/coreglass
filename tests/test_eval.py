@@ -484,6 +484,22 @@ class Wb294AttentionKld(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertTrue(any("length mismatch" in f for f in r["findings"]))
 
+    def test_rows_that_are_not_distributions_are_findings(self):
+        inf = float("inf")
+        for ref, cand, why in (([[]], [[]], "empty"),
+                               ([[1.0]], [[2.0]], "mass"),
+                               ([[0.5, 0.5]], [[inf, 0.0]], "non-finite"),
+                               ([[0.5, 0.5]], [[-0.5, 1.5]], "negative")):
+            r = evaluator.f32_attention_kld(ref, cand)
+            self.assertFalse(r["ok"], (ref, cand))
+            self.assertEqual(r["rows"], 0, (ref, cand))
+            self.assertTrue(any(why in f for f in r["findings"]), (why, r["findings"]))
+
+    def test_rounding_inside_the_mass_tolerance_still_scores(self):
+        r = evaluator.f32_attention_kld([[0.3333333, 0.3333333, 0.3333333]], [[1 / 3, 1 / 3, 1 / 3]])
+        self.assertTrue(r["ok"], r)
+        self.assertGreaterEqual(r["kld_mean_nats"], -1e-6)
+
     def test_nan_row_is_finding(self):
         r = evaluator.f32_attention_kld([[0.5, float("nan")]], [[0.5, 0.5]])
         self.assertFalse(r["ok"])

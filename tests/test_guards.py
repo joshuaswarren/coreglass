@@ -1244,6 +1244,27 @@ class Wb294NanStaticGuard(unittest.TestCase):
         self.assertEqual(len(guards.scan_nan_swallow(fl, "k.cu")), 1)
         self.assertEqual(guards.scan_nan_swallow(idx, "k.cu"), [])
 
+    def test_the_recommended_bit_test_is_not_a_sentinel(self):
+        # ffastmath-isnan recommends this exact mask; it must not trip the sentinel rule.
+        for src in ("bool bad = (bits & 0x7fffffff) > 0x7f800000;\n",
+                    "bool bad = (bits & 0x7FFFFFFFu) > 0x7f800000u;\n",
+                    "uint m = 0x7fffffff & bits;\n"):
+            self.assertEqual(guards.scan_router_sentinel(src, "k.cu"), [], src)
+        self.assertEqual(guards.nan_static_guard(
+            "bool bad = (bits & 0x7fffffff) > 0x7f800000;\n", "k.cu"), [])
+
+    def test_a_suffixed_sentinel_is_still_a_sentinel(self):
+        self.assertTrue(guards.scan_router_sentinel("uint e = 0x7fffffffu;\n", "r.cu"))
+
+    def test_a_decimal_sentinel_clamped_in_the_statement_passes(self):
+        src = "int e = min(2147483647, n_experts - 1);\n"
+        self.assertEqual(guards.scan_router_sentinel(src, "r.cu"), [])
+        self.assertTrue(guards.scan_router_sentinel("int e = 2147483647;\n", "r.cu"))
+
+    def test_integer_clamp_is_not_a_nan_surface(self):
+        self.assertEqual(guards.scan_nan_swallow("int i = clamp(idx, 0, n);\n", "k.cu"), [])
+        self.assertTrue(guards.scan_nan_swallow("float s = clamp(x, 0.0f, 1.0f);\n", "k.cu"))
+
     def test_metal_qualified_min_flagged(self):
         src = "float m = metal::min(a, b);\n"
         self.assertTrue(guards.scan_nan_swallow(src, "k.metal"))
@@ -1340,6 +1361,41 @@ class Wb294WeightResidency(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("wired_bytes" in r for r in reasons))
         self.assertTrue(any("expected_bytes" in r for r in reasons))
+
+    def test_a_receipt_silent_on_spec_decode_fails(self):
+        d = {"requests_served": 0, "wired_bytes": 100, "expected_bytes": 100}
+        ok, reasons = guards.weight_residency_gate(d)
+        self.assertFalse(ok)
+        self.assertTrue(any("missing spec_decode" in r for r in reasons))
+
+    def test_byte_counts_must_be_finite_and_positive(self):
+        for wired, expected in ((float("nan"), 7_600_000_000), (0, 0), (100, float("inf")),
+                                (float("-inf"), 100), (-5, 100)):
+            ok, reasons = guards.weight_residency_gate(
+                {**self.GOOD, "wired_bytes": wired, "expected_bytes": expected})
+            self.assertFalse(ok, (wired, expected))
+            self.assertTrue(any("finite positive" in r for r in reasons), (wired, expected))
+
+    def test_every_request_counter_must_be_zero(self):
+        ok, reasons = guards.weight_residency_gate({**self.GOOD, "requests_completed": 2})
+        self.assertFalse(ok)
+        self.assertTrue(any("requests_completed=2" in r for r in reasons))
+        ok, reasons = guards.weight_residency_gate({**self.GOOD, "requests_served": float("nan")})
+        self.assertFalse(ok)
+
+    def test_cli_weight_residency_fails_an_unverifiable_receipt(self):
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as td:
+            for name, record in (("silent", {"requests_served": 0, "wired_bytes": 100, "expected_bytes": 100}),
+                                 ("nan", {**self.GOOD, "wired_bytes": float("nan")})):
+                path = Path(td) / f"{name}.json"
+                path.write_text(json.dumps(record))
+                buf = io.StringIO()
+                with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                    cli.main(["guard", "weight-residency", str(path)])
+                self.assertEqual(cm.exception.code, 1, name)
+                self.assertNotIn("clean", buf.getvalue(), name)
 
     def test_pre_ready_phase_marker_passes(self):
         d = dict(self.GOOD)

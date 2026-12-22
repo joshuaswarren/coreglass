@@ -2336,19 +2336,24 @@ _ISNAN_CALL = re.compile(r"\bisnan\s*\(")
 # an OOB read, not a skip. A literal counts as clamped only when the same
 # statement bounds it (min/clamp around the value itself).
 _ROUTER_SENTINEL = re.compile(
-    r"0[xX]7[fF]{7}\b|\bINT_MAX\b|\b2147483647\b")
+    r"0[xX]7[fF]{7}[uUlL]*\b|\bINT_MAX\b|\b2147483647[uUlL]*\b")
 _SENTINEL_CLAMPED = re.compile(
-    r"\b(?:min|clamp)\s*\([^;]*0[xX]7[fF]{7}|\b(?:min|clamp)\s*\([^;]*INT_MAX")
+    r"\b(?:min|clamp)\s*\([^;]*(?:0[xX]7[fF]{7}|INT_MAX|\b2147483647)")
+# `bits & 0x7fffffff` is the sign-clearing mask of the isnan-free bit test
+# (the one ffastmath-isnan recommends), not a sentinel value.
+_SENTINEL_MASK = re.compile(
+    r"&\s*(?:0[xX]7[fF]{7}|2147483647)[uUlL]*\b|"
+    r"\b(?:0[xX]7[fF]{7}|2147483647)[uUlL]*\s*&(?!&)")
 
 # Float min/max/clamp spellings that drop or propagate NaN differently across
 # platforms (IEEE fmin/fmax vs fast-math select) — one NaN score/partial can
 # silently change which expert/branch/token wins.
 _NAN_SWALLOW = re.compile(
     r"\b(?:fminf|fmaxf|fmin|fmax|fminimum|fmaximum|fast::(?:min|max|clamp)|"
-    r"metal::(?:min|max|clamp)|clamp)\s*\(")
-# bare min()/max() only counts when a float literal or float-typed token is on
-# the same line — integer index min() is not a NaN surface.
-_BARE_MINMAX = re.compile(r"(?<!f)(?<!::)\b(?:min|max)\s*\(")
+    r"metal::(?:min|max|clamp))\s*\(")
+# bare min()/max()/clamp() only counts when a float literal or float-typed token
+# is on the same line — integer index min() or clamp() is not a NaN surface.
+_BARE_MINMAX = re.compile(r"(?<!f)(?<!::)\b(?:min|max|clamp)\s*\(")
 _FLOAT_HINT = re.compile(
     r"\d+\.\d|\df\b|\b(?:float|half|f16|f32|bfloat|bf16|vec[234]<float>)\b")
 
@@ -2375,7 +2380,8 @@ def scan_router_sentinel(source: str, path: str = "<source>") -> list[dict]:
     """0x7fffffff/INT_MAX router sentinels that reach code unclamped."""
     findings = []
     for i, ln in enumerate(_strip_comments(source.splitlines()), 1):
-        if _ROUTER_SENTINEL.search(ln) and not _SENTINEL_CLAMPED.search(ln):
+        if (_ROUTER_SENTINEL.search(_SENTINEL_MASK.sub(" ", ln))
+                and not _SENTINEL_CLAMPED.search(ln)):
             findings.append({
                 "file": path, "line": i, "rule": "router-sentinel-unclamped",
                 "detail": ln.strip() + " — 0x7fffffff router sentinel without "
@@ -2443,6 +2449,18 @@ def _first_num(d, keys):
     return None, None
 
 
+_SPEC_OFF_STRINGS = ("off", "disabled", "false", "no", "none", "0", "")
+
+
+def _spec_off(v) -> bool:
+    """An explicit "off": False, 0, null, or an off spelling. Absence is not off."""
+    if v is None or v is False:
+        return True
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v == 0
+    return isinstance(v, str) and v.strip().lower() in _SPEC_OFF_STRINGS
+
+
 def weight_residency_plan() -> dict:
     """The producer contract for a residency receipt: load the model with
     speculative decode OFF, snapshot wired/resident bytes before Request #1,
@@ -2470,26 +2488,33 @@ def weight_residency_gate(d, *, tol=RESIDENCY_WIRED_TOL,
     if not isinstance(d, dict):
         return False, ["receipt is not a JSON object"]
 
-    # (a) must be measured pre-Request #1.
-    key, n = _first_num(d, _RES_REQUEST_KEYS)
+    # (a) must be measured pre-Request #1. Every request counter present must
+    # say zero: one zero beside a nonzero sibling is not a pre-Ready snapshot.
+    counts = [(k, d[k]) for k in _RES_REQUEST_KEYS if k in d]
     phase = next((d[k] for k in _RES_PREREADY_KEYS if d.get(k) is not None),
                  None)
     pre_ready = phase is True or phase == "pre-ready"
-    if key is None and not pre_ready:
+    if not counts and not pre_ready:
         reasons.append("missing requests_served/pre_ready field — cannot "
                        "prove residency was measured before Request #1")
-    elif n is not None and n != 0:
-        reasons.append(f"{key}={n:g} — residency measured after request "
-                       "#1; gate requires the pre-Ready snapshot")
+    for key, n in counts:
+        if (not isinstance(n, (int, float)) or isinstance(n, bool)
+                or not math.isfinite(n)):
+            reasons.append(f"{key}={n!r} — not a request count; cannot prove "
+                           "residency was measured before Request #1")
+        elif n != 0:
+            reasons.append(f"{key}={n:g} — residency measured after request "
+                           "#1; gate requires the pre-Ready snapshot")
 
     # (b) speculative decode must be OFF while wired bytes are sampled —
-    # draft-model scratch distorts the resident set.
-    for k in _RES_SPEC_KEYS:
-        v = d.get(k)
-        if isinstance(v, str) and v.lower() in (
-                "off", "disabled", "false", "no", "none", "0", ""):
-            continue
-        if v not in (None, False):
+    # draft-model scratch distorts the resident set. Off must be stated: a
+    # receipt that never mentions speculative decode cannot prove it was off.
+    spec = [(k, d[k]) for k in _RES_SPEC_KEYS if k in d]
+    if not spec:
+        reasons.append("missing spec_decode field — cannot prove speculative "
+                       "decode was OFF during the residency gate")
+    for k, v in spec:
+        if not _spec_off(v):
             reasons.append(f"{k}={v} — speculative decode was ON during the "
                            "residency gate; re-measure with it OFF")
 
@@ -2498,9 +2523,16 @@ def weight_residency_gate(d, *, tol=RESIDENCY_WIRED_TOL,
     ekey, expected = _first_num(d, _RES_EXPECTED_KEYS)
     if wkey is None:
         reasons.append("missing wired_bytes — the gate's whole measurement")
+    elif not (math.isfinite(wired) and wired > 0):
+        reasons.append(f"{wkey}={wired!r} — wired bytes must be a finite "
+                       "positive count")
+        wired = None
     if ekey is None:
         reasons.append("missing expected_bytes — nothing to verify wired "
                        "bytes against")
+    elif not (math.isfinite(expected) and expected > 0):
+        reasons.append(f"{ekey}={expected!r} — expected bytes must be a "
+                       "finite positive count")
     elif wired is not None:
         if wired < expected * tol:
             reasons.append(
