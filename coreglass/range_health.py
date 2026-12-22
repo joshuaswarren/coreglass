@@ -9,6 +9,7 @@ as dead elements. Checks: dead output-channel rows, MoE router health
 64/96/128 GB budgets with declared hybrid-SSM recurrent state. Declared
 constants live at the top so a workbook receipt can pin different bounds.
 """
+
 from __future__ import annotations
 
 import json
@@ -22,7 +23,9 @@ RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
 
 DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # per-tensor slice budget, bytes
 UMA_BUDGETS_GB = (64, 96, 128)
-SSM_STATE_BYTES_PER_LAYER = 256 * 1024 * 1024  # declared: recurrent state per hybrid layer
+SSM_STATE_BYTES_PER_LAYER = (
+    256 * 1024 * 1024
+)  # declared: recurrent state per hybrid layer
 ROUTER_MAX_EXPERT_SAMPLES = 64  # strided cosine sampling cap
 ROUTER_SKEW_RATIO = 8.0  # max expert norm / median norm
 ROUTER_DUPLICATE_COSINE = 0.999
@@ -47,7 +50,9 @@ def http_fetch_range(url: str, start: int, end: int) -> bytes:
     with urllib.request.urlopen(request, timeout=60) as response:
         if response.status != 206:
             # a 200 answer here would have downloaded the whole file
-            raise RangeUnsupported(f"server returned {response.status} instead of a 206 partial response")
+            raise RangeUnsupported(
+                f"server returned {response.status} instead of a 206 partial response"
+            )
         # a hostile 206 that sends more than the requested window is truncated to it:
         # the byte cap and the slice arithmetic both assume exact windows
         return response.read(want)[:want]
@@ -63,7 +68,11 @@ def _decode(dtype: str, blob: bytes) -> list[float]:
         return list(struct.unpack(f"<{count}e", blob[: count * 2]))
     if dtype == "BF16":
         words = struct.unpack(f"<{count}H", blob[: count * 2])
-        return list(struct.unpack(f"<{count}f", struct.pack(f"<{count}I", *(word << 16 for word in words))))
+        return list(
+            struct.unpack(
+                f"<{count}f", struct.pack(f"<{count}I", *(word << 16 for word in words))
+            )
+        )
     raise ValueError(f"unsupported dtype for range health: {dtype}")
 
 
@@ -71,13 +80,17 @@ def _decode(dtype: str, blob: bytes) -> list[float]:
 decode_elements = _decode
 
 
-def dead_rows(blob: bytes, row_len: int, row_count: int, dtype: str = "F32") -> tuple[int, int]:
+def dead_rows(
+    blob: bytes, row_len: int, row_count: int, dtype: str = "F32"
+) -> tuple[int, int]:
     """Count rows whose every element is IEEE zero with either sign bit."""
     values = _decode(dtype, blob)
     dead = 0
     for r in range(row_count):
-        row = values[r * row_len:(r + 1) * row_len]
-        if row and all(value == 0.0 for value in row):  # +0.0 and -0.0 both compare equal to 0.0
+        row = values[r * row_len : (r + 1) * row_len]
+        if row and all(
+            value == 0.0 for value in row
+        ):  # +0.0 and -0.0 both compare equal to 0.0
             dead += 1
     return dead, row_count
 
@@ -95,28 +108,45 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def check_router(name: str, blob: bytes, experts: int, width: int, dtype: str = "F32") -> list[dict[str, Any]]:
+def check_router(
+    name: str, blob: bytes, experts: int, width: int, dtype: str = "F32"
+) -> list[dict[str, Any]]:
     """MoE router health over expert rows: starvation, skew and duplicate experts.
 
     Cosine sampling is strided so wide routers cost a bounded number of comparisons.
     """
     values = _decode(dtype, blob)
-    rows = [values[e * width:(e + 1) * width] for e in range(experts)]
+    rows = [values[e * width : (e + 1) * width] for e in range(experts)]
     norms = _row_norms(rows)
     findings: list[dict[str, Any]] = []
     starved = [e for e, norm in enumerate(norms) if norm == 0.0]
     if starved:
-        findings.append({"kind": "router_starvation", "tensor": name,
-                         "experts": starved[:16], "count": len(starved),
-                         "detail": "zero-norm expert rows can never be routed to"})
+        findings.append(
+            {
+                "kind": "router_starvation",
+                "tensor": name,
+                "experts": starved[:16],
+                "count": len(starved),
+                "detail": "zero-norm expert rows can never be routed to",
+            }
+        )
     live = [norm for norm in norms if norm > 0.0]
     if live:
         median = sorted(live)[len(live) // 2]
         if median > 0.0 and max(live) / median > ROUTER_SKEW_RATIO:
-            findings.append({"kind": "router_skew", "tensor": name,
-                             "max_over_median": round(max(live) / median, 3),
-                             "detail": "one expert dominates routing mass"})
-    sample = rows if experts <= ROUTER_MAX_EXPERT_SAMPLES else rows[:: math.ceil(experts / ROUTER_MAX_EXPERT_SAMPLES)]
+            findings.append(
+                {
+                    "kind": "router_skew",
+                    "tensor": name,
+                    "max_over_median": round(max(live) / median, 3),
+                    "detail": "one expert dominates routing mass",
+                }
+            )
+    sample = (
+        rows
+        if experts <= ROUTER_MAX_EXPERT_SAMPLES
+        else rows[:: math.ceil(experts / ROUTER_MAX_EXPERT_SAMPLES)]
+    )
     worst = 0.0
     worst_pair: tuple[int, int] | None = None
     for i in range(len(sample)):
@@ -125,40 +155,72 @@ def check_router(name: str, blob: bytes, experts: int, width: int, dtype: str = 
             if cos > worst:
                 worst, worst_pair = cos, (i, j)
     if worst_pair is not None and worst >= ROUTER_DUPLICATE_COSINE:
-        findings.append({"kind": "router_duplicate", "tensor": name,
-                         "experts": list(worst_pair), "cosine": round(worst, 6),
-                         "detail": "two experts route on effectively identical weights"})
+        findings.append(
+            {
+                "kind": "router_duplicate",
+                "tensor": name,
+                "experts": list(worst_pair),
+                "cosine": round(worst, 6),
+                "detail": "two experts route on effectively identical weights",
+            }
+        )
     return findings
 
 
-def check_rmsnorm_gamma(name: str, blob: bytes, width: int, dtype: str = "F32") -> list[dict[str, Any]]:
+def check_rmsnorm_gamma(
+    name: str, blob: bytes, width: int, dtype: str = "F32"
+) -> list[dict[str, Any]]:
     """1+w-aware RMSNorm gamma check: the effective scale is 1 + gamma, not gamma."""
     values = _decode(dtype, blob)[:width]
     findings: list[dict[str, Any]] = []
     effective = [1.0 + value for value in values]
     if values and all(value == 0.0 for value in values):
-        findings.append({"kind": "gamma_all_zero", "tensor": name,
-                         "detail": "gamma collapsed to zero: the norm contributes nothing learnable"})
+        findings.append(
+            {
+                "kind": "gamma_all_zero",
+                "tensor": name,
+                "detail": "gamma collapsed to zero: the norm contributes nothing learnable",
+            }
+        )
     minimum = min(effective) if effective else None
     if minimum is not None and minimum <= GAMMA_MIN_EFFECTIVE:
-        findings.append({"kind": "gamma_sign_flip", "tensor": name, "effective_min": minimum,
-                         "detail": "1+w is non-positive: the channel inverts or kills the stream"})
+        findings.append(
+            {
+                "kind": "gamma_sign_flip",
+                "tensor": name,
+                "effective_min": minimum,
+                "detail": "1+w is non-positive: the channel inverts or kills the stream",
+            }
+        )
     return findings
 
 
-def check_outlier_channels(name: str, blob: bytes, rows: int, width: int, dtype: str = "F32") -> list[dict[str, Any]]:
+def check_outlier_channels(
+    name: str, blob: bytes, rows: int, width: int, dtype: str = "F32"
+) -> list[dict[str, Any]]:
     """Flag output channels whose abs-max dwarfs the median channel."""
     values = _decode(dtype, blob)
-    peaks = [max((abs(values[r * width + c]) for r in range(rows)), default=0.0) for c in range(width)]
+    peaks = [
+        max((abs(values[r * width + c]) for r in range(rows)), default=0.0)
+        for c in range(width)
+    ]
     live = sorted(peaks)
     median = live[len(live) // 2] if live else 0.0
     if median <= 0.0:
         return []
     findings: list[dict[str, Any]] = []
-    flagged = [c for c, peak in enumerate(peaks) if peak > OUTLIER_CHANNEL_RATIO * median]
+    flagged = [
+        c for c, peak in enumerate(peaks) if peak > OUTLIER_CHANNEL_RATIO * median
+    ]
     for channel in flagged[:16]:
-        findings.append({"kind": "outlier_channel", "tensor": name, "channel": channel,
-                         "peak_over_median": round(peaks[channel] / median, 3)})
+        findings.append(
+            {
+                "kind": "outlier_channel",
+                "tensor": name,
+                "channel": channel,
+                "peak_over_median": round(peaks[channel] / median, 3),
+            }
+        )
     return findings
 
 
@@ -181,7 +243,9 @@ def vram_fit(total_weight_bytes: int, ssm_layer_count: int = 0) -> dict[str, Any
     }
 
 
-def _header_and_total(url: str, fetch: Fetch, max_bytes: int) -> tuple[dict[str, Any], int, int]:
+def _header_and_total(
+    url: str, fetch: Fetch, max_bytes: int
+) -> tuple[dict[str, Any], int, int]:
     head = fetch(url, 0, 7)
     if len(head) != 8:
         raise RangeUnsupported(f"expected 8 header-length bytes, got {len(head)}")
@@ -189,13 +253,19 @@ def _header_and_total(url: str, fetch: Fetch, max_bytes: int) -> tuple[dict[str,
     if header_len > max_bytes:
         # A hostile or corrupt length is refused before the header is fetched:
         # the byte cap holds for the header too, not just the row slices.
-        raise RangeUnsupported(f"safetensors header of {header_len} bytes exceeds the probe budget of {max_bytes}")
+        raise RangeUnsupported(
+            f"safetensors header of {header_len} bytes exceeds the probe budget of {max_bytes}"
+        )
     header_blob = fetch(url, 8, 8 + header_len - 1)
-    data_base = 8 + header_len  # safetensors data_offsets are relative to the data section
+    data_base = (
+        8 + header_len
+    )  # safetensors data_offsets are relative to the data section
     return json.loads(header_blob), data_base, data_base
 
 
-def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_MAX_PROBE_BYTES) -> dict[str, Any]:
+def probe(
+    url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_MAX_PROBE_BYTES
+) -> dict[str, Any]:
     """Probe one safetensors URL with byte-capped Range slices; never fetch whole tensors."""
     calls = {"count": 0}
     real_fetch = fetch or http_fetch_range
@@ -212,16 +282,23 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
     try:
         header, data_base, prefix = _header_and_total(url, fetch, max_probe_bytes)
     except RangeUnsupported as exc:
-        return {"schema": RANGE_HEALTH_SCHEMA, "url": url, "ok": False,
-                "probe": {"requests": calls["count"], "bytes_fetched": 0},
-                "findings": [{"kind": "range_unsupported", "detail": str(exc)}]}
+        return {
+            "schema": RANGE_HEALTH_SCHEMA,
+            "url": url,
+            "ok": False,
+            "probe": {"requests": calls["count"], "bytes_fetched": 0},
+            "findings": [{"kind": "range_unsupported", "detail": str(exc)}],
+        }
     total = prefix
     tensors: dict[str, dict[str, Any]] = {}
     ssm_layers = 0
     for name, entry in header.items():
         if not isinstance(entry, dict) or "data_offsets" not in entry:
             continue  # __metadata__ and friends
-        start, end = entry["data_offsets"]
+        offsets = entry["data_offsets"]
+        if not isinstance(offsets, (list, tuple)) or len(offsets) != 2:
+            continue  # malformed entry: not a probeable tensor
+        start, end = offsets
         total = max(total, data_base + end)
         tensors[name] = entry
         lowered = name.lower()
@@ -251,7 +328,22 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
         for row in sampled:
             if row_bytes > budget:
                 break
-            blob = fetch(url, start + row * row_bytes, start + (row + 1) * row_bytes - 1)
+            try:
+                blob = fetch(
+                    url, start + row * row_bytes, start + (row + 1) * row_bytes - 1
+                )
+            except RangeUnsupported:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a failed row fetch is a probe finding
+                return {
+                    "schema": RANGE_HEALTH_SCHEMA,
+                    "url": url,
+                    "ok": False,
+                    "probe": {"requests": calls["count"], "bytes_fetched": fetched},
+                    "findings": [
+                        {"kind": "row_fetch_failed", "tensor": name, "detail": str(exc)}
+                    ],
+                }
             fetched += len(blob)
             budget -= len(blob)
             rows_bytes.append(blob)
@@ -260,18 +352,34 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
         flattened = b"".join(rows_bytes)
         try:
             if "router" in lowered or "gate" in lowered:
-                findings.extend(check_router(name, flattened, len(sampled), width, dtype))
+                findings.extend(
+                    check_router(name, flattened, len(sampled), width, dtype)
+                )
             if "norm" in lowered and len(shape) == 1:
                 findings.extend(check_rmsnorm_gamma(name, flattened, width, dtype))
-            if lowered.endswith(".weight") and "norm" not in lowered and len(shape) == 2:
-                findings.extend(check_outlier_channels(name, flattened, len(sampled), width, dtype))
+            if (
+                lowered.endswith(".weight")
+                and "norm" not in lowered
+                and len(shape) == 2
+            ):
+                findings.extend(
+                    check_outlier_channels(name, flattened, len(sampled), width, dtype)
+                )
             dead, seen = dead_rows(flattened, width, len(sampled), dtype)
             if dead:
-                findings.append({"kind": "dead_neuron_rows", "tensor": name,
-                                 "dead_rows": dead, "rows_probed": seen,
-                                 "detail": "all-±0.0 output channels compute nothing"})
+                findings.append(
+                    {
+                        "kind": "dead_neuron_rows",
+                        "tensor": name,
+                        "dead_rows": dead,
+                        "rows_probed": seen,
+                        "detail": "all-±0.0 output channels compute nothing",
+                    }
+                )
         except ValueError as exc:
-            findings.append({"kind": "decode_error", "tensor": name, "detail": str(exc)})
+            findings.append(
+                {"kind": "decode_error", "tensor": name, "detail": str(exc)}
+            )
 
     report: dict[str, Any] = {
         "schema": RANGE_HEALTH_SCHEMA,
@@ -286,16 +394,28 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
     return report
 
 
-def run(urls: list[str], max_probe_bytes: int = DEFAULT_MAX_PROBE_BYTES) -> tuple[dict[str, Any], str]:
+def run(
+    urls: list[str], max_probe_bytes: int = DEFAULT_MAX_PROBE_BYTES
+) -> tuple[dict[str, Any], str]:
     """Probe every URL; ok is False when any probe failed outright."""
     reports = []
     for url in urls:
         try:
             reports.append(probe(url, max_probe_bytes=max_probe_bytes))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
-            reports.append({"schema": RANGE_HEALTH_SCHEMA, "url": url, "ok": False,
-                            "findings": [{"kind": "probe_error", "detail": str(exc)}]})
+            reports.append(
+                {
+                    "schema": RANGE_HEALTH_SCHEMA,
+                    "url": url,
+                    "ok": False,
+                    "findings": [{"kind": "probe_error", "detail": str(exc)}],
+                }
+            )
     ok = all(report["ok"] for report in reports)
-    doc = {"schema": RANGE_HEALTH_SCHEMA, "ok": ok, "probes": reports,
-           "probe_count": len(reports)}
+    doc = {
+        "schema": RANGE_HEALTH_SCHEMA,
+        "ok": ok,
+        "probes": reports,
+        "probe_count": len(reports),
+    }
     return doc, json.dumps(doc, indent=2, sort_keys=True) + "\n"
