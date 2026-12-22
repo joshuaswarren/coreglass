@@ -4729,10 +4729,14 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     ref_list = list(refs or tco.DEFAULT_REFS)
     kw = dict(tco_kw or {})
     attribution, headroom, flags, sources = [], [], [], []
-    tools, timeline, compiled, waterfall = [], [], [], []
+    tools, timeline, compiled, waterfall, devices = [], [], [], [], []
     tco_rows = []
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
+        meta = rec.get("meta") or {}
+        if device_name := meta.get("device") or meta.get("chip"):
+            cores = meta.get("gpu_cores")
+            devices.append(f"{device_name}, {cores} GPU cores" if cores else str(device_name))
         rec_device = resolved_device or _record_device(rec)
         tools.append(tool_kind)
         for row in rec["attribution"]:
@@ -4797,6 +4801,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
     if waterfall:
         report["waterfall"] = waterfall
+    if devices:
+        report["devices"] = list(dict.fromkeys(devices))
     if resolved_device is not None or tco_rows:
         report["tco"] = tco.tco_receipt(tco_rows, refs=ref_list, **kw)
         if resolved_device is not None and not tco_rows:

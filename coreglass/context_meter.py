@@ -5,6 +5,7 @@ so the bar is modeled. The memory the GPU holds right now is measured on macOS a
 to it: a running server may already hold this very model.
 """
 
+import ctypes
 import os
 import subprocess
 
@@ -12,6 +13,28 @@ from . import model_stats, sampler
 
 SCHEMA = "coreglass/context-meter/v1"
 GIB = 2**30
+
+
+def _ram():
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+
+def _metal_limit():
+    """What macOS lets the GPU use, from the Metal device. None without one."""
+    try:
+        metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    except OSError:
+        return None
+    # without these types ctypes cuts pointers to 32 bits and the call crashes
+    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    device = metal.MTLCreateSystemDefaultDevice()
+    if not device:
+        return None
+    send = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+    return send(device, objc.sel_registerName(b"recommendedMaxWorkingSetSize")) or None
 
 
 def local_memory():
@@ -24,8 +47,9 @@ def local_memory():
                 return mb * 2**20, "iogpu.wired_limit_mb"
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-    ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    return ram, "total RAM; the default macOS GPU limit is lower" if sampler.DARWIN else "total RAM"
+        if limit := _metal_limit():
+            return limit, "Metal recommendedMaxWorkingSetSize"
+    return _ram(), "total RAM; the default macOS GPU limit is lower" if sampler.DARWIN else "total RAM"
 
 
 def meter(path, context, memory_gb=None):

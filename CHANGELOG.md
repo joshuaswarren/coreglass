@@ -13,6 +13,8 @@
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
+- The `xray` terminal view names each receipt's device and GPU core count, also
+  as an optional `devices` list in the report.
 - `spc` charts a series of repeat runs against limits measured from its own
   noise, and flags unstable series.
 - `abab` runs two commands alternately on the same load and reports whether the
@@ -21,6 +23,10 @@
 
 ### Fixed
 
+- `xray --context-meter` on macOS used total RAM as the limit unless
+  `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
+  GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
+  (107.5 of 128 GiB on an M1 Ultra).
 - `xray` three counter/provenance defects the new schema validator found in the
   target parsers. A `cuobjdump --dump-sass`-only receipt no longer emits a
   fabricated `0 registers` row (the register count is now an evidence unknown,
