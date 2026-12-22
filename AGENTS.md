@@ -33,6 +33,9 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Same, safe to post publicly | add `--anonymize` |
 | Shareable comparison frame (engines, versions, before/after) | `coreglass compare 'captures/<a>.jsonl#STEP=LABEL' ... --png --anonymize` |
 | Throughput-per-dollar TCO regression diff between two receipts | `coreglass tco-diff baseline.json candidate.json` (`--json`, `--fail-on-regression PCT`) |
+| Noise threshold and stability of repeat runs (I-MR chart, Western Electric rules 1-4) | `coreglass spc series.json` (`--baseline N`; exit 1 on findings) |
+| Interleaved A/B benchmark on the same load | `coreglass abab --a CMD --b CMD --load NAME --emit abab.json` (on a shared machine, hold `gpu_lock` around the whole command) |
+| Does a kernel or config win hold across loads? | `coreglass race-audit abab.json [...]` (exit 1 unless B stably wins on 4+ loads) |
 | Tests | `python3 -m unittest discover -s tests` |
 
 Targets come from `~/.config/coreglass/hosts.toml` (format: `hosts.example.toml`). Each entry has

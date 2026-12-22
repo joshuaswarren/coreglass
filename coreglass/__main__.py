@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -41,6 +41,45 @@ def _abba_stats_cmd(args, parser):
         Path(args.out).write_text(out)
     print(out)
     raise SystemExit(0 if report["ok"] else 1)
+
+
+def _repeat_cmd(args, parser, tool):
+    if args.emit and not Path(args.emit).parent.is_dir():
+        parser.error(f"--emit: no directory {Path(args.emit).parent}")
+    try:
+        if args.negative_control:
+            report = repeatability.negative_control(tool)
+        elif tool == "spc":
+            if not args.path:
+                parser.error("give a series JSON, or --negative-control")
+            report = repeatability.spc(json.loads(Path(args.path).read_text(encoding="utf-8")),
+                                       baseline=args.baseline)
+        elif tool == "race-audit":
+            if not args.paths:
+                parser.error("give one or more ABAB receipts, or --negative-control")
+            report = repeatability.race_audit(
+                [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.paths],
+                threshold=args.threshold, flip_budget=args.flip_budget)
+        elif args.samples:
+            if args.a or args.b or args.load:
+                parser.error("--samples cannot be combined with --a, --b or --load")
+            report = repeatability.abab(json.loads(Path(args.samples).read_text(encoding="utf-8")))
+        else:
+            if not (args.a and args.b and args.load):
+                parser.error("give --a, --b and --load, or --samples, or --negative-control")
+            if args.metric_regex and not args.better:
+                parser.error("--metric-regex needs --better higher|lower")
+            report = repeatability.run_abab(
+                args.a, args.b, args.load, pairs=args.pairs, warmup=args.warmup,
+                metric=args.metric or ("metric" if args.metric_regex else "wall_s"),
+                regex=args.metric_regex, better=args.better or "lower", timeout=args.timeout)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    out = json.dumps(report, indent=1)
+    if args.emit:
+        Path(args.emit).write_text(out + "\n", encoding="utf-8")
+    print(out if args.json else repeatability.text(report))
+    raise SystemExit(0 if report.get("ok", True) else 1)
 
 
 def _xray_cmd(args, parser):
@@ -700,6 +739,13 @@ def _positive_int(text):
     return n
 
 
+def _non_negative_int(text):
+    n = int(text)
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return n
+
+
 def _non_negative_float(text):
     value = float(text)
     if not math.isfinite(value) or value < 0:
@@ -1052,6 +1098,46 @@ def main(argv=None):
     ab.add_argument("--json", action="store_true", help="emit the abba-stats/v1 JSON report")
     ab.add_argument("-o", "--out", help="also write the report to a file")
     ab.set_defaults(fn=lambda a: _abba_stats_cmd(a, ab))
+
+    sc = sub.add_parser("spc", help="I-MR control chart over repeat runs (Workbook #295): measured 3-sigma "
+                                    "limits, Western Electric rules 1-4, noise threshold; exit 1 on findings")
+    sc.add_argument("path", nargs="?", metavar="SERIES.json",
+                    help='run-ordered list of numbers, or {"metric": NAME, "values": [...]}')
+    sc.add_argument("--baseline", type=_positive_int, metavar="N",
+                    help="set the limits from the first N points only (default: all; minimum 8)")
+    ba = sub.add_parser("abab", help="run two commands A B A B ... on the same load and summarize the paired "
+                                     "gains as a coreglass/abab/v1 receipt (Workbook #295)")
+    ba.add_argument("--a", metavar="CMD", help="reference shell command")
+    ba.add_argument("--b", metavar="CMD", help="candidate shell command")
+    ba.add_argument("--load", action="append", metavar="NAME",
+                    help="load name; replaces an unquoted {load} in both commands. Repeat for more loads")
+    ba.add_argument("--pairs", type=_positive_int, default=repeatability.DEFAULT_PAIRS, metavar="N",
+                    help="A B pairs per load (default 8, minimum 4)")
+    ba.add_argument("--warmup", type=_non_negative_int, default=1, metavar="N",
+                    help="discarded runs of each arm before the pairs of each load (default 1)")
+    ba.add_argument("--metric", metavar="NAME", help="metric name in the receipt (default wall_s)")
+    ba.add_argument("--metric-regex", metavar="RE",
+                    help="read the metric from the last match in the output (one capture group) "
+                         "instead of the wall time")
+    ba.add_argument("--better", choices=("higher", "lower"),
+                    help="direction of the metric (default lower for wall time; required with --metric-regex)")
+    ba.add_argument("--timeout", type=float, default=600.0, metavar="SEC", help="limit per run (default 600)")
+    ba.add_argument("--samples", metavar="SAMPLES.json",
+                    help="summarize recorded ABAB pairs instead of running commands")
+    ra = sub.add_parser("race-audit", help="does B's win over A hold across loads? Wilson 95%% win-rate "
+                                           "interval and flip budget over ABAB receipts (Workbook #295); "
+                                           "exit 1 unless B stably wins")
+    ra.add_argument("paths", nargs="*", metavar="ABAB.json", help="coreglass/abab/v1 receipts, 4 or more loads in total")
+    ra.add_argument("--threshold", type=float, default=repeatability.DEFAULT_THRESHOLD, metavar="P",
+                    help="win rate that the interval must clear (default 0.5)")
+    ra.add_argument("--flip-budget", type=float, default=repeatability.DEFAULT_FLIP_BUDGET, metavar="F",
+                    help="largest share of a load's runs that may reverse its winner (default 0.25)")
+    for tool, rp in (("spc", sc), ("abab", ba), ("race-audit", ra)):
+        rp.add_argument("--negative-control", action="store_true",
+                        help="run the built-in known-bad and honest inputs; exit 1 if one is misjudged")
+        rp.add_argument("--emit", metavar="RECEIPT.json", help="also write the JSON receipt")
+        rp.add_argument("--json", action="store_true", help="print the JSON receipt")
+        rp.set_defaults(fn=lambda a, tool=tool, rp=rp: _repeat_cmd(a, rp, tool))
 
     iq = sub.add_parser("inspect-quant", help="header-only quant inspector (<2s, Workbook #171c): "
                                              "crushed <Q8_0 bookends, IQ4_XS attention (M6 Vulkan crash), "
