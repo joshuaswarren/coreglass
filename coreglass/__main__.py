@@ -542,6 +542,10 @@ def _guard_cmd(args, parser):
                 d if isinstance(d, list) else d.get("events", []))
         elif args.guard_cmd == "affine-scale":
             _ok, reasons = guards.affine_scale_guard(d)
+        elif args.guard_cmd == "dequant-roofline":
+            _ok, reasons = guards.dequant_redundancy_guard(d)
+        elif args.guard_cmd == "lora-fusion-break":
+            _ok, reasons = guards.lora_fusion_break_guard(d)
         elif args.guard_cmd == "spde":
             _ok, reasons = guards.spde_sub4_guard(d)
         elif args.guard_cmd == "bench-card":
@@ -1308,6 +1312,18 @@ def main(argv=None):
     ga.add_argument("path", help="kernel spec JSON (scale_dtype, bias_dtype, ...)")
     ga.add_argument("--json", action="store_true")
     ga.set_defaults(fn=lambda a: _guard_cmd(a, ga))
+    gdr = gsub.add_parser("dequant-roofline", help="Workbook #262 dequant-redundancy "
+                                                 "roofline: decompressed output re-read by "
+                                                 "the next matmul, and CUDA/Metal event-vs-HW "
+                                                 "timer attribution split")
+    gdr.add_argument("path", help="kernel trace JSON: {\"kernels\": [...]}")
+    gdr.add_argument("--json", action="store_true")
+    gdr.set_defaults(fn=lambda a: _guard_cmd(a, gdr))
+    glf = gsub.add_parser("lora-fusion-break", help="Workbook #260 LoRA fusion-breaking "
+                                                    "dequant/recast split detector")
+    glf.add_argument("path", help="per-layer launch JSON: {\"kernels\": [...]}")
+    glf.add_argument("--json", action="store_true")
+    glf.set_defaults(fn=lambda a: _guard_cmd(a, glf))
     gs = gsub.add_parser("spde", help="Workbook #183 sub-4-bit SPDE safety: "
                                       "prompt-critical tensors below 4 bpw "
                                       "(embeddings, norms/head, attn K/V)")
