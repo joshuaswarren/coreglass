@@ -132,6 +132,16 @@ __global__ void k() {
         hits = guards.cuda_barrier_lint(src, "k.cu")
         self.assertTrue(any(h["rule"] == "shared-race" for h in hits))
 
+    def test_two_plain_writes_are_not_a_race(self):
+        src = """
+__global__ void k() {
+    __shared__ float tile[32];
+    tile[threadIdx.x] = 1.f;
+    tile[threadIdx.x + 1] = 2.f;
+}
+"""
+        self.assertEqual(guards.cuda_barrier_lint(src, "k.cu"), [])
+
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as td:
             bad = Path(td) / "k.cu"

@@ -1989,15 +1989,15 @@ def _shared_writes(code: str, shared: set[str]) -> set[str]:
         if m.group(1) in shared}
 
 
-def _shared_reads(code: str, shared: set[str], writes: set[str]) -> set[str]:
+def _shared_reads(code: str, shared: set[str]) -> set[str]:
     found = set()
     for m in re.finditer(r"\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\])+", code):
         name = m.group(1)
         if name not in shared:
             continue
-        # A plain `name[...] =` is a write. `==` and `name[...] = name[...]`
-        # still read. Compound `+=` reads too.
-        if re.match(r"\s*=(?!=)", code[m.end():]) and name not in writes:
+        # A plain `name[...] =` is a write, even when this line also writes
+        # that name. `==`, an RHS `name[...]`, and compound `+=` are reads.
+        if re.match(r"\s*=(?!=)", code[m.end():]):
             continue
         found.add(name)
     return found
@@ -2064,7 +2064,7 @@ def cuda_barrier_lint(source: str, path: str = "<source>") -> list[dict]:
 
         if not allow and shared and "__shared__" not in code:
             writes = _shared_writes(code, shared)
-            for name in sorted(_shared_reads(code, shared, writes)):
+            for name in sorted(_shared_reads(code, shared)):
                 if name in written:
                     findings.append({
                         "file": path, "line": lineno, "rule": "shared-race",
