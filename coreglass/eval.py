@@ -179,19 +179,27 @@ def _context_integrity(runs):
         if "context_limit" in result:
             limits.append(result["context_limit"])
         if "compaction_enabled" in result:
-            compaction.append(bool(result["compaction_enabled"]))
+            value = result["compaction_enabled"]
+            compaction.append(value if isinstance(value, bool) else None)
         if "remaining_tokens_injected" in result:
             injected.append(result["remaining_tokens_injected"])
-        if "ooc_before_submit" in result:
+        ooc_flag = result.get("ooc_before_submit")
+        if isinstance(ooc_flag, bool):
             submits += 1
-            ooc += 1 if result["ooc_before_submit"] else 0
+            ooc += 1 if ooc_flag else 0
     if not seen:
         return None
+
+    def _merged(values, merge):
+        # a declared-but-null field keeps the aggregate unknown; it never reads as clean
+        return None if any(v is None for v in values) else merge(values)
+
     fields = {
-        "context_limit": limits[0] if limits else None,
-        "compaction_enabled": any(compaction) if compaction else None,
-        "remaining_tokens_injected": sum(injected) if injected else None,
-        "ooc_before_submit_rate": round(ooc / submits, 4) if submits else None,
+        "context_limit": _merged(limits, lambda vs: vs[0]),
+        "compaction_enabled": _merged(compaction, any),
+        "remaining_tokens_injected": _merged(injected, sum),
+        # exact rate: the gate must see 1/20001, not its rounded-to-zero display form
+        "ooc_before_submit_rate": (ooc / submits) if submits else None,
     }
     ok, reasons, normalized = bench_gates.context_integrity_gate(fields)
     return {"ok": ok, "reasons": reasons, **normalized}

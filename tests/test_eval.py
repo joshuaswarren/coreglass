@@ -291,6 +291,31 @@ class EvalReceiptAndSummary(unittest.TestCase):
         runs = [{"label": "LLM", "result": {"decode_tok_s": 12.0}}]
         out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
         self.assertNotIn("context_integrity", out)
+    def test_receipt_null_context_fields_stay_unknown_and_do_not_raise(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": None, "compaction_enabled": None,
+                                            "remaining_tokens_injected": None,
+                                            "ooc_before_submit": None}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertIsNone(block["context_limit"])
+        self.assertIsNone(block["compaction_enabled"])
+        self.assertIsNone(block["remaining_tokens_injected"])
+        self.assertIsNone(block["ooc_before_submit_rate"])
+        self.assertTrue(block["ok"])
+
+    def test_receipt_gates_the_exact_ooc_rate_before_rounding(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                            "remaining_tokens_injected": 0,
+                                            "ooc_before_submit": i == 0}}
+                for i in range(20001)]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertAlmostEqual(block["ooc_before_submit_rate"], 1 / 20001)
+        self.assertFalse(block["ok"])
+        self.assertTrue(any("out-of-context" in reason for reason in block["reasons"]))
+        self.assertTrue(any("out-of-context" in flag for flag in out["flags"]))
 
     def test_summary_mentions_context_integrity(self):
         scored = evaluator.score_receipts([])

@@ -6,6 +6,7 @@ fixtures are the reference receipts themselves.
 """
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,6 +105,21 @@ class Fixtures(unittest.TestCase):
         receipt = _fixture("metal-nax-amax.json")
         receipt["kernels"][0]["calls"] += 1
         self.assertTrue(any("dispatches" in f for f in metal_reference.metal_reference_gate(receipt["kernels"][0])))
+    def test_parser_gates_a_reference_kernel_row_public_path(self):
+        # wBM's repro: the committed fixture with calls bumped must flag through xray.parse,
+        # not only through the unit-level gate.
+        receipt = _fixture("metal-nax-amax.json")
+        receipt["kernels"][0]["calls"] = 2
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "metal-nax-amax-mutated.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            rec = xray.parse(path)
+        self.assertEqual(rec["tool"], "metal-xray")
+        self.assertTrue(any("dispatches" in flag for flag in rec["flags"]), rec["flags"])
+
+    def test_parser_keeps_unreferenced_rows_clean(self):
+        rec = xray.parse(FIXTURES / "metal-nax-amax.json")
+        self.assertEqual(rec["flags"], [])
 
 
 if __name__ == "__main__":
