@@ -76,7 +76,7 @@ class FixtureIngest(unittest.TestCase):
         self.assertEqual(labels, ["lfm.metal::shortconv_depthwise<f32>",
                                   "lfm.metal::gated_mlp_proj<f32>",
                                   "lfm.metal::mixer_bmm<f16>"])
-        self.assertEqual(sum(row["share"] for row in rec["attribution"]), 1.0)
+        self.assertAlmostEqual(sum(row["share"] for row in rec["attribution"]), 1.0)
         self.assertEqual(rec["flags"], [])
         self.assertEqual(rec["meta"]["dispatches"], 96)
         self.assertEqual([(s["spans"], s["busy_ms"]) for s in rec["timeline"]], [(96, 21.7)])
