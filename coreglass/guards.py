@@ -1789,29 +1789,30 @@ def _dense_baseline_findings(report, name) -> list[str]:
                 return v.strip()
         return uni
 
-    bp = next((p for n in base if (p := prec(n))), None)
-    cp = next((p for n in cand if (p := prec(n))), None)
-    if bp is None and cp is None:
+    cps = {n: prec(n) for n in cand}
+    bps = {n: prec(n) for n in base}
+    if not any(cps.values()) and not any(bps.values()):
         return []
-    if cp is not None and not base:
-        return [f"{name}: {cand[0]} declares precision {cp!r} but no "
+    if not base or not cand:
+        n = next((n for n, p in cps.items() if p), None)
+        if n is None:
+            return []
+        return [f"{name}: {n} declares precision {cps[n]!r} but no "
                 f"dense-baseline arm ({'|'.join(_BASELINE_NAMES)}) is "
                 "present — the speedup is unverifiable"]
-    if not cand or not base:
-        return []
-    if bp is None:
-        return [f"{name}: {cand[0]} declares precision {cp!r} but no "
-                "dense-baseline precision is declared — a speedup against an "
-                "unknown-precision baseline is unverifiable"]
-    if cp is None:
-        return [f"{name}: dense baseline ({base[0]}) declares precision "
-                f"{bp!r} but the {cand[0]} arm declares none — a "
-                "matched-precision comparison is unverifiable"]
-    if _norm_dtype(bp) != _norm_dtype(cp):
-        return [f"{name}: {cand[0]} precision {cp!r} vs {base[0]} "
-                f"dense-baseline precision {bp!r} — speedup claims require a "
-                "matched-precision dense baseline"]
-    return []
+    reasons = []
+    for cn, cp in cps.items():
+        for bn, bp in bps.items():
+            if cp is None or bp is None:
+                reasons.append(f"{name}: {cn}/{bn} arm precision is "
+                               "undeclared — a matched-precision comparison "
+                               "is unverifiable")
+            elif _norm_dtype(cp) != _norm_dtype(bp):
+                reasons.append(f"{name}: {cn} precision {cp!r} vs {bn} "
+                               f"dense-baseline precision {bp!r} — speedup "
+                               "claims require a matched-precision dense "
+                               "baseline")
+    return reasons
 
 
 def spec_context_guard(doc) -> tuple[bool, list[str]]:

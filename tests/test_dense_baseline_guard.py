@@ -103,6 +103,7 @@ class SparseDenseArms(unittest.TestCase):
 
     def test_sparse_flat_keys_matched_pass(self):
         rep = dict(REPORT, sparse_dtype="bf16", dense_dtype="bf16",
+                   spec_dtype="bf16", plain_dtype="bf16",
                    sparse_decode_tok_s=110.0, dense_decode_tok_s=41.2)
         ok, reasons = guards.spec_context_guard(rep)
         self.assertTrue(ok, reasons)
@@ -113,6 +114,24 @@ class SparseDenseArms(unittest.TestCase):
         ok, reasons = guards.spec_context_guard(rep)
         self.assertFalse(ok)
         self.assertTrue(any("sparse" in r and "bf16" in r for r in reasons))
+
+    def test_second_candidate_arm_cannot_sneak_a_mismatch(self):
+        # Every declared candidate arm must match the baseline — a second
+        # arm at a different precision cannot hide behind a matching first.
+        rep = dict(REPORT,
+                   sparse_dtype="bf16", dense_dtype="bf16",
+                   spec_dtype="int8", plain_dtype="bf16")
+        ok, reasons = guards.spec_context_guard(rep)
+        self.assertFalse(ok)
+        self.assertTrue(any("spec" in r and "int8" in r for r in reasons))
+        self.assertFalse(any("sparse" in r and "int8" in r for r in reasons))
+
+    def test_undeclared_pair_names_the_actual_arms(self):
+        rep = dict(REPORT, sparse_dtype="int4", dense_dtype="bf16")
+        ok, reasons = guards.spec_context_guard(rep)
+        self.assertFalse(ok)
+        self.assertTrue(any("spec/plain" in r and "undeclared" in r
+                            for r in reasons))
 
     def test_benign_spec_keys_without_precision_do_not_trip(self):
         # A spec_* key that is not a precision claim must not invent an arm:
@@ -144,8 +163,9 @@ class SparseDenseArms(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_arms_list_matched_passes(self):
-        rep = dict(REPORT, arms=[{"name": "dense", "tok_s": 41.0, "dtype": "bf16"},
-                                 {"name": "sparse", "tok_s": 110.0, "dtype": "bf16"}])
+        rep = dict(REPORT, spec_dtype="bf16", plain_dtype="bf16",
+                   arms=[{"name": "dense", "tok_s": 41.0, "dtype": "bf16"},
+                         {"name": "sparse", "tok_s": 110.0, "dtype": "bf16"}])
         ok, reasons = guards.spec_context_guard(rep)
         self.assertTrue(ok, reasons)
 
