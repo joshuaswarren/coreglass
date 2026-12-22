@@ -515,14 +515,58 @@ def _mlx_gpu_profile(records, bad, path):
 
 
 def _sushi_timeline(records, bad, path):
-    """metal-xray `sushi.timeline.v1`: a GPU dispatch is named by its kernel, every other event by its event name."""
+    """metal-xray `sushi.timeline.v1`: a GPU dispatch is named by its kernel, every other event by its event name.
+
+    Metal 4 dispatches carry MTL4CounterHeap hardware timing plus per-dispatch
+    counter metadata — `meta.grid`/`meta.tg` (dispatch and threadgroup dims),
+    `pso_max_threads`/`pso_tg_bytes` (what the pipeline allows), `fc_flags`/
+    `fc_ints` (live function constants), and `dropped_dispatches` on pass
+    records (counter records the heap lost). That evidence is surfaced here:
+    a dispatch whose threadgroup exceeds the pipeline cap flags, and dropped
+    counter records flag because per-kernel totals then undercount."""
     spans = []
+    dispatches = 0
+    counter_meta = 0
+    dropped = 0
+    capped = {}
     for r in records:
-        if "ts_ns" in r and r.get("event"):
-            kernel = (r.get("meta") or {}).get("kernel") if r["event"] == "gpu.dispatch" else None
-            spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
-                          int(r.get("dur_ns") or 0)))
+        if "ts_ns" not in r or not r.get("event"):
+            continue
+        meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+        kernel = meta.get("kernel") if r["event"] == "gpu.dispatch" else None
+        spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
+                      int(r.get("dur_ns") or 0)))
+        d = meta.get("dropped_dispatches")
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+            dropped += d
+        if r["event"] != "gpu.dispatch":
+            continue
+        dispatches += 1
+        if meta.get("pso_max_threads") is not None or meta.get("fc_flags") or meta.get("fc_ints"):
+            counter_meta += 1
+        tg = meta.get("tg")
+        pso_max = meta.get("pso_max_threads")
+        if isinstance(tg, list) and len(tg) == 3 and isinstance(pso_max, (int, float)) \
+                and not isinstance(pso_max, bool) and pso_max:
+            try:
+                threads = int(tg[0]) * int(tg[1]) * int(tg[2])
+            except (TypeError, ValueError):
+                threads = 0
+            if threads > pso_max:
+                name = str(meta.get("kernel") or "?")
+                capped[name] = max(capped.get(name, (0, 0))[0], threads), pso_max
     out = _spans_record("metal-xray", "timeline", _src(path), spans)
+    if dispatches:
+        out["meta"]["dispatches"] = dispatches
+        out["meta"]["counter_meta_dispatches"] = counter_meta
+        if 0 < counter_meta < dispatches:
+            out["flags"].append(f"{dispatches - counter_meta} of {dispatches} dispatches carry no "
+                                f"MTL4 counter metadata: per-dispatch evidence is partial, not absent")
+    for name, (threads, pso_max) in capped.items():
+        out["flags"].append(f"{name}: dispatch asks {threads} threads/threadgroup against "
+                            f"pso_max_threads={int(pso_max)} — the pipeline caps the threadgroup")
+    if dropped:
+        out["flags"].append(f"{dropped} dispatch counter records dropped: per-kernel totals undercount")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
     return out

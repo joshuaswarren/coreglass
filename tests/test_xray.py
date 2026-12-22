@@ -681,6 +681,47 @@ class Timelines(unittest.TestCase):
         self.assertEqual(row(rec["attribution"], "ssd.read")["component"], "ssd")
         self.assertEqual([h["label"] for h in rec["headroom"]], ["gpu busy in the trace window"])
 
+    def test_sushi_timeline_mtl4_counter_meta_clean(self):
+        # Metal 4 MTL4CounterHeap dispatches carry tg/grid dims + pso caps + live FCs.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "grid": [8192, 1, 1], "tg": [256, 1, 1],
+                      "pso_max_threads": 1024, "pso_tg_bytes": 16384, "fc_ints": {"0": 7}}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 3000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "grid": [8192, 1, 1], "tg": [256, 1, 1],
+                      "pso_max_threads": 1024, "pso_tg_bytes": 16384, "fc_ints": {"0": 7}}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["counter_meta_dispatches"]), (2, 2))
+        self.assertEqual(rec["flags"], [])
+
+    def test_sushi_timeline_threadgroup_over_pso_cap_flags(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "big_tg", "tg": [512, 2, 1], "pso_max_threads": 512}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertTrue(any("pipeline caps the threadgroup" in f and "big_tg" in f
+                            for f in rec["flags"]), rec["flags"])
+
+    def test_sushi_timeline_dropped_counter_records_flag(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.pass",
+             "meta": {"dropped_dispatches": 3}},
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "tg": [256, 1, 1], "pso_max_threads": 1024}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertTrue(any("3 dispatch counter records dropped" in f for f in rec["flags"]),
+                        rec["flags"])
+
+    def test_sushi_timeline_partial_counter_meta_flags(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "tg": [256, 1, 1], "pso_max_threads": 1024}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 2000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "rms_norm"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["counter_meta_dispatches"]), (2, 1))
+        self.assertTrue(any("evidence is partial" in f for f in rec["flags"]), rec["flags"])
+
     def test_chrome_trace_spans_pairs_and_track_names(self):
         rec = parsed(CHROME_TRACE, "stream.pftrace.json")
         self.assertEqual((rec["tool"], rec["kind"]), ("chrome-trace", "trace-events"))
