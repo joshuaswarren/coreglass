@@ -1431,6 +1431,7 @@ def _one_bench_card(card, name: str) -> list[str]:
         reasons.append(f"{name}: {ckey}={corpus!r} is not one of "
                        f"{'|'.join(LOOKUP_CORPUS_VALUES)}")
     reasons += _prefix_cache_findings(card, name)
+    reasons += _dense_baseline_findings(card, name)
     return reasons
 
 
@@ -1444,6 +1445,8 @@ def bench_card_guard(doc) -> tuple[bool, list[str]]:
     a KV prefix-cache hit-rate must report it per group_id (ArtRL Fig B.1):
     a bare `prefix_cache_hit_rate` or a `prefix_cache` object without groups
     fails, and a quoted aggregate must match the per-group rollup.
+    Issue #16288: a declared sparse/candidate arm must sit next to a dense
+    baseline arm at matched precision (see _dense_baseline_findings).
     """
     cards = doc.get("cards") if isinstance(doc, dict) else None
     if isinstance(cards, list):
@@ -1715,6 +1718,100 @@ def _one_spec_ctx(report, name) -> list[str]:
                                f"context_configured {cval:g} — impossible")
         except (KeyError, TypeError, ValueError):
             pass
+    reasons += _dense_baseline_findings(report, name)
+    return reasons
+
+
+# Matched-precision dense baseline (issue #16288). A sparse or speculative
+# candidate's speedup is only meaningful against a dense baseline measured
+# at the same precision — a sparse-INT4 arm next to a dense-BF16 arm
+# measures the quantization change, not the routing/sparsity win. Precision
+# disclosure is opt-in: a report with no dtype fields is untouched, but once
+# either arm declares one the other side must too (undeclared is
+# unverifiable), and the two must match.
+
+_PRECISION_KEYS = ("dtype", "precision", "compute_dtype", "quant")
+_BASELINE_NAMES = ("dense", "baseline", "plain")
+_CANDIDATE_NAMES = ("sparse", "candidate", "spec", "speculative")
+_DTYPE_ALIASES = {"float16": "fp16", "float32": "fp32", "float64": "fp64",
+                  "bfloat16": "bf16", "half": "fp16", "single": "fp32",
+                  "double": "fp64"}
+
+
+def _comparison_arms(flat: dict) -> dict:
+    """{arm_name: record} for every baseline/candidate arm a report declares —
+    nested objects (`decode: {plain: …}` or `sparse: {…}`), flat
+    `sparse_decode_tok_s`-style keys, and `arms: [{name, …}]` entries."""
+    arms = {}
+    for n in _BASELINE_NAMES + _CANDIDATE_NAMES:
+        v = flat.get(n)
+        if isinstance(v, dict):
+            arms[n] = _flat(v)
+        elif any(isinstance(k, str) and k.startswith(n + "_") for k in flat):
+            arms[n] = {}
+    for a in flat.get("arms") or []:
+        if isinstance(a, dict) and a.get("name") in (*_BASELINE_NAMES,
+                                                   *_CANDIDATE_NAMES):
+            arms[a["name"]] = _flat(a)
+    return arms
+
+
+def _norm_dtype(value) -> str:
+    s = re.sub(r"[\s_\-.]", "", str(value).lower())
+    return _DTYPE_ALIASES.get(s, s)
+
+
+def _dense_baseline_findings(report, name) -> list[str]:
+    """Matched-precision dense-baseline check for one benchmark report/card.
+
+    Precision disclosure is opt-in: nothing fires unless some arm (or the
+    report top-level) declares a dtype. Once it does, a declared candidate
+    precision with no baseline arm, an undeclared side, or a normalized
+    dtype mismatch each fail."""
+    if not isinstance(report, dict):
+        return []
+    flat = _flat(report)
+    arms = _comparison_arms(flat)
+    cand = [n for n in _CANDIDATE_NAMES if n in arms]
+    base = [n for n in _BASELINE_NAMES if n in arms]
+    uni = next((report[k].strip() for k in _PRECISION_KEYS
+                if isinstance(report.get(k), str) and report[k].strip()), None)
+
+    def prec(n):
+        arm = arms[n]
+        for k in _PRECISION_KEYS:
+            v = arm.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        for k in _PRECISION_KEYS:
+            v = flat.get(f"{n}_{k}")
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return uni
+
+    cps = {n: prec(n) for n in cand}
+    bps = {n: prec(n) for n in base}
+    if not any(cps.values()) and not any(bps.values()):
+        return []
+    if not base or not cand:
+        n = next((n for n, p in cps.items() if p), None)
+        if n is None:
+            return []
+        return [f"{name}: {n} declares precision {cps[n]!r} but no "
+                f"dense-baseline arm ({'|'.join(_BASELINE_NAMES)}) is "
+                "present — the speedup is unverifiable"]
+    reasons = []
+    for cn, cp in cps.items():
+        for bn, bp in bps.items():
+            if cp is None or bp is None:
+                reasons.append(f"{name}: {cn}/{bn} arm precision is "
+                               "undeclared — a matched-precision comparison "
+                               "is unverifiable")
+            elif _norm_dtype(cp) != _norm_dtype(bp):
+                reasons.append(f"{name}: {cn} precision {cp!r} vs {bn} "
+                               f"dense-baseline precision {bp!r} — speedup "
+                               "claims require a matched-precision dense "
+                               "baseline")
     return reasons
 
 
@@ -1725,7 +1822,9 @@ def spec_context_guard(doc) -> tuple[bool, list[str]]:
     a bare `decode_tok_s` fails, and a speculative number without a paired
     plain baseline fails; (b) every report must quote BOTH the configured
     context window and the tokens actually filled — a bare `context` count
-    fails, and filled > configured is impossible.
+    fails, and filled > configured is impossible; (c) issue #16288 — when the
+    report declares a precision for a sparse/candidate arm, the dense baseline
+    must declare a matched precision (see _dense_baseline_findings).
     """
     reports = ((doc.get("reports") or doc.get("cards"))
                if isinstance(doc, dict) else None)
