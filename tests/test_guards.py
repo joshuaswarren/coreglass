@@ -1060,3 +1060,125 @@ class MacosThermalGuardCLI(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["guard", "macos-thermal", str(path)])
         self.assertEqual(cm.exception.code, 0)
+
+
+class DequantRoofline(unittest.TestCase):
+    """Workbook #262: dequant-redundancy roofline + event-vs-HW-timer split."""
+
+    def test_dequant_then_matmul_reread_flags(self):
+        trace = {"kernels": [
+            {"name": "dequantize_row_q4_k", "output_bytes": 40 * 1024 * 1024, "gpu_ms": 1.2},
+            {"name": "gemv_f16", "weight_bytes": 40 * 1024 * 1024, "gpu_ms": 2.0},
+        ]}
+        ok, findings = guards.dequant_redundancy_guard(trace)
+        self.assertFalse(ok)
+        self.assertTrue(any("dequant-redundancy" in f for f in findings))
+        self.assertTrue(any("one weight read" in f for f in findings))
+
+    def test_fused_direct_path_is_clean(self):
+        trace = {"kernels": [
+            {"name": "gemv_q4_k_direct", "weight_bytes": 20 * 1024 * 1024, "gpu_ms": 2.0},
+        ]}
+        self.assertEqual(guards.dequant_redundancy_guard(trace), (True, []))
+
+    def test_small_partial_output_does_not_flag(self):
+        trace = {"kernels": [
+            {"name": "dequantize_row_q8", "output_bytes": 1024, "gpu_ms": 0.1},
+            {"name": "gemv_f16", "weight_bytes": 40 * 1024 * 1024, "gpu_ms": 2.0},
+        ]}
+        self.assertEqual(guards.dequant_redundancy_guard(trace), (True, []))
+
+    def test_timer_split_flags_event_hw_divergence(self):
+        trace = {"kernels": [
+            {"name": "gemv", "timer_ms": {"event": 3.0, "hw": 2.0}},
+        ]}
+        ok, findings = guards.dequant_redundancy_guard(trace)
+        self.assertFalse(ok)
+        self.assertTrue(any("event" in f and "hw" in f for f in findings))
+        self.assertTrue(any("overlap" in f for f in findings))
+
+    def test_agreeing_timers_stay_clean(self):
+        trace = {"kernels": [
+            {"name": "gemv", "timer_ms": {"event": 2.0, "hw": 2.02}},
+        ]}
+        self.assertEqual(guards.dequant_redundancy_guard(trace), (True, []))
+
+    def test_unmeasured_kernels_are_skipped(self):
+        self.assertEqual(guards.dequant_redundancy_guard({"kernels": [{"name": "x"}]}), (True, []))
+        self.assertEqual(guards.dequant_redundancy_guard({}), (True, []))
+
+    def test_cli_dequant_roofline(self):
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "t.json"
+            path.write_text(json.dumps({"kernels": [
+                {"name": "dequantize_row_q4_k", "output_bytes": 40 * 1024 * 1024, "gpu_ms": 1.2},
+                {"name": "gemv_f16", "weight_bytes": 40 * 1024 * 1024, "gpu_ms": 2.0},
+            ]}))
+            buf = io.StringIO()
+            with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                cli.main(["guard", "dequant-roofline", str(path)])
+            self.assertEqual(cm.exception.code, 1)
+            self.assertIn("dequant-redundancy", buf.getvalue())
+
+
+class LoraFusionBreak(unittest.TestCase):
+    """Workbook #260: the dequant/recast split that breaks LoRA fusion."""
+
+    def test_dequant_recast_then_adapter_flags(self):
+        layer = {"kernels": [
+            {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+            {"name": "cvt_f32_to_f16", "bytes": 40 * 1024 * 1024},
+            {"name": "lora_a_matmul", "bytes": 1024 * 1024},
+            {"name": "lora_b_matmul", "bytes": 2048 * 1024},
+        ]}
+        ok, findings = guards.lora_fusion_break_guard(layer)
+        self.assertFalse(ok)
+        self.assertTrue(any("fusion broke" in f for f in findings))
+        self.assertTrue(any("dequant" in f and "recast" in f for f in findings))
+
+    def test_direct_lora_on_quant_weights_is_clean(self):
+        layer = {"kernels": [
+            {"name": "gemv_q4_k_with_lora", "bytes": 20 * 1024 * 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
+    def test_recast_without_dequant_is_not_a_break(self):
+        layer = {"kernels": [
+            {"name": "cvt_f32_to_f16", "bytes": 1024},
+            {"name": "lora_a_matmul", "bytes": 1024 * 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
+    def test_broadcast_is_not_a_recast(self):
+        layer = {"kernels": [
+            {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+            {"name": "broadcast", "bytes": 40 * 1024 * 1024},
+            {"name": "lora_a_matmul", "bytes": 1024 * 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
+    def test_adapter_copy_is_not_an_adapter_matmul(self):
+        layer = {"kernels": [
+            {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+            {"name": "cast_f16", "bytes": 40 * 1024 * 1024},
+            {"name": "adapter_copy", "bytes": 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
+    def test_cli_lora_fusion_break(self):
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "l.json"
+            path.write_text(json.dumps({"kernels": [
+                {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+                {"name": "cvt_f32_to_f16", "bytes": 40 * 1024 * 1024},
+                {"name": "lora_a_matmul", "bytes": 1024 * 1024},
+            ]}))
+            buf = io.StringIO()
+            with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                cli.main(["guard", "lora-fusion-break", str(path)])
+            self.assertEqual(cm.exception.code, 1)
+            self.assertIn("fusion broke", buf.getvalue())

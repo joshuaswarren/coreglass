@@ -48,6 +48,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+from itertools import pairwise
 import struct
 
 # dynamo's default per-code-object recompile budget (torch._dynamo
@@ -2217,3 +2218,98 @@ def cuda_barrier_lint(source: str, path: str = "<source>") -> list[dict]:
             pending_assert = None
 
     return findings
+
+
+# ---------------------------------------------------------------------------
+# #262 dequant-redundancy roofline + event-vs-HW-timer split (kernel traces)
+# ---------------------------------------------------------------------------
+
+_DEQUANT_RE = re.compile(r"(?i)dequant|requant|unpack_q|quant_row")
+_MATMUL_RE = re.compile(r"(?i)gemm|gemv|matmul|sgemm|hgemm|mma")
+# a decompressed copy re-read by the next matmul more than doubles the weight
+# traffic the fused (dequantize-in-registers) path needs
+_REDUNDANT_FRACTION = 0.5
+_TIMER_DIVERGENCE = 0.05   # event-vs-HW-timer split above 5% flags
+
+
+def dequant_redundancy_guard(trace) -> tuple[bool, list[str]]:
+    """Workbook #262: a dequant kernel whose decompressed output the following
+    matmul re-reads pays the weight volume twice — the fused path needs one
+    weight read. Also splits attribution when the same kernel was timed by a
+    CUDA/event timer and a hardware (SM) timer that disagree past 5%: overlapping
+    launches make wall-clock events over-attribute against HW cycles.
+
+    trace: {"kernels": [{"name", "output_bytes"?, "weight_bytes"?, "gpu_ms"?,
+                         "timer_ms": {"event": .., "hw": ..}?}, ...]}.
+    """
+    findings = []
+    kernels = (trace.get("kernels") or []) if isinstance(trace, dict) else []
+    for prev, cur in pairwise(kernels):
+        if not (_DEQUANT_RE.search(str(prev.get("name") or ""))
+                and _MATMUL_RE.search(str(cur.get("name") or ""))):
+            continue
+        out_b, w_b = prev.get("output_bytes"), cur.get("weight_bytes")
+        if not (isinstance(out_b, (int, float)) and not isinstance(out_b, bool)
+                and isinstance(w_b, (int, float)) and not isinstance(w_b, bool)
+                and out_b > 0 and w_b > 0):
+            continue
+        if out_b >= _REDUNDANT_FRACTION * w_b:
+            findings.append(
+                f"dequant-redundancy: {prev.get('name')} decompressed "
+                f"{out_b / (1 << 20):.1f} MiB that {cur.get('name')} re-reads "
+                f"({out_b / w_b:.2f}x the weight volume) — the fused "
+                f"dequantize-in-registers path needs one weight read")
+    for k in kernels or []:
+        timers = k.get("timer_ms")
+        if not isinstance(timers, dict):
+            continue
+        event, hw = timers.get("event"), timers.get("hw")
+        if not (isinstance(event, (int, float)) and not isinstance(event, bool)
+                and isinstance(hw, (int, float)) and not isinstance(hw, bool)
+                and max(event, hw) > 0):
+            continue
+        if abs(event - hw) / max(event, hw) > _TIMER_DIVERGENCE:
+            findings.append(
+                f"{k.get('name')}: event timer {event:g} ms vs hw timer {hw:g} ms "
+                f"({abs(event - hw) / max(event, hw):.0%} apart) — split attribution: "
+                f"overlapping launches make events over-attribute")
+    return not findings, findings
+
+
+# ---------------------------------------------------------------------------
+# #260 LoRA fusion-breaking dequant/recast split (per-layer launch sequences)
+# ---------------------------------------------------------------------------
+
+# cast needs a boundary or a conversion prefix: a bare substring hits the
+# broadcast family (not a conversion); re/up/down/type- compounds still match.
+_RECAST_RE = re.compile(r"(?i)\bcvt_|(?<![a-z0-9])(?:re|up|down|type)?cast|convert|_to_f16|_to_f32|_to_bf16")
+# the adapter side must be an adapter *matmul* — an adapter_copy launch is not
+_ADAPTER_RE = re.compile(r"(?i)lora|adapter|lo_cr|pulid")
+
+
+def lora_fusion_break_guard(layer) -> tuple[bool, list[str]]:
+    """Workbook #260: a fused LoRA application reads base quant weights once and
+    adds the adapter in registers. The broken shape is a launch sequence that
+    materializes the weights (dequant), converts them again (recast), and only
+    then runs the adapter matmuls — the recast exists to undo the dequant's
+    dtype, which is the fusion failing.
+
+    layer: {"kernels": [{"name", "bytes"?}, ...]} for one layer's launches, in order.
+    """
+    findings = []
+    kernels = layer.get("kernels") if isinstance(layer, dict) else None
+    names = [str(k.get("name") or "") for k in kernels or []]
+    for i, name in enumerate(names[:-1]):
+        if not (_DEQUANT_RE.search(name) and i + 1 < len(names)
+                and _RECAST_RE.search(names[i + 1])):
+            continue
+        adapter = next((n for n in names[i + 2:]
+                        if _ADAPTER_RE.search(n) and _MATMUL_RE.search(n)), None)
+        if adapter is None:
+            continue
+        findings.append(
+            f"LoRA fusion broke: {name} -> {names[i + 1]} -> {adapter} — the "
+            f"dequant/recast split materializes and re-casts the weights the fused "
+            f"adapter add was meant to leave compressed")
+        break
+    return not findings, findings
