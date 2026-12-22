@@ -1,0 +1,201 @@
+"""WB #287 / #16341: zero-download HTTP-Range tensor-slice health probes."""
+from __future__ import annotations
+
+import json
+import struct
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from coreglass import range_health as rh
+
+# --- synthetic safetensors -----------------------------------------------------------
+
+def build_safetensors(tensors: dict[str, tuple[str, list[int], bytes]]) -> bytes:
+    """Minimal safetensors container: u64 header length, JSON header, then tensor bytes."""
+    header: dict[str, object] = {}
+    offset = 0
+    ordered: list[bytes] = []
+    for name, (dtype, shape, blob) in tensors.items():
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + len(blob)]}
+        ordered.append(blob)
+        offset += len(blob)
+    hb = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    return struct.pack("<Q", len(hb)) + hb + b"".join(ordered)
+
+
+def f32_rows(rows: list[list[float]]) -> bytes:
+    flat = [value for row in rows for value in row]
+    return struct.pack(f"<{len(flat)}f", *flat)
+
+
+class RangeServer:
+    """A loopback HTTP server with byte-Range support over one in-memory blob."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                data = outer.data
+                rng = self.headers.get("Range") or ""
+                if rng.startswith("bytes="):
+                    a, _, b = rng[6:].partition("-")
+                    start = int(a)
+                    end = min(int(b) if b else len(data) - 1, len(data) - 1)
+                    chunk = data[start:end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                else:
+                    chunk = data
+                    self.send_response(200)
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/model.safetensors"
+
+    def __enter__(self) -> RangeServer:  # noqa: PYI034 - contextmanager convention in this repo
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# --- shared fixture: one file exercising every check ---------------------------------
+
+def health_fixture() -> tuple[bytes, dict[str, tuple[str, list[int], bytes]]]:
+    rows: list[list[float]] = []
+    for r in range(4):
+        if r == 0:
+            rows.append([0.0] * 8)  # +0.0 dead row
+        elif r == 1:
+            rows.append([-0.0] * 8)  # sign-bit -0.0: still dead
+        else:
+            rows.append([0.125 * (r * 8 + c + 1) for c in range(8)])
+    router = [[0.01 * (e + c + 1) for c in range(16)] for e in range(8)]
+    router[0] = [0.0] * 16  # starvation: this expert never routes
+    router[7] = [20.0 * value for value in router[7]]  # skew against the rest
+    router[4] = list(router[3])  # duplicate expert: cosine 1.0
+    big = [[float((r * 64 + c) % 97) for c in range(64)] for r in range(1024)]  # 256 KiB, only rows are probed
+    tensors = {
+        "blk.3.ffn.up.weight": ("F32", [1024, 64], f32_rows(big)),
+        "blk.0.ffn.router.weight": ("F32", [8, 16], f32_rows(router)),
+        "blk.0.attn_norm.weight": ("F32", [8], f32_rows([[0.5, -1.2, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]])),
+        "dead.probe": ("F32", [4, 8], f32_rows(rows)),
+        "blk.1.moe.router.weight": ("BF16", [8, 16], b"\x00\x40" * 128),
+    }
+    return build_safetensors(tensors), tensors
+
+
+@pytest.fixture()
+def range_url() -> Iterator[str]:
+    data, _ = health_fixture()
+    with RangeServer(data) as server:
+        yield server.url
+
+
+# --- unit: decode --------------------------------------------------------------------
+
+def test_decode_f16_and_bf16_values():
+    assert rh.decode_elements("F32", struct.pack("<2f", 1.5, -2.0)) == [1.5, -2.0]
+    assert rh.decode_elements("F16", struct.pack("<2e", 1.5, -2.0)) == [1.5, -2.0]
+    assert rh.decode_elements("BF16", struct.pack("<HH", 0x3FC0, 0x3F80)) == [1.5, 1.0]
+    assert rh.decode_elements("F32", b"\x00\x00\x00\x80") == [-0.0]  # sign bit only
+
+
+def test_dead_rows_catch_both_sign_bits():
+    rows = [[0.0] * 4, [-0.0] * 4, [1.0, 0.0, 0.0, 0.0]]
+    dead, total = rh.dead_rows(f32_rows(rows), 4, 3)
+    assert dead == 2 and total == 3
+
+
+# --- unit: pure checks ---------------------------------------------------------------
+
+def test_router_findings_starvation_skew_and_duplicate():
+    router = [[0.01 * (e + c + 1) for c in range(16)] for e in range(8)]
+    router[0] = [0.0] * 16
+    router[7] = [20.0 * value for value in router[7]]
+    router[4] = list(router[3])
+    findings = rh.check_router("blk.0.router.weight", f32_rows(router), 8, 16)
+    kinds = {f["kind"] for f in findings}
+    assert "router_starvation" in kinds and "router_skew" in kinds and "router_duplicate" in kinds
+
+
+def test_gamma_one_plus_w_sign_flip_flagged():
+    gamma = [0.5, -1.2, 0.5]
+    findings = rh.check_rmsnorm_gamma("blk.0.attn_norm.weight", f32_rows([gamma]), 3)
+    kinds = {f["kind"] for f in findings}
+    assert "gamma_sign_flip" in kinds
+    effective = next(f for f in findings if f["kind"] == "gamma_sign_flip")["effective_min"]
+    assert effective == pytest.approx(1.0 + -1.2)
+
+
+def test_outlier_channel_spike_flagged():
+    rows = [[1.0] * 16 for _ in range(4)]
+    rows[2][7] = 500.0
+    findings = rh.check_outlier_channels("blk.0.w", f32_rows(rows), 4, 16)
+    assert any(f["kind"] == "outlier_channel" and f["channel"] == 7 for f in findings)
+
+
+def test_vram_fit_uma_budgets_and_ssm_state():
+    fits = rh.vram_fit(total_weight_bytes=30 * 2**30, ssm_layer_count=0)
+    assert fits["fits_gb"] == {"64": True, "96": True, "128": True}
+    fits = rh.vram_fit(total_weight_bytes=70 * 2**30, ssm_layer_count=0)
+    assert fits["fits_gb"] == {"64": False, "96": True, "128": True}
+    fits = rh.vram_fit(total_weight_bytes=63 * 2**30, ssm_layer_count=4)
+    assert fits["fits_gb"]["64"] is False, "SSM recurrent state consumes headroom on the smallest budget"
+
+
+# --- integration: probe over real HTTP Range ----------------------------------------
+
+def test_probe_reports_findings_without_downloading(range_url):
+    report = rh.probe(range_url)
+    assert report["schema"] == rh.RANGE_HEALTH_SCHEMA
+    assert report["ok"] is True
+    assert report["total_bytes"] > 0
+    assert report["probe"]["bytes_fetched"] < report["total_bytes"], "zero-download: only slices are fetched"
+    assert report["probe"]["requests"] >= 3
+    kinds = {f["kind"] for f in report["findings"]}
+    assert "dead_neuron_rows" in kinds
+    assert "router_starvation" in kinds and "router_skew" in kinds and "router_duplicate" in kinds
+    assert "gamma_sign_flip" in kinds
+    assert report["vram_fit"]["fits_gb"] == {"64": True, "96": True, "128": True}
+
+
+def test_probe_handles_missing_range_support():
+    class NoRange:
+        @staticmethod
+        def fetch(url: str, start: int, end: int) -> bytes:
+            raise rh.RangeUnsupported("server ignored the Range header")
+
+        @staticmethod
+        def total() -> int:
+            return 4096
+
+    report = rh.probe("http://example.invalid/x", fetch=NoRange.fetch)
+    assert report["ok"] is False
+    assert any("range" in f["kind"] for f in report["findings"])
+
+def test_cli_audit_range_flag(range_url, capsys):
+    from coreglass.__main__ import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["xray", "--audit-range", range_url])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "range-health/v1" in out and "bytes_fetched" in out
