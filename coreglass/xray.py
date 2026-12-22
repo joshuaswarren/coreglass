@@ -134,6 +134,7 @@ percentages, regime shares) are `modeled` with the rule stated; raw counters
 are `measured`.
 """
 
+import bisect
 import json
 import math
 import re
@@ -246,6 +247,43 @@ def _merged(intervals):
     return out
 
 
+def _outside(start, end, covered):
+    """The parts of [start, end) in ns that the sorted, disjoint `covered` pairs leave free."""
+    out = []
+    for i in range(max(bisect.bisect_left(covered, [start]) - 1, 0), len(covered)):
+        a, b = covered[i]
+        if a >= end:
+            break
+        if a - start >= 1:  # less than 1 ns is float noise from a trace in microseconds
+            out.append((start, a))
+        start = max(start, b)
+    if end - start >= 1:
+        out.append((start, end))
+    return out
+
+
+def _gpu_waits(name):
+    """metal-xray events on the GPU lane that mean the GPU is waiting."""
+    return name == "gpu.idle" or name.startswith("gpu.wait")
+
+
+def _split_passes(spans):
+    """metal-xray's `gpu.pass` encloses the dispatches on its track: keep only the pass time outside them."""
+    ran = {}
+    for track, name, start, dur in spans:
+        if name != "gpu.pass" and dur > 0 and not _gpu_waits(name):
+            ran.setdefault(track, []).append((start, start + dur))
+    ran = {track: _merged(intervals) for track, intervals in ran.items()}
+    out = []
+    for track, name, start, dur in spans:
+        free = _outside(start, start + dur, ran.get(track, [])) if name == "gpu.pass" and dur > 0 else None
+        if free is None or free == [(start, start + dur)]:
+            out.append((track, name, start, dur))
+        else:
+            out.extend((track, "gpu.pass outside dispatches", a, b - a) for a, b in free)
+    return out
+
+
 def _union(intervals):
     """Time covered by at least one interval."""
     return sum(b - a for a, b in _merged(intervals))
@@ -294,14 +332,15 @@ def _spans_record(tool, kind, src, spans, top=12):
     """One timeline row per track, each track's top names as attribution (share of that track's span time), and
     the busy share of the trace window as headroom for device tracks. Busy is the time covered by spans, so two
     overlapping spans count once and the share never passes 100%; a producer that sums durations reads the same
-    when its spans do not overlap."""
+    when its spans do not overlap. GPU waits keep their rows but are not busy time."""
+    spans = _split_passes(spans)
     out = {"tool": tool, "kind": kind, "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
     tracks = {}
     for track, name, start, dur in spans:
         dur = max(dur, 0)
         t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
         t["durs"].append(dur)
-        if dur > 0:
+        if dur > 0 and not _gpu_waits(name):
             t["iv"].append((start, start + dur))
         total = t["names"].setdefault(name, [0, 0])
         total[0] += dur
@@ -2457,9 +2496,12 @@ def _metal_stream_xray(d, path):
                 note=", ".join(note_bits)))
     # Metal 4 counter kernels carry seconds + dispatch samples (+ optional PSO reflection fields)
     kernels = _dicts(d.get("metal4_kernels"))[:8]
+    names = [k.get("name") for k in kernels]
     for i, k in enumerate(kernels):
         name, secs = k.get("name"), k.get("seconds")
         if name and isinstance(secs, (int, float)):
+            if names.count(name) > 1 and isinstance(k.get("fc_values"), dict):  # one row per pipeline variant
+                name = f"{name} [{', '.join(f'{c}={v}' for c, v in sorted(k['fc_values'].items()))}]"
             note = f"{k.get('samples')} dispatches, avg {k.get('avg_us')} us"
             out["attribution"].append(_att("gpu", f"metal4 kernel {name}",
                                            round(secs * 1e3, 3), "ms", src,

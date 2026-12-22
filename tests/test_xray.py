@@ -712,6 +712,60 @@ class Timelines(unittest.TestCase):
         self.assertTrue(any("3 dispatch counter records dropped" in f for f in rec["flags"]),
                         rec["flags"])
 
+    def test_sushi_timeline_pass_does_not_double_count_its_dispatches(self):
+        # A Metal 4 gpu.pass encloses its dispatches on the same lane.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 1000, "dur_ns": 2000, "lane": "gpu", "event": "gpu.pass", "meta": {"phase": 1}},
+            {"v": 1, "ts_ns": 1100, "dur_ns": 1200, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": 2300, "dur_ns": 600, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "norm"}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 1000, "lane": "gpu", "event": "gpu.pass", "meta": {"phase": 2}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual({a["label"]: (a["value"], a["share"]) for a in rec["attribution"]},
+                         {"gemm": (0.0012, 0.4), "norm": (0.0006, 0.2),
+                          # 100 ns before and 100 ns after the dispatches, then a whole pass without one
+                          "gpu.pass outside dispatches": (0.0002, 0.0667), "gpu.pass": (0.001, 0.3333)})
+        (gpu,) = rec["timeline"]
+        self.assertEqual((gpu["busy_ms"], gpu["wall_ms"]), (0.003, 0.004))
+
+    def test_perfetto_export_pass_does_not_double_count_either(self):
+        # metal-xray exports passes and dispatches as two threads of one GPU process, in microseconds.
+        rec = parsed({"traceEvents": [
+            {"ph": "M", "pid": 1, "tid": 0, "name": "process_name", "args": {"name": "GPU"}},
+            {"ph": "X", "pid": 1, "tid": 1, "name": "gpu.pass", "cat": "gpu", "ts": 0.0, "dur": 2000.0},
+            {"ph": "X", "pid": 1, "tid": 2, "name": "gemm", "cat": "gpu", "ts": 50.0, "dur": 1200.0},
+            {"ph": "X", "pid": 1, "tid": 2, "name": "gemm", "cat": "gpu", "ts": 1300.0, "dur": 600.0}]},
+            "m4.pftrace.json")
+        self.assertEqual({a["label"]: a["share"] for a in rec["attribution"]},
+                         {"gemm": 0.9, "gpu.pass outside dispatches": 0.1})
+        self.assertEqual(rec["timeline"][0]["busy_ms"], 2.0)
+
+    def test_stream_report_tells_kernel_variants_apart(self):
+        kernels = [{"name": "tiered", "seconds": 0.0012, "samples": 1, "share": 0.6, "fc_values": {"2": True, "0": 2}},
+                   {"name": "tiered", "seconds": 0.0006, "samples": 1, "share": 0.3, "fc_values": {"2": False, "0": 4}},
+                   {"name": "norm", "seconds": 0.0002, "samples": 1, "share": 0.1, "fc_values": {"0": 1}}]
+        rec = parsed({"kind": "stream_xray", "metal4_kernels": kernels}, "report.json")
+        self.assertEqual([a["label"] for a in rec["attribution"] if a["label"].startswith("metal4")],
+                         ["metal4 kernel tiered [0=2, 2=True]", "metal4 kernel tiered [0=4, 2=False]",
+                          "metal4 kernel norm"])
+
+    def test_sushi_timeline_passes_alone_are_unchanged(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 2000, "lane": "gpu", "event": "gpu.pass"},
+            {"v": 1, "ts_ns": 500, "dur_ns": 100, "lane": "cpu", "event": "gpu.dispatch", "meta": {"kernel": "other lane"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual(row(rec["attribution"], "gpu.pass")["value"], 0.002)
+
+    def test_sushi_timeline_gpu_waits_are_shown_but_not_busy(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 5000, "lane": "gpu", "event": "gpu.wait_slab"},
+            {"v": 1, "ts_ns": 9000, "dur_ns": 1000, "lane": "gpu", "event": "gpu.idle"})
+        rec = parsed(text, "timeline.jsonl")
+        (gpu,) = rec["timeline"]
+        self.assertEqual((gpu["busy_ms"], gpu["wall_ms"], gpu["busy_pct"]), (0.004, 0.01, 40.0))
+        self.assertEqual(rec["headroom"][0]["value"], 40.0)
+        self.assertEqual(row(rec["attribution"], "gpu.wait_slab")["share"], 0.5)
+
     def test_sushi_timeline_partial_counter_meta_flags(self):
         text = "# sushi.timeline.v1\n" + ndjson(
             {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
