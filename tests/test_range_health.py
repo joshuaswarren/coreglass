@@ -1,4 +1,5 @@
 """WB #287 / #16341: zero-download HTTP-Range tensor-slice health probes."""
+
 from __future__ import annotations
 
 import json
@@ -13,13 +14,18 @@ from coreglass import range_health as rh
 
 # --- synthetic safetensors -----------------------------------------------------------
 
+
 def build_safetensors(tensors: dict[str, tuple[str, list[int], bytes]]) -> bytes:
     """Minimal safetensors container: u64 header length, JSON header, then tensor bytes."""
     header: dict[str, object] = {}
     offset = 0
     ordered: list[bytes] = []
     for name, (dtype, shape, blob) in tensors.items():
-        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + len(blob)]}
+        header[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [offset, offset + len(blob)],
+        }
         ordered.append(blob)
         offset += len(blob)
     hb = json.dumps(header, separators=(",", ":")).encode("utf-8")
@@ -46,9 +52,11 @@ class RangeServer:
                     a, _, b = rng[6:].partition("-")
                     start = int(a)
                     end = min(int(b) if b else len(data) - 1, len(data) - 1)
-                    chunk = data[start:end + 1]
+                    chunk = data[start : end + 1]
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                    self.send_header(
+                        "Content-Range", f"bytes {start}-{end}/{len(data)}"
+                    )
                 else:
                     chunk = data
                     self.send_response(200)
@@ -78,6 +86,7 @@ class RangeServer:
 
 # --- shared fixture: one file exercising every check ---------------------------------
 
+
 def health_fixture() -> tuple[bytes, dict[str, tuple[str, list[int], bytes]]]:
     rows: list[list[float]] = []
     for r in range(4):
@@ -91,11 +100,17 @@ def health_fixture() -> tuple[bytes, dict[str, tuple[str, list[int], bytes]]]:
     router[0] = [0.0] * 16  # starvation: this expert never routes
     router[7] = [20.0 * value for value in router[7]]  # skew against the rest
     router[4] = list(router[3])  # duplicate expert: cosine 1.0
-    big = [[float((r * 64 + c) % 97) for c in range(64)] for r in range(1024)]  # 256 KiB, only rows are probed
+    big = [
+        [float((r * 64 + c) % 97) for c in range(64)] for r in range(1024)
+    ]  # 256 KiB, only rows are probed
     tensors = {
         "blk.3.ffn.up.weight": ("F32", [1024, 64], f32_rows(big)),
         "blk.0.ffn.router.weight": ("F32", [8, 16], f32_rows(router)),
-        "blk.0.attn_norm.weight": ("F32", [8], f32_rows([[0.5, -1.2, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]])),
+        "blk.0.attn_norm.weight": (
+            "F32",
+            [8],
+            f32_rows([[0.5, -1.2, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]]),
+        ),
         "dead.probe": ("F32", [4, 8], f32_rows(rows)),
         "blk.1.moe.router.weight": ("BF16", [8, 16], b"\x00\x40" * 128),
     }
@@ -110,6 +125,7 @@ def range_url() -> Iterator[str]:
 
 
 # --- unit: decode --------------------------------------------------------------------
+
 
 def test_decode_f16_and_bf16_values():
     assert rh.decode_elements("F32", struct.pack("<2f", 1.5, -2.0)) == [1.5, -2.0]
@@ -126,6 +142,7 @@ def test_dead_rows_catch_both_sign_bits():
 
 # --- unit: pure checks ---------------------------------------------------------------
 
+
 def test_router_findings_starvation_skew_and_duplicate():
     router = [[0.01 * (e + c + 1) for c in range(16)] for e in range(8)]
     router[0] = [0.0] * 16
@@ -133,7 +150,11 @@ def test_router_findings_starvation_skew_and_duplicate():
     router[4] = list(router[3])
     findings = rh.check_router("blk.0.router.weight", f32_rows(router), 8, 16)
     kinds = {f["kind"] for f in findings}
-    assert "router_starvation" in kinds and "router_skew" in kinds and "router_duplicate" in kinds
+    assert (
+        "router_starvation" in kinds
+        and "router_skew" in kinds
+        and "router_duplicate" in kinds
+    )
 
 
 def test_gamma_one_plus_w_sign_flip_flagged():
@@ -141,7 +162,9 @@ def test_gamma_one_plus_w_sign_flip_flagged():
     findings = rh.check_rmsnorm_gamma("blk.0.attn_norm.weight", f32_rows([gamma]), 3)
     kinds = {f["kind"] for f in findings}
     assert "gamma_sign_flip" in kinds
-    effective = next(f for f in findings if f["kind"] == "gamma_sign_flip")["effective_min"]
+    effective = next(f for f in findings if f["kind"] == "gamma_sign_flip")[
+        "effective_min"
+    ]
     assert effective == pytest.approx(1.0 + -1.2)
 
 
@@ -158,21 +181,30 @@ def test_vram_fit_uma_budgets_and_ssm_state():
     fits = rh.vram_fit(total_weight_bytes=70 * 2**30, ssm_layer_count=0)
     assert fits["fits_gb"] == {"64": False, "96": True, "128": True}
     fits = rh.vram_fit(total_weight_bytes=63 * 2**30, ssm_layer_count=4)
-    assert fits["fits_gb"]["64"] is False, "SSM recurrent state consumes headroom on the smallest budget"
+    assert fits["fits_gb"]["64"] is False, (
+        "SSM recurrent state consumes headroom on the smallest budget"
+    )
 
 
 # --- integration: probe over real HTTP Range ----------------------------------------
+
 
 def test_probe_reports_findings_without_downloading(range_url):
     report = rh.probe(range_url)
     assert report["schema"] == rh.RANGE_HEALTH_SCHEMA
     assert report["ok"] is True
     assert report["total_bytes"] > 0
-    assert report["probe"]["bytes_fetched"] < report["total_bytes"], "zero-download: only slices are fetched"
+    assert report["probe"]["bytes_fetched"] < report["total_bytes"], (
+        "zero-download: only slices are fetched"
+    )
     assert report["probe"]["requests"] >= 3
     kinds = {f["kind"] for f in report["findings"]}
     assert "dead_neuron_rows" in kinds
-    assert "router_starvation" in kinds and "router_skew" in kinds and "router_duplicate" in kinds
+    assert (
+        "router_starvation" in kinds
+        and "router_skew" in kinds
+        and "router_duplicate" in kinds
+    )
     assert "gamma_sign_flip" in kinds
     assert report["vram_fit"]["fits_gb"] == {"64": True, "96": True, "128": True}
 
@@ -190,6 +222,7 @@ def test_probe_handles_missing_range_support():
     report = rh.probe("http://example.invalid/x", fetch=NoRange.fetch)
     assert report["ok"] is False
     assert any("range" in f["kind"] for f in report["findings"])
+
 
 def test_cli_audit_range_flag(range_url, capsys):
     from coreglass.__main__ import main
@@ -211,7 +244,11 @@ def test_oversized_header_refused_before_fetch():
             return struct.pack("<Q", 1 << 40)  # a hostile 1 TiB header length
         raise AssertionError("nothing beyond the 8-byte probe may be fetched")
 
-    report = rh.probe("http://example.invalid/hostile", fetch=hostile_fetch, max_probe_bytes=4 * 1024 * 1024)
+    report = rh.probe(
+        "http://example.invalid/hostile",
+        fetch=hostile_fetch,
+        max_probe_bytes=4 * 1024 * 1024,
+    )
     assert report["ok"] is False
     assert report["findings"][0]["kind"] == "range_unsupported"
     assert "exceeds the probe budget" in report["findings"][0]["detail"]
@@ -225,7 +262,9 @@ def test_oversized_206_body_truncated_to_requested_window(range_url):
 
     def greedy_fetch(url: str, start: int, end: int) -> bytes:
         windows.append((start, end))
-        real = rh.http_fetch_range(url, start, end)  # exact window from the well-behaved server
+        real = rh.http_fetch_range(
+            url, start, end
+        )  # exact window from the well-behaved server
         return real + b"\xff" * 4096  # then smuggle 4 KiB the window never asked for
 
     report = rh.probe(range_url, fetch=greedy_fetch)
@@ -235,3 +274,31 @@ def test_oversized_206_body_truncated_to_requested_window(range_url):
     assert report["probe"]["bytes_fetched"] <= report["total_bytes"] + 8, (
         "accounting counts truncated windows, not the smuggled overflow"
     )
+
+
+def test_short_budget_probes_only_fetched_rows():
+    """w7M: a 128-byte cap on an F32 [4,32] tensor fetches one row; checks must
+    see 1 fetched row, not the 4 planned — no IndexError, no phantom findings."""
+    rows = [[1.0] * 32 for _ in range(4)]
+    rows[1][5] = 500.0  # outlier in the second row, beyond a 128-byte budget
+    tensors = {"dense.weight": ("F32", [4, 32], f32_rows(rows))}
+    data = build_safetensors(tensors)
+    with RangeServer(data) as server:
+        report = rh.probe(server.url, max_probe_bytes=128)
+    assert report["ok"] is True
+    assert "decode_error" not in {f["kind"] for f in report["findings"]}
+    assert "IndexError" not in str(report)
+    spike = [f for f in report["findings"] if f["kind"] == "outlier_channel"]
+    assert spike == [], "the 500.0 row was never fetched; it must not be reported"
+
+
+def test_router_duplicate_reports_original_expert_indices():
+    """w7M: with 128 experts the cosine sample strides by 2; a duplicate pair
+    on sampled experts 124/126 must be reported as experts 124/126, not as
+    the compressed sample positions 62/63."""
+    router = [[float(e + c + 1) for c in range(8)] for e in range(128)]
+    router[47] = list(router[46])  # odd pair: never sampled; must NOT drive the finding
+    router[126] = list(router[124])  # sampled duplicate: stride-2 picks both
+    findings = rh.check_router("moe.router.weight", f32_rows(router), 128, 8)
+    dup = next(f for f in findings if f["kind"] == "router_duplicate")
+    assert dup["experts"] == [124, 126]

@@ -118,6 +118,9 @@ def check_router(
     values = _decode(dtype, blob)
     rows = [values[e * width : (e + 1) * width] for e in range(experts)]
     norms = _row_norms(rows)
+    # Row r of `rows` is expert indices[r] of the real router: strided or
+    # truncated sampling must report original expert positions, not 0..n-1.
+    indices = list(range(experts))
     findings: list[dict[str, Any]] = []
     starved = [e for e, norm in enumerate(norms) if norm == 0.0]
     if starved:
@@ -142,18 +145,16 @@ def check_router(
                     "detail": "one expert dominates routing mass",
                 }
             )
-    sample = (
-        rows
-        if experts <= ROUTER_MAX_EXPERT_SAMPLES
-        else rows[:: math.ceil(experts / ROUTER_MAX_EXPERT_SAMPLES)]
-    )
+    stride = math.ceil(experts / ROUTER_MAX_EXPERT_SAMPLES)
+    sample_rows = rows if stride == 1 else rows[::stride]
+    sample_idx = indices if stride == 1 else indices[::stride]
     worst = 0.0
     worst_pair: tuple[int, int] | None = None
-    for i in range(len(sample)):
-        for j in range(i + 1, len(sample)):
-            cos = _cosine(sample[i], sample[j])
+    for i in range(len(sample_rows)):
+        for j in range(i + 1, len(sample_rows)):
+            cos = _cosine(sample_rows[i], sample_rows[j])
             if cos > worst:
-                worst, worst_pair = cos, (i, j)
+                worst, worst_pair = cos, (sample_idx[i], sample_idx[j])
     if worst_pair is not None and worst >= ROUTER_DUPLICATE_COSINE:
         findings.append(
             {
@@ -349,12 +350,11 @@ def probe(
             rows_bytes.append(blob)
         if not rows_bytes:
             continue
+        row_total = len(rows_bytes)
         flattened = b"".join(rows_bytes)
         try:
             if "router" in lowered or "gate" in lowered:
-                findings.extend(
-                    check_router(name, flattened, len(sampled), width, dtype)
-                )
+                findings.extend(check_router(name, flattened, row_total, width, dtype))
             if "norm" in lowered and len(shape) == 1:
                 findings.extend(check_rmsnorm_gamma(name, flattened, width, dtype))
             if (
@@ -363,9 +363,9 @@ def probe(
                 and len(shape) == 2
             ):
                 findings.extend(
-                    check_outlier_channels(name, flattened, len(sampled), width, dtype)
+                    check_outlier_channels(name, flattened, row_total, width, dtype)
                 )
-            dead, seen = dead_rows(flattened, width, len(sampled), dtype)
+            dead, seen = dead_rows(flattened, width, row_total, dtype)
             if dead:
                 findings.append(
                     {
