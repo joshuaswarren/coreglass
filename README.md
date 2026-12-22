@@ -529,9 +529,10 @@ coreglass race-audit abab.json
   stable 30-point series raise at least one finding, so repeat a flagged series before you act on it.
 - `abab` compares each B run with the A run before it and the A run after it. The verdict is `b-better` or
   `b-worse` only when both 95% intervals agree. It is `drift` when they point in opposite directions, and `noise`
-  otherwise. A failed or timed-out run stops the benchmark, and no receipt is written. `--samples` summarizes
-  recorded pairs: `{"better": "higher", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}`. Pass the same
-  command as `--a` and `--b` to measure how the machine treats equal arms.
+  otherwise. Each load needs 5 or more pairs. A failed or timed-out run stops the benchmark, and no receipt is
+  written. `--samples` summarizes recorded pairs:
+  `{"better": "higher", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}`. Pass the same command as `--a`
+  and `--b` to measure how the machine treats equal arms.
 - `race-audit` recomputes every win from the pairs. It exits `0` only when B wins with a Wilson 95% interval
   above the threshold on each of 4 or more loads, and no load has more than 25% flips. A flip is a run that
   reverses the load's winner. Ties count as half a win.

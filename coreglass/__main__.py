@@ -1112,7 +1112,7 @@ def main(argv=None):
     ba.add_argument("--load", action="append", metavar="NAME",
                     help="load name; replaces an unquoted {load} in both commands. Repeat for more loads")
     ba.add_argument("--pairs", type=_positive_int, default=repeatability.DEFAULT_PAIRS, metavar="N",
-                    help="A B pairs per load (default 8, minimum 4)")
+                    help="A B pairs per load (default 8, minimum 5)")
     ba.add_argument("--warmup", type=_non_negative_int, default=1, metavar="N",
                     help="discarded runs of each arm before the pairs of each load (default 1)")
     ba.add_argument("--metric", metavar="NAME", help="metric name in the receipt (default wall_s)")

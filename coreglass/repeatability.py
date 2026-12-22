@@ -38,7 +38,9 @@ SIGMA_LIMIT = 3.0
 # Below 8 points one spike inflates the moving range enough to hide itself
 # inside 3 sigma, and rule 4 has no full window.
 MIN_POINTS = 8
-MIN_PAIRS = 4
+# Equal noisy arms win a load by chance in 3.6% of 4-pair series, more than the
+# 2.5% that a 95% interval allows. From 5 pairs on the rate stays near 2.5% or lower.
+MIN_PAIRS = 5
 MIN_LOADS = 4  # also the fewest all-win loads whose Wilson interval clears 0.5
 DEFAULT_PAIRS = 8
 DEFAULT_THRESHOLD = 0.5

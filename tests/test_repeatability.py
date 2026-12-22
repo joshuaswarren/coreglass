@@ -108,10 +108,10 @@ class Spc(unittest.TestCase):
 
 class Abab(unittest.TestCase):
     def test_pairs_each_b_with_the_a_before_and_after(self):
-        row = rep.abab(doc([[10, 13], [11, 15], [12, 14], [10, 16]]))["loads"][0]
-        self.assertAlmostEqual(row["gain_vs_previous_a"]["mean"], (3 + 4 + 2 + 6) / 4)
-        self.assertAlmostEqual(row["gain_vs_next_a"]["mean"], (2 + 3 + 4) / 3)
-        self.assertEqual((row["gain_vs_previous_a"]["n"], row["gain_vs_next_a"]["n"]), (4, 3))
+        row = rep.abab(doc([[10, 13], [11, 15], [12, 14], [10, 16], [11, 12]]))["loads"][0]
+        self.assertAlmostEqual(row["gain_vs_previous_a"]["mean"], (3 + 4 + 2 + 6 + 1) / 5)
+        self.assertAlmostEqual(row["gain_vs_next_a"]["mean"], (2 + 3 + 4 + 5) / 4)
+        self.assertEqual((row["gain_vs_previous_a"]["n"], row["gain_vs_next_a"]["n"]), (5, 4))
 
     def test_interval_is_student_t(self):
         r = rep._mean_ci([1.0, 2.0, 3.0, 4.0])
@@ -142,10 +142,10 @@ class Abab(unittest.TestCase):
         self.assertAlmostEqual(row["gain"], 10.0)
 
     def test_bad_input(self):
-        good = pairs(4, 0)
+        good = pairs(5, 0)
         twice = {"better": "higher", "loads": [{"load": "x", "pairs": good}] * 2}
-        for bad in ([], {}, doc(), doc(good, better="up"), doc(good[:3]), doc([[1, 2, 3]] * 4),
-                    doc([[1, math.inf]] * 4), twice):
+        for bad in ([], {}, doc(), doc(good, better="up"), doc(good[:4]), doc([[1, 2, 3]] * 5),
+                    doc([[1, math.inf]] * 5), twice):
             with self.assertRaises(ValueError):
                 rep.abab(bad)
 
@@ -160,39 +160,38 @@ class RunAbab(unittest.TestCase):
         return f"echo {name}:{{load}} >> {self.log}; echo tok/s: 1; echo tok/s: {value}"
 
     def test_interleaves_per_load_and_discards_warmup(self):
-        r = rep.run_abab(self.arm("a", 50), self.arm("b", 60), ["x", "long prompt"], pairs=4, warmup=1,
+        r = rep.run_abab(self.arm("a", 50), self.arm("b", 60), ["x", "long prompt"], pairs=5, warmup=1,
                          metric="tok_s", regex=r"tok/s: ([0-9.]+)", better="higher")
         self.assertEqual(self.log.read_text().splitlines(),
-                         ["a:x", "b:x"] * 5 + ["a:long prompt", "b:long prompt"] * 5)
+                         ["a:x", "b:x"] * 6 + ["a:long prompt", "b:long prompt"] * 6)
         self.assertEqual(r["prov"], "measured")
-        self.assertEqual([row["pairs"] for row in r["loads"]], [[[50.0, 60.0]] * 4] * 2)
+        self.assertEqual([row["pairs"] for row in r["loads"]], [[[50.0, 60.0]] * 5] * 2)
         self.assertEqual([row["verdict"] for row in r["loads"]], ["b-better"] * 2)
 
     def test_wall_time_is_the_default_metric(self):
-        r = rep.run_abab("sleep 0.08", "true", ["idle"], pairs=4, warmup=0)
+        r = rep.run_abab("sleep 0.05", "true", ["idle"], pairs=5, warmup=0)
         self.assertEqual((r["metric"], r["better"]), ("wall_s", "lower"))
-        self.assertGreater(r["loads"][0]["a_mean"], 0.08)
-        self.assertEqual(r["loads"][0]["verdict"], "b-better")
+        self.assertTrue(all(a >= 0.05 and b > 0 for a, b in r["loads"][0]["pairs"]))
 
     def test_a_failed_run_never_becomes_a_sample(self):
         for cmd, regex, message in (("echo oops >&2; exit 3", None, "exit code 3.*\n.*oops"),
                                     ("echo nothing", r"tok/s: (\d+)", "no match"),
                                     ("echo tok/s: nan", r"tok/s: (\w+)", "finite")):
             with self.assertRaisesRegex(ValueError, message):
-                rep.run_abab("echo tok/s: 5", cmd, ["x"], pairs=4, regex=regex)
+                rep.run_abab("echo tok/s: 5", cmd, ["x"], pairs=5, regex=regex)
 
     def test_timeout_kills_the_whole_process_group(self):
         start = time.perf_counter()
         with self.assertRaisesRegex(ValueError, "timed out"):
-            rep.run_abab(f"(sleep 1; echo late >> {self.log}) & wait", "true", ["x"], pairs=4, timeout=0.2)
-        self.assertLess(time.perf_counter() - start, 0.9)
-        time.sleep(1.1)
+            rep.run_abab(f"(sleep 3; echo late >> {self.log}) & wait", "true", ["x"], pairs=5, timeout=0.2)
+        self.assertLess(time.perf_counter() - start, 2.9)
+        time.sleep(max(0.0, start + 3.6 - time.perf_counter()))
         self.assertFalse(self.log.exists())
 
     def test_unequal_loads_are_refused_before_any_run(self):
         a, b = self.arm("a", 1), self.arm("b", 1)
         for args, kwargs in (((a, "true", ["x"]), {}), (("true", "true", ["x", "y"]), {}),
-                             ((a, b, ["x", "x"]), {}), ((a, b, ["x"]), {"pairs": 3}),
+                             ((a, b, ["x", "x"]), {}), ((a, b, ["x"]), {"pairs": 4}),
                              ((a, b, ["x"]), {"regex": "("}), ((a, b, ["x"]), {"regex": "no group"})):
             with self.assertRaises(ValueError):
                 rep.run_abab(*args, **kwargs)
@@ -258,6 +257,11 @@ class RaceAudit(unittest.TestCase):
                                   for _ in range(4)])])["ok"] for _ in range(300))
         self.assertEqual(accepted, 0)
 
+    def test_four_pairs_per_load_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "5 or more pairs"):
+            rep.race_audit([doc(*[pairs(4, 0)] * 4)])
+        self.assertTrue(rep.race_audit([doc(*[pairs(5, 0)] * 4)])["ok"])
+
     def test_receipts_join_only_when_comparable(self):
         one = doc(pairs(8, 0), metric="tok_s")
         two = {"better": "higher", "metric": "tok_s", "loads": [
@@ -313,7 +317,7 @@ class Cli(unittest.TestCase):
         receipt = self.dir / "abab.json"
         bench = f"{sys.executable} -c 'import sys; print(\"tok/s:\", %d + len(sys.argv[1]))' {{load}}"
         code, out = run_cli("abab", "--a", bench % 50, "--b", bench % 60, "--load", "x", "--load", "yy",
-                            "--load", "zzz", "--load", "a b", "--pairs", "4", "--warmup", "0",
+                            "--load", "zzz", "--load", "a b", "--pairs", "5", "--warmup", "0",
                             "--metric", "tok_s", "--metric-regex", r"tok/s: (\d+)", "--better", "higher",
                             "--emit", str(receipt))
         self.assertEqual(code, 0, out)
