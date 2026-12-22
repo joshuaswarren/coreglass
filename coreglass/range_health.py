@@ -183,12 +183,15 @@ def check_rmsnorm_gamma(
     values = _decode(dtype, blob)[:width]
     findings: list[dict[str, Any]] = []
     effective = [1.0 + value for value in values]
-    if values and all(value == 0.0 for value in values):
+    # The effective scale is 1+w: stored gamma 0 is the HEALTHY center, and
+    # only effective 0 (stored w == -1 everywhere) means the norm kills the
+    # stream. Collapse is judged on effective, like the sign-flip check below.
+    if effective and all(value == 0.0 for value in effective):
         findings.append(
             {
                 "kind": "gamma_all_zero",
                 "tensor": name,
-                "detail": "gamma collapsed to zero: the norm contributes nothing learnable",
+                "detail": "effective scale 1+w collapsed to zero: the norm kills every channel",
             }
         )
     minimum = min(effective) if effective else None
@@ -378,7 +381,10 @@ def probe(
                 findings.extend(
                     check_outlier_channels(name, flattened, row_total, width, dtype)
                 )
-            dead, seen = dead_rows(flattened, width, row_total, dtype)
+            if "norm" not in lowered:  # norm rows are gamma: zero-centered is healthy
+                dead, seen = dead_rows(flattened, width, row_total, dtype)
+            else:
+                dead, seen = 0, 0
             if dead:
                 findings.append(
                     {

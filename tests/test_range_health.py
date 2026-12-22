@@ -447,3 +447,40 @@ def test_probe_path_reports_original_strided_expert_indices(range_url):
         report = rh.probe(server.url, max_probe_bytes=2**30)
     dup = next(f for f in report["findings"] if f["kind"] == "router_duplicate")
     assert dup["experts"] == [120, 124]
+
+
+def test_gamma_all_zero_judges_effective_scale_not_stored_w():
+    """w70: stored gamma all-zero is the HEALTHY center (effective 1+w == 1);
+    only stored -1 (effective 0) collapses the norm."""
+    healthy = rh.check_rmsnorm_gamma(
+        "blk.0.attn_norm.weight", f32_rows([[0.0, 0.0, 0.0, 0.0]]), 4
+    )
+    assert not healthy, "zero-centered gamma is the init point, not a collapse"
+    collapsed = rh.check_rmsnorm_gamma(
+        "blk.0.attn_norm.weight", f32_rows([[-1.0, -1.0, -1.0, -1.0]]), 4
+    )
+    kinds = {f["kind"] for f in collapsed}
+    assert "gamma_all_zero" in kinds and "gamma_sign_flip" in kinds
+    flip = next(f for f in collapsed if f["kind"] == "gamma_sign_flip")
+    assert flip["effective_min"] == 0.0
+
+
+def test_probe_does_not_flag_norm_rows_as_dead_neurons(range_url):
+    """w70: probe's generic dead_rows sweep must skip norm tensors — their
+    rows are per-channel gamma, where all-zero stored values are healthy."""
+    tensors = {
+        "blk.0.attn_norm.weight": ("F32", [4], f32_rows([[0.0, 0.0, 0.0, 0.0]])),
+        # a genuinely dead output tensor stays flagged as the control
+        "blk.0.mlp.weight": ("F32", [1, 4], f32_rows([[0.0] * 4])),
+    }
+    data = build_safetensors(tensors)
+    with RangeServer(data) as server:
+        report = rh.probe(server.url, max_probe_bytes=2**30)
+    dead = [f for f in report["findings"] if f["kind"] == "dead_neuron_rows"]
+    assert len(dead) == 1 and dead[0]["tensor"] == "blk.0.mlp.weight", (
+        "only the mlp output tensor is dead; the norm's gamma rows must not be swept"
+    )
+    assert "gamma_all_zero" not in {f["kind"] for f in report["findings"]}, (
+        "stored gamma 0 is healthy: effective 1+w is 1"
+    )
+    assert report["ok"] is True
