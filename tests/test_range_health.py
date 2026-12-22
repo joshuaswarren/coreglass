@@ -216,3 +216,22 @@ def test_oversized_header_refused_before_fetch():
     assert report["findings"][0]["kind"] == "range_unsupported"
     assert "exceeds the probe budget" in report["findings"][0]["detail"]
     assert calls == [(0, 7)], "only the 8-byte header-length probe was made"
+
+
+def test_oversized_206_body_truncated_to_requested_window(range_url):
+    """A hostile fetch answering with more data than the requested window is truncated to it:
+    checks still decode real slices and byte accounting never counts the overflow."""
+    windows: list[tuple[int, int]] = []
+
+    def greedy_fetch(url: str, start: int, end: int) -> bytes:
+        windows.append((start, end))
+        real = rh.http_fetch_range(url, start, end)  # exact window from the well-behaved server
+        return real + b"\xff" * 4096  # then smuggle 4 KiB the window never asked for
+
+    report = rh.probe(range_url, fetch=greedy_fetch)
+    assert report["ok"] is True, "the smuggled bytes must not break the probes"
+    assert "decode_error" not in {f["kind"] for f in report["findings"]}
+    assert windows and all(end - start + 1 <= 8 + 2**20 for start, end in windows)
+    assert report["probe"]["bytes_fetched"] <= report["total_bytes"] + 8, (
+        "accounting counts truncated windows, not the smuggled overflow"
+    )

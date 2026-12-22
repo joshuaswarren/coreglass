@@ -43,11 +43,14 @@ Fetch = Callable[[str, int, int], bytes]
 def http_fetch_range(url: str, start: int, end: int) -> bytes:
     """Fetch exactly bytes [start, end] with an HTTP Range request (zero-download contract)."""
     request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
+    want = end - start + 1
     with urllib.request.urlopen(request, timeout=60) as response:
         if response.status != 206:
             # a 200 answer here would have downloaded the whole file
             raise RangeUnsupported(f"server returned {response.status} instead of a 206 partial response")
-        return response.read()
+        # a hostile 206 that sends more than the requested window is truncated to it:
+        # the byte cap and the slice arithmetic both assume exact windows
+        return response.read(want)[:want]
 
 
 def _decode(dtype: str, blob: bytes) -> list[float]:
@@ -199,7 +202,10 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
 
     def counting_fetch(target: str, start: int, end: int) -> bytes:
         calls["count"] += 1
-        return real_fetch(target, start, end)
+        # Enforced here, not just in http_fetch_range, so a custom fetch cannot
+        # smuggle an oversized body past the budget: every slice is truncated
+        # to its exact requested window.
+        return real_fetch(target, start, end)[: end - start + 1]
 
     fetch = counting_fetch
     findings: list[dict[str, Any]] = []
