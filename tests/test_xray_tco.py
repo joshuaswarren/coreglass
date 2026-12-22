@@ -64,9 +64,8 @@ def _rate_record(value, device=None, unit="tok/s"):
 class ProfileMapping(unittest.TestCase):
     def test_profile_names_and_stems_map_to_device_keys(self):
         pairs = [
-            ("Apple M5 Max", "apple_m5"), ("m5-max", "apple_m5"), ("apple_m5", "apple_m5"),
-            ("Apple M1 Ultra", "apple_m1"), ("m1-ultra", "apple_m1"),
-            ("Apple M2 Max", "apple_m2"), ("Apple M2", "apple_m2"),
+            ("Apple M5", "apple_m5"), ("apple_m5", "apple_m5"),
+            ("Apple M1", "apple_m1"), ("Apple M2", "apple_m2"),
             ("Intel Arc Pro B60", "arc_b60"), ("b60", "arc_b60"),
             ("AMD Radeon RX 9070", "rx_9070"), ("rx9070", "rx_9070"), ("rx_9070", "rx_9070"),
             ("AMD Radeon RX 7600", "rx_7600"), ("rx7600", "rx_7600"),
@@ -88,27 +87,37 @@ class ProfileMapping(unittest.TestCase):
         for name in ("NVIDIA GeForce RTX 3090", "RTX 4090", "rtx3090", "", " ", None, "some laptop"):
             self.assertIsNone(tco.device_for_profile(name), repr(name))
 
+    def test_unpriced_variants_resolve_to_none_not_a_family_price(self):
+        # An Ultra/Max tier or another card variant is not the machine the
+        # family entry prices; borrowing the base price would inflate the
+        # multipliers on the machines the lab actually runs.
+        for name in ("Apple M1 Ultra", "m1-ultra", "Mac Studio (M1 Ultra)",
+                     "Apple M1 Max", "Apple M2 Ultra", "Apple M2 Max", "m2-max",
+                     "Apple M5 Max", "m5-max", "Apple M5 Pro",
+                     "NVIDIA H100 PCIe", "NVIDIA H100 NVL", "h100", "GB300", "NVIDIA GB200 NVL72"):
+            self.assertIsNone(tco.device_for_profile(name), name)
+
     def test_bundled_profiles_agree_between_display_name_and_stem(self):
         profiles = Path(__file__).resolve().parents[1] / "coreglass" / "profiles"
         paths = sorted(profiles.glob("*.json"))
         self.assertTrue(paths)
+        unpriced = {"rtx3090", "m1-ultra", "m5-max"}  # the cost table prices no such variant
         for path in paths:
             name = json.loads(path.read_text()).get("name")
             by_name = tco.device_for_profile(name)
             by_stem = tco.device_for_profile(path.stem)
-            if path.stem == "rtx3090":
-                self.assertIsNone(by_name)
-                self.assertIsNone(by_stem)
+            self.assertEqual(by_name, by_stem, path.stem)
+            if path.stem in unpriced:
+                self.assertIsNone(by_name, path.stem)
             else:
                 self.assertIsNotNone(by_name, name)
-                self.assertEqual(by_name, by_stem, path.stem)
 
 
 class XrayTcoAttachment(unittest.TestCase):
     def test_tok_s_rows_get_modeled_multipliers_alongside_raw_rate(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _write(tmp, "llmprobe.json", LLMPROBE)
-            rep = xray.ingest([p], device="m5-max")
+            rep = xray.ingest([p], device="rx9070")
         rates = [a for a in rep["attribution"] if a["unit"] == "tok/s"]
         self.assertEqual([r["label"] for r in rates],
                          ["baseline decode_tok_s", "candidate decode_tok_s"])
@@ -118,9 +127,9 @@ class XrayTcoAttachment(unittest.TestCase):
         for row in rates:
             modeled = row["tco"]
             self.assertEqual(modeled["prov"], "modeled")
-            self.assertEqual(modeled["device"], "apple_m5")
+            self.assertEqual(modeled["device"], "rx_9070")
             self.assertEqual(modeled["tok_s"], row["value"])
-            want = tco.tco_row(row["value"], "apple_m5")
+            want = tco.tco_row(row["value"], "rx_9070")
             self.assertEqual(modeled["tokens_per_dollar"], want["tokens_per_dollar"])
             self.assertEqual(modeled["vs"], want["vs"])
             self.assertGreater(
@@ -135,7 +144,7 @@ class XrayTcoAttachment(unittest.TestCase):
         self.assertEqual(block["refs"], list(tco.DEFAULT_REFS))
         self.assertEqual([r["label"] for r in block["rows"]],
                          ["baseline decode_tok_s", "candidate decode_tok_s"])
-        self.assertEqual([r["device"] for r in block["rows"]], ["apple_m5", "apple_m5"])
+        self.assertEqual([r["device"] for r in block["rows"]], ["rx_9070", "rx_9070"])
         self.assertEqual([r["src"] for r in block["rows"]], [str(p), str(p)])
         self.assertEqual(xray_schema.report_findings(rep), [])
 
@@ -162,9 +171,20 @@ class XrayTcoAttachment(unittest.TestCase):
                 xray.ingest([p], device="RTX 4090")
 
     def test_receipt_metadata_resolves_profile_when_device_omitted(self):
-        rep = xray.build_report([_rate_record(50.0, device="Apple M5 Max")], [])
+        rep = xray.build_report([_rate_record(50.0, device="Apple M5")], [])
         self.assertEqual(rep["tco"]["rows"][0]["device"], "apple_m5")
         self.assertEqual(rep["attribution"][0]["tco"]["device"], "apple_m5")
+
+    def test_unpriced_variant_or_host_metadata_gets_no_multiplier(self):
+        # "Apple M5 Max" is an unpriced tier and "m2" as host is only where
+        # the run happened: neither may borrow a base-machine price.
+        variant = xray.build_report([_rate_record(50.0, device="Apple M5 Max")], [])
+        self.assertNotIn("tco", variant)
+        rec = _rate_record(50.0)
+        rec["meta"] = {"host": "m2"}
+        hosted = xray.build_report([rec], [])
+        self.assertNotIn("tco", hosted)
+        self.assertNotIn("tco", hosted["attribution"][0])
 
     def test_no_device_means_no_tco_block(self):
         rep = xray.build_report([_rate_record(50.0)], [])
@@ -224,10 +244,10 @@ class XrayTcoCli(unittest.TestCase):
             p = _write(tmp, "llmprobe.json", LLMPROBE)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                main(["xray", str(p), "--device", "m5-max", "--json"])
+                main(["xray", str(p), "--device", "Intel Arc Pro B60", "--json"])
             rep = json.loads(buf.getvalue())
-        self.assertEqual(rep["tco"]["rows"][0]["device"], "apple_m5")
-        self.assertEqual(rep["attribution"][0]["tco"]["device"], "apple_m5")
+        self.assertEqual(rep["tco"]["rows"][0]["device"], "arc_b60")
+        self.assertEqual(rep["attribution"][0]["tco"]["device"], "arc_b60")
 
     def test_device_flag_markdown_shows_the_multiplier_column(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,8 +272,30 @@ class XrayTcoCli(unittest.TestCase):
     def test_unknown_device_flag_is_a_parser_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _write(tmp, "llmprobe.json", LLMPROBE)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                main(["xray", str(p), "--device", "rtx3090"])
+            for device in ("rtx3090", "m5-max", "Apple M5 Max", "NVIDIA H100 PCIe"):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main(["xray", str(p), "--device", device])
+
+    def test_cost_assumption_flags_are_validated_at_the_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _write(tmp, "llmprobe.json", LLMPROBE)
+            for flag in (["--amortization-hours", "0"], ["--amortization-hours", "-100"],
+                         ["--usd-per-kwh", "-1"], ["--usd-per-kwh", "nan"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main(["xray", str(p), "--device", "gb10", *flag])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main(["xray", str(p), "--device", "gb10", "--amortization-hours", "1",
+                      "--usd-per-kwh", "0", "--json"])
+            rep = json.loads(buf.getvalue())
+        self.assertEqual(rep["tco"]["assumptions"]["amortization_hours"], 1)
+        self.assertEqual(rep["tco"]["assumptions"]["usd_per_kwh"], 0.0)
+
+    def test_cost_model_rejects_nonsense_assumptions(self):
+        for kw in ({"amort_hours": 0}, {"amort_hours": -1}, {"usd_per_kwh": -0.1}):
+            with self.assertRaises(ValueError):
+                tco.cost_per_hour_usd("gb10", **kw)
+        self.assertGreater(tco.cost_per_hour_usd("gb10", amort_hours=1, usd_per_kwh=0), 0)
 
 
 class XrayTcoSchema(unittest.TestCase):

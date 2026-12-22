@@ -4649,9 +4649,11 @@ def _tok_s_rate(row):
 
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
-    receipt carries), or None when nothing in it resolves to a known part."""
+    receipt carries), or None when nothing in it resolves to a known part.
+    `host` is deliberately not read: a host name is where a run happened, not
+    which device it measured."""
     meta = rec.get("meta") or {}
-    for key in ("device", "device_name", "gpu", "chip", "chip_id", "host"):
+    for key in ("device", "device_name", "gpu", "chip", "chip_id"):
         value = meta.get(key)
         if isinstance(value, dict):
             value = value.get("display_name") or value.get("name") or value.get("chip_id")
