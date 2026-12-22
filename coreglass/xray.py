@@ -4684,6 +4684,13 @@ def _tok_s_rate(row):
     return value if value > 0 else None
 
 
+def _part_name(value):
+    """A device or chip field as text, or None. Some receipts carry an object there."""
+    if isinstance(value, dict):
+        value = value.get("display_name") or value.get("name") or value.get("chip_id")
+    return value if isinstance(value, str) else None
+
+
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
     receipt carries), or None when nothing in it resolves to a known part.
@@ -4691,10 +4698,8 @@ def _record_device(rec):
     which device it measured."""
     meta = rec.get("meta") or {}
     for key in ("device", "device_name", "gpu", "chip", "chip_id"):
-        value = meta.get(key)
-        if isinstance(value, dict):
-            value = value.get("display_name") or value.get("name") or value.get("chip_id")
-        device = tco.device_for_profile(value) if isinstance(value, str) else None
+        value = _part_name(meta.get(key))
+        device = tco.device_for_profile(value) if value else None
         if device:
             return device
     return None
@@ -4734,9 +4739,9 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
         meta = rec.get("meta") or {}
-        if device_name := meta.get("device") or meta.get("chip"):
+        if device_name := _part_name(meta.get("device")) or _part_name(meta.get("chip")):
             cores = meta.get("gpu_cores")
-            devices.append(f"{device_name}, {cores} GPU cores" if cores else str(device_name))
+            devices.append(f"{device_name}, {cores} GPU cores" if isinstance(cores, int) else device_name)
         rec_device = resolved_device or _record_device(rec)
         tools.append(tool_kind)
         for row in rec["attribution"]:

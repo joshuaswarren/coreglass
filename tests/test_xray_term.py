@@ -102,6 +102,13 @@ class TerminalView(unittest.TestCase):
             self.assertEqual(head.count(device), 1, head)
         self.assertFalse(xray_schema.has_errors(xray_schema.report_findings(rep)))  # the repeat only warns
 
+    def test_chip_object_shows_its_name_and_never_its_repr(self):
+        receipt = json.loads((FIX / "metal-analyze.json").read_text())
+        for chip, want in (({"chip_id": "m5_max", "display_name": "M5 Max"}, ["M5 Max"]), ({"cores": 40}, None), (7, None)):
+            with self.subTest(chip=chip):
+                rep = ingest(json.dumps({**receipt, "chip": chip}), "a.json")
+                self.assertEqual(rep.get("devices"), want)
+
     def test_no_device_line_when_no_receipt_names_one(self):
         rep = xray.ingest([FIX / "metal-timeline.ndjson"])
         self.assertNotIn("devices", rep)
