@@ -178,11 +178,15 @@ def vram_fit(total_weight_bytes: int, ssm_layer_count: int = 0) -> dict[str, Any
     }
 
 
-def _header_and_total(url: str, fetch: Fetch) -> tuple[dict[str, Any], int, int]:
+def _header_and_total(url: str, fetch: Fetch, max_bytes: int) -> tuple[dict[str, Any], int, int]:
     head = fetch(url, 0, 7)
     if len(head) != 8:
         raise RangeUnsupported(f"expected 8 header-length bytes, got {len(head)}")
     (header_len,) = struct.unpack("<Q", head)
+    if header_len > max_bytes:
+        # A hostile or corrupt length is refused before the header is fetched:
+        # the byte cap holds for the header too, not just the row slices.
+        raise RangeUnsupported(f"safetensors header of {header_len} bytes exceeds the probe budget of {max_bytes}")
     header_blob = fetch(url, 8, 8 + header_len - 1)
     data_base = 8 + header_len  # safetensors data_offsets are relative to the data section
     return json.loads(header_blob), data_base, data_base
@@ -200,7 +204,7 @@ def probe(url: str, fetch: Fetch | None = None, max_probe_bytes: int = DEFAULT_M
     fetch = counting_fetch
     findings: list[dict[str, Any]] = []
     try:
-        header, data_base, prefix = _header_and_total(url, fetch)
+        header, data_base, prefix = _header_and_total(url, fetch, max_probe_bytes)
     except RangeUnsupported as exc:
         return {"schema": RANGE_HEALTH_SCHEMA, "url": url, "ok": False,
                 "probe": {"requests": calls["count"], "bytes_fetched": 0},

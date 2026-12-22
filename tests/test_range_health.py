@@ -199,3 +199,20 @@ def test_cli_audit_range_flag(range_url, capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "range-health/v1" in out and "bytes_fetched" in out
+
+
+def test_oversized_header_refused_before_fetch():
+    """A hostile safetensors header length is refused before the header is fetched."""
+    calls: list[tuple[int, int]] = []
+
+    def hostile_fetch(url: str, start: int, end: int) -> bytes:
+        calls.append((start, end))
+        if start == 0 and end == 7:
+            return struct.pack("<Q", 1 << 40)  # a hostile 1 TiB header length
+        raise AssertionError("nothing beyond the 8-byte probe may be fetched")
+
+    report = rh.probe("http://example.invalid/hostile", fetch=hostile_fetch, max_probe_bytes=4 * 1024 * 1024)
+    assert report["ok"] is False
+    assert report["findings"][0]["kind"] == "range_unsupported"
+    assert "exceeds the probe budget" in report["findings"][0]["detail"]
+    assert calls == [(0, 7)], "only the 8-byte header-length probe was made"
