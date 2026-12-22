@@ -157,6 +157,7 @@ BUNDLE_SCHEMA = "coreglass/v1"
 #   meta        {chip?, host?, kernel_name?, ...} free-form context
 #   timeline    [{track, label, spans, busy_ms, wall_ms, busy_pct, median_us, p99_us, prov, src}]   (optional)
 #   compile     [{target, label, value, unit, note?, prov, src}]                                    (optional)
+#   waterfall   [{track, name, start_ms, window_ms, busy_ms, spans, bins, prov, src}]               (optional)
 #   evidence    {observations?, inferences?, unknowns?, limitations?}                                (optional)
 #
 # `evidence` is the anti-fabrication envelope (knife port, site mine Joshua
@@ -234,15 +235,20 @@ def _quantile(ordered, q):
     return ordered[min(len(ordered) - 1, int(len(ordered) * q))]
 
 
-def _union(intervals):
-    """Time covered by at least one interval: overlapping spans count once."""
-    busy, end = 0, None
+def _merged(intervals):
+    """Sorted, disjoint [start, end] pairs covering the same time: overlapping spans count once."""
+    out = []
     for a, b in sorted(intervals):
-        if end is None or a > end:
-            busy, end = busy + b - a, b
-        elif b > end:
-            busy, end = busy + b - end, b
-    return busy
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _union(intervals):
+    """Time covered by at least one interval."""
+    return sum(b - a for a, b in _merged(intervals))
 
 
 def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
@@ -253,6 +259,35 @@ def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
             "median_us": round(_quantile(durs, 0.5) / 1e3, 2) if durs else None,
             "p99_us": round(_quantile(durs, 0.99) / 1e3, 2) if durs else None,
             "prov": "measured", "src": src}
+
+
+WATERFALL_BINS = 40
+
+
+def _waterfall_rows(src, spans, tracks, top):
+    """When each track's top names ran: the covered fraction of every bin of the receipt's one shared window."""
+    lo, hi = min(t["lo"] for t in tracks.values()), max(t["hi"] for t in tracks.values())
+    step, ran, rows = (hi - lo) / WATERFALL_BINS, {}, []
+    for track, name, start, dur in spans:
+        if dur > 0:
+            ran.setdefault((track, name), []).append((start, start + dur))
+    for track, t in tracks.items():
+        kernels = []
+        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+            if ns <= 0:
+                continue
+            covered, bins = _merged(ran[track, name]), [0.0] * WATERFALL_BINS
+            for start, end in covered:
+                a, b = (start - lo) / step, (end - lo) / step
+                for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
+                    bins[i] += min(b, i + 1) - max(a, i)
+            kernels.append({"track": track, "name": name, "start_ms": round((covered[0][0] - lo) / 1e6, 6),
+                            "window_ms": round((hi - lo) / 1e6, 6),
+                            "busy_ms": round(sum(b - a for a, b in covered) / 1e6, 6), "spans": count,
+                            "bins": [round(min(1.0, b), 3) for b in bins],  # float sums can pass 1.0 by an ulp
+                            "prov": "measured", "src": src})
+        rows += sorted(kernels, key=lambda r: r["start_ms"])
+    return rows
 
 
 def _spans_record(tool, kind, src, spans, top=12):
@@ -274,6 +309,8 @@ def _spans_record(tool, kind, src, spans, top=12):
         t["lo"], t["hi"] = min(t["lo"], start), max(t["hi"], start + dur)
     if not tracks:
         out["flags"].append("the trace holds no timed spans")
+    elif rows := _waterfall_rows(src, spans, tracks, top):
+        out["waterfall"] = rows
     for track, t in tracks.items():
         busy, wall, total = _union(t["iv"]), t["hi"] - t["lo"], sum(t["durs"])
         out["timeline"].append(_track_row(track, src, t["durs"], busy, wall))
@@ -4692,7 +4729,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     ref_list = list(refs or tco.DEFAULT_REFS)
     kw = dict(tco_kw or {})
     attribution, headroom, flags, sources = [], [], [], []
-    tools, timeline, compiled = [], [], []
+    tools, timeline, compiled, waterfall = [], [], [], []
     tco_rows = []
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
@@ -4722,6 +4759,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         compiled.extend({"tool": rec["tool"], "tool_name": rec["tool"],
                          "tool_kind": tool_kind, **row}
                         for row in rec.get("compile", []))
+        waterfall.extend({"tool_kind": tool_kind, **row} for row in rec.get("waterfall", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
@@ -4757,6 +4795,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if waterfall:
+        report["waterfall"] = waterfall
     if resolved_device is not None or tco_rows:
         report["tco"] = tco.tco_receipt(tco_rows, refs=ref_list, **kw)
         if resolved_device is not None and not tco_rows:
