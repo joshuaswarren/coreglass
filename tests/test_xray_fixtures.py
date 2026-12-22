@@ -78,8 +78,13 @@ class FixtureIngest(unittest.TestCase):
                                   "lfm.metal::mixer_bmm<f16>"])
         self.assertAlmostEqual(sum(row["share"] for row in rec["attribution"]), 1.0)
         self.assertEqual(rec["flags"], [])
-        self.assertEqual(rec["meta"]["dispatches"], 96)
-        self.assertEqual([(s["spans"], s["busy_ms"]) for s in rec["timeline"]], [(96, 21.7)])
+        self.assertEqual(rec["meta"]["dispatches"], 84)
+        self.assertEqual([(s["spans"], s["busy_ms"]) for s in rec["timeline"]], [(84, 21.7)])
+        # the exact-attributed rows must account for the reported timeline
+        body = json.loads((FIXTURES / "lfm3-metal-dispatch.json").read_text())
+        exact = sum(k["exact_cb_calls"] for k in body["kernels"])
+        self.assertEqual(exact, rec["timeline"][0]["spans"])
+        self.assertEqual(exact, rec["meta"]["dispatches"])
 
     def test_metal_dispatch_profile_occupancy(self):
         rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:dispatch-profile"]

@@ -16,7 +16,7 @@
   "sram_pool_per_core_kb": 128
  },
  "total_gpu_ms": 21.7,
- "total_dispatches": 96,
+ "total_dispatches": 84,
  "total_command_buffers": 8,
  "timed_command_buffers": 8,
  "skipped_command_buffers": 0,

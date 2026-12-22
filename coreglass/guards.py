@@ -2181,7 +2181,10 @@ def dequant_redundancy_guard(trace) -> tuple[bool, list[str]]:
 # #260 LoRA fusion-breaking dequant/recast split (per-layer launch sequences)
 # ---------------------------------------------------------------------------
 
-_RECAST_RE = re.compile(r"(?i)\bcvt_|cast|convert|_to_f16|_to_f32|_to_bf16")
+# cast needs a boundary or a conversion prefix: a bare substring hits the
+# broadcast family (not a conversion); re/up/down/type- compounds still match.
+_RECAST_RE = re.compile(r"(?i)\bcvt_|(?<![a-z0-9])(?:re|up|down|type)?cast|convert|_to_f16|_to_f32|_to_bf16")
+# the adapter side must be an adapter *matmul* — an adapter_copy launch is not
 _ADAPTER_RE = re.compile(r"(?i)lora|adapter|lo_cr|pulid")
 
 
@@ -2201,7 +2204,8 @@ def lora_fusion_break_guard(layer) -> tuple[bool, list[str]]:
         if not (_DEQUANT_RE.search(name) and i + 1 < len(names)
                 and _RECAST_RE.search(names[i + 1])):
             continue
-        adapter = next((n for n in names[i + 2:] if _ADAPTER_RE.search(n)), None)
+        adapter = next((n for n in names[i + 2:]
+                        if _ADAPTER_RE.search(n) and _MATMUL_RE.search(n)), None)
         if adapter is None:
             continue
         findings.append(

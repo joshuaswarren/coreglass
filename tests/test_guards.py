@@ -1151,6 +1151,22 @@ class LoraFusionBreak(unittest.TestCase):
         ]}
         self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
 
+    def test_broadcast_is_not_a_recast(self):
+        layer = {"kernels": [
+            {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+            {"name": "broadcast", "bytes": 40 * 1024 * 1024},
+            {"name": "lora_a_matmul", "bytes": 1024 * 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
+    def test_adapter_copy_is_not_an_adapter_matmul(self):
+        layer = {"kernels": [
+            {"name": "dequantize_row_q4_k", "bytes": 40 * 1024 * 1024},
+            {"name": "cast_f16", "bytes": 40 * 1024 * 1024},
+            {"name": "adapter_copy", "bytes": 1024},
+        ]}
+        self.assertEqual(guards.lora_fusion_break_guard(layer), (True, []))
+
     def test_cli_lora_fusion_break(self):
         import io
         from contextlib import redirect_stdout
