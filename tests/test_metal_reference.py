@@ -20,12 +20,13 @@ def _fixture(name):
 
 
 class Registry(unittest.TestCase):
-    def test_three_reference_kernels_declared(self):
+    def test_four_reference_kernels_declared(self):
         names = set(metal_reference.REFERENCE_KERNELS)
         self.assertEqual(names, {
             "nax_grouped_tile_slc_swizzle",
             "nax_nan_preserving_amax",
             "nax_halo_snakebeta",
+            "nax_settled_q8_projection",
         })
 
     def test_swizzle_reference_facts(self):
@@ -81,6 +82,47 @@ class Gate(unittest.TestCase):
                "max_threads_per_tg": ref["max_threads_per_tg"], "nan_payload_preserving": False}
         self.assertTrue(any("NaN payload" in f for f in metal_reference.metal_reference_gate(row)))
 
+    def test_settled_q8_matching_row_is_clean(self):
+        row = {"name": "Qwen4ExpAccelQ8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal4", "settled_fraction": 0.97,
+               "fallback": "scalar", "bit_exact": True, "error_bound": "2^-12",
+               "simd_width": 32}
+        self.assertEqual(metal_reference.metal_reference_gate(row), [])
+
+    def test_settled_fraction_outside_certified_band_flags(self):
+        row = {"name": "q8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal4", "settled_fraction": 0.90,
+               "fallback": "scalar"}
+        flags = metal_reference.metal_reference_gate(row)
+        self.assertTrue(any("settled_fraction" in f and "certified" in f for f in flags), flags)
+
+    def test_open_outputs_without_fallback_flags(self):
+        row = {"name": "q8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal4", "settled_fraction": 0.97}
+        flags = metal_reference.metal_reference_gate(row)
+        self.assertTrue(any("fallback" in f for f in flags), flags)
+
+    def test_bit_exact_without_error_bound_flags(self):
+        row = {"name": "q8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal4", "settled_fraction": 0.97,
+               "fallback": "scalar", "bit_exact": True}
+        flags = metal_reference.metal_reference_gate(row)
+        self.assertTrue(any("error bound" in f for f in flags), flags)
+
+    def test_wrong_matrix_units_flags(self):
+        row = {"name": "q8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal3", "settled_fraction": 0.97, "fallback": "scalar"}
+        flags = metal_reference.metal_reference_gate(row)
+        self.assertTrue(any("matrix_units" in f for f in flags), flags)
+
+    def test_settled_reference_declares_no_measured_shape(self):
+        ref = metal_reference.REFERENCE_KERNELS["nax_settled_q8_projection"]
+        self.assertNotIn("dispatches", ref)
+        row = {"name": "q8", "reference": "nax_settled_q8_projection",
+               "matrix_units": "metal4", "settled_fraction": 0.97,
+               "fallback": "scalar", "calls": 64}
+        self.assertEqual(metal_reference.metal_reference_gate(row), [])
+
     def test_unknown_and_unreferenced_rows_are_skipped(self):
         self.assertEqual(metal_reference.metal_reference_gate({"name": "matmul"}), [])
         self.assertEqual(metal_reference.metal_reference_gate({}), [])
@@ -90,7 +132,8 @@ class Fixtures(unittest.TestCase):
     """The committed reference receipts parse, gate clean, and flag when mutated."""
 
     def test_reference_receipts_parse_and_gate_clean(self):
-        for name in ("metal-nax-swizzle.json", "metal-nax-amax.json", "metal-nax-snakebeta.json"):
+        for name in ("metal-nax-swizzle.json", "metal-nax-amax.json", "metal-nax-snakebeta.json",
+                     "metal-nax-settled-q8.json"):
             receipt = _fixture(name)
             path = FIXTURES / name
             rec = xray.parse(path)

@@ -1,0 +1,46 @@
+{
+ "schema_version": "metal_xray.dispatch_profile.v1",
+ "profiler": "dyld_dispatch_swizzle",
+ "per_op": true,
+ "attribution_mode": "exact_per_op",
+ "exact_dispatch_ratio": 1.0,
+ "device_name": "Apple M5 (synthetic reference fixture)",
+ "note": "declared Metal 4 NAX settled-Q8 reference receipt (Workbook #295, Megan Park dossier); chip fields are declared, not measured",
+ "chip": {
+  "chip_id": "m5",
+  "display_name": "M5",
+  "gpu_family": "apple11",
+  "gpu_cores": 10,
+  "has_dynamic_caching": true,
+  "max_tg_mem_kb": 64.0,
+  "sram_pool_per_core_kb": 256
+ },
+ "total_gpu_ms": 6.4,
+ "total_dispatches": 64,
+ "total_command_buffers": 64,
+ "timed_command_buffers": 64,
+ "skipped_command_buffers": 0,
+ "kernel_count": 1,
+ "sram_summary_notes": [],
+ "kernels": [
+  {
+   "name": "Qwen4ExpAccelQ8",
+   "reference": "nax_settled_q8_projection",
+   "gpu_ms": 6.4,
+   "share_pct": 100.0,
+   "avg_us": 100.0,
+   "calls": 64,
+   "exact_cb_calls": 64,
+   "total_tgs": 2048,
+   "avg_tgs_per_call": 32.0,
+   "matrix_units": "metal4",
+   "settled_fraction": 0.97,
+   "fallback": "scalar",
+   "bit_exact": true,
+   "error_bound": "2^-12",
+   "simd_width": 32,
+   "sample_grid": {"x": 8192, "y": 1, "z": 1},
+   "sample_tg": {"x": 256, "y": 1, "z": 1}
+  }
+ ]
+}
