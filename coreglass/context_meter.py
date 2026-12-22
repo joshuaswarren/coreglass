@@ -35,12 +35,12 @@ def meter(path, context, memory_gb=None):
     kv = per_token * context if per_token else None
     in_use = [g["vram_used_gb"] for g in sampler.darwin_gpus().values() if "vram_used_gb" in g]
     fits = weights + (kv or 0) <= limit
+    known = per_token and not stats["unmodeled"]  # a partial total can prove a miss, never a fit
     return {"schema": SCHEMA, "prov": "modeled", "model": stats["model"], "src": stats["file"], "context": context,
             "limit_bytes": limit, "limit_src": limit_src, "weight_bytes": weights, "kv_bytes_per_token": per_token,
             "kv_bytes": kv, "used_pct": round(100 * (weights + (kv or 0)) / limit, 1),
-            "max_context": max(0, (limit - weights) // per_token) if per_token else None,
-            # unknown KV can prove a miss (the weights alone are too big), never a fit
-            "ok": fits if per_token or not fits else None,
+            "max_context": max(0, (limit - weights) // per_token) if known else None,
+            "ok": fits if known or not fits else None,
             "gpu_in_use_gib": sum(in_use) if in_use else None,
             "assumptions": stats["assumptions"], "unmodeled": stats["unmodeled"]}
 
@@ -51,7 +51,7 @@ def text(r, width=48):
 
     weights = cells(r["weight_bytes"])
     kv = cells(r["weight_bytes"] + (r["kv_bytes"] or 0)) - weights
-    state = {True: "fits", False: "OVER the limit", None: "KV unknown"}[r["ok"]]
+    state = {True: "fits", False: "OVER the limit", None: "or more: cannot tell"}[r["ok"]]
     lines = [f"context meter: {r['model'] or r['src']} at {r['context']:,} tokens",
              f"[{'█' * weights}{'▒' * kv}{'·' * (width - weights - kv)}] {r['used_pct']}% {state}",
              f"  █ weights  {r['weight_bytes'] / GIB:8.2f} GiB",

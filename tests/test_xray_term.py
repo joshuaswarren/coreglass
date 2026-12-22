@@ -52,6 +52,13 @@ class Waterfall(unittest.TestCase):
         (row,) = ingest(sushi(("gpu", "k", 0, 1000), ("gpu", "k", 0, 1000)))["waterfall"]
         self.assertEqual(row["bins"], [1.0] * xray.WATERFALL_BINS)
 
+    def test_overlap_counts_once_in_a_partly_filled_bin(self):
+        end = ("gpu", "finish", 3900, 100)  # 4000 ns window: bins of 100 ns
+        overlap = ingest(sushi(("gpu", "k", 0, 50), ("gpu", "k", 0, 50), end))["waterfall"][0]
+        apart = ingest(sushi(("gpu", "k", 0, 50), ("gpu", "k", 50, 50), end))["waterfall"][0]
+        self.assertEqual((overlap["bins"][0], overlap["busy_ms"], overlap["spans"]), (0.5, 0.00005, 2))
+        self.assertEqual((apart["bins"][0], apart["busy_ms"]), (1.0, 0.0001))
+
     def test_rows_are_in_start_order_and_instant_spans_are_left_out(self):
         rep = ingest(sushi(("gpu", "big", 500, 900), ("gpu", "first", 0, 100), ("gpu", "mark", 200, 0)))
         self.assertEqual([w["name"] for w in rep["waterfall"]], ["first", "big"])
@@ -144,6 +151,13 @@ class ContextMeter(unittest.TestCase):
         self.assertEqual((r["kv_bytes"], r["max_context"], r["ok"]), (None, None, None))
         self.assertIn("not captured", context_meter.text(r))
 
+    def test_undercounted_weights_never_certify_a_fit(self):
+        r = self.meter(1, {**STATS, "unmodeled": ["tensor x: unmodeled dtype F8_E4M3"]})
+        self.assertEqual((r["ok"], r["max_context"]), (None, None))
+        shown = context_meter.text(r)
+        self.assertIn("undercount", shown)
+        self.assertNotIn("fits", shown)
+        self.assertFalse(self.meter(1, {**STATS, "unmodeled": ["x"]}, gb=4)["ok"])  # already too big: still a miss
     def test_wired_limit_is_the_ceiling_when_set(self):
         done = mock.Mock(stdout="12288\n")
         with mock.patch.object(context_meter.sampler, "DARWIN", True), \

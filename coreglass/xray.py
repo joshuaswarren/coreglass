@@ -235,15 +235,20 @@ def _quantile(ordered, q):
     return ordered[min(len(ordered) - 1, int(len(ordered) * q))]
 
 
-def _union(intervals):
-    """Time covered by at least one interval: overlapping spans count once."""
-    busy, end = 0, None
+def _merged(intervals):
+    """Sorted, disjoint [start, end] pairs covering the same time: overlapping spans count once."""
+    out = []
     for a, b in sorted(intervals):
-        if end is None or a > end:
-            busy, end = busy + b - a, b
-        elif b > end:
-            busy, end = busy + b - end, b
-    return busy
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _union(intervals):
+    """Time covered by at least one interval."""
+    return sum(b - a for a, b in _merged(intervals))
 
 
 def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
@@ -262,26 +267,27 @@ WATERFALL_BINS = 40
 def _waterfall_rows(src, spans, tracks, top):
     """When each track's top names ran: the covered fraction of every bin of the receipt's one shared window."""
     lo, hi = min(t["lo"] for t in tracks.values()), max(t["hi"] for t in tracks.values())
-    step, rows = (hi - lo) / WATERFALL_BINS, {}
+    step, ran, rows = (hi - lo) / WATERFALL_BINS, {}, []
+    for track, name, start, dur in spans:
+        if dur > 0:
+            ran.setdefault((track, name), []).append((start, start + dur))
     for track, t in tracks.items():
+        kernels = []
         for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
-            if ns > 0:
-                rows[track, name] = {"track": track, "name": name, "start_ms": None,
-                                     "window_ms": round((hi - lo) / 1e6, 6), "busy_ms": round(ns / 1e6, 6),
-                                     "spans": count, "bins": [0.0] * WATERFALL_BINS, "prov": "measured", "src": src}
-    for track, name, start, dur in sorted(spans, key=lambda s: s[2]):
-        row = rows.get((track, name))
-        if row is None or dur <= 0:
-            continue
-        if row["start_ms"] is None:
-            row["start_ms"] = round((start - lo) / 1e6, 6)
-        a, b = (start - lo) / step, (start + dur - lo) / step
-        for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
-            row["bins"][i] += min(b, i + 1) - max(a, i)
-    order = list(tracks)
-    for row in rows.values():
-        row["bins"] = [round(min(1.0, b), 3) for b in row["bins"]]
-    return sorted(rows.values(), key=lambda r: (order.index(r["track"]), r["start_ms"]))
+            if ns <= 0:
+                continue
+            covered, bins = _merged(ran[track, name]), [0.0] * WATERFALL_BINS
+            for start, end in covered:
+                a, b = (start - lo) / step, (end - lo) / step
+                for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
+                    bins[i] += min(b, i + 1) - max(a, i)
+            kernels.append({"track": track, "name": name, "start_ms": round((covered[0][0] - lo) / 1e6, 6),
+                            "window_ms": round((hi - lo) / 1e6, 6),
+                            "busy_ms": round(sum(b - a for a, b in covered) / 1e6, 6), "spans": count,
+                            "bins": [round(min(1.0, b), 3) for b in bins],  # float sums can pass 1.0 by an ulp
+                            "prov": "measured", "src": src})
+        rows += sorted(kernels, key=lambda r: r["start_ms"])
+    return rows
 
 
 def _spans_record(tool, kind, src, spans, top=12):
