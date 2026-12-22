@@ -73,3 +73,50 @@ class BenchGates(unittest.TestCase):
         dirty = clean + "Function properties for other\n    LOCAL:8\n"
         self.assertTrue(bench_gates.cuobjdump_local_zero_gate(clean)[0])
         self.assertFalse(bench_gates.cuobjdump_local_zero_gate(dirty)[0])
+    def test_context_integrity_clean_receipt(self):
+        fields = {"context_limit": 131072, "compaction_enabled": False,
+                  "remaining_tokens_injected": 0, "ooc_before_submit_rate": 0.0}
+        ok, reasons, norm = bench_gates.context_integrity_gate(fields)
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+        self.assertEqual(norm["context_limit"], 131072)
+
+    def test_context_integrity_flags_compaction(self):
+        ok, reasons, _ = bench_gates.context_integrity_gate(
+            {"context_limit": 131072, "compaction_enabled": True,
+             "remaining_tokens_injected": 0, "ooc_before_submit_rate": 0.0})
+        self.assertFalse(ok)
+        self.assertTrue(any("compaction" in r for r in reasons))
+
+    def test_context_integrity_flags_injected_tokens(self):
+        ok, reasons, _ = bench_gates.context_integrity_gate(
+            {"context_limit": 131072, "compaction_enabled": False,
+             "remaining_tokens_injected": 512, "ooc_before_submit_rate": 0.0})
+        self.assertFalse(ok)
+        self.assertTrue(any("remaining_tokens_injected" in r for r in reasons))
+
+    def test_context_integrity_flags_ooc_before_submit(self):
+        ok, reasons, _ = bench_gates.context_integrity_gate(
+            {"context_limit": 131072, "compaction_enabled": False,
+             "remaining_tokens_injected": 0, "ooc_before_submit_rate": 0.25})
+        self.assertFalse(ok)
+        self.assertTrue(any("out-of-context" in r for r in reasons))
+
+    def test_context_integrity_rejects_impossible_rate_and_limit(self):
+        ok, reasons, _ = bench_gates.context_integrity_gate(
+            {"context_limit": 1000, "compaction_enabled": False,
+             "remaining_tokens_injected": 0, "ooc_before_submit_rate": 1.5})
+        self.assertFalse(ok)
+        self.assertTrue(any("rate" in r for r in reasons))
+        ok, reasons, _ = bench_gates.context_integrity_gate(
+            {"context_limit": 0, "compaction_enabled": False,
+             "remaining_tokens_injected": 0, "ooc_before_submit_rate": 0.0})
+        self.assertFalse(ok)
+        self.assertTrue(any("context_limit" in r for r in reasons))
+
+    def test_context_integrity_unknown_stays_unknown(self):
+        ok, reasons, norm = bench_gates.context_integrity_gate({})
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+        self.assertIsNone(norm["context_limit"])
+        self.assertIsNone(norm["compaction_enabled"])

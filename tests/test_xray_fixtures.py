@@ -86,7 +86,8 @@ class FixtureIngest(unittest.TestCase):
         occ = [f for f in self.report["flags"] if "occupancy ceiling" in f]
         self.assertEqual(len(occ), 1)  # only the 1 TG/c kernel
         self.assertIn("flash_attn", occ[0])
-        (tl,) = [t for t in self.report["timeline"] if t.get("tool_kind") == "metal-xray:dispatch-profile"]
+        tl = next(t for t in self.report["timeline"] if t.get("tool_kind") == "metal-xray:dispatch-profile"
+                  and t.get("busy_ms") == 42.1)  # the committed m2-max dispatch receipt
         self.assertEqual((tl["spans"], tl["busy_ms"]), (72, 42.1))
 
     def test_cpu_xray_hotspots_and_amdahl(self):
@@ -345,10 +346,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 36)
+        self.assertEqual(s["counts"]["receipts"], 39)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 36)
+        self.assertEqual(len(s["tools"]), 39)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -406,7 +407,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 36)
+        self.assertEqual(out["counts"]["receipts"], 39)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

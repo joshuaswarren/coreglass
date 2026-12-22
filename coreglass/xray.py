@@ -2244,7 +2244,10 @@ _TG_PER_CORE = re.compile(r"(\d+)\s*TG/c")
 def _metal_dispatch_profile(d, path):
     """metal-xray `dispatch-profile` (schema_version "metal_xray.dispatch_profile.v1"): per-kernel
     GPU time from a dyld dispatch swizzle, with the threadgroup SRAM each kernel asks for and the
-    threadgroups per dispatch against the chip's GPU cores."""
+    threadgroups per dispatch against the chip's GPU cores. Kernels naming a declared NAX
+    reference kernel (coreglass/metal_reference.py) are gated against it right here."""
+    from .metal_reference import metal_reference_gate
+
     src = _src(path)
     chip = d.get("chip") if isinstance(d.get("chip"), dict) else {}
     out = {"tool": "metal-xray", "kind": "dispatch-profile", "attribution": [], "headroom": [],
@@ -2312,6 +2315,9 @@ def _metal_dispatch_profile(d, path):
                                if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else ""))
     if not emitted:
         out["flags"].append("no kernel rows in the receipt")
+    # every row is reference-gated; only the display rows above carry the 12-row cap
+    for k in _dicts(d.get("kernels")):
+        out["flags"].extend(metal_reference_gate(k))
     return out
 
 

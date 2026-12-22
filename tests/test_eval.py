@@ -260,6 +260,121 @@ class EvalReceiptAndSummary(unittest.TestCase):
         out = evaluator.eval_receipt(scored, (runs, rows, skipped, host))
         self.assertEqual(out["host"], "h")
         self.assertIn("no scoreable rows", out["flags"][0])
+    def test_receipt_carries_context_integrity_fields_from_runs(self):
+        scored = evaluator.score_receipts([])
+        runs = [
+            {"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                        "remaining_tokens_injected": 0, "ooc_before_submit": False}},
+            {"label": "endpoint", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                             "remaining_tokens_injected": 0, "ooc_before_submit": False}},
+        ]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertEqual(block["context_limit"], 131072)
+        self.assertFalse(block["compaction_enabled"])
+        self.assertEqual(block["remaining_tokens_injected"], 0)
+        self.assertEqual(block["ooc_before_submit_rate"], 0.0)
+        self.assertTrue(block["ok"])
+
+    def test_receipt_flags_context_integrity_failure(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": True,
+                                            "remaining_tokens_injected": 0, "ooc_before_submit": True}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertFalse(block["ok"])
+        self.assertEqual(block["ooc_before_submit_rate"], 1.0)
+        self.assertTrue(any("compaction" in f for f in out["flags"]))
+
+    def test_receipt_without_context_fields_has_no_block(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"decode_tok_s": 12.0}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        self.assertNotIn("context_integrity", out)
+    def test_receipt_null_context_fields_stay_unknown_and_do_not_raise(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": None, "compaction_enabled": None,
+                                            "remaining_tokens_injected": None,
+                                            "ooc_before_submit": None}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertIsNone(block["context_limit"])
+        self.assertIsNone(block["compaction_enabled"])
+        self.assertIsNone(block["remaining_tokens_injected"])
+        self.assertIsNone(block["ooc_before_submit_rate"])
+        self.assertTrue(block["ok"])
+
+    def test_sparse_null_repro_does_not_raise_and_never_invents_clean(self):
+        # wBM: the sparse-null repro raised IndexError; a limit-only run invented False/0.
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"remaining_tokens_injected": None}},
+                {"label": "b", "result": {"context_limit": 4096}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertEqual(block["context_limit"], 4096)
+        self.assertIsNone(block["compaction_enabled"])
+        self.assertIsNone(block["remaining_tokens_injected"])
+        self.assertIsNone(block["ooc_before_submit_rate"])
+
+    def test_null_or_negative_observations_cannot_mask_known_values(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"context_limit": 131072, "compaction_enabled": True,
+                                          "remaining_tokens_injected": 512}},
+                {"label": "b", "result": {"compaction_enabled": None,
+                                          "remaining_tokens_injected": -1,
+                                          "context_limit": -5}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertTrue(block["compaction_enabled"])          # the known True is not masked
+        self.assertEqual(block["remaining_tokens_injected"], 512)  # -1 skipped, known kept
+        self.assertEqual(block["context_limit"], 131072)
+        self.assertFalse(block["ok"])
+        self.assertTrue(any("compaction" in r for r in block["reasons"]))
+        self.assertTrue(any("remaining_tokens_injected" in r for r in block["reasons"]))
+
+    def test_conflicting_known_context_limits_flag_in_both_orders(self):
+        # wA's finding: first-valid-wins made the result depend on run order.
+        scored = evaluator.score_receipts([])
+        for order in ([8192, 131072], [131072, 8192]):
+            runs = [{"label": f"r{i}", "result": {"context_limit": v, "compaction_enabled": False,
+                                                  "remaining_tokens_injected": 0,
+                                                  "ooc_before_submit": False}}
+                    for i, v in enumerate(order)]
+            out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+            block = out["context_integrity"]
+            self.assertIsNone(block["context_limit"], order)
+            self.assertFalse(block["ok"], order)
+            self.assertTrue(any("context_limit conflicts" in r for r in block["reasons"]), order)
+            self.assertTrue(any("context_limit conflicts" in f for f in out["flags"]), order)
+
+    def test_agreeing_known_context_limits_stay_clean(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                          "remaining_tokens_injected": 0, "ooc_before_submit": False}},
+                {"label": "b", "result": {"context_limit": 131072}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        self.assertEqual(out["context_integrity"]["context_limit"], 131072)
+        self.assertTrue(out["context_integrity"]["ok"])
+
+    def test_receipt_gates_the_exact_ooc_rate_before_rounding(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                            "remaining_tokens_injected": 0,
+                                            "ooc_before_submit": i == 0}}
+                for i in range(20001)]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertAlmostEqual(block["ooc_before_submit_rate"], 1 / 20001)
+        self.assertFalse(block["ok"])
+        self.assertTrue(any("out-of-context" in reason for reason in block["reasons"]))
+        self.assertTrue(any("out-of-context" in flag for flag in out["flags"]))
+
+    def test_summary_mentions_context_integrity(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                            "remaining_tokens_injected": 0, "ooc_before_submit": False}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        self.assertTrue(any("context" in line for line in evaluator.summary_lines(out)))
 
     def test_summary_lines_cover_every_section(self):
         scored = evaluator.score_receipts([])

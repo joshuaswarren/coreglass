@@ -1,0 +1,46 @@
+{
+ "schema_version": "metal_xray.dispatch_profile.v1",
+ "profiler": "dyld_dispatch_swizzle",
+ "per_op": true,
+ "attribution_mode": "exact_per_op",
+ "exact_dispatch_ratio": 1.0,
+ "device_name": "Apple M6 (synthetic reference fixture)",
+ "note": "declared M5/M6 NAX reference receipt (Workbook #271/#274); chip fields are declared, not measured",
+ "chip": {
+  "chip_id": "m6",
+  "display_name": "M6",
+  "gpu_family": "apple12",
+  "gpu_cores": 12,
+  "has_dynamic_caching": true,
+  "max_tg_mem_kb": 64.0,
+  "sram_pool_per_core_kb": 256
+ },
+ "total_gpu_ms": 1.4,
+ "total_dispatches": 1,
+ "total_command_buffers": 1,
+ "timed_command_buffers": 1,
+ "skipped_command_buffers": 0,
+ "kernel_count": 1,
+ "sram_summary_notes": [],
+ "kernels": [
+  {
+   "name": "nax::snake_beta_halo<f32>",
+   "reference": "nax_halo_snakebeta",
+   "gpu_ms": 1.4,
+   "share_pct": 100.0,
+   "avg_us": 1400.0,
+   "calls": 1,
+   "exact_cb_calls": 1,
+   "total_tgs": 12,
+   "avg_tgs_per_call": 12.0,
+   "static_tg_bytes": 12288,
+   "max_threads_per_tg": 512,
+   "simd_width": 32,
+   "boundary_dispatches": false,
+   "sample_grid": {"x": 12, "y": 1, "z": 1},
+   "sample_tg": {"x": 512, "y": 1, "z": 1},
+   "tg_occupancy_tier": "12,288 B (5 TG/c)",
+   "sram_note": "12,288 B of threadgroup memory per threadgroup"
+  }
+ ]
+}
