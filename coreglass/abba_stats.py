@@ -27,25 +27,10 @@ Report schema: ``coreglass/abba-stats/v1``. Exit 1 on findings.
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 
 AUDIT_SCHEMA = "coreglass/abba-stats/v1"
 DEFAULT_ALPHA = 0.05
-
-
-def _norm_ppf(p):
-    """Inverse standard normal CDF. Winitzki seed + Newton refinement."""
-    if not 0 < p < 1:
-        raise ValueError("p must be in (0, 1)")
-    a = 8.0 * (math.pi - 3.0) / (3.0 * math.pi * (4.0 - math.pi))
-    y = 2.0 * p - 1.0
-    ln = math.log(1.0 - y * y)
-    t = 2.0 / (math.pi * a) + ln / 2.0
-    z = math.copysign(math.sqrt(max(0.0, math.sqrt(t * t - ln / a) - t)), y)
-    for _ in range(8):  # Newton on Phi(z) - p
-        cdf = 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
-        pdf = math.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
-        z -= (cdf - p) / pdf
-    return z
 
 
 def stats(trials, sigma=None, advantage=None, alpha=DEFAULT_ALPHA):
@@ -61,7 +46,7 @@ def stats(trials, sigma=None, advantage=None, alpha=DEFAULT_ALPHA):
 
     comparisons = trials - 1  # best arm vs every other arm
     bonf_alpha = alpha / comparisons
-    z_star = _norm_ppf(1.0 - bonf_alpha / 2.0)
+    z_star = NormalDist().inv_cdf(1.0 - bonf_alpha / 2.0)
     bar_sigma_units = z_star * math.sqrt(2.0)  # independent arms: diff sd = sigma*sqrt(2)
     inflation_sigma_units = math.sqrt(2.0 * math.log(trials))
 

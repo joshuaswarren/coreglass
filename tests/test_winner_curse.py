@@ -10,10 +10,9 @@ from coreglass import abba_stats, gate
 
 
 class AbbaStats(unittest.TestCase):
-    def test_norm_ppf_known_quantiles(self):
-        self.assertAlmostEqual(abba_stats._norm_ppf(0.5), 0.0, places=9)
-        self.assertAlmostEqual(abba_stats._norm_ppf(0.975), 1.959964, places=5)
-        self.assertAlmostEqual(abba_stats._norm_ppf(0.999), 3.090232, places=5)
+    def test_z_star_known_quantiles(self):
+        self.assertAlmostEqual(abba_stats.stats(2)["z_star"], 1.959964, places=5)
+        self.assertAlmostEqual(abba_stats.stats(2, alpha=0.002)["z_star"], 3.090232, places=5)
 
     def test_inflation_grows_with_trials(self):
         r2 = abba_stats.stats(2)["expected_winner_inflation_sigma"]
