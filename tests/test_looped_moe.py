@@ -92,6 +92,35 @@ class LoopedMoETests(unittest.TestCase):
             with self.subTest(probs=probs), self.assertRaisesRegex(ValueError, "router_probs"):
                 looped_moe.profile(receipt({"experts": [[0, 1]], "router_probs": probs}))
 
+    def test_active_neurons_counts_distinct_dispatched_experts_per_loop(self):
+        rows = looped_moe.profile(receipt(
+            {"experts": [[0, 1], [0, 1]]},          # 2 neurons fired
+            {"experts": [[1, 2], [3, 2]]},          # 3 neurons fired
+            {"experts": [[0, 1], [1, 0]]},          # 2 neurons fired
+        ))
+        self.assertEqual([r["active_neurons"] for r in rows], [2, 3, 2])
+
+    def test_k_token_union_sparsity_is_bank_share_left_cold(self):
+        # k=2, n=4: one group of two tokens, union {0,1,2,3} covers the bank.
+        rows = looped_moe.profile(receipt({"experts": [[0, 1], [2, 3]]}))
+        self.assertEqual(rows[0]["k_token_union_sparsity"], 0.0)
+        # Same picks overlapping: union {0,1} covers 1/2 → sparsity 1/2.
+        rows = looped_moe.profile(receipt({"experts": [[0, 1], [1, 0]]}))
+        self.assertEqual(rows[0]["k_token_union_sparsity"], 0.5)
+
+    def test_k_token_union_sparsity_groups_and_partial_tail(self):
+        # k=2, n=4, 3 tokens: groups (t0,t1) union 4 → coverage 1.0, tail
+        # (t2) union 2 → coverage 0.5; mean 0.75 → sparsity 0.25.
+        rows = looped_moe.profile(receipt(
+            {"experts": [[0, 1], [2, 3], [0, 1]]}))
+        self.assertAlmostEqual(rows[0]["k_token_union_sparsity"], 0.25)
+        # k=1: each token's own selection is its union (1 of 4 → 0.75 cold).
+        one = looped_moe.profile(receipt({"experts": [[0], [1], [2]]}, k=1))
+        self.assertAlmostEqual(one[0]["k_token_union_sparsity"], 0.75)
+        # tokens < k: single partial group covers 2/4.
+        two = looped_moe.profile(receipt({"experts": [[0, 1]]}, k=2))
+        self.assertAlmostEqual(two[0]["k_token_union_sparsity"], 0.5)
+
 
 class LoopedMoEXrayTests(unittest.TestCase):
     def setUp(self):
@@ -119,6 +148,15 @@ class LoopedMoEXrayTests(unittest.TestCase):
         self.assertAlmostEqual(rows[prefix + "Jaccard"]["value"], 1 / 3)
         self.assertEqual(rows[prefix + "H_route"]["value"], 2)
         self.assertEqual(rows[prefix + "H_route"]["unit"], "bits")
+        # Batch-level counters surface on every loop (union coverage: loop 1
+        # fires experts {0,1} → sparsity 1/2; loop 2 fires {1,2} → 1/2).
+        self.assertEqual(rows["GLM-5.4 layer 3 loop 1 active neurons"]["value"], 2)
+        self.assertEqual(rows["GLM-5.4 layer 3 loop 1 active neurons"]["unit"], "neurons")
+        self.assertEqual(rows["GLM-5.4 layer 3 loop 2 active neurons"]["value"], 2)
+        self.assertAlmostEqual(
+            rows["GLM-5.4 layer 3 loop 1 k-token union sparsity"]["value"], 0.5)
+        self.assertEqual(
+            rows["GLM-5.4 layer 3 loop 1 k-token union sparsity"]["unit"], "share")
         for row in rows.values():
             self.assertEqual(row["prov"], "modeled")
             self.assertEqual(row["src"], str(self.path))

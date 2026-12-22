@@ -4231,6 +4231,9 @@ def _looped_moe(d, path):
     metrics = (
         ("unique_experts", "U_R", "experts/token", "mean distinct experts through R"),
         ("amplification", "U_R / k", "x", "mean distinct experts through R / k"),
+        ("active_neurons", "active neurons", "neurons", "distinct routed experts with ≥1 dispatch"),
+        ("k_token_union_sparsity", "k-token union sparsity", "share",
+         "1 − mean |∪ top-k| / num_experts over non-overlapping k-token groups"),
         ("jaccard", "Jaccard", "ratio", "mean token intersection / union of loops R-1 and R"),
         ("h_route_bits", "H_route", "bits", "mean token entropy of full router probabilities"),
         ("selection_entropy_bits", "selection entropy", "bits", "entropy of top-k dispatch frequencies"),

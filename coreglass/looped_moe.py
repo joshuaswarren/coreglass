@@ -16,6 +16,13 @@ At loop R, U_R is the cardinality of the union of a token's first R
 selections. Jaccard compares just R-1 and R. Take the token mean *after*
 computing each metric. Neither is a measurement of traffic or latency.
 
+Two counters describe batch-level expert pressure per loop: active_neurons
+counts distinct routed experts with at least one dispatch, and
+k_token_union_sparsity is 1 minus the mean union coverage of consecutive
+non-overlapping k-token groups — the share of the expert bank a k-token
+batch leaves cold (the last group may be smaller when k does not divide
+the token count).
+
 Optional router_probs are full, normalized pre-top-k distributions in
 expert ID order. H_route is the mean token Shannon entropy in bits, not
 the entropy of the mean distribution. Selection entropy measures the
@@ -76,6 +83,18 @@ def _selection(ids: Any, k: int, num_experts: int) -> set[int]:
     return selected
 
 
+def _k_token_union_sparsity(selections: list[set[int]], k: int, num_experts: int) -> float:
+    """1 − mean |∪ selections| / num_experts over consecutive non-overlapping
+    k-token groups; the share of the bank a k-token batch leaves cold."""
+    coverage = []
+    for i in range(0, len(selections), k):
+        union: set[int] = set()
+        for sel in selections[i : i + k]:
+            union |= sel
+        coverage.append(len(union) / num_experts)
+    return 1.0 - math.fsum(coverage) / len(coverage)
+
+
 def _layer_profile(layer: int, loops: list, k: int, num_experts: int) -> list[dict]:
     seen: list[set[int]] = []
     previous: list[set[int]] = []
@@ -106,6 +125,8 @@ def _layer_profile(layer: int, loops: list, k: int, num_experts: int) -> list[di
             "layer": layer, "loop": r, "tokens": tokens,
             "unique_experts": unique / tokens,
             "amplification": unique / (tokens * k),
+            "active_neurons": len(set().union(*current)),
+            "k_token_union_sparsity": _k_token_union_sparsity(current, k, num_experts),
             "jaccard": overlap / tokens if r > 1 else None,
             "h_route_bits": (_router_entropy(loop["router_probs"], tokens, num_experts)
                              if "router_probs" in loop else None),
