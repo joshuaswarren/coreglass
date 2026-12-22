@@ -947,6 +947,10 @@ def cuda_resources(text):
                 k["sass_local_ops"] += 1
             elif op.startswith("BAR"):
                 k["sass_barriers"] += 1
+            elif op.startswith("TCGEN05"):
+                # Workbook #248: modeled for the SM100-compat check (ops stay in
+                # the census, not the unknowns list).
+                k["sass_tcgen05"] = k.get("sass_tcgen05", 0) + 1
             else:
                 # knife anti-fabrication: an op the model does not read is
                 # recorded verbatim under evidence.unknowns, never dropped.
@@ -969,6 +973,7 @@ def _cuda_ptxas_sass_text(text, path):
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
            "flags": [], "meta": {"kernels": len(kernels)}, "timeline": [], "compile": []}
     compile_ms_total = 0.0
+    static_fail = {"local_spill": 0, "icache": 0, "tcgen05": 0}
     for (name, arch), k in kernels.items():
         label = f"{name} [{arch}]" if arch else name
         spills = k.get("spill_stores", 0) + k.get("spill_loads", 0)
@@ -977,7 +982,8 @@ def _cuda_ptxas_sass_text(text, path):
         for key, lab in (("registers", "regs"), ("smem", "B smem"), ("cmem", "B cmem"),
                          ("lmem", "B lmem"), ("stack_frame", "B stack"),
                          ("barriers", "barriers"), ("sass_instrs", "SASS instrs"),
-                         ("sass_local_ops", "local mem ops"), ("sass_barriers", "BAR ops")):
+                         ("sass_local_ops", "local mem ops"), ("sass_barriers", "BAR ops"),
+                         ("sass_tcgen05", "tcgen05 ops")):
             if k.get(key):
                 note_bits.append(f"{k[key]} {lab}")
         if spills:
@@ -988,6 +994,16 @@ def _cuda_ptxas_sass_text(text, path):
         if k["sass_local_ops"]:
             out["flags"].append(f"{label}: {k['sass_local_ops']} LDL/STL ops in SASS — "
                                 "local-memory traffic")
+        # Workbook #248: static local-spill / L1 I-cache / tcgen05-on-SM120 checks.
+        for flag in bench_gates.cuda_static_checks(
+                label, k, arch=arch, tcgen05_ops=k.get("sass_tcgen05", 0)):
+            out["flags"].append(flag)
+            if "local_spill_bytes" in flag:
+                static_fail["local_spill"] += 1
+            elif "I-cache" in flag:
+                static_fail["icache"] += 1
+            elif "tcgen05" in flag:
+                static_fail["tcgen05"] += 1
         # One stable unit per metric so --diff never hides a spill drop behind
         # a unit flip: spill bytes and SASS instrs always (when seen), and a
         # registers row only when a ptxas -v block or a cuobjdump table actually
@@ -1050,6 +1066,8 @@ def _cuda_ptxas_sass_text(text, path):
         out["flags"].append(reason)
     if local_reasons:
         out["meta"]["local_ok"] = False
+    if any(static_fail.values()):
+        out["meta"]["static_check_failures"] = static_fail
     return out
 
 
@@ -1226,6 +1244,7 @@ def _cuda_analyze(d, path):
     total_spills = 0
     unknowns, limitations = [], []
     kernel_facts = []
+    static_fail = {"local_spill": 0, "icache": 0, "tcgen05": 0}
     for k in d.get("kernels") or []:
         if not isinstance(k, dict):
             continue
@@ -1258,6 +1277,20 @@ def _cuda_analyze(d, path):
                                 f"{d.get('arch', '?')}")
         if local_b:
             out["flags"].append(f"{name}: {local_b} B local memory per thread")
+        # Workbook #248: static local_spill_bytes==0 / 128 KiB L1 I-cache /
+        # tcgen05-on-SM120 checks over the receipt's per-kernel facts.
+        tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
+        for flag in bench_gates.cuda_static_checks(
+                name, k, arch=k.get("arch") or d.get("arch"),
+                instr_count=_cuda_inst_count(inst, "total_instructions"),
+                tcgen05_ops=tensor.get("tcgen05") or 0):
+            out["flags"].append(flag)
+            if "local_spill_bytes" in flag:
+                static_fail["local_spill"] += 1
+            elif "I-cache" in flag:
+                static_fail["icache"] += 1
+            elif "tcgen05" in flag:
+                static_fail["tcgen05"] += 1
         heur = k.get("heuristics") or []
         if isinstance(heur, dict):
             heur = [{"name": kk, "severity": vv} for kk, vv in heur.items()]
@@ -1428,6 +1461,8 @@ def _cuda_analyze(d, path):
             out["flags"].append(f"{name}: suggested — {cmds[0][:200]}")
     if unknowns or limitations:
         out["evidence"] = {"unknowns": unknowns, "limitations": limitations}
+    if any(static_fail.values()):
+        out["meta"]["static_check_failures"] = static_fail
     return out
 
 
