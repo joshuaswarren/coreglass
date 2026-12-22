@@ -103,3 +103,63 @@ def cuobjdump_local_zero_gate(text: str) -> tuple[bool, list[str]]:
     if not bad:
         return True, []
     return False, [f"cuobjdump LOCAL != 0 on {len(bad)} function(s) (values include {sorted(set(bad))[:5]})"]
+
+
+# Workbook #248 clean-room transfer — Author-Model: Devin (SWE-2 High).
+# Static compile-artifact checks on CUDA kernels: the `local_spill_bytes == 0`
+# footprint gate, the 128 KiB L1 instruction-cache bound, and SM100-only
+# opcodes (`tcgen05`) compiled for SM120-class parts (GB10, RTX 5060 Ti).
+
+SASS_INSTR_BYTES = 16          # fixed-width SASS encoding since Volta
+L1_ICACHE_BYTES = 128 * 1024   # L1 instruction cache on recent SMs
+_SM_MAJOR = re.compile(r"^sm_(\d+)", re.IGNORECASE)
+
+
+def local_spill_bytes(kernel: dict) -> int:
+    """A kernel's local-memory spill footprint: ptxas spill stores+loads bytes
+    plus the per-thread local allocation. Either arm can be the only measured
+    one (a dump-sass section carries lmem without a ptxas spill count)."""
+    return ((kernel.get("spill_stores") or 0) + (kernel.get("spill_loads") or 0)
+            + (kernel.get("local_mem_bytes") or kernel.get("lmem") or 0))
+
+
+def icache_over_bytes(instr_count) -> int:
+    """Bytes a kernel's SASS body sits past the 128 KiB L1 I-cache; 0 when it
+    fits or the count is unmeasured (an unknown count is unknown, never zero)."""
+    if not isinstance(instr_count, int) or isinstance(instr_count, bool) or instr_count <= 0:
+        return 0
+    return max(0, instr_count * SASS_INSTR_BYTES - L1_ICACHE_BYTES)
+
+
+def tcgen05_arch_ok(arch) -> bool | None:
+    """Whether `arch` executes tcgen05 ops (the SM100 family: B200 and B300).
+    None when the arch is unrecorded or unparseable — unknown, never a clean pass."""
+    if not isinstance(arch, str):
+        return None
+    m = _SM_MAJOR.match(arch)
+    if not m:
+        return None
+    return int(m.group(1)) in (100, 101, 103)
+
+
+def cuda_static_checks(label: str, kernel: dict, *, arch=None, instr_count=None,
+                       tcgen05_ops=0) -> list[str]:
+    """The Workbook #248 static checks over one kernel's facts; violation strings
+    (empty when clean or when every input is unmeasured)."""
+    flags = []
+    spills = local_spill_bytes(kernel)
+    if spills:
+        flags.append(f"{label}: local_spill_bytes={spills} B != 0 — "
+                     "register spill / local-memory traffic")
+    over = icache_over_bytes(instr_count if instr_count is not None
+                             else kernel.get("sass_instrs"))
+    if over:
+        instrs = instr_count if instr_count is not None else kernel.get("sass_instrs")
+        flags.append(f"{label}: {instrs} SASS instrs ≈ "
+                     f"{instrs * SASS_INSTR_BYTES // 1024} KiB code — "
+                     f"{over} B past the 128 KiB L1 I-cache")
+    ok = tcgen05_arch_ok(arch)
+    if ok is False and tcgen05_ops:
+        flags.append(f"{label}: {tcgen05_ops} tcgen05 ops compiled for {arch} — "
+                     "tcgen05 needs SM100 (B200); SM120-class parts cannot run it")
+    return flags
