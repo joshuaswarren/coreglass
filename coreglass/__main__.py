@@ -523,6 +523,34 @@ def _guard_cmd(args, parser):
             for rec in guards.cuda_barrier_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
+    elif args.guard_cmd == "nan":
+        scanned = []
+        for p in args.paths:
+            path = Path(p)
+            if path.is_dir():
+                scanned += [f for f in sorted(path.rglob("*"))
+                            if f.suffix in guards._NAN_KERNEL_EXT]
+            elif path.is_file():
+                scanned.append(path)
+            else:
+                parser.error(f"no such file: {p}")
+        for f in scanned:
+            text = f.read_text(errors="replace")
+            for rec in guards.nan_static_guard(text, str(f)):
+                findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
+                                f"{rec['detail']}")
+    elif args.guard_cmd == "weight-residency":
+        for p in args.paths:
+            path = Path(p)
+            if not path.is_file():
+                parser.error(f"no such file: {p}")
+            try:
+                d = json.loads(path.read_text())
+            except (json.JSONDecodeError, OSError,
+                    UnicodeDecodeError) as e:
+                parser.error(f"{p}: not readable JSON ({e})")
+            _ok, reasons = guards.weight_residency_gate(d)
+            findings += [f"{p}: {r}" for r in reasons]
     else:
         path = Path(args.path)
         if not path.is_file():
@@ -1407,6 +1435,24 @@ def main(argv=None):
                      help="CUDA sources or directories to scan")
     gcb.add_argument("--json", action="store_true")
     gcb.set_defaults(fn=lambda a: _guard_cmd(a, gcb))
+    gnk = gsub.add_parser("nan", help="Workbook #294 static kernel audit: "
+                                      "-ffast-math-unsafe isnan(), unclamped "
+                                      "0x7fffffff router sentinels, and "
+                                      "NaN-swallowing min/clamp/fminf/fmaxf "
+                                      "across MSL/CUDA/WGSL/GLSL sources")
+    gnk.add_argument("paths", nargs="+", metavar="PATH",
+                     help="kernel sources or directories to scan")
+    gnk.add_argument("--json", action="store_true")
+    gnk.set_defaults(fn=lambda a: _guard_cmd(a, gnk))
+    gwr = gsub.add_parser("weight-residency",
+                          help="Workbook #294 Pre-Ready Weight Residency "
+                               "Gate: wired bytes verified against expected "
+                               "before Request #1, speculative decode OFF "
+                               "during the measurement")
+    gwr.add_argument("paths", nargs="+", metavar="PATH",
+                     help="residency receipt JSON files")
+    gwr.add_argument("--json", action="store_true")
+    gwr.set_defaults(fn=lambda a: _guard_cmd(a, gwr))
     gsc = gsub.add_parser("spec-ctx", help="Workbook #217 report-field check: "
                                            "decode must be labelled plain vs "
                                            "speculative, and both "

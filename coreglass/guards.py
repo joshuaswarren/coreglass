@@ -2313,3 +2313,203 @@ def lora_fusion_break_guard(layer) -> tuple[bool, list[str]]:
             f"adapter add was meant to leave compressed")
         break
     return not findings, findings
+
+
+# ---------------------------------------------------------------------------
+# Workbook #294 Transfer #3 — static kernel audit: -ffast-math-unsafe isnan(),
+# unclamped 0x7fffffff router sentinels, NaN-swallowing min/clamp/fminf/fmaxf.
+# Scope: MSL, CUDA, WGSL, GLSL (and OpenCL/HLSL spellings of the same builtins).
+# ---------------------------------------------------------------------------
+
+_NAN_KERNEL_EXT = (".cu", ".cuh", ".metal", ".wgsl", ".glsl", ".comp",
+                   ".frag", ".vert", ".geom", ".cl", ".hlsl",
+                   ".cc", ".cpp", ".cxx", ".h", ".hpp")
+
+# isnan() under -ffast-math/-ffinite-math-only is free to fold to a constant
+# false: the optimizer assumes no NaN exists, so the guard the author wrote
+# silently never runs. A NaN check has to be a bit test — e.g.
+# (as_uint(x) & 0x7fffffff) > 0x7f800000 — or live in a no-fast-math region.
+_ISNAN_CALL = re.compile(r"\bisnan\s*\(")
+
+# MoE/router sentinel: 0x7fffffff (INT_MAX) marks "no expert selected". If the
+# sentinel reaches expert-index arithmetic or a gather offset unclamped it is
+# an OOB read, not a skip. A literal counts as clamped only when the same
+# statement bounds it (min/clamp around the value itself).
+_ROUTER_SENTINEL = re.compile(
+    r"0[xX]7[fF]{7}\b|\bINT_MAX\b|\b2147483647\b")
+_SENTINEL_CLAMPED = re.compile(
+    r"\b(?:min|clamp)\s*\([^;]*0[xX]7[fF]{7}|\b(?:min|clamp)\s*\([^;]*INT_MAX")
+
+# Float min/max/clamp spellings that drop or propagate NaN differently across
+# platforms (IEEE fmin/fmax vs fast-math select) — one NaN score/partial can
+# silently change which expert/branch/token wins.
+_NAN_SWALLOW = re.compile(
+    r"\b(?:fminf|fmaxf|fmin|fmax|fminimum|fmaximum|fast::(?:min|max|clamp)|"
+    r"metal::(?:min|max|clamp)|clamp)\s*\(")
+# bare min()/max() only counts when a float literal or float-typed token is on
+# the same line — integer index min() is not a NaN surface.
+_BARE_MINMAX = re.compile(r"(?<!f)(?<!::)\b(?:min|max)\s*\(")
+_FLOAT_HINT = re.compile(
+    r"\d+\.\d|\df\b|\b(?:float|half|f16|f32|bfloat|bf16|vec[234]<float>)\b")
+
+
+def scan_ffastmath_isnan(source: str, path: str = "<source>") -> list[dict]:
+    """isnan() call sites — unsafe wherever -ffast-math/-ffinite-math-only can
+    reach the translation unit (nvcc -use_fast_math, Metal -ffast-math default
+    on, WGSL/GLSL fast-math pipelines)."""
+    findings = []
+    for i, ln in enumerate(_strip_comments(source.splitlines()), 1):
+        if _ISNAN_CALL.search(ln):
+            findings.append({
+                "file": path, "line": i, "rule": "ffastmath-isnan",
+                "detail": ln.strip() + " — isnan() folds to false under "
+                                       "-ffast-math/-ffinite-math-only; use "
+                                       "a bit test ((bits & 0x7fffffff) > "
+                                       "0x7f800000) or pin this TU to "
+                                       "finite-math-off",
+            })
+    return findings
+
+
+def scan_router_sentinel(source: str, path: str = "<source>") -> list[dict]:
+    """0x7fffffff/INT_MAX router sentinels that reach code unclamped."""
+    findings = []
+    for i, ln in enumerate(_strip_comments(source.splitlines()), 1):
+        if _ROUTER_SENTINEL.search(ln) and not _SENTINEL_CLAMPED.search(ln):
+            findings.append({
+                "file": path, "line": i, "rule": "router-sentinel-unclamped",
+                "detail": ln.strip() + " — 0x7fffffff router sentinel without "
+                                       "a clamp on this statement; if it "
+                                       "reaches expert-index/gather "
+                                       "arithmetic it is an OOB read, not a "
+                                       "skip — clamp before use",
+            })
+    return findings
+
+
+def scan_nan_swallow(source: str, path: str = "<source>") -> list[dict]:
+    """min/clamp/fminf/fmaxf on float operands — NaN propagation differs per
+    platform (IEEE fmin drops NaN; fast-math min may propagate it), so the same
+    weights diverge across MSL/CUDA/WGSL/GLSL."""
+    findings = []
+    for i, ln in enumerate(_strip_comments(source.splitlines()), 1):
+        if _NAN_SWALLOW.search(ln) or (
+                _BARE_MINMAX.search(ln) and _FLOAT_HINT.search(ln)):
+            findings.append({
+                "file": path, "line": i, "rule": "nan-swallow-minmax",
+                "detail": ln.strip() + " — min/max/clamp NaN semantics differ "
+                                       "across platforms (fmin drops NaN, "
+                                       "fast-math selects may keep it); "
+                                       "canonicalize NaN (isnan-free bit "
+                                       "test) before the reduction or "
+                                       "document the chosen semantic",
+            })
+    return findings
+
+
+def nan_static_guard(source: str, path: str = "<source>") -> list[dict]:
+    """All Workbook #294 Transfer #3 static checks over one kernel source."""
+    return (scan_ffastmath_isnan(source, path)
+            + scan_router_sentinel(source, path)
+            + scan_nan_swallow(source, path))
+
+
+# ---------------------------------------------------------------------------
+# Workbook #294 Transfer #3 — Pre-Ready Weight Residency Gate: verify the
+# model's wired bytes before Request #1, with speculative decode OFF.
+# ---------------------------------------------------------------------------
+
+RESIDENCY_WIRED_TOL = 0.98   # wired bytes must reach >= 98% of expected
+RESIDENCY_WIRED_HI = 1.02    # and not overshoot expected by > 2%
+
+# Receipt key spellings accepted from producers (first hit wins, like the
+# other guards' key conventions).
+_RES_WIRED_KEYS = ("wired_bytes", "resident_wired_bytes", "wired")
+_RES_EXPECTED_KEYS = ("expected_bytes", "weights_bytes", "manifest_bytes",
+                      "expected_wired_bytes")
+_RES_REQUEST_KEYS = ("requests_served", "requests_completed",
+                     "requests_handled", "request_index")
+_RES_SPEC_KEYS = ("spec_decode", "speculative_decode", "spec_decode_enabled",
+                  "speculative_decode_enabled", "spec_decoding", "draft",
+                  "draft_model", "draft_tokens")
+_RES_PREREADY_KEYS = ("pre_ready", "before_first_request", "phase")
+
+
+def _first_num(d, keys):
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return k, v
+    return None, None
+
+
+def weight_residency_plan() -> dict:
+    """The producer contract for a residency receipt: load the model with
+    speculative decode OFF, snapshot wired/resident bytes before Request #1,
+    record requests_served == 0 plus the manifest's expected weight bytes."""
+    return {"schema": "coreglass/weight-residency-plan/v1",
+            "record": {"wired_bytes": "resident/wired bytes after load, "
+                                    "before request #1",
+                       "expected_bytes": "weight bytes the manifest expects",
+                       "requests_served": 0,
+                       "spec_decode": "must be off/false during the gate"},
+            "tol": {"wired >= expected": RESIDENCY_WIRED_TOL,
+                    "wired <= expected": RESIDENCY_WIRED_HI}}
+
+
+def weight_residency_gate(d, *, tol=RESIDENCY_WIRED_TOL,
+                          hi=RESIDENCY_WIRED_HI) -> tuple[bool, list[str]]:
+    """Pre-Ready Weight Residency Gate over one receipt dict.
+
+    Passes only when the receipt proves (a) the measurement happened before
+    Request #1, (b) speculative decode was OFF, and (c) wired bytes sit within
+    [tol, hi] of the expected weight bytes. Missing fields fail — an
+    unverifiable gate is not a gate.
+    """
+    reasons = []
+    if not isinstance(d, dict):
+        return False, ["receipt is not a JSON object"]
+
+    # (a) must be measured pre-Request #1.
+    key, n = _first_num(d, _RES_REQUEST_KEYS)
+    phase = next((d[k] for k in _RES_PREREADY_KEYS if d.get(k) is not None),
+                 None)
+    pre_ready = phase is True or phase == "pre-ready"
+    if key is None and not pre_ready:
+        reasons.append("missing requests_served/pre_ready field — cannot "
+                       "prove residency was measured before Request #1")
+    elif n is not None and n != 0:
+        reasons.append(f"{key}={n:g} — residency measured after request "
+                       "#1; gate requires the pre-Ready snapshot")
+
+    # (b) speculative decode must be OFF while wired bytes are sampled —
+    # draft-model scratch distorts the resident set.
+    for k in _RES_SPEC_KEYS:
+        v = d.get(k)
+        if isinstance(v, str) and v.lower() in (
+                "off", "disabled", "false", "no", "none", "0", ""):
+            continue
+        if v not in (None, False):
+            reasons.append(f"{k}={v} — speculative decode was ON during the "
+                           "residency gate; re-measure with it OFF")
+
+    # (c) wired bytes within [tol, hi] of expected.
+    wkey, wired = _first_num(d, _RES_WIRED_KEYS)
+    ekey, expected = _first_num(d, _RES_EXPECTED_KEYS)
+    if wkey is None:
+        reasons.append("missing wired_bytes — the gate's whole measurement")
+    if ekey is None:
+        reasons.append("missing expected_bytes — nothing to verify wired "
+                       "bytes against")
+    elif wired is not None:
+        if wired < expected * tol:
+            reasons.append(
+                f"{wkey}={wired:g} < {tol:.0%} of {ekey}={expected:g} — "
+                f"weights not fully resident before Request #1 (silent "
+                f"page-in on first requests)")
+        elif wired > expected * hi:
+            reasons.append(
+                f"{wkey}={wired:g} > {hi:.0%} of {ekey}={expected:g} — "
+                f"more than the weights are wired; check for scratch/draft "
+                f"allocations polluting the gate")
+    return not reasons, reasons
