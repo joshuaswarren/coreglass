@@ -32,13 +32,12 @@ Report schema: ``coreglass/dead-scan/v1``.  Exit 1 on findings.
 
 from __future__ import annotations
 
-import json
 import math
 import struct
 from pathlib import Path
 from typing import Any
 
-from .float_audit import AuditError, CHUNK_BYTES, safetensors_header
+from .float_audit import CHUNK_BYTES, AuditError, safetensors_header
 
 SCHEMA = "coreglass/dead-scan/v1"
 
