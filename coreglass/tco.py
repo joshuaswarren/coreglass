@@ -19,9 +19,18 @@ tokens_per_dollar(ref): 5.0 means the device delivers five times the
 tokens per dollar of the reference — i.e. the reference's per-token cost
 is 5x the device's. It says nothing about absolute speed; the raw tok/s
 stays in the same row.
+
+`coreglass xray --device NAME` stamps the same modeled multipliers next to
+every measured `tok/s` attribution row (report block `tco` plus a `tco` object
+on the row). NAME may be a DEVICES key or a hardware-profile name / profile
+stem ("m5-max", "Apple M5 Max", "rx7600", "GB10", ...) — `device_for_profile`
+maps both onto the table and returns None for anything else rather than
+guessing a price onto the wrong card.
 """
 
 from __future__ import annotations
+
+import re
 
 SCHEMA = "coreglass/tco/v1"
 AMORTIZATION_HOURS = 3 * 365 * 24
@@ -43,9 +52,55 @@ DEVICES = {
 }
 DEFAULT_REFS = ("h100_sxm", "gb300_nvl72")
 
+# Hardware-profile names and profile stems (coreglass/profiles/*.json) mapped
+# to DEVICES keys. Matching runs on the normalised lowercase name (runs of
+# non-alphanumerics collapse to one space) with word boundaries, longest alias
+# first: "Apple M5 Max" and "m5-max" both land on apple_m5, and "RTX 4090"
+# matches nothing rather than borrowing another card's price.
+PROFILE_ALIASES = {
+    "apple_m1": ("apple m1 ultra", "apple m1 max", "apple m1 pro", "apple m1",
+                 "m1 ultra", "m1 max", "m1 pro", "m1"),
+    "apple_m2": ("apple m2 ultra", "apple m2 max", "apple m2 pro", "apple m2",
+                 "m2 ultra", "m2 max", "m2 pro", "m2"),
+    "apple_m5": ("apple m5 max", "apple m5 pro", "apple m5", "m5 max", "m5 pro", "m5"),
+    "arc_b60": ("intel arc pro b60", "arc pro b60", "arc b60", "b60"),
+    "rx_9070": ("amd radeon rx 9070", "radeon rx 9070", "rx 9070", "rx9070"),
+    "rx_7600": ("amd radeon rx 7600", "radeon rx 7600", "rx 7600", "rx7600"),
+    "gb10": ("nvidia dgx spark gb10", "dgx spark gb10", "dgx spark", "gb10"),
+    "rtx_5060_ti": ("nvidia geforce rtx 5060 ti", "geforce rtx 5060 ti",
+                    "rtx 5060 ti", "rtx5060ti", "5060 ti", "5060ti"),
+    "h100_sxm": ("nvidia h100 sxm", "h100 sxm", "h100"),
+    "gb300_nvl72": ("nvidia gb300 nvl72", "gb300 nvl72", "gb300", "nvl72"),
+}
+
+
+def _normalise(name):
+    return re.sub(r"[^a-z0-9]+", " ", str(name).lower()).strip()
+
 
 def device_names():
     return sorted(DEVICES)
+
+
+def device_for_profile(name):
+    """Resolve a hardware-profile name, profile stem, or DEVICES key to a
+    DEVICES key. Returns None for an unrecognised name — callers emit no
+    multiplier rather than guessing a price onto the wrong part."""
+    if not isinstance(name, str):
+        return None
+    low = name.strip().lower()
+    if low in DEVICES:
+        return low
+    norm = _normalise(name)
+    if not norm:
+        return None
+    best = None
+    for device, aliases in PROFILE_ALIASES.items():
+        for alias in (*aliases, _normalise(device)):
+            if (re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", norm)
+                    and (best is None or len(alias) > len(best[1]))):
+                best = (device, alias)
+    return best[0] if best else None
 
 
 def cost_per_hour_usd(name, amort_hours=AMORTIZATION_HOURS,
