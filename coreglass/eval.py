@@ -27,7 +27,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import remote, streaming, tco
+from . import bench_gates, remote, streaming, tco
 
 EVAL_SCHEMA = "coreglass/eval/v1"
 FORMULA = "100 * mean(clamp(y_star / y, 0, 1) for cost rows, y / y_star for share rows)"
@@ -162,6 +162,57 @@ def host_eval(name, *, force=False, prompt_tokens=None, gen_tokens=None, realtim
     return runs, streaming_rows, skipped, host["name"]
 
 
+def _context_integrity(runs):
+    """The four context fields off a host run's results plus the integrity gate.
+
+    Rates come from the runs' ``ooc_before_submit`` booleans (any run with the
+    four declared fields contributes); receipts whose runs carry none of them
+    return None — unknown stays unknown, it is never normalized to clean."""
+    limits, compaction, injected, ooc, submits = [], [], [], 0, 0
+    seen = False
+    for run in runs:
+        result = run.get("result") or {}
+        if not any(k in result for k in ("context_limit", "compaction_enabled",
+                                         "remaining_tokens_injected", "ooc_before_submit")):
+            continue
+        seen = True
+        # validate per run: a null or out-of-range observation is skipped, so it can
+        # neither invent a clean value nor mask a known one from another run
+        limit = result["context_limit"] if "context_limit" in result else None
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+            limits.append(limit)
+        compaction_flag = result.get("compaction_enabled") if "compaction_enabled" in result else None
+        if isinstance(compaction_flag, bool):
+            compaction.append(compaction_flag)
+        injected_n = result.get("remaining_tokens_injected") if "remaining_tokens_injected" in result else None
+        if isinstance(injected_n, int) and not isinstance(injected_n, bool) and injected_n >= 0:
+            injected.append(injected_n)
+        ooc_flag = result.get("ooc_before_submit")
+        if isinstance(ooc_flag, bool):
+            submits += 1
+            ooc += 1 if ooc_flag else 0
+    if not seen:
+        return None
+    # a single known limit only when every known limit agrees; conflicting known
+    # limits flag in either order (wA's finding) instead of whichever came first
+    agreed = limits[0] if limits and len(set(limits)) == 1 else None
+    conflict = None
+    if len(set(limits)) > 1:
+        conflict = f"context_limit conflicts across runs: {' vs '.join(str(v) for v in sorted(set(limits)))}"
+    fields = {
+        # a field no run measured stays None; it is never normalized to a clean False/0
+        "context_limit": agreed,
+        "compaction_enabled": any(compaction) if compaction else None,
+        "remaining_tokens_injected": sum(injected) if injected else None,
+        # exact rate: the gate must see 1/20001, not its rounded-to-zero display form
+        "ooc_before_submit_rate": (ooc / submits) if submits else None,
+    }
+    ok, reasons, normalized = bench_gates.context_integrity_gate(fields)
+    if conflict:
+        ok, reasons = False, list(reasons) + [conflict]
+    return {"ok": ok, "reasons": reasons, **normalized}
+
+
 def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BUCKET_S,
                  tco_device=None, tco_refs=tco.DEFAULT_REFS, tco_kw=None):
     """One `coreglass/eval/v1` dict from `score_receipts` output plus an optional
@@ -175,6 +226,12 @@ def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BU
         out["streaming"] = {"prov": "measured", "realtime_tok_s": realtime_tok_s,
                             "bucket_s": bucket_s, "runs": streaming_rows}
         out["skipped"] = list(out.get("skipped") or []) + skipped
+        context = _context_integrity(runs)
+        if context is not None:
+            out["context_integrity"] = context
+            if not context["ok"]:
+                out["flags"] = list(out.get("flags") or []) + [
+                    f"context integrity: {reason}" for reason in context["reasons"]]
     if tco_device is not None:
         refs = tco_refs or tco.DEFAULT_REFS
         tco_rows = []
@@ -221,6 +278,15 @@ def summary_lines(receipt):
             lines.append(f"tco {tco.summary_line(row)}")
         if not tco_block.get("rows"):
             lines.append("tco -")
+    context = receipt.get("context_integrity")
+    if context is not None:
+        lines.append("context: limit {} compaction {} injected {} ooc-before-submit {}".format(
+            context.get("context_limit") if context.get("context_limit") is not None else "-",
+            context.get("compaction_enabled") if context.get("compaction_enabled") is not None else "-",
+            context.get("remaining_tokens_injected") if context.get("remaining_tokens_injected") is not None else "-",
+            context.get("ooc_before_submit_rate") if context.get("ooc_before_submit_rate") is not None else "-"))
+        for reason in context.get("reasons") or []:
+            lines.append(f"context integrity: {reason}")
     for skip in receipt.get("skipped") or []:
         lines.append(f"skipped: {skip}")
     return lines
