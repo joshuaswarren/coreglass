@@ -447,3 +447,110 @@ class EvalCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Wb294AttentionKld(unittest.TestCase):
+    """Workbook #294 Transfer #3: f32-attention KLD yardstick."""
+
+    def test_identical_rows_zero_kld(self):
+        rows = [[0.5, 0.3, 0.2], [1.0, 0.0]]
+        r = evaluator.f32_attention_kld(rows, rows)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["rows"], 2)
+        self.assertAlmostEqual(r["kld_mean_nats"], 0.0, places=12)
+        self.assertAlmostEqual(r["kld_max_nats"], 0.0, places=12)
+
+    def test_divergent_rows_fail_tol(self):
+        ref = [[0.9, 0.1]]
+        cand = [[0.1, 0.9]]
+        r = evaluator.f32_attention_kld(ref, cand)
+        self.assertFalse(r["ok"])
+        self.assertGreater(r["kld_mean_nats"], evaluator.ATTENTION_KLD_TOL_NATS)
+
+    def test_zero_candidate_prob_finite_via_eps(self):
+        ref = [[0.5, 0.5]]
+        cand = [[1.0, 0.0]]
+        r = evaluator.f32_attention_kld(ref, cand)
+        self.assertFalse(r["ok"])  # big KLD, but finite
+        self.assertIsNotNone(r["kld_max_nats"])
+
+    def test_row_count_mismatch_is_finding(self):
+        r = evaluator.f32_attention_kld([[0.5, 0.5]], [])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("unpaired" in f for f in r["findings"]))
+
+    def test_length_mismatch_is_finding(self):
+        r = evaluator.f32_attention_kld([[0.5, 0.5]], [[1.0]])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("length mismatch" in f for f in r["findings"]))
+
+    def test_rows_that_are_not_distributions_are_findings(self):
+        inf = float("inf")
+        for ref, cand, why in (([[]], [[]], "empty"),
+                               ([[1.0]], [[2.0]], "mass"),
+                               ([[0.5, 0.5]], [[inf, 0.0]], "non-finite"),
+                               ([[0.5, 0.5]], [[-0.5, 1.5]], "negative")):
+            r = evaluator.f32_attention_kld(ref, cand)
+            self.assertFalse(r["ok"], (ref, cand))
+            self.assertEqual(r["rows"], 0, (ref, cand))
+            self.assertTrue(any(why in f for f in r["findings"]), (why, r["findings"]))
+
+    def test_rounding_inside_the_mass_tolerance_still_scores(self):
+        r = evaluator.f32_attention_kld([[0.3333333, 0.3333333, 0.3333333]], [[1 / 3, 1 / 3, 1 / 3]])
+        self.assertTrue(r["ok"], r)
+        self.assertGreaterEqual(r["kld_mean_nats"], -1e-6)
+
+    def test_nan_row_is_finding(self):
+        r = evaluator.f32_attention_kld([[0.5, float("nan")]], [[0.5, 0.5]])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("non-finite" in f for f in r["findings"]))
+
+
+class Wb294ProvenanceBanner(unittest.TestCase):
+    """Workbook #294 Transfer #3: unmerged-build provenance banner in eval
+    receipts."""
+
+    def test_unmerged_build_banners(self):
+        banner = evaluator.build_provenance_banner(
+            {"sha": "b8f1aa9", "branch": "w9z/wb294-transfer3",
+             "merged": False})
+        self.assertIsNotNone(banner)
+        self.assertIn("b8f1aa9", banner)
+        self.assertIn("not mainline-representative", banner)
+
+    def test_dirty_only_banners(self):
+        self.assertIsNotNone(evaluator.build_provenance_banner(
+            {"sha": "abc", "merged": True, "dirty": True}))
+
+    def test_merged_clean_build_no_banner(self):
+        self.assertIsNone(evaluator.build_provenance_banner(
+            {"sha": "abc", "merged": True}))
+        self.assertIsNone(evaluator.build_provenance_banner({"sha": "abc"}))
+        self.assertIsNone(evaluator.build_provenance_banner(None))
+
+    def test_eval_receipt_stamps_provenance(self):
+        scored = {"schema": "coreglass/eval/v1", "nanoclimb": {"rows": [1]}}
+        r = evaluator.eval_receipt(
+            scored, build={"sha": "b8f1aa9", "merged": False,
+                           "branch": "w9z/wb294-transfer3"})
+        self.assertEqual(r["provenance"]["build"]["sha"], "b8f1aa9")
+        self.assertIn("UNMERGED-BUILD PROVENANCE",
+                      r["provenance"]["banner"])
+        self.assertTrue(any("UNMERGED-BUILD" in f for f in r["flags"]))
+
+    def test_eval_receipt_merged_build_no_flag(self):
+        scored = {"schema": "coreglass/eval/v1", "nanoclimb": {"rows": [1]}}
+        r = evaluator.eval_receipt(scored,
+                                   build={"sha": "abc", "merged": True})
+        self.assertEqual(r["provenance"]["build"]["sha"], "abc")
+        self.assertNotIn("banner", r["provenance"])
+        self.assertFalse(any("UNMERGED" in f for f in r.get("flags") or []))
+
+    def test_eval_receipt_without_build_unchanged(self):
+        scored = {"schema": "coreglass/eval/v1", "nanoclimb": {"rows": [1]}}
+        r = evaluator.eval_receipt(scored)
+        self.assertNotIn("provenance", r)
+
+
+if __name__ == "__main__":
+    unittest.main()

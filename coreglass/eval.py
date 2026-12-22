@@ -23,6 +23,7 @@ dossier should supersede it in the open, with the old score kept as a field.
 """
 
 import json
+import math
 import shlex
 import time
 from pathlib import Path
@@ -213,12 +214,101 @@ def _context_integrity(runs):
     return {"ok": ok, "reasons": reasons, **normalized}
 
 
+ATTENTION_KLD_TOL_NATS = 0.05   # f32-attention yardstick: mean per-row KLD
+ATTENTION_MASS_TOL = 1e-3       # a probability row must sum to 1 within this
+
+
+def _distribution_problem(row, mass_tol):
+    """Why `row` is not a probability distribution, or None when it is one."""
+    if not isinstance(row, (list, tuple)) or not row:
+        return "empty or non-list row"
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+               and math.isfinite(v) and v >= 0 for v in row):
+        return "non-finite or negative probability"
+    mass = math.fsum(row)
+    if abs(mass - 1.0) > mass_tol:
+        return f"mass {mass:.6g} is not 1 within {mass_tol:g}"
+    return None
+
+
+def f32_attention_kld(ref_rows, cand_rows, *, eps=1e-12,
+                      tol=ATTENTION_KLD_TOL_NATS,
+                      mass_tol=ATTENTION_MASS_TOL) -> dict:
+    """KLD yardstick between an f32-attention reference and a candidate.
+
+    `ref_rows`/`cand_rows` are paired lists of probability rows (attention
+    weights or logits softmaxed upstream — this does not re-softmax). KLD is
+    ref||cand in nats per row; the yardstick is mean + max over rows. A row
+    pair whose lengths differ is a finding, not a silently skipped row, and so
+    is a row that is not a distribution (empty, non-finite, negative, or mass
+    off 1 by more than `mass_tol`): KLD is only defined between distributions."""
+    findings, klds = [], []
+    n = max(len(ref_rows or []), len(cand_rows or []))
+    for i in range(n):
+        try:
+            ref, cand = ref_rows[i], cand_rows[i]
+        except IndexError:
+            findings.append(f"row {i}: unpaired row — ref/cand row counts "
+                            f"differ ({len(ref_rows or [])} vs "
+                            f"{len(cand_rows or [])})")
+            continue
+        if len(ref) != len(cand):
+            findings.append(f"row {i}: length mismatch {len(ref)} vs "
+                            f"{len(cand)}")
+            continue
+        problems = [f"{side} {problem}" for side, row in (("ref", ref), ("cand", cand))
+                    if (problem := _distribution_problem(row, mass_tol))]
+        if problems:
+            findings.append(f"row {i}: " + "; ".join(problems))
+            continue
+        klds.append(math.fsum(p * math.log(p / max(q, eps))
+                              for p, q in zip(ref, cand) if p > 0))
+    mean = sum(klds) / len(klds) if klds else None
+    return {"schema": "coreglass/attention-kld/v1",
+            "rows": len(klds),
+            "kld_mean_nats": mean,
+            "kld_max_nats": max(klds) if klds else None,
+            "tol_nats": tol,
+            "ok": not findings and mean is not None and mean <= tol,
+            "findings": findings}
+
+
+def build_provenance_banner(build) -> "str | None":
+    """Unmerged-build banner for eval receipts. `build` is a provenance dict —
+    {"sha"/"commit", "branch", "merged", "dirty", "unmerged"}. Returns the
+    banner string when the build is known-unmerged or dirty, else None; a
+    build that asserts nothing merges cannot banner itself out."""
+    if not isinstance(build, dict):
+        return None
+    unmerged = build.get("unmerged") is True or build.get("merged") is False
+    dirty = build.get("dirty") is True
+    if not (unmerged or dirty):
+        return None
+    sha = build.get("sha") or build.get("commit") or "unknown-sha"
+    branch = build.get("branch")
+    label = f"{sha}@{branch}" if branch else str(sha)
+    mark = "unmerged build" if unmerged else "dirty build"
+    if unmerged and dirty:
+        mark = "unmerged+dirty build"
+    return (f"UNMERGED-BUILD PROVENANCE: {mark} {label} — these eval results "
+            f"are not mainline-representative; do not quote as trunk numbers")
+
+
 def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BUCKET_S,
-                 tco_device=None, tco_refs=tco.DEFAULT_REFS, tco_kw=None):
+                 tco_device=None, tco_refs=tco.DEFAULT_REFS, tco_kw=None,
+                 build=None):
     """One `coreglass/eval/v1` dict from `score_receipts` output plus an optional
     (runs, streaming_rows, skipped, host) host-eval tuple. tco_device adds a
-    modeled throughput-per-dollar block over the measured decode tok/s."""
+    modeled throughput-per-dollar block over the measured decode tok/s.
+    `build` stamps a build-provenance block; an unmerged/dirty build adds the
+    banner to `flags` so the receipt cannot pass as mainline evidence."""
     out = dict(scored)
+    if build is not None:
+        out["provenance"] = {"build": dict(build)}
+        banner = build_provenance_banner(build)
+        if banner:
+            out["provenance"]["banner"] = banner
+            out["flags"] = list(out.get("flags") or []) + [banner]
     if stream:
         runs, streaming_rows, skipped, host = stream
         out["host"] = host
