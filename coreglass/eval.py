@@ -193,15 +193,23 @@ def _context_integrity(runs):
             ooc += 1 if ooc_flag else 0
     if not seen:
         return None
+    # a single known limit only when every known limit agrees; conflicting known
+    # limits flag in either order (wA's finding) instead of whichever came first
+    agreed = limits[0] if limits and len(set(limits)) == 1 else None
+    conflict = None
+    if len(set(limits)) > 1:
+        conflict = f"context_limit conflicts across runs: {' vs '.join(str(v) for v in sorted(set(limits)))}"
     fields = {
         # a field no run measured stays None; it is never normalized to a clean False/0
-        "context_limit": limits[0] if limits else None,
+        "context_limit": agreed,
         "compaction_enabled": any(compaction) if compaction else None,
         "remaining_tokens_injected": sum(injected) if injected else None,
         # exact rate: the gate must see 1/20001, not its rounded-to-zero display form
         "ooc_before_submit_rate": (ooc / submits) if submits else None,
     }
     ok, reasons, normalized = bench_gates.context_integrity_gate(fields)
+    if conflict:
+        ok, reasons = False, list(reasons) + [conflict]
     return {"ok": ok, "reasons": reasons, **normalized}
 
 

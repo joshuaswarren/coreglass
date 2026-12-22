@@ -332,6 +332,30 @@ class EvalReceiptAndSummary(unittest.TestCase):
         self.assertTrue(any("compaction" in r for r in block["reasons"]))
         self.assertTrue(any("remaining_tokens_injected" in r for r in block["reasons"]))
 
+    def test_conflicting_known_context_limits_flag_in_both_orders(self):
+        # wA's finding: first-valid-wins made the result depend on run order.
+        scored = evaluator.score_receipts([])
+        for order in ([8192, 131072], [131072, 8192]):
+            runs = [{"label": f"r{i}", "result": {"context_limit": v, "compaction_enabled": False,
+                                                  "remaining_tokens_injected": 0,
+                                                  "ooc_before_submit": False}}
+                    for i, v in enumerate(order)]
+            out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+            block = out["context_integrity"]
+            self.assertIsNone(block["context_limit"], order)
+            self.assertFalse(block["ok"], order)
+            self.assertTrue(any("context_limit conflicts" in r for r in block["reasons"]), order)
+            self.assertTrue(any("context_limit conflicts" in f for f in out["flags"]), order)
+
+    def test_agreeing_known_context_limits_stay_clean(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"context_limit": 131072, "compaction_enabled": False,
+                                          "remaining_tokens_injected": 0, "ooc_before_submit": False}},
+                {"label": "b", "result": {"context_limit": 131072}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        self.assertEqual(out["context_integrity"]["context_limit"], 131072)
+        self.assertTrue(out["context_integrity"]["ok"])
+
     def test_receipt_gates_the_exact_ooc_rate_before_rounding(self):
         scored = evaluator.score_receipts([])
         runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
