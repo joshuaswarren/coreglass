@@ -484,3 +484,35 @@ def test_probe_does_not_flag_norm_rows_as_dead_neurons(range_url):
         "stored gamma 0 is healthy: effective 1+w is 1"
     )
     assert report["ok"] is True
+
+
+def test_206_with_wrong_content_range_start_refused():
+    """wD: a proxy answering 206 from the wrong offset must not pass its bytes
+    off as the requested window — Content-Range start is validated."""
+    received: dict[str, bytes] = {}
+
+    class WrongWindowServer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(206)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Range", "bytes 999999-1000005/1000008")
+            self.send_header("Content-Length", "8")
+            self.end_headers()
+            self.wfile.write(b"\xde\xad\xbe\xef" * 2)  # bytes from somewhere else
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), WrongWindowServer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/model.safetensors"
+        with pytest.raises(
+            rh.RangeUnsupported, match="does not start at the requested byte 0"
+        ):
+            rh.http_fetch_range(url, 0, 7)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert b"\xde\xad" not in received.get("data", b"\x00\x00")

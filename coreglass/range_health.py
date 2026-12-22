@@ -53,6 +53,13 @@ def http_fetch_range(url: str, start: int, end: int) -> bytes:
             raise RangeUnsupported(
                 f"server returned {response.status} instead of a 206 partial response"
             )
+        # A 206 answers THIS window: Content-Range must say bytes <start>- so a
+        # proxy answering from the wrong offset cannot be misread as real rows.
+        content_range = response.headers.get("Content-Range", "")
+        if not content_range.startswith(f"bytes {start}-"):
+            raise RangeUnsupported(
+                f"Content-Range {content_range!r} does not start at the requested byte {start}"
+            )
         # a hostile 206 that sends more than the requested window is truncated to it:
         # the byte cap and the slice arithmetic both assume exact windows
         return response.read(want)[:want]
