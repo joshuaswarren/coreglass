@@ -339,6 +339,11 @@ def report_findings(report, *, path="$"):
                           lambda v, p: _field(findings, {"waterfall": v}, "waterfall", path, kinds=_LIST))
     for i, row in enumerate(waterfall or []):
         waterfall_row(findings, row, f"{path}.waterfall[{i}]")
+    devices = _optional(findings, report, "devices", path,
+                        lambda v, p: _field(findings, {"devices": v}, "devices", path, kinds=_LIST))
+    for i, name in enumerate(devices or []):
+        if not _is_str(name, nonempty=True):
+            _finding(findings, f"{path}.devices[{i}]", f"expected a device name, got {name!r}")
     # `flags` is a flat list of caveat strings a lane reads first: one non-string and
     # `xray.markdown` raises on it, so the type is part of the contract.
     flags = _field(findings, report, "flags", path, kinds=_LIST)

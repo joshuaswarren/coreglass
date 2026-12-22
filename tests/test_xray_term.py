@@ -93,6 +93,31 @@ class TerminalView(unittest.TestCase):
         names = [ln.split("|")[0] for ln in text.splitlines() if ln.count("|") == 2]
         self.assertEqual(len(set(names)), 3, names)
 
+    def test_header_names_each_chip_once(self):
+        path = FIX / "metal-nax-swizzle.json"
+        rep = xray.ingest([path, path, FIX / "metal-nax-snakebeta.json"])
+        self.assertEqual(len(rep["devices"]), 2)
+        head = xray_term.render(rep, width=100).split("\n\n")[0]
+        for device in rep["devices"]:
+            self.assertEqual(head.count(device), 1, head)
+        self.assertFalse(xray_schema.has_errors(xray_schema.report_findings(rep)))  # the repeat only warns
+
+    def test_chip_object_shows_its_name_and_never_its_repr(self):
+        receipt = json.loads((FIX / "metal-analyze.json").read_text())
+        for chip, want in (({"chip_id": "m5_max", "display_name": "M5 Max"}, ["M5 Max"]), ({"cores": 40}, None), (7, None)):
+            with self.subTest(chip=chip):
+                rep = ingest(json.dumps({**receipt, "chip": chip}), "a.json")
+                self.assertEqual(rep.get("devices"), want)
+
+    def test_no_device_line_when_no_receipt_names_one(self):
+        rep = xray.ingest([FIX / "metal-timeline.ndjson"])
+        self.assertNotIn("devices", rep)
+        self.assertNotIn("device:", xray_term.render(rep))
+
+    def test_schema_rejects_a_device_that_is_not_a_name(self):
+        rep = xray.ingest([FIX / "metal-nax-swizzle.json"])
+        rep["devices"] = [7]
+        self.assertTrue(xray_schema.has_errors(xray_schema.report_findings(rep)))
     def test_top_caps_rows_and_names_what_it_left_out(self):
         text = xray_term.render(xray.ingest([FIX / "metal-timeline.ndjson"]), top=2)
         self.assertRegex(text, r"\+3 more")
@@ -158,16 +183,40 @@ class ContextMeter(unittest.TestCase):
         self.assertIn("undercount", shown)
         self.assertNotIn("fits", shown)
         self.assertFalse(self.meter(1, {**STATS, "unmodeled": ["x"]}, gb=4)["ok"])  # already too big: still a miss
+
     def test_wired_limit_is_the_ceiling_when_set(self):
         done = mock.Mock(stdout="12288\n")
         with mock.patch.object(context_meter.sampler, "DARWIN", True), \
                 mock.patch.object(context_meter.subprocess, "run", return_value=done):
             self.assertEqual(context_meter.local_memory()[0], 12 * GIB)
 
-    def test_missing_sysctl_falls_back_to_ram(self):
+    def test_metal_limit_is_the_ceiling_by_default(self):
+        unset = mock.Mock(stdout="0\n")
         with mock.patch.object(context_meter.sampler, "DARWIN", True), \
+                mock.patch.object(context_meter, "_metal_limit", return_value=11 * GIB), \
+                mock.patch.object(context_meter.subprocess, "run", return_value=unset):
+            self.assertEqual(context_meter.local_memory(), (11 * GIB, "Metal recommendedMaxWorkingSetSize"))
+
+    def test_no_sysctl_and_no_metal_falls_back_to_ram(self):
+        with mock.patch.object(context_meter.sampler, "DARWIN", True), \
+                mock.patch.object(context_meter.ctypes, "CDLL", side_effect=OSError), \
                 mock.patch.object(context_meter.subprocess, "run", side_effect=FileNotFoundError):
-            self.assertGreater(context_meter.local_memory()[0], 0)
+            limit, source = context_meter.local_memory()
+        self.assertGreater(limit, 0)
+        self.assertIn("total RAM", source)
+
+    def test_no_metal_device_is_no_limit(self):
+        metal = mock.MagicMock()
+        metal.MTLCreateSystemDefaultDevice.return_value = None
+        with mock.patch.object(context_meter.ctypes, "CDLL", return_value=metal):
+            self.assertIsNone(context_meter._metal_limit())
+
+    @unittest.skipUnless(context_meter.sampler.DARWIN, "needs macOS")
+    def test_real_metal_limit_is_below_ram(self):
+        limit = context_meter._metal_limit()
+        if limit is None:
+            self.skipTest("no Metal device")
+        self.assertTrue(GIB < limit < context_meter._ram(), limit)
 
     def test_cli_reports_an_unreadable_model(self):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:

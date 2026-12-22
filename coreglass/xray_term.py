@@ -104,7 +104,8 @@ def _per_dollar(report, top, width):
 
 def render(report, top=10, width=100):
     width = max(width, 60)
-    lines = [_clip("coreglass x-ray: " + (_clean(", ".join(report["tools"])) or "no receipt recognized"), width), ""]
+    lines = [_clip("coreglass x-ray: " + (_clean(", ".join(report["tools"])) or "no receipt recognized"), width)]
+    lines += [_clip(f"device: {_clean(d)}", width) for d in report.get("devices", [])] + [""]
     lines += _bottlenecks(report, top, width)
     if report["timeline"]:
         lines += _waterfall(report.get("waterfall"), top, width)
