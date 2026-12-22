@@ -52,6 +52,17 @@ _PROFILE = {
 
 
 class Ed25519Tests(unittest.TestCase):
+    def test_rejects_noncanonical_zero_x(self):
+        # Identity point with the sign bit set. RFC 8032 requires this to fail
+        # before the decoder negates 0 into p.
+        bad = (1 | (1 << 255)).to_bytes(32, "little")
+        with self.assertRaises(ValueError):
+            ed25519._decode_point(bad)
+        self.assertFalse(ed25519.verify(bad, b"", b"\x00" * 64))
+        signature = bad + (1).to_bytes(32, "little")
+        public = bytes.fromhex(_RFC[0][1])
+        self.assertFalse(ed25519.verify(public, b"", signature))
+
     def test_rfc8032_vectors(self):
         for seed_hex, pub_hex, message, sig_hex in _RFC:
             seed = bytes.fromhex(seed_hex)
@@ -86,6 +97,17 @@ class AttestTests(unittest.TestCase):
         self.assertFalse(kernel_attest.check(flipped))
         packed = struct.pack("<d", 0.25)
         self.assertEqual(struct.unpack("<d", packed)[0], 0.25)
+
+    def test_check_rejects_malformed_kernels(self):
+        seed = bytes.fromhex(_RFC[0][0])
+        doc = kernel_attest.attest(_PROFILE, seed)
+        string_field = json.loads(json.dumps(doc))
+        string_field["kernels"][0]["occupancy"] = "0.25"
+        self.assertFalse(kernel_attest.check(string_field))
+        not_a_list = json.loads(json.dumps(doc))
+        not_a_list["kernels"] = {"kernel": "flash_attn_fwd_kernel"}
+        self.assertFalse(kernel_attest.check(not_a_list))
+        self.assertFalse(kernel_attest.check({"schema": kernel_attest.SCHEMA, "kernels": "nope"}))
 
     def test_rejects_nan_percent_and_unknown_kernel(self):
         seed = bytes(32)

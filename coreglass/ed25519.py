@@ -34,6 +34,9 @@ def _recover_x(y: int, sign: int) -> int:
         x = x * _I % _P
     if (x * x - xx) % _P != 0:
         raise ValueError("point is not on the Ed25519 curve")
+    # RFC 8032 section 5.1.3: x == 0 with the sign bit set is non-canonical.
+    if x == 0 and sign == 1:
+        raise ValueError("non-canonical Ed25519 encoding")
     if (x & 1) != sign:
         x = _P - x
     return x

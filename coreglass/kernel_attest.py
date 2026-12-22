@@ -123,7 +123,10 @@ def canonical_body(rows: list[dict]) -> tuple[bytes, bytes]:
         body += _prefixed(row["kernel"])
         body += _prefixed(row["isa"])
         for field in _FIELDS:
-            packed = struct.pack("<d", row[field])
+            try:
+                packed = struct.pack("<d", row[field])
+            except struct.error as exc:
+                raise AttestError(f"{field} is not a packable float64") from exc
             floats += packed
             body += packed
     return bytes(body), bytes(floats)
@@ -167,7 +170,7 @@ def check(doc: dict) -> bool:
         body, floats = canonical_body(rows)
         pub = bytes.fromhex(doc["public_key"])
         signature = bytes.fromhex(doc["signature"])
-    except (KeyError, TypeError, ValueError, AttestError):
+    except (KeyError, TypeError, ValueError, AttestError, struct.error):
         return False
     expected_float = hashlib.sha256(_FLOAT_DOMAIN + floats).hexdigest()
     expected_body = hashlib.sha256(body).hexdigest()
