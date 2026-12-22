@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -461,6 +461,10 @@ def _preflight_cmd(args):
                                        near_fail_pct=args.near_fail_pct)
             message = dead_scan.describe(report)
             status = 0 if report["ok"] else 1
+        elif args.command == "metal-nax":
+            report = metal_nax.inspect(args.path)
+            message = metal_nax.describe(report)
+            status = 0
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
                                          atol=args.atol, rtol=args.rtol)
@@ -1257,7 +1261,13 @@ def main(argv=None):
     dsd.add_argument("--near-fail-pct", type=float, default=None,
                      help="optional near-zero %% fail bar")
 
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd):
+    mnx = sub.add_parser("metal-nax", help="offline G17G NAX op census over a .metallib "
+                                           "container (Joshua #16531): wrapped AIR bitcode "
+                                           "modules, MPP tensor_ops matmul2d cooperative ops, "
+                                           "simdgroup_matrix signatures; zero GPU")
+    mnx.add_argument("path", type=Path, help=".metallib file")
+
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
