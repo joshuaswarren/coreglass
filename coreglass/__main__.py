@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -454,6 +454,12 @@ def _preflight_cmd(args):
         elif args.command == "prefix-cache-probe":
             report = prefix_cache_probe.inspect(args.path)
             message = prefix_cache_probe.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "dead-scan":
+            report = dead_scan.inspect(args.path, near_rms=args.near_rms,
+                                       fail_pct=args.fail_pct,
+                                       near_fail_pct=args.near_fail_pct)
+            message = dead_scan.describe(report)
             status = 0 if report["ok"] else 1
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
@@ -1238,8 +1244,19 @@ def main(argv=None):
                                                     "exit 1 on findings")
     pcp.add_argument("path", type=Path,
                      help="JSON telemetry receipt (schema coreglass/prefix-cache-telemetry/v1)")
+    dsd = sub.add_parser("dead-scan", help="dead-row scan over local safetensors weights: bit-exact "
+                                           "+0.0/-0.0 dead rows and near-zero RMS plateau per 2-D "
+                                           "tensor; quant dtypes reported not-measurable, never 0%; "
+                                           "exit 1 on findings")
+    dsd.add_argument("path", type=Path, help=".safetensors file or model directory")
+    dsd.add_argument("--fail-pct", type=float, default=dead_scan.DEFAULT_FAIL_PCT,
+                     help="dead-row %% at/above which a tensor is a finding (default 0: any dead row fails)")
+    dsd.add_argument("--near-rms", type=float, default=dead_scan.DEFAULT_NEAR_RMS,
+                     help="row RMS below which a row counts as near-zero (default 1e-4)")
+    dsd.add_argument("--near-fail-pct", type=float, default=None,
+                     help="optional near-zero %% fail bar")
 
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp):
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
