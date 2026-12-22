@@ -142,6 +142,49 @@ def tcgen05_arch_ok(arch) -> bool | None:
     return int(m.group(1)) in (100, 101, 103)
 
 
+# Workbook #271/#274 transfer — ddalcu/mlx-serve#1987 + Anthropic System Card §8.10.1.
+# Context accounting fields a tok/s receipt must declare so a consumer can tell a
+# clean measurement from one that measured compaction, injected headroom text or
+# out-of-context failures instead of the model.
+
+_CONTEXT_FIELDS = ("context_limit", "compaction_enabled", "remaining_tokens_injected",
+                   "ooc_before_submit_rate")
+
+
+def context_integrity_gate(fields: dict) -> tuple[bool, list[str], dict]:
+    """(ok, reasons, normalized) over a receipt's context fields. Unknown stays
+    unknown: an absent field normalizes to None and never flags by itself."""
+    limit = fields.get("context_limit")
+    compaction = fields.get("compaction_enabled")
+    injected = fields.get("remaining_tokens_injected")
+    rate = fields.get("ooc_before_submit_rate")
+    reasons: list[str] = []
+    if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            reasons.append(f"context_limit {limit!r} is not a positive token count")
+    else:
+        limit = None
+    if compaction is not None and not isinstance(compaction, bool):
+        reasons.append(f"compaction_enabled {compaction!r} is not a boolean")
+    elif compaction is True:
+        reasons.append("compaction_enabled — the run measured compaction, not the model "
+                       "(tokens summarized away are invisible to this score)")
+    if injected is not None:
+        if isinstance(injected, bool) or not isinstance(injected, int) or injected < 0:
+            reasons.append(f"remaining_tokens_injected {injected!r} is not a non-negative count")
+        elif injected > 0:
+            reasons.append(f"remaining_tokens_injected={injected} — injected headroom text "
+                           "changes the prompt distribution")
+    if rate is not None:
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0.0 <= rate <= 1.0:
+            reasons.append(f"ooc_before_submit_rate {rate!r} is not a rate in [0, 1]")
+        elif rate > 0.0:
+            reasons.append(f"ooc_before_submit_rate={rate:g} — out-of-context failures "
+                           "before submit poison the sample")
+    normalized = dict(zip(_CONTEXT_FIELDS, (limit, compaction, injected, rate)))
+    return not reasons, reasons, normalized
+
+
 def cuda_static_checks(label: str, kernel: dict, *, arch=None, instr_count=None,
                        tcgen05_ops=0) -> list[str]:
     """The Workbook #248 static checks over one kernel's facts; violation strings
