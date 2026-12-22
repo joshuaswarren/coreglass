@@ -365,6 +365,67 @@ def _spans_record(tool, kind, src, spans, top=12):
     return out
 
 
+def _is_optbench_row(r):
+    ds = r.get("dataset")
+    return (isinstance(ds, str) and "optbench" in ds.lower()
+            and isinstance(r.get("task_id"), str)
+            and ("solved" in r or "verdict" in r))
+
+
+def _optbench_eval(records, bad, path):
+    """OptBench eval receipt JSONL: one row per task attempt with solved/verdict, token
+    spend and wall_s (optbench_apple_eval.py --out / optbench_v5_eval.py --out). Solve
+    rate and per-tier cost go to attribution; the failed-task token share goes to
+    headroom — the OptBench-Apple audit found runaway failures burn most of a run's
+    budget, so that is the number worth ranking."""
+    src = _src(path)
+    out = {"tool": "optbench", "kind": "eval-receipt", "attribution": [], "headroom": [],
+           "flags": [], "meta": {}, "timeline": []}
+    rows = [r for r in records if _is_optbench_row(r)]
+    if not rows:
+        return None
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    solved = [r for r in rows if r.get("solved") is True or r.get("verdict") == "pass"]
+    tot_tok = sum(num(r.get("total_tokens")) or 0 for r in rows)
+    fail_tok = sum(num(r.get("total_tokens")) or 0 for r in rows
+                   if r.get("solved") is not True and r.get("verdict") != "pass")
+    wall_s = sum(num(r.get("wall_s")) or 0 for r in rows)
+    out["meta"] = {"tasks": len(rows), "solved": len(solved),
+                   "solve_pct": round(100.0 * len(solved) / len(rows), 1),
+                   "total_tokens": tot_tok, "wall_s": round(wall_s, 3)}
+    out["attribution"].append(_att("host", "solved", len(solved), "tasks", src,
+                                   share=_share01(len(solved) / len(rows)),
+                                   note=f"{len(rows)} tasks"))
+    tiers = {}
+    for r in rows:
+        t = r.get("tier") or r.get("family") or "unlabeled"
+        e = tiers.setdefault(t, {"tasks": 0, "solved": 0, "tok": 0, "wall_s": 0.0})
+        e["tasks"] += 1
+        e["solved"] += 1 if (r.get("solved") is True or r.get("verdict") == "pass") else 0
+        e["tok"] += num(r.get("total_tokens")) or 0
+        e["wall_s"] += num(r.get("wall_s")) or 0
+    for tier, e in sorted(tiers.items(), key=lambda kv: -kv[1]["tok"]):
+        out["attribution"].append(_att(
+            "host", f"tokens · {tier}", e["tok"], "tokens", src,
+            share=_share01(e["tok"] / tot_tok) if tot_tok else None,
+            note=f"{e['solved']}/{e['tasks']} solved · {round(e['wall_s'], 1)}s wall"))
+    if tot_tok:
+        out["headroom"].append(_head("failed-task token spend", fail_tok, tot_tok,
+                                     "tokens", src,
+                                     note="share of the run's tokens spent on unsolved tasks"))
+    downgraded = [r["task_id"] for r in rows
+                  if r.get("verdict") == "fail"
+                  and isinstance(r.get("reason"), str)
+                  and "speedup" in r["reason"].lower()]
+    if downgraded:
+        out["flags"].append(f"{len(downgraded)} task(s) parity-exact but below the "
+                            f"speed floor: {', '.join(downgraded[:5])}")
+    if bad:
+        out["flags"].append(f"{bad} torn JSONL line(s) skipped")
+    return out
+
+
 def _jsonl(text):
     """(records, unreadable line count) of a JSON-lines file; `#` lines are comments."""
     records, bad = [], 0
@@ -4717,6 +4778,8 @@ def parse(path):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
         if d is None:  # not one JSON value: a JSON-lines trace
             records, bad = _jsonl(text)
+            if any(_is_optbench_row(r) for r in records[:50]):
+                return _optbench_eval(records, bad, path)
             if records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0]):
                 return _mlx_gpu_profile(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):

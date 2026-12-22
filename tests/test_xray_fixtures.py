@@ -36,7 +36,7 @@ class FixtureIngest(unittest.TestCase):
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
             "mil-hwxc:benchmark", "mil-hwxc:plan", "mil-hwxc:anec-package", "honeykrisp:frame-anatomy",
             "metal-xray:analyze",
-            "metal-xray:timeline", "metal-xray:dispatch-profile", "perf:stat",
+            "metal-xray:timeline", "metal-xray:dispatch-profile", "optbench:eval-receipt", "perf:stat",
             "shaderdb:agx/xe-stats", "vulkan:compile-stats",
             "vulkan:timeline"})
         # only the deliberately unrecognized prose file is skipped
@@ -58,6 +58,23 @@ class FixtureIngest(unittest.TestCase):
         sol = [h for h in self.report["headroom"] if h.get("tool_kind") == "cuda-xray:profile"
                and h["label"].startswith("SOL headroom")]
         self.assertEqual(sol[0]["ceiling"], 100.0)
+
+    def test_optbench_eval_receipt(self):
+        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "optbench:eval-receipt"]
+        solved = next(r for r in rows if r["label"] == "solved")
+        self.assertEqual((solved["value"], solved["unit"]), (2, "tasks"))
+        self.assertAlmostEqual(solved["share"], 0.5, places=3)
+        moe = next(r for r in rows if r["label"] == "tokens · moe")
+        self.assertEqual(moe["value"], 14014)
+        self.assertIn("1/2 solved", moe["note"])
+        decode = next(r for r in rows if r["label"] == "tokens · decode-bw")
+        self.assertEqual(decode["value"], 4988)
+        heads = [h for h in self.report["headroom"] if h.get("tool_kind") == "optbench:eval-receipt"]
+        (fail,) = [h for h in heads if h["label"] == "failed-task token spend"]
+        self.assertEqual((fail["value"], fail["ceiling"]), (16852, 19002))
+        flags = [f for f in self.report["flags"] if "speed floor" in f]
+        self.assertEqual(len(flags), 1)
+        self.assertIn("oa-pub-002", flags[0])
 
     def test_metal_analyze_regime_split(self):
         rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:analyze"]
@@ -365,10 +382,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 41)
+        self.assertEqual(s["counts"]["receipts"], 42)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 41)
+        self.assertEqual(len(s["tools"]), 42)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -426,7 +443,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 41)
+        self.assertEqual(out["counts"]["receipts"], 42)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

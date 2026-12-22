@@ -272,6 +272,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
+| optbench | `optbench_apple_eval.py --out` / `optbench_v5_eval.py --out` receipt JSONL (`dataset` names an `OptBench*` suite) | solve count and rate, per-tier token spend and wall time, the failed-task share of a run's tokens as headroom, and a flag for parity-exact candidates that missed the speed floor |
 | any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
 | omarchy-mlx | stderr capture with `SDPA-ONEDISP refuse=` lines (`MLX_OMARCHY_SDPA_ONEDISP=1` + `MLX_OMARCHY_SDPA_ONEDISP_DEBUG=1`) | per-clause refusal census for the one-dispatch decode-SDPA gate, with the gate-value signature behind each veto |
 
