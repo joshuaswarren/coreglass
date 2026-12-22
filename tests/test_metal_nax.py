@@ -67,7 +67,8 @@ class MetalNaxTests(unittest.TestCase):
         r = metal_nax.scan(p)
         self.assertEqual(r["modules"]["wrapped_bitcode"], 2)
         self.assertEqual(r["modules"]["nax_ops_present"], 1)
-        self.assertEqual(r["modules"]["cooperative_execution"], 1)
+        self.assertEqual(r["modules"]["mpp_execution_simdgroup"], 0)
+        self.assertEqual(r["modules"]["nax_execution_simdgroups"], 1)
         h = r["nax_op_histogram"]
         self.assertEqual(h["matmul2d_run"], 1)
         self.assertEqual(h["tensor_init"], 1)
@@ -77,6 +78,18 @@ class MetalNaxTests(unittest.TestCase):
         self.assertIn("air64_v28-apple-macosx26.2.0", r["air_targets"])
         self.assertEqual(r["metallib"]["version"], "1.2")
         self.assertEqual(r["prov"]["counts"], "measured")
+
+    def test_apple7_mpp_and_m5_nax_classification(self):
+        mpp = _wrapped_module(b"cholesky_update_mpp qr_factor_mpp svd_compute_mpp "
+                              b"metal20execution_simdgroupILm1E")
+        nax = _wrapped_module(b"gemm_splitk_nax metal20execution_simdgroupsILm2E")
+        r = metal_nax.scan(self._write(_metallib([mpp, nax])))
+        self.assertEqual(r["modules"]["mpp_execution_simdgroup"], 1)
+        self.assertEqual(r["modules"]["nax_execution_simdgroups"], 1)
+        families = r["kernel_family_mentions"]
+        self.assertEqual(families["cholesky_update_mpp"], 1)
+        self.assertEqual(families["qr_mpp"], 1)
+        self.assertEqual(families["svd_mpp"], 1)
 
     def test_simdgroup_matrix_signature(self):
         payload = (b"air.simdgroup_matrix_8x8_multiply_accumulate"

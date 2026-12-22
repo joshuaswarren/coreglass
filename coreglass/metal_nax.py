@@ -43,10 +43,16 @@ NAX_OPS = [
 ]
 
 # Metal 4 cooperative execution marker
-COOP_MARKER = b"metal20execution_simdgroups"  # metal::execution_simdgroups<N>
+MPP_EXECUTION_MARKER = b"metal20execution_simdgroup"
+NAX_EXECUTION_MARKER = b"metal20execution_simdgroups"
 
 # kernel families that name the NAX path in their mangled symbol
 KERNEL_FAMILIES = [
+    ("cholesky_update_mpp", rb"cholesky_update_mpp"),
+    ("qr_mpp", rb"qr_[A-Za-z0-9_]*"),
+    ("qr_nax", rb"qr_[A-Za-z0-9_]*_nax"),
+    ("svd_mpp", rb"svd_[A-Za-z0-9_]*"),
+    ("svd_nax", rb"svd_[A-Za-z0-9_]*_nax"),
     ("gemm_splitk_nax", rb"gemm_splitk_nax"),
     ("segmented_mm_nax", rb"segmented_mm_nax"),
     ("qmm_t_nax_tgp", rb"qmm_t_nax_tgp_impl"),
@@ -91,7 +97,8 @@ def scan(path) -> dict:
     families = {}
     matrix_sig = {}
     nax_mods = 0
-    coop_mods = 0
+    mpp_mods = 0
+    nax_execution_mods = 0
     for i, o in enumerate(offs):
         seg = data[o:bounds[i + 1]]
         hit = False
@@ -100,9 +107,11 @@ def scan(path) -> dict:
             if n:
                 op_hist[op_class] = op_hist.get(op_class, 0) + 1
                 hit = True
+        nax_execution_mods += seg.count(NAX_EXECUTION_MARKER) > 0
+        mpp_mods += (seg.count(MPP_EXECUTION_MARKER) > 0
+                     and seg.count(NAX_EXECUTION_MARKER) == 0)
         if hit:
             nax_mods += 1
-            coop_mods += seg.count(COOP_MARKER) > 0
         for fam, pat in KERNEL_FAMILIES:
             n = len(re.findall(pat, seg))
             if n:
@@ -123,7 +132,8 @@ def scan(path) -> dict:
         "air_targets": air_targets,
         "modules": {"wrapped_bitcode": len(offs),
                     "nax_ops_present": nax_mods,
-                    "cooperative_execution": coop_mods},
+                    "mpp_execution_simdgroup": mpp_mods,
+                    "nax_execution_simdgroups": nax_execution_mods},
         "nax_op_histogram": op_hist,
         "kernel_family_mentions": families,
         "simdgroup_matrix_signatures": matrix_sig,
@@ -149,7 +159,8 @@ def describe(report: dict) -> str:
               f"{mods['wrapped_bitcode']} wrapped AIR modules, "
               f"targets {', '.join(report['air_targets']) or 'unknown'}")]
     lines.append(f"NAX: {mods['nax_ops_present']} modules carry NAX ops "
-                 f"({mods['cooperative_execution']} cooperative-execution)")
+                 f"({mods['mpp_execution_simdgroup']} Apple7+ MPP, "
+                 f"{mods['nax_execution_simdgroups']} M5 NAX execution-simdgroups)")
     for op, n in sorted(report["nax_op_histogram"].items()):
         lines.append(f"  {op}: {n}")
     for fam, n in sorted(report["kernel_family_mentions"].items()):
