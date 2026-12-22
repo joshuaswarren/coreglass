@@ -195,7 +195,7 @@ def _xray_cmd(args, parser):
         if args.out:
             Path(args.out).write_text(out)
         print(out)
-        raise SystemExit(1 if report["ok"] is False else 0)
+        raise SystemExit({True: 0, False: 1, None: 2}[report["ok"]])
     if args.superblock_lint:
         try:
             report = weight_axes.superblock_lint(args.superblock_lint)
@@ -889,7 +889,8 @@ def main(argv=None):
     x.add_argument("--context-meter", metavar="MODEL",
                    help="memory bar for a GGUF file or safetensors directory: weights plus a KV cache of --context "
                         "tokens against this machine's memory, and the largest context that fits; "
-                        "coreglass/context-meter/v1 JSON with --json; exit 1 when it does not fit")
+                        "coreglass/context-meter/v1 JSON with --json; exit 1 when it does not fit, 2 when it "
+                        "cannot tell")
     x.add_argument("--context", type=_positive_int, metavar="TOKENS", default=8192,
                    help="with --context-meter: KV cache length (default %(default)s)")
     x.add_argument("--memory-gb", type=_positive_float, metavar="GIB",

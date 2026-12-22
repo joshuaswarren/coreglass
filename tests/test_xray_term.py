@@ -175,6 +175,16 @@ class ContextMeter(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("context-meter:", err.getvalue())
 
+    def test_cli_exit_status_tells_a_fit_a_miss_and_no_answer_apart(self):
+        unsized = {**STATS, "unmodeled": ["tensor x: unmodeled dtype F8_E4M3"]}
+        for stats, gb, ok, status in ((STATS, "32", True, 0), (STATS, "4", False, 1), (unsized, "32", None, 2),
+                                      ({**STATS, "kv_bytes_per_token": None}, "32", None, 2)):
+            with self.subTest(ok=ok, status=status), \
+                    mock.patch.object(context_meter.model_stats, "model_stats", return_value=stats), \
+                    mock.patch.object(context_meter.sampler, "darwin_gpus", return_value={}):
+                code, out = run("xray", "--context-meter", "m.gguf", "--memory-gb", gb, "--json")
+                self.assertEqual((code, json.loads(out)["ok"]), (status, ok))
+
 
 if __name__ == "__main__":
     unittest.main()
