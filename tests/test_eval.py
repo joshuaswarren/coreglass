@@ -304,6 +304,34 @@ class EvalReceiptAndSummary(unittest.TestCase):
         self.assertIsNone(block["ooc_before_submit_rate"])
         self.assertTrue(block["ok"])
 
+    def test_sparse_null_repro_does_not_raise_and_never_invents_clean(self):
+        # wBM: the sparse-null repro raised IndexError; a limit-only run invented False/0.
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"remaining_tokens_injected": None}},
+                {"label": "b", "result": {"context_limit": 4096}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertEqual(block["context_limit"], 4096)
+        self.assertIsNone(block["compaction_enabled"])
+        self.assertIsNone(block["remaining_tokens_injected"])
+        self.assertIsNone(block["ooc_before_submit_rate"])
+
+    def test_null_or_negative_observations_cannot_mask_known_values(self):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": "a", "result": {"context_limit": 131072, "compaction_enabled": True,
+                                          "remaining_tokens_injected": 512}},
+                {"label": "b", "result": {"compaction_enabled": None,
+                                          "remaining_tokens_injected": -1,
+                                          "context_limit": -5}}]
+        out = evaluator.eval_receipt(scored, (runs, [], [], "h"))
+        block = out["context_integrity"]
+        self.assertTrue(block["compaction_enabled"])          # the known True is not masked
+        self.assertEqual(block["remaining_tokens_injected"], 512)  # -1 skipped, known kept
+        self.assertEqual(block["context_limit"], 131072)
+        self.assertFalse(block["ok"])
+        self.assertTrue(any("compaction" in r for r in block["reasons"]))
+        self.assertTrue(any("remaining_tokens_injected" in r for r in block["reasons"]))
+
     def test_receipt_gates_the_exact_ooc_rate_before_rounding(self):
         scored = evaluator.score_receipts([])
         runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,

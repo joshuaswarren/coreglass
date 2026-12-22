@@ -176,28 +176,28 @@ def _context_integrity(runs):
                                          "remaining_tokens_injected", "ooc_before_submit")):
             continue
         seen = True
-        if "context_limit" in result:
-            limits.append(result["context_limit"])
-        if "compaction_enabled" in result:
-            value = result["compaction_enabled"]
-            compaction.append(value if isinstance(value, bool) else None)
-        if "remaining_tokens_injected" in result:
-            injected.append(result["remaining_tokens_injected"])
+        # validate per run: a null or out-of-range observation is skipped, so it can
+        # neither invent a clean value nor mask a known one from another run
+        limit = result["context_limit"] if "context_limit" in result else None
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+            limits.append(limit)
+        compaction_flag = result.get("compaction_enabled") if "compaction_enabled" in result else None
+        if isinstance(compaction_flag, bool):
+            compaction.append(compaction_flag)
+        injected_n = result.get("remaining_tokens_injected") if "remaining_tokens_injected" in result else None
+        if isinstance(injected_n, int) and not isinstance(injected_n, bool) and injected_n >= 0:
+            injected.append(injected_n)
         ooc_flag = result.get("ooc_before_submit")
         if isinstance(ooc_flag, bool):
             submits += 1
             ooc += 1 if ooc_flag else 0
     if not seen:
         return None
-
-    def _merged(values, merge):
-        # a declared-but-null field keeps the aggregate unknown; it never reads as clean
-        return None if any(v is None for v in values) else merge(values)
-
     fields = {
-        "context_limit": _merged(limits, lambda vs: vs[0]),
-        "compaction_enabled": _merged(compaction, any),
-        "remaining_tokens_injected": _merged(injected, sum),
+        # a field no run measured stays None; it is never normalized to a clean False/0
+        "context_limit": limits[0] if limits else None,
+        "compaction_enabled": any(compaction) if compaction else None,
+        "remaining_tokens_injected": sum(injected) if injected else None,
         # exact rate: the gate must see 1/20001, not its rounded-to-zero display form
         "ooc_before_submit_rate": (ooc / submits) if submits else None,
     }

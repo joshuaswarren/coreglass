@@ -2315,7 +2315,8 @@ def _metal_dispatch_profile(d, path):
                                if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else ""))
     if not emitted:
         out["flags"].append("no kernel rows in the receipt")
-    for k in _dicts(d.get("kernels"))[:12]:
+    # every row is reference-gated; only the display rows above carry the 12-row cap
+    for k in _dicts(d.get("kernels")):
         out["flags"].extend(metal_reference_gate(k))
     return out
 

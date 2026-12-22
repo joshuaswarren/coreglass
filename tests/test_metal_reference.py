@@ -120,6 +120,17 @@ class Fixtures(unittest.TestCase):
     def test_parser_keeps_unreferenced_rows_clean(self):
         rec = xray.parse(FIXTURES / "metal-nax-amax.json")
         self.assertEqual(rec["flags"], [])
+    def test_parser_gates_rows_past_the_display_cap(self):
+        # wBM: the drifted kernel sat at row 13, past the 12-row display cap, and passed.
+        receipt = _fixture("metal-nax-amax.json")
+        bad = dict(receipt["kernels"][0])
+        bad["calls"] = 2
+        receipt["kernels"] = [{"name": f"filler{i}"} for i in range(12)] + [bad]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "row13.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            rec = xray.parse(path)
+        self.assertTrue(any("dispatches" in flag for flag in rec["flags"]), rec["flags"])
 
 
 if __name__ == "__main__":
