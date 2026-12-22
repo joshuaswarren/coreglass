@@ -100,6 +100,38 @@ class CudaBarrierLint(unittest.TestCase):
     def test_allow_comment_suppresses(self):
         self.assertEqual(guards.cuda_barrier_lint(ALLOWED, "k.cu"), [])
 
+    def test_equality_compare_is_not_a_write(self):
+        src = """
+__global__ void k() {
+    __shared__ float tile[32];
+    if (tile[0] == 1.f) { }
+    float v = tile[0];
+}
+"""
+        self.assertEqual(guards.cuda_barrier_lint(src, "k.cu"), [])
+
+    def test_equality_compare_after_write_is_a_race(self):
+        src = """
+__global__ void k() {
+    __shared__ float tile[32];
+    tile[threadIdx.x] = 1.f;
+    if (tile[0] == 1.f) { }
+}
+"""
+        hits = guards.cuda_barrier_lint(src, "k.cu")
+        self.assertTrue(any(h["rule"] == "shared-race" for h in hits))
+
+    def test_rhs_read_on_the_assignment_line_is_a_race(self):
+        src = """
+__global__ void k() {
+    __shared__ float tile[32];
+    tile[threadIdx.x] = 1.f;
+    tile[0] = tile[1] + 1.f;
+}
+"""
+        hits = guards.cuda_barrier_lint(src, "k.cu")
+        self.assertTrue(any(h["rule"] == "shared-race" for h in hits))
+
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as td:
             bad = Path(td) / "k.cu"

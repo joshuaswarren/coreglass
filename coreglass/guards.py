@@ -1985,20 +1985,21 @@ def _assert_var(expr: str) -> str | None:
 
 def _shared_writes(code: str, shared: set[str]) -> set[str]:
     return {m.group(1) for m in re.finditer(
-        r"\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\])+\s*[-+*/|&^]?=", code)
+        r"\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\])+\s*[-+*/|&^]?=(?!=)", code)
         if m.group(1) in shared}
 
 
 def _shared_reads(code: str, shared: set[str], writes: set[str]) -> set[str]:
     found = set()
-    for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\[", code):
+    for m in re.finditer(r"\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\])+", code):
         name = m.group(1)
         if name not in shared:
             continue
-        compound = re.search(
-            rf"\b{re.escape(name)}\s*(?:\[[^\]]*\])+\s*[-+*/|&^]=", code)
-        if name not in writes or compound:
-            found.add(name)
+        # A plain `name[...] =` is a write. `==` and `name[...] = name[...]`
+        # still read. Compound `+=` reads too.
+        if re.match(r"\s*=(?!=)", code[m.end():]) and name not in writes:
+            continue
+        found.add(name)
     return found
 
 
