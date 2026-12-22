@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- `xray` prints a terminal view when stdout is a terminal (or with `--term`):
+  aligned summary tables and a per-kernel timeline. Pipes and `-o` keep the
+  markdown byte for byte. Reports of receipts with start times gain an optional
+  `waterfall` list (40 time slices per kernel), checked by `--validate`.
+- `xray --context-meter MODEL [--context N] [--memory-gb GIB]`: weights plus KV
+  cache against memory, and the largest context that fits.
+- `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
+  for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
+  reads as absent.
+- `spc` charts a series of repeat runs against limits measured from its own
+  noise, and flags unstable series.
+- `abab` runs two commands alternately on the same load and reports whether the
+  difference is larger than the noise and the machine's drift.
+- `race-audit` checks that a win from `abab` holds across four or more loads.
+
 ### Fixed
 
 - `xray` three counter/provenance defects the new schema validator found in the

@@ -232,7 +232,23 @@ def skipped_row(findings, row, path):
     _field(findings, row, "error", path, kinds=_STR)
 
 
-_ROWS = {"attribution": attribution_row, "headroom": headroom_row,
+def waterfall_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a waterfall object, got {type(row).__name__}")
+        return
+    for key in ("track", "name", "src"):
+        _field(findings, row, key, path, kinds=_STR)
+    for key in ("start_ms", "window_ms", "busy_ms"):
+        if not _is_num(row.get(key)):
+            _finding(findings, f"{path}.{key}", f"expected a finite number, got {row.get(key)!r}")
+    bins = row.get("bins")
+    if not isinstance(bins, list) or len(bins) != xray.WATERFALL_BINS \
+            or not all(_is_num(b) and 0 <= b <= 1 for b in bins):
+        _finding(findings, f"{path}.bins", f"expected {xray.WATERFALL_BINS} fractions in [0, 1]")
+    _prov(findings, row, path)
+
+
+_ROWS = {"attribution": attribution_row, "headroom": headroom_row, "waterfall": waterfall_row,
          "timeline": timeline_row, "compile": compile_row, "skipped": skipped_row}
 
 
@@ -250,7 +266,7 @@ def receipt_findings(rec, *, path="$"):
             continue
         for i, row in enumerate(rows):
             _ROWS[key](findings, row, f"{path}.{key}[{i}]")
-    for key in ("timeline", "compile"):
+    for key in ("timeline", "compile", "waterfall"):
         rows = _optional(findings, rec, key, path,
                          lambda v, p: _field(findings, {key: v}, key, path, kinds=_LIST))
         if rows is None:
@@ -319,6 +335,10 @@ def report_findings(report, *, path="$"):
             continue
         for i, row in enumerate(rows):
             _ROWS[key](findings, row, f"{path}.{key}[{i}]")
+    waterfall = _optional(findings, report, "waterfall", path,
+                          lambda v, p: _field(findings, {"waterfall": v}, "waterfall", path, kinds=_LIST))
+    for i, row in enumerate(waterfall or []):
+        waterfall_row(findings, row, f"{path}.waterfall[{i}]")
     # `flags` is a flat list of caveat strings a lane reads first: one non-string and
     # `xray.markdown` raises on it, so the type is part of the contract.
     flags = _field(findings, report, "flags", path, kinds=_LIST)

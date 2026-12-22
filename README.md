@@ -289,7 +289,17 @@ busy time longer than the profiled host window is flagged as impossible.
 
 `coreglass doctor [target]` (alias `probe`) lists each profiling backend as live, partial or absent on a target,
 the missing piece for a partial one, and the capture command for a live one. It runs the read-only `hosts`
-preflight; `--json` prints the table for scripts.
+preflight; `--json` prints the table for scripts. On a Mac it names the chip and reports Metal, the ANE and any
+MoltenVK driver; none of them has to be installed.
+
+In a terminal, `coreglass xray` prints aligned tables fitted to the window (`--top N` rows each) and a kernel
+timeline: one row per kernel, showing when in the captured window it ran. A receipt that holds only totals shows
+"not captured" there. A pipe or `-o report.md` still gets the full markdown; `--term` forces the tables.
+
+`coreglass xray --context-meter MODEL` draws a memory bar for a GGUF file or a safetensors directory: weights plus
+an F16 KV cache of `--context` tokens (default 8192) against this machine's memory, and the largest context that
+fits. The limit is `iogpu.wired_limit_mb` when it is set on macOS, otherwise total RAM; `--memory-gb` checks another
+machine. Exit code 1 means it does not fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /

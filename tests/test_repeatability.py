@@ -332,6 +332,7 @@ class Cli(unittest.TestCase):
         for argv in (["spc"], ["race-audit"], ["abab"], ["abab", "--a", "true", "--b", "true"],
                      ["abab", "--a", "true", "--b", "true", "--load", "x", "--metric-regex", "(.)"],
                      ["abab", "--a", "true", "--b", "false", "--load", "x"],
+                     ["abab", "--a", "true", "--b", "true", "--load", "x", "--timeout", "0"],
                      ["abab", "--samples", "x.json", "--a", "true"],
                      ["spc", str(self.dir / "missing.json")],
                      ["spc", "--negative-control", "--emit", str(self.dir / "no" / "r.json")]):

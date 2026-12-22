@@ -3,12 +3,13 @@
 import argparse
 import json
 import math
+import shutil
 import sys
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray
+from . import app, build as builder, cgroup, compare, context_meter, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
@@ -221,6 +222,19 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
+    if args.context_meter:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--context-meter cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            report = context_meter.meter(args.context_meter, args.context, args.memory_gb)
+        except (ValueError, OSError, model_stats.StatsError, weights_audit.AuditError) as exc:
+            parser.error(f"context-meter: {exc}")
+        out = json.dumps(report, indent=1) if args.json else context_meter.text(report)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit({True: 0, False: 1, None: 2}[report["ok"]])
     if args.superblock_lint:
         try:
             report = weight_axes.superblock_lint(args.superblock_lint)
@@ -285,7 +299,8 @@ def _xray_cmd(args, parser):
     if args.diff and args.paths:
         parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
     if not args.diff and not args.paths:
-        parser.error("receipt paths or --diff BEFORE AFTER required")
+        parser.error("receipt paths or --diff BEFORE AFTER required "
+                     "(`coreglass doctor` lists what this machine can capture)")
     if args.compare and not args.diff:
         parser.error("--compare only applies to --diff")
     if args.ci_gate is not None and not args.diff:
@@ -333,7 +348,12 @@ def _xray_cmd(args, parser):
         if args.summary:
             out = json.dumps(xray.summarize(report, args.top), indent=1)
         else:
-            out = json.dumps(report, indent=1) if args.json else xray.markdown(report)
+            if args.json:
+                out = json.dumps(report, indent=1)
+            elif args.term or (sys.stdout.isatty() and not args.out):
+                out = xray_term.render(report, args.top, shutil.get_terminal_size((100, 24)).columns)
+            else:
+                out = xray.markdown(report)
     if args.out:
         Path(args.out).write_text(out)
         if report is None:
@@ -746,6 +766,13 @@ def _non_negative_int(text):
     return n
 
 
+def _positive_float(text):
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number > 0")
+    return value
+
+
 def _non_negative_float(text):
     value = float(text)
     if not math.isfinite(value) or value < 0:
@@ -902,8 +929,20 @@ def main(argv=None):
     x.add_argument("--summary", action="store_true",
                    help="print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the "
                         "report; pair with --top")
+    x.add_argument("--term", action="store_true",
+                   help="print the terminal tables and kernel timeline even into a pipe; a terminal gets them by "
+                        "default, a pipe or -o gets the full markdown")
+    x.add_argument("--context-meter", metavar="MODEL",
+                   help="memory bar for a GGUF file or safetensors directory: weights plus a KV cache of --context "
+                        "tokens against this machine's memory, and the largest context that fits; "
+                        "coreglass/context-meter/v1 JSON with --json; exit 1 when it does not fit, 2 when it "
+                        "cannot tell")
+    x.add_argument("--context", type=_positive_int, metavar="TOKENS", default=8192,
+                   help="with --context-meter: KV cache length (default %(default)s)")
+    x.add_argument("--memory-gb", type=_positive_float, metavar="GIB",
+                   help="with --context-meter: memory limit in GiB, for a machine other than this one")
     x.add_argument("--top", type=_positive_int, metavar="N", default=10,
-                   help="bound each ranked list in --summary/--diff output (default 10; must be >= 1)")
+                   help="bound each ranked list in terminal/--summary/--diff output (default 10; must be >= 1)")
     x.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"),
                    help="diff two receipts or saved --json reports side by side "
                         "(coreglass/xray-diff/v1 JSON): ranked value deltas, share shifts, "
@@ -1121,7 +1160,8 @@ def main(argv=None):
                          "instead of the wall time")
     ba.add_argument("--better", choices=("higher", "lower"),
                     help="direction of the metric (default lower for wall time; required with --metric-regex)")
-    ba.add_argument("--timeout", type=float, default=600.0, metavar="SEC", help="limit per run (default 600)")
+    ba.add_argument("--timeout", type=_positive_float, default=600.0, metavar="SEC",
+                    help="limit per run (default 600)")
     ba.add_argument("--samples", metavar="SAMPLES.json",
                     help="summarize recorded ABAB pairs instead of running commands")
     ra = sub.add_parser("race-audit", help="does B's win over A hold across loads? Wilson 95%% win-rate "
