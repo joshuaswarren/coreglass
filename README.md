@@ -516,6 +516,39 @@ Each prints its findings, exits `1` on any violation, and takes `--json`. `xray`
 `coreglass/torch-compile-report/v1`, `coreglass/iso-claim/v1`, `coreglass/quant-manifest/v1` and
 `coreglass/ptx-gate-report/v1` receipts and surfaces the same findings as flags.
 
+## Repeat-run statistics
+
+Three commands separate a real difference from run-to-run noise (Workbook #295):
+
+```sh
+# How noisy is one setup? Limits come from the measured moving range.
+coreglass spc latency.json --baseline 20
+
+# Is B faster than A? Runs A B A B ... on each load, 8 pairs per load.
+coreglass abab --a './bench --kernel old {load}' --b './bench --kernel new {load}' \
+  --load short.txt --load long.txt --load code.txt --load chat.txt \
+  --metric tok_s --metric-regex 'decode: ([0-9.]+) tok/s' --better higher --emit abab.json
+
+# Does the win hold on every load?
+coreglass race-audit abab.json
+```
+
+- `spc` takes a run-ordered JSON list, or `{"metric": NAME, "values": [...]}`, of at least 8 points. It
+  reports 3-sigma limits, the smallest difference that is not noise, Western Electric rules 1-4
+  (`we1` to `we4`) and moving-range jumps (`mr`). In simulation, 19% of stable 20-point series and 32% of
+  stable 30-point series raise at least one finding, so repeat a flagged series before you act on it.
+- `abab` compares each B run with the A run before it and the A run after it. The verdict is `b-better` or
+  `b-worse` only when both 95% intervals agree. It is `drift` when they point in opposite directions, and `noise`
+  otherwise. Each load needs 5 or more pairs. A failed or timed-out run stops the benchmark, and no receipt is
+  written. `--samples` summarizes recorded pairs:
+  `{"better": "higher", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}`. Pass the same command as `--a`
+  and `--b` to measure how the machine treats equal arms.
+- `race-audit` recomputes every win from the pairs. It exits `0` only when B wins with a Wilson 95% interval
+  above the threshold on each of 4 or more loads, and no load has more than 25% flips. A flip is a run that
+  reverses the load's winner. Ties count as half a win.
+
+`--negative-control` on any of the three runs known-bad inputs and one honest input, and exits `1` if one is misjudged.
+
 ## Output
 
 | File | Reader | Content |

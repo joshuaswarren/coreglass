@@ -13,6 +13,11 @@
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
+- `spc` charts a series of repeat runs against limits measured from its own
+  noise, and flags unstable series.
+- `abab` runs two commands alternately on the same load and reports whether the
+  difference is larger than the noise and the machine's drift.
+- `race-audit` checks that a win from `abab` holds across four or more loads.
 
 ### Fixed
 
