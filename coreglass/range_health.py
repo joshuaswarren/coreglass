@@ -402,7 +402,7 @@ def run(
     for url in urls:
         try:
             reports.append(probe(url, max_probe_bytes=max_probe_bytes))
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, json.JSONDecodeError, RangeUnsupported) as exc:
             reports.append(
                 {
                     "schema": RANGE_HEALTH_SCHEMA,

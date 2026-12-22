@@ -302,3 +302,130 @@ def test_router_duplicate_reports_original_expert_indices():
     findings = rh.check_router("moe.router.weight", f32_rows(router), 128, 8)
     dup = next(f for f in findings if f["kind"] == "router_duplicate")
     assert dup["experts"] == [124, 126]
+
+
+# --- edge cases --------------------------------------------------------------------
+
+
+class RangeIgnoringServer:
+    """A loopback server that answers every GET with 200 + the full body."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(outer.data)))
+                self.end_headers()
+                self.wfile.write(outer.data)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/model.safetensors"
+
+    def __enter__(self) -> RangeIgnoringServer:  # noqa: PYI034
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_probe_real_server_ignoring_range_fails_closed():
+    """A real 200 answer to a Range request means the whole file would stream:
+    the probe must refuse before a second request, never fall back to a full fetch."""
+    data, _ = health_fixture()
+    with RangeIgnoringServer(data) as server:
+        report = rh.probe(server.url)
+    assert report["ok"] is False
+    assert report["findings"][0]["kind"] == "range_unsupported"
+    assert report["probe"]["requests"] == 1, "only the 8-byte head probe may be attempted"
+    assert report["probe"]["bytes_fetched"] == 0
+
+
+def test_probe_short_head_refused():
+    """Fewer than 8 header-length bytes cannot decode a length at all."""
+
+    def short_fetch(url: str, start: int, end: int) -> bytes:
+        return b"\x10\x00\x00\x00"  # 4 of the 8 required bytes
+
+    report = rh.probe("http://example.invalid/short", fetch=short_fetch)
+    assert report["ok"] is False
+    assert report["findings"][0]["kind"] == "range_unsupported"
+    assert "header-length" in report["findings"][0]["detail"]
+
+
+def test_probe_metadata_only_container_is_ok():
+    """A header of nothing but __metadata__ parses to zero tensors, zero findings."""
+    hb = json.dumps({"__metadata__": {"format": "pt"}}, separators=(",", ":")).encode()
+    data = struct.pack("<Q", len(hb)) + hb
+    with RangeServer(data) as server:
+        report = rh.probe(server.url)
+    assert report["ok"] is True
+    assert report["tensor_count"] == 0
+    assert report["findings"] == []
+    assert report["total_bytes"] == len(data)
+
+
+def test_vram_fit_equal_to_budget_is_not_fit():
+    """Boundary: needed == budget is a non-fit — the OS needs headroom beside weights."""
+    fits = rh.vram_fit(total_weight_bytes=64 * 2**30, ssm_layer_count=0)
+    assert fits["fits_gb"]["64"] is False
+    assert fits["fits_gb"]["96"] is True
+
+
+def test_router_all_starved_reports_only_starvation():
+    """Every expert at zero norm: starvation finding, no skew median or duplicate pair."""
+    router = [[0.0] * 8 for _ in range(4)]
+    findings = rh.check_router("moe.router.weight", f32_rows(router), 4, 8)
+    assert {f["kind"] for f in findings} == {"router_starvation"}
+    assert findings[0]["count"] == 4
+
+
+def test_decode_truncates_partial_tail():
+    """A slice whose byte count is not a multiple of the element size drops the tail."""
+    blob = struct.pack("<3f", 1.0, 2.0, 3.0) + b"\xaa\xbb"  # 2 dangling bytes
+    assert rh.decode_elements("F32", blob) == [1.0, 2.0, 3.0]
+
+
+def test_run_marks_doc_not_ok_when_one_probe_fails(range_url):
+    """run() aggregates: a dead endpoint yields a probe_error row without losing the good probe."""
+    doc, text = rh.run([range_url, "http://127.0.0.1:1/dead.safetensors"])
+    assert doc["ok"] is False
+    assert doc["probe_count"] == 2
+    assert doc["probes"][0]["ok"] is True
+    assert doc["probes"][1]["ok"] is False
+    assert doc["probes"][1]["findings"][0]["kind"] == "probe_error"
+    assert json.loads(text)["schema"] == rh.RANGE_HEALTH_SCHEMA
+
+
+def test_run_survives_mid_probe_range_unsupported(range_url, monkeypatch):
+    """A server that honours Range for the header but answers 200 on a row slice
+    raises mid-probe: run() must turn it into a probe_error row, not crash."""
+    real = rh.http_fetch_range
+    calls = {"n": 0}
+
+    def flaky(url: str, start: int, end: int) -> bytes:
+        calls["n"] += 1
+        if calls["n"] > 2:  # head + header succeed, the first row slice does not
+            raise rh.RangeUnsupported(
+                "server returned 200 instead of a 206 partial response"
+            )
+        return real(url, start, end)
+
+    monkeypatch.setattr(rh, "http_fetch_range", flaky)
+    doc, _ = rh.run([range_url])
+    assert calls["n"] > 2, "the failure must happen after header fetches, mid-probe"
+    assert doc["ok"] is False
+    assert doc["probes"][0]["ok"] is False
+    assert doc["probes"][0]["findings"][0]["kind"] == "probe_error"
