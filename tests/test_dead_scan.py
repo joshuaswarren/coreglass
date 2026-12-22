@@ -2,7 +2,7 @@ import io
 import json
 import struct
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -112,6 +112,30 @@ class Scan(unittest.TestCase):
         self.assertEqual(report["findings"][0]["rule"],
                          dead_scan.RULE_NEAR_ZERO)
 
+    def test_near_fail_pct_zero_needs_a_near_zero_row(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            write_safetensors(p, {
+                "clean": ("BF16", [1, 2], [1.0, 2.0]),
+                "faded": ("BF16", [1, 2], [1e-5, 1e-5])})
+            report = dead_scan.inspect(p, near_fail_pct=0.0)
+        self.assertEqual([f["tensor"] for f in report["findings"]],
+                         ["m.safetensors:faded"])
+
+    def test_empty_tensor_is_skipped_not_scored(self):
+        for shape in ([0, 4], [4, 0]):
+            with self.subTest(shape=shape), TemporaryDirectory() as tmp:
+                p = Path(tmp) / "m.safetensors"
+                write_safetensors(p, {
+                    "none": ("F32", shape, []),
+                    "w": ("F32", [1, 2], [1.0, 2.0])})
+                report = dead_scan.inspect(p)
+                self.assertTrue(report["ok"])
+                self.assertEqual(report["totals"]["rows"], 1)
+                self.assertEqual([(t["name"], t["reason"])
+                                  for t in report["skipped"]],
+                                 [("none", "empty")])
+
     def test_fail_pct_threshold(self):
         with TemporaryDirectory() as tmp:
             p = Path(tmp) / "m.safetensors"
@@ -194,6 +218,24 @@ class Cli(unittest.TestCase):
             code, out = self._run(["dead-scan", str(p)])
         self.assertEqual(code, 0)
         self.assertIn("total:", out)
+
+    def test_bad_input_exits_2_never_1(self):
+        # 1 means dead rows were found; a gate must not read a bad file as that
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            write_safetensors(p, {"w": ("BF16", [1, 2], [1.0, 2.0])})
+            cut = Path(tmp) / "cut.safetensors"
+            cut.write_bytes(p.read_bytes()[:-1])
+            short = Path(tmp) / "short.safetensors"
+            short.write_bytes(b"\x01")
+            for args in ([str(cut)], [str(short)],
+                         [str(Path(tmp) / "missing.safetensors")],
+                         [str(p), "--fail-pct", "-1"]):
+                with self.subTest(args=args), \
+                        redirect_stderr(io.StringIO()) as err:
+                    code, _ = self._run(["dead-scan", *args])
+                self.assertEqual(code, 2)
+                self.assertIn("dead-scan: error:", err.getvalue())
 
     def test_dead_exit_1(self):
         with TemporaryDirectory() as tmp:

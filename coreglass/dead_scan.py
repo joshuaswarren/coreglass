@@ -173,6 +173,10 @@ def scan(path, *, near_rms: float = DEFAULT_NEAR_RMS,
                     skipped.append(entry)
                     continue
                 rows, cols = shape
+                if 0 in (rows, cols):
+                    entry["reason"] = "empty"
+                    skipped.append(entry)
+                    continue
                 if end - begin != rows * cols * _FLOAT_BYTES[dtype]:
                     raise ScanError(
                         f"{sh.name}:{name}: data_offsets length "
@@ -196,7 +200,8 @@ def scan(path, *, near_rms: float = DEFAULT_NEAR_RMS,
                           f"({t['dead_pct']:.4f}%, +0.0 rows "
                           f"{t['dead_pos_rows']}, -0.0 rows "
                           f"{t['dead_neg_rows']})"})
-        if near_fail_pct is not None and t["near_zero_pct"] >= near_fail_pct:
+        if (near_fail_pct is not None and t["near_zero_rows"] > 0
+                and t["near_zero_pct"] >= near_fail_pct):
             findings.append({
                 "rule": RULE_NEAR_ZERO, "tensor": f"{t['shard']}:{t['name']}",
                 "detail": f"{t['near_zero_rows']}/{t['rows']} rows below "
