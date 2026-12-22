@@ -8,7 +8,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, remote, tco_diff, weights_audit, xray
+from . import app, build as builder, cgroup, compare, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray
 from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, mac_thermal, metal_air_cert, model_stats, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
 
 
@@ -100,6 +100,20 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
+    if args.audit_range:
+        if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
+            parser.error("--audit-range cannot be combined with receipt paths, --diff, --bundle, "
+                         "--summary, --compare or --ci-gate")
+        try:
+            doc, text = range_health.run(args.audit_range,
+                                         max_probe_bytes=int(args.range_max_mib * 2**20))
+        except (range_health.RangeUnsupported, OSError, ValueError) as exc:
+            parser.error(f"audit-range: {exc}")
+        out = text if not args.json else json.dumps(doc, indent=1)
+        if args.out:
+            Path(args.out).write_text(out)
+        print(out)
+        raise SystemExit(0 if doc["ok"] else 1)
     if args.audit_hf:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--audit-hf cannot be combined with receipt paths, --diff, --bundle, "
@@ -929,6 +943,14 @@ def main(argv=None):
     x.add_argument("--audit-kv-min-bpw", type=float, default=gguf_audit.DEFAULT_KV_MIN_BPW,
                    metavar="B", help="with --audit-gguf: minimum bits-per-weight allowed on "
                                      "K/V projection tensors before a warning (default 4.0)")
+    x.add_argument("--audit-range", metavar="URL", nargs="+",
+                   help="zero-download HTTP-Range tensor-slice health probes (WB #287/#16341): "
+                        "sign-bit dead-neuron rows, MoE router starvation/skew/duplicates with "
+                        "strided expert sampling, 1+w-aware RMSNorm gamma, outlier channels, and "
+                        "64/96/128 GB UMA vram_fit with declared hybrid-SSM state; "
+                        "coreglass/range-health/v1 JSON; exit 1 when a probe fails outright")
+    x.add_argument("--range-max-mib", type=float, default=range_health.DEFAULT_MAX_PROBE_BYTES / 2**20,
+                   metavar="M", help="with --audit-range: per-tensor slice budget in MiB (default 4)")
     x.add_argument("--metal-air-cert", metavar="FILE", nargs="+",
                    help="Metal AIR certification (Workbook #206, port of "
                         "SelfHostedSI/ZeroULP air_cert.py, Apache-2.0): .metal sources are "
