@@ -126,6 +126,10 @@
   Perfetto exports. `gpu.wait*` and `gpu.idle` no longer count as GPU busy.
 - `xray` on a metal-xray stream report names each variant of a Metal 4 kernel by
   its function constants when the kernel appears more than once.
+- In the app, an X-Ray report closed by itself within a second, and a diff left out the
+  kernel counters and the values of new and removed rows. The name of a capture could
+  run as code when its report was opened. A target that is offline no longer starts a
+  live view, and a receipt that is gone gives a message.
 - `xray --context-meter` on macOS used total RAM as the limit unless
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
@@ -158,11 +162,6 @@
   NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
   mixed file. A type it does not know is now a warning, and such a file is not
   ranked against others. `requant-audit --resident-bytes` accepts these types too.
-- In the app, an X-Ray report closed by itself within a second, and a diff left out the
-  kernel counters and the values of new and removed rows. The name of a capture could
-  run as code when its report was opened. A target that is offline no longer starts a
-  live view, and a receipt that is gone gives a message.
-- `xray --diff` accepts `--json`. It printed JSON already, but refused the option.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing

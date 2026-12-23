@@ -38,6 +38,7 @@ GROUPS = {
         "anec-quant", "macos-thermal")),
 }
 READS_STDIN = {"gpu-rpc"}
+PRINTS_JSON = {"xray": "--diff"}  # with this option the command prints JSON by itself and refuses --json
 
 # Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse.
 RECEIPTS = {
@@ -199,6 +200,8 @@ def argv(parser, command, values):
     fields = options(sub)
     if unknown := set(values) - set(fields):
         raise ValueError(f"{command} has no option {', '.join(sorted(unknown))}")
+    if values.get(PRINTS_JSON.get(command)):
+        values = {**values, "--json": False}
     given, positional = [], []
     for name, action in fields.items():
         value = values.get(name)

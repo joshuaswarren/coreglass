@@ -367,7 +367,7 @@ class Runner(unittest.TestCase):
             self.assertEqual(call(port, f"/api/tools/job?id={job['id']}", headers=key)[1]["json"], done["json"])
 
     def test_a_diff_of_two_shader_logs_runs_with_the_json_box_ticked(self):
-        """The form asks for JSON by default, and --diff once refused --json."""
+        """The form asks for JSON by default, but --diff refuses --json, because it prints JSON anyway."""
         line = "CS shader: {} instrs, {} alu, {} gprs, 0 scratch, 1024 threads, 0 loops, 0:0 spills:fills\n"
         with served() as (app, port):
             for name, numbers in (("a.log", (630, 410, 49)), ("b.log", (600, 400, 71))):

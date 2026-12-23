@@ -319,8 +319,8 @@ def _xray_cmd(args, parser):
     tco_kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
     if args.diff:
         report = None
-        if args.bundle or args.summary or args.json and args.compare:  # without --compare, a diff is JSON already
-            parser.error("--diff cannot be combined with --bundle or --summary, nor --compare with --json")
+        if args.bundle or args.summary or args.json:
+            parser.error("--diff cannot be combined with --bundle, --summary or --json")
         for side in args.diff:
             if not Path(side).is_file():
                 parser.error(f"--diff: no such file: {side}")
