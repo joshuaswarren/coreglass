@@ -91,9 +91,9 @@ button.tool:hover{color:var(--text)}
 .card{border:1px solid var(--edge);border-radius:14px;padding:16px 18px;margin-bottom:18px;background:color-mix(in srgb,var(--panel) 60%,transparent)}
 #help .card{margin:0}.card h4{margin:0 0 4px;font:800 18px Inter,sans-serif}.card .actions{margin:14px 0 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px 18px;align-items:start}
-.fl{display:block;min-width:0}.fl b{display:block;font:700 12px 'JetBrains Mono',monospace;color:var(--text);margin-bottom:4px}.fl small{display:block;margin-top:3px;font-size:11.5px;line-height:1.4}
+.fl{display:block;min-width:0}.fl i{font-style:normal;color:var(--dim)}.fl b{display:block;font:700 12px 'JetBrains Mono',monospace;color:var(--text);margin-bottom:4px}.fl small{display:block;margin-top:3px;font-size:11.5px;line-height:1.4}
 .fl input+input{margin-top:6px}.fl.flag{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center}.fl.flag input{order:-1}.fl.flag b{margin:0}.fl.flag small{grid-column:2}
-.facts th,.facts td{text-align:left;vertical-align:top;overflow-wrap:anywhere}.facts th{white-space:nowrap;width:1%}.rest{margin-top:4px}.jobout .tw td{max-width:560px;white-space:normal}
+.facts th,.facts td{text-align:left;vertical-align:top;overflow-wrap:anywhere}.facts th{white-space:nowrap;width:1%}.rest{margin-top:4px}.jobout .tw td{max-width:560px;white-space:normal}.jobout code{overflow-wrap:anywhere}
 .opts{margin-top:12px}.opts .grid{margin-top:10px}.jobout{margin-top:14px}.jobout .hx{margin-bottom:8px;overflow-wrap:anywhere}.log.out{max-height:60vh}
 @media (prefers-reduced-motion:reduce){#splash{display:none}.pill.live{animation:none}}
 """
@@ -148,7 +148,7 @@ function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div cla
   <div>${c.kind==='run'?c.steps.map(s=>`<span class="tag">${esc(s)}</span>`).join(''):'<span class="tag">LIVE</span>'}${c.built?'<span class="tag">FRAMES</span>':''}${picked.has(c.name)?'<span class="tag hot">MARKED</span>':''}</div></div>`).join('')
   :'<div class="hx">Captures land here. Press <kbd>r</kbd> to make one.</div>'}
 function pickCap(i){ci=Math.max(0,Math.min(caps.length-1,i));renderCaps();if(st.mode==='idle')showCap()}
-function live(){const h=hosts[hi];if(h)post('/api/live?host='+encodeURIComponent(h.name)).then(poll)}
+function live(){const h=hosts[hi];if(!h)return;if(!h.preflight.reachable)return toast(`${h.name} is offline`);post('/api/live?host='+encodeURIComponent(h.name)).then(poll)}
 function run(){const h=hosts[hi];if(!h)return;if(h.blockers.length)return toast(`${h.name}: ${h.blockers.join('; ')}`);post('/api/run?host='+encodeURIComponent(h.name)).then(poll)}
 function stop(){post('/api/stop').then(()=>{poll();loadCaps()})}
 function replay(){const c=caps[ci];if(c)post('/api/replay?name='+encodeURIComponent(c.name)).then(poll)}
@@ -184,11 +184,12 @@ async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)retur
   <button onclick="compareNow()">Share comparison<kbd>c</kbd></button>
   <button onclick="exportView()">Export<kbd>e</kbd></button>
   <label><input type="checkbox" id="ref" checked>add reference measurements</label><label><input type="checkbox" id="anon">anonymize for posting</label>
-  ${r?`<button onclick="window.open('/out/${encodeURIComponent(stem)}/index.html')">Open report</button>`:''}</div>
+  ${r?`<button onclick="openReport()">Open report</button>`:''}</div>
   ${ph?`<div class="tw"><table><tr><th>phase</th><th>n</th>${keys.map(k=>`<th>${esc(k)}</th>`).join('')}</tr>${ph.phases.map(p=>`<tr><td>${esc(p.phase)}</td><td>${p.n}</td>${keys.map(k=>{const v=p[k];
     const hot=(k.endsWith('busy')&&v>=0.9)||(k==='gpu_fw_irq_s'&&v>=3*(ph.phases[0][k]||1));return `<td class="${hot?'hot':''}">${v===null?'–':v}</td>`}).join('')}</tr>`).join('')}</table></div>`:''}
   ${ph?(ph.results.length>1?compareTable(ph.results):ph.results.map(resultCards).join('')):''}
   <div class="gallery" id="gallery">${r?r.frames.map(f=>`<a href="/out/${encodeURIComponent(stem)}/index.html#${f}" target="_blank"><img loading="lazy" src="/out/${encodeURIComponent(stem)}/frames/${f}.svg?${Date.now()}"></a>`).join(''):'<div class="hx">Press <kbd>b</kbd> to render shareable 1600×900 frames.</div>'}</div>`}
+function openReport(){const c=caps[ci];if(c)window.open(`/out/${encodeURIComponent(c.name.replace(/\.jsonl$/,''))}/index.html`)}
 const RESULT_CARDS=[['decode_tok_s','decode tok/s'],['ttft_ms','time to first token, ms'],['prefill_tok_s','prefill tok/s'],
   ['j_per_token','J per token'],['host_cpu_ms_per_token','host CPU ms per token'],['weights_gb_s_modeled','weight reads GB/s (modeled)'],
   ['token_gap_ms_p50_p99','token gap ms p50 / p99'],['peak_mem_gb','peak MLX memory GB'],['load_s','model load s'],['kernel_warnings','kernel warnings']];
@@ -202,22 +203,23 @@ function compareTable(rs){const fmt=v=>v===null||v===undefined?'–':esc(Array.i
     return `<tr><td>${esc(l)}</td>${vs.map(v=>`<td class="${typeof v==='number'&&v===pick?'hot':''}">${fmt(v)}</td>`).join('')}</tr>`}).join('')}</table></div>`}
 // -- x-ray receipts -------------------------------------------------------------------------
 let xrays=[], xi=-1, xb=null, xa=null, xrayDir='';
-function xSet(side,i){const n=xrays[i]&&xrays[i].name;if(!n)return;if(side==='b')xb=(xb===n?null:n);else xa=(xa===n?null:n);renderXrays()}
+function xSet(side,i){const n=xrays[i]&&xrays[i].name;if(!n)return;if(side==='b')xb=(xb===n?null:n);else xa=(xa===n?null:n);renderXrays();if(screenKey.startsWith('xray|'))showXray()}
 async function loadXray(){const d=await api('/api/xray');xrayDir=d.dir;xrays=d.files;renderXrays()}
 function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" onclick="xi=${i};renderXrays();showXray()">
   <div class="cn">${esc(f.name)}</div><div class="cm">${esc(f.when)} · ${(f.bytes/1024).toFixed(1)} KiB</div>
   <div>${xb===f.name?'<span class="tag hot">BEFORE</span>':''}${xa===f.name?'<span class="tag hot">AFTER</span>':''}</div></div>`).join('')
-  :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>
-  <input id="xpath" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" onclick="xIngest()">ingest</button>`}
+  :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>`;
+  $('#xrays').innerHTML+=`<input id="xpath" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" onclick="xIngest()">ingest</button>`}
 async function xIngest(){const p=$('#xpath')?.value?.trim();if(!p)return;const r=await post('/api/xray/ingest?path='+encodeURIComponent(p));
   if(r.files){xrays=r.files;renderXrays()}}
 const xfmt=v=>v===null||v===undefined?'–':esc(v);
 function xTable(title,cols,rows,cls){if(!rows||!rows.length)return'';
   return `<div class="hx">${esc(title)}</div><div class="tw"><table><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>
   ${rows.map(r=>`<tr>${r.map((c,j)=>`<td class="${cls&&cls(r,j)||''}">${c===null||c===undefined?'–':c}</td>`).join('')}</tr>`).join('')}</table></div>`}
-async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle')return;screenKey='xray|'+f.name;
+async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle')return;
   const r=await api('/api/xray/report?name='+encodeURIComponent(f.name)).catch(()=>null);
-  if(!r)return toast('xray parse failed');
+  if(!r||r.error){toast(r?r.error:'xray parse failed');return loadXray()}
+  screenKey='xray|'+f.name;
   s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
   <div class="actions"><button onclick="xSet('b',${xi})">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button onclick="xSet('a',${xi})">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
   ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em">`:''}</div>
@@ -228,16 +230,17 @@ async function diffXray(){if(!xb||!xa)return;const g=$('#xgate')?.value.trim();
   s.innerHTML=`<h2>${esc(xb)} → ${esc(xa)}</h2><div class="sub">before/after diff · ${esc(d.counts.matched)} matched · ${esc(d.counts.changed)} changed · ${esc(d.counts.new)} new · ${esc(d.counts.removed)} removed</div>${diffTables(d)}`}
 // -- results: every key of a report is shown, a known one as its own table and any other by restView --------------------
 const RENDER={};
+const GIB=2**30,sized=(k,v)=>typeof v==='number'&&/(^|_)bytes($|_)/.test(k)&&Math.abs(v)>=2**20?`${cell(v)} (${Math.abs(v)>=GIB?(v/GIB).toFixed(1)+' GiB':(v/2**20).toFixed(1)+' MiB'})`:cell(v);
 const cell=v=>v===null||v===undefined?'–':typeof v==='object'?`<code>${esc(JSON.stringify(v))}</code>`:esc(v);
 function anyView(v,title){if(v===null||v===undefined||v==='')return'';
   if(Array.isArray(v)){if(!v.length)return'';const rows=v.slice(0,500),more=v.length>500?`<div class="hx">${v.length-500} more rows are not shown</div>`:'';
     if(!v.every(x=>x&&typeof x==='object'&&!Array.isArray(x)))return xTable(title,['value'],rows.map(x=>[cell(x)]))+more;
-    const cols=[...new Set(rows.flatMap(x=>Object.keys(x)))];return xTable(title,cols,rows.map(x=>cols.map(c=>cell(x[c]))))+more}
+    const cols=[...new Set(rows.flatMap(x=>Object.keys(x)))];return xTable(title,cols,rows.map(x=>cols.map(c=>sized(c,x[c]))))+more}
   if(typeof v!=='object')return xTable(title,['value'],[[cell(v)]]);
   const all=Object.entries(v),flat=all.filter(([,x])=>x===null||typeof x!=='object'),deep=all.filter(([,x])=>x!==null&&typeof x==='object');
   deep.sort(([,a],[,b])=>Array.isArray(b)-Array.isArray(a));  // rows first, then what they rest on
   return factTable(title,flat)+deep.map(([k,x])=>anyView(x,title?`${title} · ${k}`:k)).join('')}
-const factTable=(title,facts)=>facts.length?`${title?`<div class="hx">${esc(title)}</div>`:''}<table class="facts">${facts.map(([k,x])=>`<tr><th>${esc(k)}</th><td>${cell(x)}</td></tr>`).join('')}</table>`:'';
+const factTable=(title,facts)=>facts.length?`${title?`<div class="hx">${esc(title)}</div>`:''}<table class="facts">${facts.map(([k,x])=>`<tr><th>${esc(k)}</th><td>${sized(k,x)}</td></tr>`).join('')}</table>`:'';
 function restView(o,shown){const h=anyView(restOf(o,shown),'');return h?`<details class="opts rest"><summary>more from this report</summary>${h}</details>`:''}
 function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):j&&typeof j==='object'&&!Array.isArray(j)?anyView(restOf(j,['schema','prov']),'')+restView(j,Object.keys(j).filter(k=>k!=='schema'&&k!=='prov')):anyView(j,'result')}
 function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
@@ -286,7 +289,7 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
   if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>`;
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
-function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
+function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
   if(c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));
@@ -355,13 +358,13 @@ async function showHawkeye(){const s=$('#stage');if(!hk||st.mode!=='idle')return
   <div id="hkresult"></div>
   ${d.guide?`<div class="log">${esc(d.guide)}</div>`:''}`}
 function hkMatrixTable(){return `<div class="tw"><table><tr><th>chip \\ strategy</th>${hk.strategies.map(st2=>`<th>${esc(st2.id)}</th>`).join('')}</tr>
-  ${hk.chips.map(c=>`<tr><td>${esc(c.id)}</td>${hk.strategies.map(st2=>{const cell=(hk.cells[c.id]||{})[st2.id];
+  ${hk.chips.map((c,i)=>`<tr><td>${esc(c.id)}</td>${hk.strategies.map((st2,j)=>{const cell=(hk.cells[c.id]||{})[st2.id];
     if(!cell)return'<td>–</td>';const bad=cell.problems&&cell.problems.length;
-    return `<td class="${bad?'hot':''}" style="cursor:pointer" onclick="hkc={chip:'${esc(c.id)}',strategy:'${esc(st2.id)}'};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
+    return `<td class="${bad?'hot':''}" style="cursor:pointer" onclick="hkc={chip:hk.chips[${i}].id,strategy:hk.strategies[${j}].id};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
 async function hawkeyeCheck(){const p=$('#hkpath')?.value?.trim();if(!p||!hkc)return;
   const r=await post(`/api/hawkeye/check?chip=${encodeURIComponent(hkc.chip)}&strategy=${encodeURIComponent(hkc.strategy)}&path=${encodeURIComponent(p)}`);
   const el=$('#hkresult');if(!el)return;if(r.error){el.innerHTML=`<div class="why">${esc(r.error)}</div>`;return}
-  el.innerHTML=`<div class="${r.verdict==='pass'?'':'why'}" style="font-size:16px">${esc(r.verdict.toUpperCase())} — speedup ${r.speedup===null||r.speedup===undefined?'–':esc(r.speedup+'x')} (expected ≥ ${esc(r.expected_gain_min)}x)</div>
+  el.innerHTML=`<div class="${r.verdict==='pass'?'':'why'}" style="font-size:16px">${esc(r.verdict.toUpperCase())} — speedup ${r.speedup===null||r.speedup===undefined?'–':esc(+(+r.speedup).toFixed(3)+'x')} (expected ≥ ${esc(r.expected_gain_min)}x)</div>
   ${xTable('metrics',['metric','op','want','got','ok'],(r.checks||[]).map(c=>[esc(c.metric),esc(c.op),esc(c.want),c.got===null||c.got===undefined?'–':esc(c.got),c.ok?'ok':'FAIL']))}
   ${(r.problems||[]).map(pr=>`<div class="why">${esc(pr)}</div>`).join('')}`}
 function welcome(){screenKey='';$('#stage').innerHTML=`<div class="welcome"><div><div class="sun"></div><div class="mark">Coreglass</div>

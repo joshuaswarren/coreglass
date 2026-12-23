@@ -86,6 +86,8 @@ still missing.
   committed images are built with `--anonymize`.
 - To light up per-engine busy time, a driver exports `agx_stats` or `ane_stats` per the
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
+- The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
+  `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
 
 ## Review and merge rule (2026-10-10)
 

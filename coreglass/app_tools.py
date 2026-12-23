@@ -114,7 +114,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"anep-package", "decode-ab", "exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
+COMING = {"decode-ab", "exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
@@ -140,8 +140,9 @@ def options(parser):
     return {name_of(a): a for a in parser._actions if not isinstance(a, argparse._HelpAction)}
 
 
-def field(name, action):
-    """The control of one option. An option that no control can fill in is an error, not a row that is left out."""
+def field(name, action, others=()):
+    """The control of one option. An option that no control can fill in is an error, not a row that is left out.
+    `others` are the options of which one is needed when this one is empty."""
     flag = isinstance(action, argparse._StoreTrueAction)
     if not flag and type(action) not in (argparse._StoreAction, argparse._AppendAction):
         raise ValueError(f"{name}: the Tools form has no control for {type(action).__name__}")
@@ -162,7 +163,7 @@ def field(name, action):
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
             "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
-            "required": bool(action.required), "choices": [str(c) for c in action.choices] if action.choices else None}
+            "required": bool(action.required), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
 
 
 def catalog(parser):
@@ -172,8 +173,13 @@ def catalog(parser):
     menu = [(group, [n for n in names if n in have]) for group, names in GROUPS.items()]
     menu.append(("Other", [n for n in have if n not in grouped]))
     return [{"group": group, "commands": [{"command": n, "help": about.get(n, ""), "stdin": n in READS_STDIN,
-                                           "fields": [field(k, a) for k, a in options(have[n]).items()]} for n in names]}
+                                           "fields": [field(k, a, _others(have[n], a)) for k, a in options(have[n]).items()]} for n in names]}
             for group, names in menu if names]
+
+
+def _others(parser, action):
+    return [name_of(a) for g in parser._mutually_exclusive_groups if g.required and action in g._group_actions
+            for a in g._group_actions if a is not action]
 
 
 def _help_texts(parser, path=()):
@@ -211,6 +217,12 @@ def argv(parser, command, values):
                 raise ValueError(f"{name}: a value cannot start with '-': {bad[0]}")
             given += [name, *items]
     return [*command.split(), *given, *(["--", *positional] if positional else [])]
+
+
+def receipts(source):
+    """The receipt types to show: those of open pull requests only when `source`, the text of xray.py, has them."""
+    return [{"kind": kind, "name": name, "made_by": made_by} for kind, (name, made_by) in RECEIPTS.items()
+            if kind not in COMING or f'"{kind}"' in source]
 
 
 def app_key(path):
@@ -286,20 +298,39 @@ class Tools:
         return {**found, "text": text}
 
     def stop(self, job):
+        """End a command and all that it started."""
         proc = self._job(job)["proc"]
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if proc.poll() is not None:
-                break
+        if proc.poll() is None:
+            family = _family(proc.pid)
+            proc.terminate()
             try:
-                os.killpg(proc.pid, sig)
                 proc.wait(3)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
-                continue
+            except subprocess.TimeoutExpired:
+                pass
+            for pid in family:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    continue
+            proc.wait()
         return self.status(job)
 
     def stop_all(self):
         for job in list(self.jobs):
             self.stop(job)
+
+
+def _family(pid):
+    """`pid` and every process below it. Commands such as abab start a benchmark in a session of its own, so a signal to
+    their process group misses it, and a benchmark that keeps running spoils the next measurement."""
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    below = {}
+    for child, parent in zip(map(int, rows[::2]), map(int, rows[1::2])):
+        below.setdefault(parent, []).append(child)
+    found = [pid]
+    for parent in found:  # it grows while it is read
+        found += below.get(parent, [])
+    return found
 
 
 def _tail(path):

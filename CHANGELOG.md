@@ -87,6 +87,9 @@
   `waterfall` list (40 time slices per kernel), checked by `--validate`.
 - `xray --context-meter MODEL [--context N] [--memory-gb GIB]`: weights plus KV
   cache against memory, and the largest context that fits.
+- The app has a form for every command and option (**Tools**, `/`), screens for shader
+  counters, attention gradients and batch parity, and cost, and a list of the receipt
+  types. A test fails when the CLI has something that the app lacks.
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
@@ -155,6 +158,11 @@
   NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
   mixed file. A type it does not know is now a warning, and such a file is not
   ranked against others. `requant-audit --resident-bytes` accepts these types too.
+- In the app, an X-Ray report closed by itself within a second, and a diff left out the
+  kernel counters and the values of new and removed rows. The name of a capture could
+  run as code when its report was opened. A target that is offline no longer starts a
+  live view, and a receipt that is gone gives a message.
+- `xray --diff` accepts `--json`. It printed JSON already, but refused the option.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing

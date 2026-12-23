@@ -59,9 +59,15 @@ It opens in its own window and drives everything from the keyboard.
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
 | `t` | switch between the synthwave look and your current Omarchy theme |
+| `/` | find a command or option under **Tools** |
+
+**Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
+tables. **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
+attention gradients and batch parity, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
 
 Captures and frames live in `~/.local/share/coreglass/`.
-`coreglass app --no-window --port 8777` serves the app to a browser instead.
+`coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
+the `#` allows that window to run commands. Other users of the machine do not have the key.
 
 ## Quick start
 

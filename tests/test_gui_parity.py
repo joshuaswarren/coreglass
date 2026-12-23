@@ -144,6 +144,12 @@ class Parity(unittest.TestCase):
         types, _ = receipt_types(Path(xray.__file__).read_text())
         self.assertEqual(sorted(((placed - commands) | (app_tools.RECEIPTS.keys() - types)) - app_tools.COMING), [])
 
+    def test_a_receipt_type_of_an_open_pull_request_is_not_promised(self):
+        source = Path(xray.__file__).read_text()
+        shown = {r["kind"] for r in app_tools.receipts(source)}
+        self.assertEqual(shown, receipt_types(source)[0])
+        self.assertEqual({r["kind"] for r in app_tools.receipts(source + " ".join(f'"{k}"' for k in app_tools.COMING))}, set(app_tools.RECEIPTS))
+
     def test_every_fixture_receipt_opens_in_the_app(self):
         with served() as (app, port):
             opened = 0
@@ -222,6 +228,15 @@ class Page(unittest.TestCase):
                         self.assertLessEqual({*card["fields"], *card.get("values", {})}, have[card["command"]])
                     else:
                         self.assertIn(card["command"], app_tools.COMING)
+
+    def test_no_text_gets_into_a_handler(self):
+        """A file name in `onclick="..."` is code: a capture named x')(alert(1))(' once ran it. Only row numbers may go there."""
+        put_in = {name for handler in re.findall(r'\bon\w+="([^"]*)"', self.page) for name in re.findall(r"\$\{([^}]*)\}", handler)}
+        self.assertLessEqual(put_in, {"i", "j", "xi"})
+
+    def test_a_field_says_which_other_option_can_replace_it(self):
+        fields = {f["name"]: f for g in app_tools.catalog(build_parser()) for c in g["commands"] if c["command"] == "roofline" for f in c["fields"]}
+        self.assertEqual((fields["--gpu"]["or"], fields["--list"]["or"], fields["--model"]["or"]), (["--list"], ["--gpu"], []))
 
     @unittest.skipUnless(shutil.which("node"), "node checks the script of the page")
     def test_the_script_of_the_page_parses(self):
@@ -399,12 +414,21 @@ class Runner(unittest.TestCase):
     def test_a_running_command_can_be_stopped(self):
         with served() as (app, port):
             key = {"X-Coreglass-Key": app.key}
-            _, job = call(port, "/api/tools/run", {"command": "abab", "values": {"--a": "sleep 60", "--b": "sleep 60", "--load": ["x"]}}, key)
+            _, job = call(port, "/api/tools/run", {"command": "abab", "values": {"--a": "sleep 61.73", "--b": "sleep 61.73", "--load": ["x"]}}, key)
             time.sleep(2)  # a command that refuses its options has ended by now
             self.assertTrue(app.tools.status(job["id"])["running"], app.tools.status(job["id"]))
+            self.assertIn("sleep 61.73", self.processes())
             code, stopped = call(port, f"/api/tools/stop?id={job['id']}", {}, key)
             self.assertEqual((code, stopped["running"]), (200, False))
             self.assertNotEqual(stopped["code"], 0)
+            time.sleep(0.2)
+            self.assertNotIn("sleep 61.73", self.processes(), "the benchmark that the command started still runs")
+
+    @staticmethod
+    def processes():
+        """The command lines of the machine, without abab itself, which names the benchmark in its options."""
+        rows = subprocess.run(["ps", "-A", "-ww", "-o", "command="], capture_output=True, text=True).stdout.splitlines()
+        return "\n".join(row for row in rows if "abab" not in row)
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ class App:
         menu = app_tools.catalog(self.tools.parser)
         files = [p for d in ("xray", "captures", "tools") for p in (DATA / d).glob("*") if p.is_file()]
         return {"groups": menu, "screens": app_screens.screens({c["command"] for g in menu for c in g["commands"]}),
-                "receipts": [{"kind": k, "name": n, "made_by": m} for k, (n, m) in app_tools.RECEIPTS.items()],
+                "receipts": app_tools.receipts(Path(xray.__file__).read_text()),
                 "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder)}
 
     # -- x-ray receipts ----------------------------------------------------------------------
