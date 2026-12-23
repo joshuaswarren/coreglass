@@ -83,6 +83,14 @@ class PublishedCurves(unittest.TestCase):
                                  "Qwen3.8-27B": (2, "ramp", []), "Gemma4-26B-A4B": (3, "stairs", [4])})
         self.assertTrue(report["ok"])
 
+    def test_a_step_on_the_free_limit_is_free_and_so_is_a_faster_pass(self):
+        def step(before, after):
+            return fp._step(*({"round_ms": sum(t) / len(t), "times": t} for t in (before, after)), 3)["step"]
+
+        self.assertEqual([step([100], [103]), step([100], [103.1])], ["free", "paid"])
+        self.assertEqual(step([10, 10.1], [5, 5.1]), "free")  # the runs do not overlap, so this is not noise
+        self.assertEqual([step([10, 11], [10.9, 12]), step([10, 11], [11.1, 12])], ["noise", "paid"])
+
     def test_a_curve_without_tau_gives_no_throughput(self):
         report = fp.analyze(fp.load(FIXTURES / "fusespec-fig9.json"))
         for s in report["slices"]:
