@@ -90,6 +90,9 @@
 
 ### Fixed
 
+- `xray` flags a `memory_probe` that is text, a number or a list instead of
+  crashing the whole parse with an `AttributeError`; its rows are simply
+  absent.
 - `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.

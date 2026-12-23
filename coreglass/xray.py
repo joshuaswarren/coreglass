@@ -2719,7 +2719,10 @@ def _cpu_xray(d, path):
                             "wall-clock comparisons on this receipt are contended")
     if host.get("counter_source"):
         out["meta"]["counter_source"] = host["counter_source"]
-    probe = d.get("memory_probe") or {}
+    raw_probe = d.get("memory_probe")
+    probe = raw_probe if isinstance(raw_probe, dict) else {}
+    if raw_probe is not None and not isinstance(raw_probe, dict):
+        out["flags"].append(f"memory probe {raw_probe!r} is not an object; the probe is not reported")
     gbs = probe.get("stream_read_gbs")
     if gbs:
         out["headroom"].append(_head("stream read bandwidth", gbs, None, "GB/s", src,

@@ -330,6 +330,25 @@ class Parse(unittest.TestCase):
         self.assertEqual(len(amdahl), 2)
         self.assertEqual(amdahl[0]["prov"], "modeled")
 
+    def test_cpu_xray_memory_probe_that_is_no_object_is_flagged(self):
+        # a probe that crashed into a text, a number or a list used to crash the whole parse
+        # with AttributeError; now it is flagged and its rows are simply absent.
+        for bad in (["not", "a", "dict"], "62.4 GB/s", 62.4):
+            doc = dict(CPU_XRAY, memory_probe=bad)
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", doc))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertTrue(any("memory probe" in f for f in rec["flags"]))
+
+    def test_cpu_xray_memory_probe_absent_stays_silent(self):
+        # a receipt without a memory_probe at all says nothing about one
+        probe = dict(CPU_XRAY["memory_probe"])
+        del probe["stream_read_gbs"]
+        doc = dict(CPU_XRAY, memory_probe=probe)
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "cpu.json", doc))
+        self.assertNotIn("memory probe", " ".join(rec["flags"]))
+
     def test_shaderdb_spills_and_gprs(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "shaderdb.log", SHADERDB_TEXT)
