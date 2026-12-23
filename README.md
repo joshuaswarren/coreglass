@@ -827,6 +827,64 @@ ledger: 23 sealed units over 60 checkpoints, 16 declared changes, 8 silent
 
 Both exit `1` on a finding and `2` on bad input.
 
+## Attention backward pass
+
+`attn-grad` checks an attention backward pass for two faults that a forward test does not show (Workbook #335). It
+reads a receipt. It runs no model.
+
+The first fault is a backward pass that falls back to the unfused graph and holds every score at once. The receipt
+gives the peak memory of one forward and backward call at a short length and at a long one. Memory that grows as
+the lengths do has no score matrix in it. Growth above that by half of what one score matrix adds is the finding,
+and the report gives the least number of score matrices the pass holds. A sweep is refused when the short run
+already holds enough to hide a score matrix: measure a longer length.
+
+The second fault is a batch slice that gets another gradient than a copy of the same values gets. A slice is a
+view that starts partway into its buffer, and an engine that applies the offset twice reads the rows of another
+batch. The receipt gives each gradient for the view and for the copy, and a second run of the copy (`again`) to
+show that the engine repeats itself.
+
+```json
+{
+  "schema": "coreglass/attn-grad/v1", "engine": "my-engine",
+  "sweeps": [
+    {"id": "window512-bf16", "batch": 1, "heads": 8, "itemsize": 2,
+     "short": {"q_len": 4096, "k_len": 4096, "peak_bytes": 171966464},
+     "long": {"q_len": 16384, "k_len": 16384, "peak_bytes": 687865856}}
+  ],
+  "slices": [
+    {"id": "b1", "offset": 16384,
+     "grads": {"q": {"copy": [0.25, -1.5], "view": [0.25, -1.5], "again": [0.25, -1.5]}}}
+  ]
+}
+```
+
+`itemsize` is the bytes in one score. `offset` is the element of its buffer at which the view starts, and a receipt
+in which every view starts at 0 is refused. The two gradients must be the same numbers. `--tol X`, or `tolerance`
+in the receipt, allows a difference of X times the largest gradient of the copy. A value that is not finite is a
+finding under any tolerance.
+
+The tests run a toy attention with each fault switched on. Without the fused path it builds the scores and the
+weights of every query before the backward pass. With the offset fault it finds each row of a view by adding the
+offset of the view twice:
+
+```text
+$ coreglass attn-grad unfused.json
+toy: 0 of 1 length sweeps show a backward pass that holds no score matrix
+  L8-64: 8x8 to 64x64, peak 2.8 KiB to 78.0 KiB, 56.0 KiB more than the lengths grow; one score matrix at the long length is 32.0 KiB
+  9 of 9 gradients of a batch slice match the copy's (the same numbers), at offsets 0, 24, 48
+  no second run of a copy: whether the engine repeats itself is not shown
+  FINDING score-matrix: L8-64: from 8x8 to 64x64 the peak grows 56.0 KiB more than the lengths do, and one score matrix at the long length is 32.0 KiB: the backward pass holds at least 2.0 of them
+$ coreglass attn-grad double-offset.json
+toy: 1 of 1 length sweeps show a backward pass that holds no score matrix
+  L8-64: 8x8 to 64x64, peak 1.9 KiB to 15.0 KiB, no more than the lengths grow; one score matrix at the long length is 32.0 KiB
+  3 of 9 gradients of a batch slice match the copy's (the same numbers), at offsets 0, 24, 48
+  no second run of a copy: whether the engine repeats itself is not shown
+  FINDING slice-mismatch: b1.q: the view at offset 24 differs from its copy in 24 of 24 values, first at value 0, by up to 1.37; it is the gradient of the copy of b2
+  ...
+```
+
+It exits `1` on a finding and `2` on bad input.
+
 ## GPU telemetry for programs
 
 `gpu-rpc` serves the GPU readings of a capture as [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one message per

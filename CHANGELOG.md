@@ -4,6 +4,12 @@
 
 ### Added
 
+- `attn-grad` reads the peak memory of an attention backward pass at a short and
+  a long length and says whether the pass holds a full score matrix, and how many
+  at least. It compares the gradient of each batch slice with the gradient of a
+  copy of the same values, and names the other slice whose gradient the view
+  got. It refuses a sweep too short to tell and a receipt in which no view
+  starts past the first element of its buffer.
 - `attunekv` works out an AttuneKV handoff (arXiv:2612.37607) on a recorded event
   or a toy cache: which transferred message positions one receiver token says to
   recompute and to keep, how far the eviction moves that token's attention

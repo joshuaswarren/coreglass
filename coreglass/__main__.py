@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import batch_parity, budget_cdf, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
+from . import attn_grad, batch_parity, budget_cdf, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
 
 
 def build(args):
@@ -508,6 +508,10 @@ def _preflight_cmd(args):
         elif args.command == "bench-receipt":
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "attn-grad":
+            report = attn_grad.inspect(args.path, tol=args.tol)
+            message = attn_grad.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "batch-parity":
             report = batch_parity.inspect(args.path, tol=args.tol_nats)
@@ -2022,6 +2026,14 @@ def main(argv=None):
     brc = sub.add_parser("bench-receipt", help="benchmark average with the standard deviation carried over from every "
                                                "cell, and a tampering audit per run (Workbook #320); exit 1 on findings")
     brc.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/bench-receipt/v1 receipt")
+    agr = sub.add_parser("attn-grad", help="does the attention backward pass hold a full score matrix, and does a "
+                                           "batch slice get the gradient its copy gets? (Workbook #335); exit 1 on "
+                                           "findings")
+    agr.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/attn-grad/v1 receipt")
+    agr.add_argument("--tol", type=float, metavar="FRACTION",
+                     help="largest difference allowed between a view's gradient and its copy's, as a fraction of "
+                          "the copy's largest gradient; without it and without tolerance in the receipt, they must "
+                          "be the same numbers")
     bpy = sub.add_parser("batch-parity", help="does each stream decode the same in a mixed batch as alone, across the "
                                               "joins and leaves of the batch? (Workbook #332); exit 1 on findings")
     bpy.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/batch-parity/v1 receipt")
@@ -2042,7 +2054,7 @@ def main(argv=None):
                           "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
-    for parser in (ags, cmt, brc, bpy, rqa):
+    for parser in (ags, cmt, brc, agr, bpy, rqa):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
