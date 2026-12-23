@@ -303,7 +303,7 @@ class Views(unittest.TestCase):
         (page,) = rendered([diff])
         cells = re.findall(r"<td[^>]*>(.*?)</td>", page)
         at = cells.index("Registers")
-        self.assertEqual(cells[at - 1:at + 4], ["CS", "Registers", "49", "71", "22 registers"])
+        self.assertEqual(cells[at - 1:at + 4], ["CS", "Registers", "49", "71", "+22 registers"])
         self.assertIn(">worse<", cells[at + 5])
         for label, value in (("FS shader (21 instrs)", "22"), ("VS shader (11 instrs)", "12")):  # new, removed
             self.assertEqual(cells[cells.index(label) + 1], value)
