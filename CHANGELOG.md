@@ -37,6 +37,8 @@
   Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
   cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
   same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
+- `budget-cdf` compares the attempts that two models solve within a token budget, and
+  reports when a task subset changes which model leads.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
