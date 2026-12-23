@@ -93,6 +93,7 @@ button.tool:hover{color:var(--text)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px 18px;align-items:start}
 .fl{display:block;min-width:0}.fl b{display:block;font:700 12px 'JetBrains Mono',monospace;color:var(--text);margin-bottom:4px}.fl small{display:block;margin-top:3px;font-size:11.5px;line-height:1.4}
 .fl input+input{margin-top:6px}.fl.flag{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center}.fl.flag input{order:-1}.fl.flag b{margin:0}.fl.flag small{grid-column:2}
+.facts th,.facts td{text-align:left;vertical-align:top;overflow-wrap:anywhere}.facts th{white-space:nowrap;width:1%}.rest{margin-top:4px}.jobout .tw td{max-width:560px;white-space:normal}
 .opts{margin-top:12px}.opts .grid{margin-top:10px}.jobout{margin-top:14px}.jobout .hx{margin-bottom:8px;overflow-wrap:anywhere}.log.out{max-height:60vh}
 @media (prefers-reduced-motion:reduce){#splash{display:none}.pill.live{animation:none}}
 """
@@ -234,33 +235,36 @@ function anyView(v,title){if(v===null||v===undefined||v==='')return'';
     const cols=[...new Set(rows.flatMap(x=>Object.keys(x)))];return xTable(title,cols,rows.map(x=>cols.map(c=>cell(x[c]))))+more}
   if(typeof v!=='object')return xTable(title,['value'],[[cell(v)]]);
   const all=Object.entries(v),flat=all.filter(([,x])=>x===null||typeof x!=='object'),deep=all.filter(([,x])=>x!==null&&typeof x==='object');
-  return xTable(title,['field','value'],flat.map(([k,x])=>[esc(k),cell(x)]))+deep.map(([k,x])=>anyView(x,title?`${title} · ${k}`:k)).join('')}
-function restView(o,shown){return anyView(Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k))),'more')}
-function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):anyView(j,'result')}
+  deep.sort(([,a],[,b])=>Array.isArray(b)-Array.isArray(a));  // rows first, then what they rest on
+  return factTable(title,flat)+deep.map(([k,x])=>anyView(x,title?`${title} · ${k}`:k)).join('')}
+const factTable=(title,facts)=>facts.length?`${title?`<div class="hx">${esc(title)}</div>`:''}<table class="facts">${facts.map(([k,x])=>`<tr><th>${esc(k)}</th><td>${cell(x)}</td></tr>`).join('')}</table>`:'';
+function restView(o,shown){const h=anyView(restOf(o,shown),'');return h?`<details class="opts rest"><summary>more from this report</summary>${h}</details>`:''}
+function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):j&&typeof j==='object'&&!Array.isArray(j)?anyView(restOf(j,['schema','prov']),'')+restView(j,Object.keys(j).filter(k=>k!=='schema'&&k!=='prov')):anyView(j,'result')}
 function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
-  ${xTable('attribution',['component','label','value','unit','share','prov','note'],
-    (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||'')]))}
-  ${xTable('headroom',['label','value','ceiling','unit','prov','note'],
-    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),esc(h.prov||''),esc(h.note||'')]))}
-  ${xTable('compile',['target','label','value','unit','note'],
-    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.note||'')]))}
+  ${xTable('attribution',['component','label','value','unit','share','prov','note','source'],
+    (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||''),srcCell(a.src)]))}
+  ${xTable('headroom',['label','value','ceiling','unit','prov','note','source'],
+    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
+  ${xTable('compile',['target','label','value','unit','prov','note','source'],
+    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),srcCell(c.src)]))}
   ${kernelTable(r.kernels)}
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));
   return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))}
+const srcCell=s=>s?`<span title="${esc(s)}">${esc(String(s).split('/').pop())}</span>`:'';
 const dirTag=v=>v==='regression'||v==='worse'?`<span class="tag hot">${esc(v)}</span>`:v==='improvement'||v==='better'?`<span class="tag">${esc(v)}</span>`:esc(v||'');
 function diffTables(d){const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%'),kc=d.kernel_counters;
   const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
   return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
-  ${kc?`<div class="hx">${esc(kc.compared)} kernels compared · ${esc(kc.worse)} counters worse · ${esc(kc.better)} better</div>`:''}
-  ${kc?xTable('kernel counters',['kernel','counter','before','after','delta','delta %','direction'],
-    (kc.rows||[]).map(r=>[esc(r.kernel),esc(r.label),cell(r.before),cell(r.after),cell(r.delta),pct(r),dirTag(r.direction)]),hot(6)):''}
+  ${kc?`<div class="hx">${esc(kc.compared)} kernels compared · ${esc(kc.worse)} counters worse · ${esc(kc.better)} better${kc.in_order?`. ${esc(kc.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>`:''}
+  ${kc?xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
+    (kc.rows||[]).map(r=>[esc(r.kernel),esc(r.label),cell(r.before),cell(r.after),`${cell(r.delta)} ${esc(r.unit||'')}`,pct(r),dirTag(r.change)]),hot(6)):''}
   ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
     (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),hot(6))}
-  ${xTable('new in after',['component','label','value','unit'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.value),esc(r.unit||'')]))}
-  ${xTable('removed in after',['component','label','value','unit'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.value),esc(r.unit||'')]))}
-  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','rows'])},['schema','gate','deltas','new','removed'])}`}
+  ${xTable('new in after',['component','label','value','unit'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||'')]))}
+  ${xTable('removed in after',['component','label','value','unit'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||'')]))}
+  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','rows'])},['schema','gate','deltas','new','removed'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
 RENDER['coreglass/xray-report']=reportTables;RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------
@@ -289,7 +293,7 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
   if(opt.fields)main.sort((a,b)=>first.indexOf(a.name)-first.indexOf(b.name));
   return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name])).join('')}</div>
-  ${rest.length?`<details class="opts"><summary>${rest.length} more options of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
+  ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
   ${c.stdin?'<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command"></textarea></label>':''}
   <div class="actions"><button class="primary" type="submit">Run</button><button type="button" class="halt" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
@@ -301,10 +305,12 @@ function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields)
   return out}
 async function runCard(i){const c=cards[i],j=await keyed('/api/tools/run',{command:c.command,values:values(i),stdin:$(`#card${i} .stdin`)?.value||''});if(!j.error){c.job=j.id;showJob(i,j)}}
 async function stopCard(i){const j=await keyed('/api/tools/stop?id='+encodeURIComponent(cards[i].job),{});if(!j.error)showJob(i,j)}
+function errorView(j){const m=j.code===2&&j.errors.match(/\berror: ([^]*)/);  // argparse prints its usage before the reason
+  return m?`<div class="why joberror">${esc(m[1].trim())}</div><details class="opts"><summary>usage</summary><pre class="log">${esc(j.errors)}</pre></details>`:j.errors?`<pre class="log">${esc(j.errors)}</pre>`:''}
 function showJob(i,j){const box=$('#card'+i);if(!box||cards[i].job!==j.id)return;box.querySelector('.halt').hidden=!j.running;
   const state=j.running?`running · ${j.seconds} s`:`exit ${j.code} · ${j.seconds} s`;
   box.querySelector('.jobout').innerHTML=`<div class="hx"><code>${esc(j.line)}</code></div><div class="hx jobstate">${esc(state)} · files with a relative name are in ${esc(j.folder)}</div>
-  ${j.errors?`<pre class="log">${esc(j.errors)}</pre>`:''}${j.json!==undefined?resultView(j.json):j.text?`<pre class="log out">${esc(j.text)}</pre>`:''}`;
+  ${errorView(j)}${j.json!==undefined?resultView(j.json):j.text?`<pre class="log out">${esc(j.text)}</pre>`:''}`;
   if(j.running)setTimeout(async()=>{if($('#card'+i)===box&&cards[i].job===j.id){const n=await keyed('/api/tools/job?id='+encodeURIComponent(j.id));if(!n.error)showJob(i,n)}},500);
   else if(!j.done)api('/api/tools').then(m=>{menu.files=m.files;$('#files').innerHTML=m.files.map(f=>`<option value="${esc(f)}">`).join('')})}
 function openStage(k,html){if(st.mode!=='idle')return toast('stop the '+st.mode+' view first');screenKey=k;cards=[];$('#stage').innerHTML=html();$('#stage').scrollTop=0}

@@ -52,7 +52,7 @@ SCREENS = [
           "fields": ["baseline", "candidate", "--fail-on-regression"]},
          {"command": "xray", "title": "Price a before and after",
           "about": "Give the device once when both runs are on it, or twice: before, then after.",
-          "fields": ["--diff", "--device", "--tco-ref"]}]},
+          "fields": ["--diff", "--device", "--usd-per-kwh"]}]},
     {"id": "loops", "title": "GLM-5.4 and looped models", "about": "Loop passes, KV banks and exact weight sizes from a config.json.",
      "cards": [
          {"command": "roofline", "module": "config_stats", "title": "Speed limits of a model",
@@ -62,7 +62,13 @@ SCREENS = [
           "about": "Memory of the weights and of every KV bank at a context length.",
           "fields": ["--context-meter", "--context", "--memory-gb"]}]},
 ]
-JS = ""
+JS = r"""
+RENDER['coreglass/tco']=r=>{const refs=r.refs||[];
+  return xTable('cost, modeled from list prices and power',['device','tok/s','$ per hour','tokens per $',...refs.map(d=>`times the tokens per $ of ${d}`)],
+    (r.rows||[]).map(x=>[esc(x.device),cell(x.tok_s),cell(x.cost_per_hour_usd),cell(x.tokens_per_dollar),...refs.map(d=>cell(((x.vs||{})[d]||{}).effective_cluster_cost_multiplier))]),
+    (x,j)=>j>3?'hot':'')
+    +factTable('',Object.entries(r.assumptions||{}).filter(([,v])=>typeof v!=='object'))+restView(r,['rows','refs','schema'])};
+"""
 MODULES = ()
 
 

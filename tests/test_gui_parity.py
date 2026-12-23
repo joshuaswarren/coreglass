@@ -5,6 +5,7 @@ exceptions, and there must be none.
 """
 import argparse
 import ast
+import html
 import json
 import re
 import shutil
@@ -231,6 +232,75 @@ class Page(unittest.TestCase):
             self.assertEqual(subprocess.run(["node", "--check", str(path)], capture_output=True, text=True).stderr, "")
 
 
+# The script of the page, with an empty page around it. It prints what resultView makes of each JSON value on stdin.
+RENDER = """
+const el=new Proxy(function(){},{get:(t,k)=>k===Symbol.toPrimitive?()=>'':k==='value'?'':el,set:()=>true,apply:()=>el});
+Object.assign(globalThis,{document:{querySelector:()=>el,addEventListener(){}},location:{hash:'',pathname:'/'},sessionStorage:{},
+  history:{replaceState(){}},matchMedia:()=>({matches:true}),fetch:()=>new Promise(()=>{}),setInterval:()=>0});
+const fs=require('fs'),job=JSON.parse(fs.readFileSync(0,'utf8'));
+(0,eval)(job.script+';globalThis.pages=job=>job.map(resultView)');
+fs.writeSync(1,JSON.stringify(pages(job.reports)));process.exit(0)
+"""
+
+
+def rendered(reports):
+    """The HTML that the page shows for each report."""
+    script = re.search(r"<script>(.*)</script>", apppage.render(theme.get("synthwave")), re.S)[1]
+    with tempfile.TemporaryFile("w+") as out:
+        done = subprocess.run(["node", "-e", RENDER], input=json.dumps({"script": script, "reports": reports}), stdout=out,
+                              stderr=subprocess.PIPE, text=True, timeout=60)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+        out.seek(0)
+        return json.load(out)
+
+
+def texts(value):
+    """Every text in a report, but not the names of its fields."""
+    if isinstance(value, str):
+        return {value} - {""}
+    return set().union(*map(texts, value.values() if isinstance(value, dict) else value)) if isinstance(value, (dict, list)) else set()
+
+
+@unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+class Views(unittest.TestCase):
+    def missing(self, report, page):
+        shown = html.unescape(page)
+        # a record names its tool in each row, and the report lists the tools once. `counter` is the id behind the label
+        rows = [{k: v for k, v in row.items() if not k.startswith("tool") and k != "counter"} if isinstance(row, dict) else row
+                for key in ("attribution", "headroom", "compile", "flags", "deltas", "new", "removed") for row in report.get(key, [])]
+        return sorted(t for t in texts(rows) if t.split("/")[-1] not in shown and t not in shown)
+
+    def test_every_text_of_every_receipt_is_on_the_page(self):
+        reports = {p.name: xray.ingest([p]) for p in sorted(FIXTURES.iterdir()) if p.is_file()}
+        reports = {name: r for name, r in reports.items() if r["attribution"] or r["compile"] or r["headroom"]}
+        self.assertGreater(len(reports), 20)
+        for (name, report), page in zip(reports.items(), rendered(list(reports.values()))):
+            with self.subTest(receipt=name):
+                self.assertEqual(self.missing(report, page), [])
+
+    def test_a_shader_diff_shows_the_counters_and_which_got_worse(self):
+        line = "{} shader: {} instrs, 410 alu, {} gprs, 0 scratch, 1024 threads, 0 loops, 0:0 spills:fills\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("a", line.format("CS", 630, 49) + line.format("VS", 11, 12)), ("b", line.format("CS", 600, 71) + line.format("FS", 21, 22))):
+                (Path(tmp) / name).write_text(text)
+            diff = xray.diff(*(xray.ingest([Path(tmp) / name]) for name in "ab"))
+        (page,) = rendered([diff])
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", page)
+        at = cells.index("Registers")
+        self.assertEqual(cells[at - 1:at + 4], ["CS", "Registers", "49", "71", "22 registers"])
+        self.assertIn(">worse<", cells[at + 5])
+        for label, value in (("FS shader (21 instrs)", "22"), ("VS shader (11 instrs)", "12")):  # new, removed
+            self.assertEqual(cells[cells.index(label) + 1], value)
+
+    def test_a_report_of_any_other_command_is_shown_and_escaped(self):
+        report = {"schema": "coreglass/new/v1", "ok": False, "rows": [{"name": "<b>x</b>", "deep": {"a": [1]}}], "nothing": None, "list": [1, 2]}
+        (page,) = rendered([report])
+        self.assertNotIn("<b>x</b>", page)
+        for text in ("&lt;b&gt;x&lt;/b&gt;", "coreglass/new/v1", "false", "{&quot;a&quot;:[1]}", "nothing"):
+            self.assertIn(text, page)
+
+
 class served:
     """The app on a free port, with its data in a temporary folder."""
 
@@ -280,6 +350,18 @@ class Runner(unittest.TestCase):
             done = self.finish(app, job["id"])
             self.assertEqual((done["code"], done["errors"]), (0, ""))
             self.assertEqual(call(port, f"/api/tools/job?id={job['id']}", headers=key)[1]["json"], done["json"])
+
+    def test_a_diff_of_two_shader_logs_runs_with_the_json_box_ticked(self):
+        """The form asks for JSON by default, and --diff once refused --json."""
+        line = "CS shader: {} instrs, {} alu, {} gprs, 0 scratch, 1024 threads, 0 loops, 0:0 spills:fills\n"
+        with served() as (app, port):
+            for name, numbers in (("a.log", (630, 410, 49)), ("b.log", (600, 400, 71))):
+                (appmod.DATA / "xray" / name).write_text(line.format(*numbers))
+            files = [str(appmod.DATA / "xray" / name) for name in ("a.log", "b.log")]
+            _, job = call(port, "/api/tools/run", {"command": "xray", "values": {"--diff": files, "--json": True}}, {"X-Coreglass-Key": app.key})
+            done = self.finish(app, job["id"])
+            self.assertEqual((done["code"], done["errors"]), (0, ""))
+            self.assertEqual([(r["counter"], r["before"], r["after"]) for r in done["json"]["kernel_counters"]["rows"]][0], ("registers", 49, 71))
 
     def test_a_wrong_value_shows_the_message_of_the_command(self):
         with served() as (app, port):
