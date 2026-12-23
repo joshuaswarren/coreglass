@@ -37,6 +37,9 @@
   Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
   cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
   same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
+- `xray` reads the receipt that `roofline --model --emit` writes
+  (`coreglass/model-roofline/v1`). It gives the decode and prefill floors,
+  computed again from the saved rates.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
@@ -91,6 +94,18 @@
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `roofline --model` stopped with a traceback on a calibration file that holds
+  no JSON object. It is refused now.
+- `roofline --model` left attention over the context out of the decode FLOP of a
+  model without KV banks, and the recurrent states of a hybrid out of the decode
+  bytes. `fused-pass model` counted both. One decode row now costs the same in
+  both: a hybrid reads two times its state size more for each token.
+- `roofline --model` and `fused-pass model` gave floors for more context than the
+  model takes. They refuse it now (1,048,576 tokens for GLM-5.4).
+- A GLM `config.json` with a malformed field stopped with a traceback, and one
+  that names 10 million layers or loop cycles ran for minutes. Each is refused
+  now: text for `quantization_config` or `max_position_embeddings`, a number for
+  `indexer_types`, more experts for a token than there are.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
