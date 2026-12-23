@@ -302,6 +302,8 @@ Recognized receipts (sniffed by content, any mix in one call):
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
 | mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
+| coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
+| neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |
 | cuda-xray | `llmprobe --out` (`cuda-xray-llmprobe/1`) | paired ABBA endpoint probe: per-arm decode tok/s, TTFT and wall medians, primary-metric verdict and refusal/parity/drift flags |
 | cuda-xray | `pick --out` (`cuda-xray-pick/3`) | palindromic ABBA variant pick: per-candidate paired speedup vs baseline with significance, winner verdict and refusal flags |
 | cuda-xray | pick cache `pick.json` (`cuda-xray-pick-cache/3`) | per-SM index of cached pick winners |
