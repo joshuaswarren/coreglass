@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import attn_grad, batch_parity, budget_cdf, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
+from . import attn_grad, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -638,6 +638,26 @@ def _budget_parser(sub):
     bc.add_argument("--json", action="store_true", help="print the JSON receipt")
     bc.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     bc.set_defaults(fn=lambda a: _emit_report(a, bc, lambda: budget_cdf.inspect(a.path, a.budget), budget_cdf.describe))
+
+
+def _compression_parsers(sub):
+    """`hard-strata` and `mtp-audit` (Workbook #333)."""
+    hs = sub.add_parser("hard-strata", help="does a mean score hide a loss on hard reasoning? Compares each stratum of "
+                                            "benchmarks with the whole set (Workbook #333); exit 1 on findings")
+    hs.add_argument("path", type=Path, metavar="SCORES.json",
+                    help='{"arms": [BASE, CANDIDATE, ...], "benchmarks": [{"benchmark", "stratum", "scores"}]}')
+    hs.add_argument("--floor", type=_positive_float, metavar="F",
+                    help=f"share of the base's score that every stratum must keep (default {hard_strata.FLOOR})")
+    ma = sub.add_parser("mtp-audit", help="did an export drop the multi-token-prediction (MTP) head? Reads headers and "
+                                          "config.json only (Workbook #333); exit 1 on findings")
+    ma.add_argument("path", type=Path, metavar="MODEL", help="safetensors model directory, or a .gguf file")
+    ma.add_argument("--parent", type=Path, metavar="ORIGINAL",
+                    help="the model it was made from; finds a head that was removed together with its config entry")
+    for parser in (hs, ma):
+        parser.add_argument("--json", action="store_true", help="print the JSON receipt")
+        parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    hs.set_defaults(fn=lambda a: _emit_report(a, hs, lambda: hard_strata.inspect(a.path, a.floor), hard_strata.describe))
+    ma.set_defaults(fn=lambda a: _emit_report(a, ma, lambda: mtp_audit.inspect(a.path, a.parent), mtp_audit.describe))
 
 
 def _race_parsers(sub):
@@ -1573,6 +1593,7 @@ def main(argv=None):
 
     _race_parsers(sub)
     _budget_parser(sub)
+    _compression_parsers(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
