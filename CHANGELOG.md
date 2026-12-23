@@ -7,6 +7,13 @@
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
+- The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
+  `requant-audit`, with every option of each. A report starts with its findings
+  in words. The tables mark the sweep that holds a score matrix, the gradient
+  that differs, the stream with its first difference and where it fell, the
+  tensor on a coarse lattice, and the sealed unit that changed. A declared
+  requantization is shown and not marked. It replaces the screen "Attention
+  gradient and batch parity".
 - `attn-grad` reads the peak memory of an attention backward pass at a short and
   a long length and says whether the pass holds a full score matrix, and how many
   at least. It compares the gradient of each batch slice with the gradient of a

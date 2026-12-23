@@ -714,6 +714,8 @@ It exits `1` on a finding and `2` on bad input.
 
 Two gates for an engine that batches streams and keeps weights or caches as quantized codes (Workbook #332). Both read
 receipts and files. Neither runs a model.
+In the app, the **Receipt checks** screen has both, with every option. It shows the findings first, and then the tables
+with the stream, the tensor or the sealed unit of each finding marked.
 
 `batch-parity` checks that each stream decodes the same in a mixed batch as it does alone. A batch is mixed when its
 members change while it runs: a stream joins, a stream finishes, a long prompt is prefilled among decoders.
@@ -839,6 +841,8 @@ Both exit `1` on a finding and `2` on bad input.
 
 `attn-grad` checks an attention backward pass for two faults that a forward test does not show (Workbook #335). It
 reads a receipt. It runs no model.
+In the app, it is on the **Receipt checks** screen, which marks the sweep that holds a score matrix and each gradient
+that differs from its copy's.
 
 The first fault is a backward pass that falls back to the unfused graph and holds every score at once. The receipt
 gives the peak memory of one forward and backward call at a short length and at a long one. Memory that grows as

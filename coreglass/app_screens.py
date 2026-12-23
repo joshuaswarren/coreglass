@@ -20,7 +20,7 @@ To add screens in a file of their own, write a module with SCREENS and JS and pu
 
 from importlib.util import find_spec
 
-from . import app_budget
+from . import app_budget, app_checks
 
 SCREENS = [
     {"id": "shaders", "title": "Shader counters", "about": "What the compiler made of each shader, and what a change did to it.",
@@ -39,13 +39,6 @@ SCREENS = [
           "fields": ["paths", "--top"]},
          {"command": "xray", "module": "exl3_kernels", "title": "Compare two runs", "about": "The same kernels before and after.",
           "fields": ["--diff", "--ci-gate"]}]},
-    {"id": "parity", "title": "Attention gradient and batch parity",
-     "about": "Does the backward pass keep a full score matrix, and does a stream give the same tokens inside a batch?",
-     "cards": [
-         {"command": "attn-grad", "title": "Attention backward pass", "about": "Finds an O(L^2) score matrix, and a slice of a "
-          "batch that differs from its solo run.", "fields": ["path", "--tol"]},
-         {"command": "batch-parity", "title": "Mixed batch against solo runs", "about": "Compares each stream token by token.",
-          "fields": ["path", "--tol-nats"]}]},
     {"id": "cost", "title": "Cost", "about": "Tokens per dollar and tokens per watt, against other devices.",
      "cards": [
          {"command": "tco", "title": "One rate, many devices", "about": "The cost multipliers of a measured rate.",
@@ -71,7 +64,7 @@ RENDER['coreglass/tco']=r=>{const refs=r.refs||[];
     (x,j)=>j>3?'hot':'')
     +factTable('',Object.entries(r.assumptions||{}).filter(([,v])=>typeof v!=='object'))+restView(r,['rows','refs','schema'])};
 """
-MODULES = (app_budget,)
+MODULES = (app_budget, app_checks)
 
 
 def screens(have):
