@@ -513,6 +513,22 @@ class View(unittest.TestCase):
         self.assertIn("no EXL3 tensor in the file", words(empty))
         self.assertEqual(tiles(empty), [("0", "findings", False)])
 
+    def test_an_exl3_model_with_part_of_its_labels_says_what_was_not_compared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tra.exl3_model(Path(tmp) / "m", tra.exl3_layers(4))  # no bits and no head_bits in the label
+            said = json.loads((root / "quantization_config.json").read_text())
+            del said["tensor_storage"][tra.Exl3.Q]
+            (root / "quantization_config.json").write_text(json.dumps(said))
+            report = json_copy(requant_audit.inspect(root))
+        exl = report["exl3"]
+        self.assertEqual((exl["tensors"], exl["tensors_labelled"], exl["bits_label"], exl["head_bits_label"], report["findings"]),
+                         (5, 4, None, None, []))
+        (page,) = gui.rendered([report])
+        self.assertEqual(cells(page)[3:10], ["4 of 5", "without the output layer", "4", "no label", "in the output layer", "6", "no label"])
+        self.assertIn("quantization_config.json lists 4 of them: the bits of the others are not compared", words(page))
+        self.assert_calm(page)
+        self.assert_whole(report, page)
+
     def test_a_tensor_with_a_finding_is_shown_however_many_tensors_the_file_has(self):
         report = requant(*([[1, 2, 3, 4, 5, 6, 7, 8]] for _ in range(520)), from_4_bits())
         self.assertEqual((len(report["tensors"]), report["tensors"][-1]["name"]), (521, "kv"))
