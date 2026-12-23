@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from coreglass import tco_diff
+from coreglass import eval as evaluator
+from coreglass import tco, tco_diff, xray
 from coreglass.__main__ import main
 
 
@@ -30,7 +31,7 @@ FLEET = [
 
 class DeviceKey(unittest.TestCase):
     def test_fleet_aliases_normalize(self):
-        self.assertEqual(tco_diff.device_key("Apple M4 Max"), "apple-silicon")
+        self.assertEqual(tco_diff.device_key("Apple M4 Max"), "apple-m4-max")
         self.assertEqual(tco_diff.device_key("apple silicon"), "apple-silicon")
         self.assertEqual(tco_diff.device_key("Intel Arc Pro B60"), "arc-b60")
         self.assertEqual(tco_diff.device_key("Radeon RX 9070 (gfx1201)"), "rx-9070")
@@ -42,6 +43,12 @@ class DeviceKey(unittest.TestCase):
         # "arc pro b60" must beat the shorter "b60"; "dgx spark" beats "spark".
         self.assertEqual(tco_diff.device_key("an Arc Pro B60 card"), "arc-b60")
 
+    def test_different_products_never_share_a_key(self):
+        for name, want in (("Apple M1", "apple-m1"), ("apple_m5", "apple-m5"), ("m5-max", "apple-m5-max"),
+                           ("Mac Studio (M1 Ultra)", "apple-m1-ultra"), ("Apple M5, 10 GPU cores", "apple-m5"),
+                           ("AMD Radeon RX 9070 XT", "rx-9070-xt"), ("rx_9070", "rx-9070")):
+            self.assertEqual(tco_diff.device_key(name), want, name)
+
     def test_unknown_device_keeps_its_own_slug(self):
         self.assertEqual(tco_diff.device_key("Frobnicate X9"), "frobnicate-x9")
 
@@ -50,7 +57,7 @@ class LoadReceipt(unittest.TestCase):
     def test_rows_keyed_and_derived(self):
         with tempfile.TemporaryDirectory() as tmp:
             got = tco_diff.load_receipt(write(tmp, "r.json", receipt(FLEET, "base")))
-        self.assertEqual(set(got["rows"]), {"apple-silicon", "arc-b60", "rx-9070",
+        self.assertEqual(set(got["rows"]), {"apple-m4-max", "arc-b60", "rx-9070",
                                             "rtx-5060-ti", "gb10"})
         b60 = got["rows"]["arc-b60"]
         self.assertAlmostEqual(b60["tok_per_usd"], 40.0 / 500)
@@ -96,7 +103,7 @@ class Diff(unittest.TestCase):
              map(lambda d: tco_diff._device_row(d, "c"), FLEET[1:3])}}
         report = tco_diff.diff(b, c)
         by_key = {r["key"]: r for r in report["rows"]}
-        self.assertEqual(by_key["apple-silicon"]["status"], "removed")
+        self.assertEqual(by_key["apple-m4-max"]["status"], "removed")
         self.assertEqual(by_key["rx-9070"]["status"], "new")
         self.assertEqual(by_key["arc-b60"]["status"], "flat")
         self.assertTrue(report["ok"])
@@ -119,10 +126,109 @@ class Diff(unittest.TestCase):
             {"label": "b", "rows": {r["key"]: r for r in map(lambda d: tco_diff._device_row(d, "b"), FLEET)}},
             {"label": "c", "rows": {r["key"]: r for r in map(lambda d: tco_diff._device_row(d, "c"), FLEET)}})
         self.assertEqual([r["key"] for r in report["rows"]],
-                         ["apple-silicon", "arc-b60", "rx-9070", "rtx-5060-ti", "gb10"])
+                         ["apple-m4-max", "arc-b60", "rx-9070", "rtx-5060-ti", "gb10"])
+
+
+M1 = {"device": "Apple M1", "price_usd": 400, "decode_tok_s": 20}
+M5_MAX = {"device": "Apple M5 Max", "price_usd": 3500, "decode_tok_s": 100}
+
+
+class DistinctMachines(unittest.TestCase):
+    def load(self, *devices):
+        with tempfile.TemporaryDirectory() as tmp:
+            return tco_diff.load_receipt(write(tmp, "r.json", receipt(list(devices))))
+
+    def test_two_apple_chips_both_survive(self):
+        self.assertEqual(list(self.load(M1, M5_MAX)["rows"]), ["apple-m1", "apple-m5-max"])
+
+    def test_one_chip_is_not_the_baseline_of_another(self):
+        report = tco_diff.diff(self.load(M1), self.load(M5_MAX))
+        self.assertEqual([r["status"] for r in report["rows"]], ["removed", "new"])
+        self.assertIsNone(report["worst_regression_pct"])
+        self.assertEqual(report["compared"], 0)
+        self.assertFalse(report["ok"])  # nothing was compared, so nothing passed
+
+    def test_a_repeated_device_is_kept_and_paired_in_order(self):
+        slow = dict(M1, decode_tok_s=10)
+        report = tco_diff.diff(self.load(M1, M1), self.load(M1, slow))
+        self.assertEqual([(r["device"], r["status"]) for r in report["rows"]],
+                         [("Apple M1", "flat"), ("Apple M1 #2", "regressed")])
+
+
+class CoreglassReceipts(unittest.TestCase):
+    """What `tco`, `eval --device` and `xray --device` write, `tco-diff` reads."""
+
+    def load(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            return tco_diff.load_receipt(write(tmp, "r.json", data))
+
+    def tco(self, *rates, device="gb10", **kw):
+        rows = [{"label": label, **tco.tco_row(rate, device, **kw)} for label, rate in rates]
+        return self.load(tco.tco_receipt(rows, **kw))
+
+    def test_modeled_rows_compare_on_tokens_per_dollar(self):
+        report = tco_diff.diff(self.tco(("decode", 60.0), ("prefill", 900.0)),
+                               self.tco(("decode", 45.0), ("prefill", 990.0)))
+        self.assertEqual(report["cost_basis"], "hourly")
+        self.assertEqual(report["compared"], 2)
+        self.assertEqual([(r["key"], r["status"]) for r in report["rows"]],
+                         [("gb10/decode", "regressed"), ("gb10/prefill", "improved")])
+        self.assertAlmostEqual(report["worst_regression_pct"], -25.0, places=3)
+        text = tco_diff.markdown(report)
+        self.assertIn("base tokens/$", text)
+        self.assertNotIn("tok/s per $", text)
+
+    def test_a_price_list_is_labeled_as_rate_per_dollar_of_price(self):
+        side = self.load(receipt(FLEET))
+        self.assertIn("base tok/s per $", tco_diff.markdown(tco_diff.diff(side, side)))
+
+    def test_xray_report_is_read_from_its_tco_block(self):
+        report = xray.build_report([{"tool": "demo", "kind": "k", "headroom": [], "flags": [],
+                                     "meta": {"device": "GB10"}, "attribution": [
+                                         {"component": "gpu", "label": "decode", "value": 50.0,
+                                          "unit": "tok/s", "src": "mem:demo", "prov": "measured"}]}], [])
+        self.assertEqual(report["devices"], ["GB10"])  # names only: this used to load as zero devices
+        self.assertEqual(self.load(report)["rows"]["gb10/decode"]["decode_tok_s"], 50.0)
+
+    def test_eval_receipt_is_read_from_its_tco_block(self):
+        run = {"label": "llm", "result": {"decode_tok_s": 45.0}}
+        got = evaluator.eval_receipt({"schema": "coreglass/eval/v1"}, ([run], [], [], "h"), tco_device="apple_m2")
+        self.assertEqual(self.load(got)["rows"]["apple-m2/llm"]["decode_tok_s"], 45.0)
+
+    def test_a_changed_cost_model_is_not_a_regression(self):
+        report = tco_diff.diff(self.tco(("decode", 60.0)), self.tco(("decode", 63.0), amort_hours=8760))
+        self.assertEqual(report["rows"][0]["status"], "improved")
+        self.assertLess(report["rows"][0]["deltas"]["tokens_per_dollar_pct"], 0)
+        self.assertIn("judged on tok/s", report["notes"][0])
+
+    def test_a_price_list_against_modeled_rows_is_judged_on_rate(self):
+        price = self.load(receipt([{"device": "GB10", "price_usd": 3999, "decode_tok_s": 60.0}]))
+        report = tco_diff.diff(price, self.tco((None, 50.0)))
+        self.assertEqual((report["cost_basis"], report["metric"]), ("mixed", "decode_tok_s"))
+        self.assertAlmostEqual(report["worst_regression_pct"], -100 / 6, places=3)
+        self.assertIn("price devices differently", tco_diff.markdown(report))
+
+    def test_receipts_without_any_device_are_refused(self):
+        for data in ({"devices": ["Apple M5"]}, {"devices": []}, {"tco": {"rows": []}}, [], {"rows": [{"device": "gb10"}]}):
+            with self.assertRaises(tco_diff.ReceiptError):
+                self.load(data)
 
 
 class Cli(unittest.TestCase):
+    def test_gate_fails_when_it_compared_nothing(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        with tempfile.TemporaryDirectory() as tmp:
+            b = write(tmp, "b.json", receipt(FLEET[:1]))
+            c = write(tmp, "c.json", receipt(FLEET[1:2]))
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                main(["tco-diff", b, c])  # without a gate it is only a report
+                with self.assertRaises(SystemExit) as cm:
+                    main(["tco-diff", b, c, "--fail-on-regression", "50"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertIn("checked nothing", err.getvalue())
+
     def test_markdown_and_json(self):
         import io
         from contextlib import redirect_stdout

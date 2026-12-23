@@ -5149,13 +5149,81 @@ def _diff_fold(rows):
     return row
 
 
-def diff(before, after, top=10):
+def _diff_tco(bmap, amap, devices, tco_kw, top):
+    """Matched tok/s rows with tokens per dollar on both sides, or None when neither
+    side names a device. Always priced afresh, so both sides share one set of
+    assumptions even when a saved report was written with others."""
+    named = [tco.device_for_profile(d) for d in devices or ()]
+    if None in named:
+        raise ValueError(f"unknown TCO device or hardware profile {devices[named.index(None)]!r}; "
+                         f"known devices: {', '.join(tco.device_names())}")
+
+    def device(row, side):
+        return named[side] if named else tco.device_for_profile((row.get("tco") or {}).get("device"))
+
+    rows, unpriced, seen = [], 0, bool(named)
+    for key, b_rows in bmap.items():
+        a_rows = amap.get(key) or []
+        if not a_rows or not any(r.get("unit") == "tok/s" for r in b_rows + a_rows):
+            continue
+        b, a = b_rows[0], a_rows[0]
+        b_dev, a_dev = device(b, 0), device(a, 1)
+        seen = seen or bool(b_dev or a_dev)
+        b_rate, a_rate = _tok_s_rate(b), _tok_s_rate(a)
+        # repeated rows would have to be summed or picked from: neither is a measured rate
+        if len(b_rows) > 1 or len(a_rows) > 1 or None in (b_dev, a_dev, b_rate, a_rate):
+            unpriced += 1
+            continue
+        rows.append({"label": a.get("label"), "component": a.get("component"),
+                     "tool_kind": a.get("tool_kind") or a.get("tool"),
+                     **tco.compare(b_rate, b_dev, a_rate, a_dev, **tco_kw)})
+    if not seen:
+        return None
+    rows.sort(key=lambda r: (-abs(math.log(r["multiplier"])) if r["multiplier"] > 0 else -math.inf,
+                             str(r["label"])))
+    assumptions = tco.tco_receipt([], **tco_kw)["assumptions"]
+    assumptions["multiplier"] = "tokens_per_dollar(after) / tokens_per_dollar(before), both rates measured"
+    return {"prov": "modeled", "assumptions": assumptions, "matched": len(rows), "unpriced": unpriced,
+            "rows": rows[:top]}
+
+
+def _diff_tco_markdown(block):
+    if not block:
+        return []
+    lines = ["", "## Throughput per dollar (modeled)", ""]
+    if block["rows"]:
+        a = block["assumptions"]
+        lines += [(f"tok/s is measured on both sides; $ is modeled ({a['amortization_hours']} h write-off, "
+                   f"${a['usd_per_kwh']:g}/kWh)."), "",
+                  "| label | device | tok/s | change | tokens/$ | change | multiplier | reading |",
+                  "|---|---|---|---|---|---|---|---|"]
+    for r in block["rows"]:
+        b, a = r["before"], r["after"]
+        device = b["device"] if b["device"] == a["device"] else f"{b['device']} -> {a['device']}"
+        lines.append(f"| {_cell(r['label'])} | {device} | {b['tok_s']:g} -> {a['tok_s']:g} | {r['tok_s_pct']:+g}% | "
+                     f"{b['tokens_per_dollar']:,.0f} -> {a['tokens_per_dollar']:,.0f} | "
+                     f"{r['tokens_per_dollar_pct']:+g}% | x{r['multiplier']:g} | {r['reading']} |")
+    if block["matched"] > len(block["rows"]):
+        lines += ["", f"{block['matched'] - len(block['rows'])} more rows not shown (--top)."]
+    if block["unpriced"]:
+        lines += ["", (f"{block['unpriced']} matched tok/s rows are not priced: a side has no known device, "
+                       "no positive rate, or repeats the row. Name the devices with --device BEFORE --device AFTER.")]
+    elif not block["rows"]:
+        lines.append("No tok/s row appears on both sides, so there is nothing to price.")
+    return lines
+
+
+def diff(before, after, top=10, devices=None, tco_kw=None):
     """Before/after view of two xray reports (`coreglass/xray-diff/v1`): matched
     attribution rows ranked by absolute value delta with a direction tag
     (regression for time going up, improvement for rates going up), rows only
     in `after` as `new`, rows only in `before` as `removed`, and per-unit value
     totals. Rows whose value did not move count under `unchanged` and stay out
-    of the ranked list; `top` bounds each emitted list."""
+    of the ranked list; `top` bounds each emitted list.
+
+    `devices` is the (before, after) pair of TCO devices or hardware profiles;
+    without it each side's own device metadata is used. A priced diff gains a
+    `tco` block. It never feeds the CI gate, which judges measured values only."""
     top = 10 if top is None else max(int(top), 1)
 
     def _num(v):
@@ -5166,6 +5234,7 @@ def diff(before, after, top=10):
         bmap.setdefault(_diff_key(r), []).append(r)
     for r in after.get("attribution", []):
         amap.setdefault(_diff_key(r), []).append(r)
+    tco_block = _diff_tco(bmap, amap, devices, tco_kw or {}, top)
     bmap = {k: _diff_fold(v) for k, v in bmap.items()}
     amap = {k: _diff_fold(v) for k, v in amap.items()}
 
@@ -5231,7 +5300,8 @@ def diff(before, after, top=10):
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             "value_totals": totals,
-            **({"metal_counters": counters} if counters else {})}
+            **({"metal_counters": counters} if counters else {}),
+            **({"tco": tco_block} if tco_block else {})}
 
 
 def _gate_worst(deltas):
@@ -5273,6 +5343,7 @@ def diff_markdown(d, title="xray diff"):
     tools_a = ", ".join(d["after"].get("tools") or []) or "?"
     lines.append(f"before: {tools_b}  |  after: {tools_a}")
     lines += metal_counters.compare_markdown(d.get("metal_counters") or [])
+    lines += _diff_tco_markdown(d.get("tco"))
     lines.append("")
     lines.append("| delta | direction | unit | component | label | before | after | share delta |")
     lines.append("|---|---|---|---|---|---|---|---|")
@@ -5365,7 +5436,7 @@ def markdown(report, title="xray"):
         refs = list(tco_block.get("refs") or [])
         lines.append("## Throughput per dollar (modeled)")
         lines.append("tok/s is measured; $/hr, tokens/$ and the multipliers are modeled against "
-                     + ", ".join(refs) + ".")
+                     + ", ".join(refs) + " at the same tok/s, so a multiplier is a cost-per-hour ratio.")
         lines.append("| tok/s | device | $/hr | tokens/$ | " + " | ".join(f"vs {r}" for r in refs)
                      + " | label | src |")
         lines.append("|" + "---|" * (6 + len(refs)))

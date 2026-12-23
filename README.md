@@ -220,17 +220,28 @@ coreglass xray cuda-analyze.json metal-analyze.json cpu-receipt.json shaderdb.lo
 coreglass xray gpu-profile.ndjson ane-run.log plan.json      # a Vulkan trace, ANE timings, an ANE compile plan
 coreglass xray --validate report.json                       # check a saved report against the JSON contract
 coreglass xray llmprobe.json --device rx9070                # measured tok/s + modeled tokens/$ multipliers
+coreglass xray --diff m5.json rx.json --device apple_m5 --device rx9070 --compare   # which one is cheaper per token
 ```
 
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
-and the effective cluster-cost multiplier against the H100/GB300 references (a top-level `tco` block states the
+and the effective cluster-cost multiplier against the H100/GB300 references, taken at the same tok/s: it is a
+cost-per-hour ratio, and the reference's own speed is not measured (a top-level `tco` block states the
 assumptions once; `--tco-ref`, `--amortization-hours` must be >= 1, `--usd-per-kwh` must be >= 0, and both
 override the defaults). NAME takes a TCO device key or the exact hardware-profile name/stem listed in the cost
 table (`apple_m1`/`apple_m2`/`apple_m5`, `b60`, `rx9070`, `rx7600`, `gb10`, `rtx_5060_ti`); a tier variant the
 table does not price (an Ultra or Max Mac, an H100 PCIe/NVL) is refused instead of borrowing its family's base
 price, and a receipt with no positive tok/s row gets an empty, flagged block rather than a fabricated multiplier.
 Without `--device`, a receipt's own device/chip metadata resolves the profile when it matches.
+
+With `--diff`, both rates are measured, so the multiplier is a real comparison: tokens per dollar after / before.
+Name one device when both sides ran on it, or two (before, then after). A faster device can still cost more per
+token, and the diff says so. `--ci-gate` never judges these modeled numbers. To gate on them, save each side with
+`xray --device NAME --json` (or `eval --device`, or `tco --json`) and run
+`coreglass tco-diff before.json after.json --fail-on-regression 5`. `tco-diff` pairs rows by device and label, and
+exits 3 when nothing was measured on both sides. It also reads price lists
+(`{"devices": [{"device", "price_usd", "decode_tok_s", "watts"}]}`), where the metric is tok/s per dollar of purchase
+price.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
