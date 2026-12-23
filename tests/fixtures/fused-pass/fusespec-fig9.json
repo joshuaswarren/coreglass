@@ -2,7 +2,7 @@
 {
  "schema": "coreglass/fused-pass-sweep/v1",
  "prov": "replay",
- "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "source": "arXiv 2612.37709v1, Figure 9 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
  "device": "NVIDIA GB200, one GPU",
  "model": "Qwen3-8B FP8",
  "proposal": 16,
@@ -25,7 +25,7 @@
 {
  "schema": "coreglass/fused-pass-sweep/v1",
  "prov": "replay",
- "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "source": "arXiv 2612.37709v1, Figure 9 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
  "device": "NVIDIA GB200, one GPU",
  "model": "Qwen3-14B FP8",
  "proposal": 16,
@@ -48,7 +48,7 @@
 {
  "schema": "coreglass/fused-pass-sweep/v1",
  "prov": "replay",
- "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "source": "arXiv 2612.37709v1, Figure 9 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms. The figure plots M = 1 to 5; the paper's micro-verifier profile (Table 8) covers M = 1 and 2 for this model",
  "device": "NVIDIA GB200, one GPU",
  "model": "Qwen3.8-27B FP8",
  "proposal": 16,
@@ -71,7 +71,7 @@
 {
  "schema": "coreglass/fused-pass-sweep/v1",
  "prov": "replay",
- "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "source": "arXiv 2612.37709v1, Figure 9 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
  "device": "NVIDIA GB200, one GPU",
  "model": "Gemma4-26B-A4B FP8",
  "proposal": 16,
