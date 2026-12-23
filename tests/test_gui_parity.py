@@ -308,6 +308,22 @@ class Views(unittest.TestCase):
         for label, value in (("FS shader (21 instrs)", "22"), ("VS shader (11 instrs)", "12")):  # new, removed
             self.assertEqual(cells[cells.index(label) + 1], value)
 
+    def test_a_diff_shows_the_counter_gate_points_and_kernels_without_a_counterpart(self):
+        def row(change, **more):
+            return {"kernel": "k", "label": "Occupancy", "unit": "%", "before": 80, "after": 60, "delta": -20, "delta_pct": -25.0, "change": change, **more}
+
+        counters = {"compared": 1, "unchanged": 0, "worse": 1, "better": 0, "moved": 1, "in_order": 0, "only_before": 2, "only_after": 3,
+                    "rows": [row("worse")]}
+        diff = {"schema": "coreglass/xray-diff/v1", "deltas": [], "new": [], "removed": [], "kernel_counters": counters}
+        why = "'k' occupancy 80% -> 60%"
+        tripped, clear = rendered([{**diff, "counter_gate": {"threshold": 5, "tripped": True, "why": why}},
+                                   {**diff, "counter_gate": {"threshold": 50, "tripped": False, "why": None}}])
+        self.assertIn("COUNTER GATE TRIPPED — " + html.escape(why, quote=False), tripped)
+        self.assertIn("counter gate clear at 50%", clear)
+        self.assertNotIn("TRIPPED", clear)
+        for text in ("<td class=\"\">80%</td>", "<td class=\"\">-20 points</td>", "No counterpart: 2 only before, 3 only after"):
+            self.assertIn(text, tripped)
+
     def test_a_report_of_any_other_command_is_shown_and_escaped(self):
         report = {"schema": "coreglass/new/v1", "ok": False, "rows": [{"name": "<b>x</b>", "deep": {"a": [1]}}], "nothing": None, "list": [1, 2]}
         (page,) = rendered([report])

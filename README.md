@@ -262,7 +262,8 @@ judged, because unrolling and larger tiles raise them on purpose.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when no kernel could be compared. It also judges the measured
-  Metal counters below. `--ci-gate` keeps judging times and rates only.
+  Metal counters below. `--ci-gate` keeps judging times and rates only. The app's X-Ray diff has a box for each gate
+  and lists the counters that moved.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
 - Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:
@@ -293,6 +294,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
+| omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
 | llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
@@ -1013,6 +1015,50 @@ attempt and the tokens per solved attempt.
   breaks on one model's hard tasks removes exactly those. A task never graded for either model is counted, not reported.
 - A tie on one of the two sets is not a flip. A flip can also be noise: read the 95% interval beside it, which is paired
   by task. The command exits `1` on findings.
+
+## Checks for a compressed model
+
+Two checks for a model that was pruned, merged or converted (Workbook #333). Both exit `1` on findings and take `--json`.
+
+`coreglass hard-strata scores.json` compares it with the original on each group of benchmarks. Most benchmarks are
+easier than the hard reasoning ones, so one mean over all of them can stay high while those collapse:
+
+```
+$ coreglass hard-strata nested-moe.json --floor 0.8
+mean score in percent against teacher; floor 80% of it
+64 experts:
+  all      9 benchmarks   73.1 ->  60.6  (-12.5)  keeps  82.9%
+  other    7 benchmarks   78.5 ->  71.2  (-7.4)  keeps  90.6%
+  hard     2 benchmarks   54.2 ->  23.6  (-30.6  95% -36.8 to -24.3)  keeps  43.6%  BELOW FLOOR
+hidden-loss: 64 experts keeps 82.9% of teacher over all benchmarks but 43.6% on hard, below the floor of 80%
+```
+
+These are the published scores of Nested-MoE (arXiv:2612.37744) for Qwen3.5-35B-A3B. The input is
+
+```json
+{"arms": ["teacher", "64 experts"],
+ "benchmarks": [{"benchmark": "GPQA-Diamond", "stratum": "hard", "samples": 198, "chance": 25,
+                 "scores": {"teacher": 75.25, "64 experts": 37.88}},
+                {"benchmark": "MMStar", "stratum": "other", "scores": {"teacher": 78.71, "64 experts": 74.43}}]}
+```
+
+- Scores are percentages. You choose the strata; choose them before you see the candidate's scores. The floor is 90% of
+  the original's score unless you set `--floor`.
+- `samples` gives a 95% interval. It treats the two runs as independent, so it is too wide rather than too narrow.
+- `chance` is what guessing scores. `at-chance` means the candidate does no better, and a score well below it usually
+  means missing or cut-off answers. `no-headroom` means the original itself only guesses, so the benchmark cannot show a loss.
+- `reversed` is a candidate that leads overall but trails on a stratum. `not-scored` names a benchmark that one side lacks.
+
+`coreglass mtp-audit MODEL --parent ORIGINAL` tells whether the multi-token-prediction (MTP) head is still there. Many
+tools load a model without it and save it that way. The answers stay the same, but speculative decoding with the head no
+longer works, and the export looks smaller than pruning made it. It reads headers and `config.json` only.
+
+- `dropped`: the config declares a head that the file does not have. `partial`: it has fewer MTP layers than declared.
+- `dropped-from-parent`: the head and its config entry are both gone, or the original never declared it. Only `--parent`
+  can show this.
+- `undeclared`: the tensors are there but the config says 0.
+- MODEL is a safetensors directory or a GGUF file. A model with missing shards is refused, because a missing head would
+  prove nothing. That the head is present does not show that it works.
 
 ## Output
 
