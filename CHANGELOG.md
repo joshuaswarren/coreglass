@@ -86,6 +86,10 @@
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `xray --audit-gguf` knows NVFP4, Q1_0, Q2_0, F8_E4M3 and PTQ1_0. It gave a file of
+  NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
+  mixed file. A type it does not know is now a warning, and such a file is not
+  ranked against others. `requant-audit --resident-bytes` accepts these types too.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,

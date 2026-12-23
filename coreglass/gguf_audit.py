@@ -69,6 +69,9 @@ TYPES = {
     34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     36: ("IQ4_NL_4_4", 32, 18), 37: ("IQ4_NL_4_8", 32, 18),
     38: ("IQ4_NL_8_8", 32, 18), 39: ("MXFP4", 32, 17),
+    # NVFP4: 32 bytes of codes and one scale byte for each 16 weights
+    40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18), 42: ("Q2_0", 64, 18),
+    43: ("F8_E4M3", 1, 1), 143: ("PTQ1_0", 128, 28),
 }
 
 # tensor-name substrings that carry the attention K/V state — quality of
@@ -213,6 +216,15 @@ def file_bpw(header):
     return (bits / elems if elems else 0.0), int(elems)
 
 
+def unknown_types(header):
+    """{type name: tensors} of the types that TYPES lacks: their bits are in no average."""
+    found = {}
+    for t in header["tensors"]:
+        if t["type"] not in TYPES:
+            found[type_name(t["type"])] = found.get(type_name(t["type"]), 0) + 1
+    return found
+
+
 # ---------------------------------------------------------------------------
 # audits
 # ---------------------------------------------------------------------------
@@ -253,8 +265,10 @@ def kv_quant_warnings(header, *, min_bpw=DEFAULT_KV_MIN_BPW):
 
 def monotonicity_audit(headers):
     """Workbook #183: across files of the same model ordered by measured bpw,
-    every shared tensor must be non-decreasing in per-weight bits."""
-    ranked = sorted(((file_bpw(h)[0], h) for h in headers), key=lambda x: x[0])
+    every shared tensor must be non-decreasing in per-weight bits. A file with
+    a tensor of unknown type has no measured bpw, so it has no place in the order."""
+    ranked = sorted(((file_bpw(h)[0], h) for h in headers if not unknown_types(h)),
+                    key=lambda x: x[0])
     by_name = {}
     for bpw, h in ranked:
         for t in h["tensors"]:
@@ -277,6 +291,7 @@ def monotonicity_audit(headers):
     return {"check": "cross-budget-monotonicity",
             "files": [{"file": h["path"], "bpw": round(b, 4)}
                       for b, h in ranked],
+            "not_ranked": [h["path"] for h in headers if unknown_types(h)],
             "inversions": inversions}
 
 
@@ -285,8 +300,9 @@ def audit(paths, *, kv_min_bpw=DEFAULT_KV_MIN_BPW):
     headers = [read_gguf_header(p) for p in paths]
     report = {"schema": AUDIT_SCHEMA,
               "files": [{"file": h["path"],
-                         "bpw": round(file_bpw(h)[0], 4),
-                         "tensors": len(h["tensors"])} for h in headers],
+                         "bpw": round(file_bpw(h)[0], 4) if file_bpw(h)[1] else None,
+                         "tensors": len(h["tensors"]),
+                         "unknown_types": unknown_types(h)} for h in headers],
               "checks": []}
     for h in headers:
         q = quant_fallback_audit(h)
@@ -299,16 +315,21 @@ def audit(paths, *, kv_min_bpw=DEFAULT_KV_MIN_BPW):
         report["checks"].append(monotonicity_audit(headers))
     report["ok"] = not any(
         c.get("unaligned") or c.get("warnings") or c.get("inversions")
-        for c in report["checks"])
+        for c in report["checks"]) and not any(f["unknown_types"] for f in report["files"])
     return report
 
 
 def audit_text(report):
     lines = [f"gguf audit: {'OK' if report['ok'] else 'FINDINGS'}"]
     for f in report["files"]:
-        lines.append(f"  {f['file']}: {f['tensors']} tensors, {f['bpw']} bpw")
+        bpw = "bpw not known" if f["bpw"] is None else f"{f['bpw']} bpw"
+        lines.append(f"  {f['file']}: {f['tensors']} tensors, {bpw}")
+        for name, count in sorted(f["unknown_types"].items()):
+            lines.append(f"  WARN {f['file']}: {count} tensors of unknown {name} are not in the bpw")
     for c in report["checks"]:
         where = c.get("file", "cross-file")
+        for path in c.get("not_ranked") or []:
+            lines.append(f"  WARN {path}: not compared with the other files, its bpw is not known")
         for r in c.get("unaligned") or []:
             lines.append(f"  FAIL {where} {r['name']}: ne[0]={r['ne0']} not a "
                          f"multiple of {c['block']} ({r['type']})")
