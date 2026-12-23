@@ -9,7 +9,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, cgroup, compare, context_meter, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
+from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 
 
@@ -752,6 +752,20 @@ def _cgroup_cmd(args):
                   f"peak {report['peak_bytes']} B, "
                   f"sampled max {report['current_max_bytes']} B")
     raise SystemExit(0 if report.get("ok", True) else 1)
+
+
+def _forge_profile_cmd(args):
+    """coreglass forge-profile PROFILE [CANDIDATE]: summarize one Forge profile, or compare two."""
+    try:
+        profiles = [forge_profile.load(p) for p in (args.profile, args.candidate) if p is not None]
+        if len(profiles) == 2:
+            report, render = forge_profile.compare(*profiles), forge_profile.render_markdown
+        else:
+            report, render = forge_profile.summarize(*profiles), forge_profile.render_summary
+        out = json.dumps(report, indent=1) if args.json else render(report)
+    except (OSError, ValueError, TypeError) as exc:
+        args.parser.error(f"forge-profile: {exc}")
+    print(out)
 
 
 def _tco_diff_cmd(args, parser):
@@ -1713,6 +1727,15 @@ def main(argv=None):
     td.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                       "(markdown, or JSON with --json)")
     td.set_defaults(fn=lambda a: _tco_diff_cmd(a, td))
+
+    fp = sub.add_parser("forge-profile", help="summarize an ANEMLL Forge GPU profile, or compare two "
+                                              "(prefill and decode speedup, thermal verdict)")
+    fp.add_argument("profile", metavar="PROFILE",
+                    help="profile_results.json, or a posted summary with a ```json block; the baseline when comparing")
+    fp.add_argument("candidate", metavar="CANDIDATE", nargs="?",
+                    help="second profile; prints CANDIDATE speedups over PROFILE")
+    fp.add_argument("--json", action="store_true", help="print the report as JSON")
+    fp.set_defaults(fn=_forge_profile_cmd, parser=fp)
 
     args = ap.parse_args(argv)
     args.fn(args)
