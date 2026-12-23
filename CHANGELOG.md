@@ -118,6 +118,9 @@
   ci-gate leaves out: the app said "gate clear" for a diff the CLI fails with
   exit 3. `coreglass export --view diff` takes `--counter-gate` too. The CLI,
   the app and the exported image give the reason in the same sentence.
+- The export of an X-Ray diff in the app has the gates of the diff. It read them
+  from boxes that the diff had taken the place of, so the image of a failed gate
+  did not say so.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.

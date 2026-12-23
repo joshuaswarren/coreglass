@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -353,6 +356,15 @@ class CounterGate(unittest.TestCase):
         self.assertIn("exportImg('diff'", page)
         self.assertIn("`+xGates());", page.split("function exportView")[1].split("\n")[1])
         self.assertIn("d.counter_gate.why", page)
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+    def test_the_export_has_the_gates_of_the_diff_when_their_boxes_are_gone(self):
+        # the diff takes the place of the boxes, and an image without the verdict hides a failed gate
+        gates = re.search(r"let xgates=.*?return xgates\}", apppage.render(theme.get("synthwave")), re.S)[0]
+        script = ("let boxes={'#xgate':{value:'5'},'#xcgate':{value:' 7 '}};const $=s=>boxes[s]||null;" + gates +
+                  ";const diff=xGates();boxes={};console.log(JSON.stringify([diff,xGates()]))")
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(done.stdout or "[]"), ["&gate=5&counter_gate=7"] * 2, done.stderr)
 
 
 class Export(unittest.TestCase):
