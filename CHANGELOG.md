@@ -28,6 +28,8 @@
 - `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
 - `cache-place` judges buffer placement searches and reads L2 eviction policies.
 - `jitter-race` looks for a missing barrier with random thread delays.
+- `budget-cdf` compares the attempts that two models solve within a token budget, and
+  reports when a task subset changes which model leads.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
