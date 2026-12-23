@@ -50,6 +50,12 @@
   floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
 - `budget-cdf` compares the attempts that two models solve within a token budget, and
   reports when a task subset changes which model leads.
+- `hard-strata` compares a compressed model with its original on each stratum of
+  benchmarks, and reports a loss on hard reasoning that the overall mean hides,
+  scores at chance, and benchmarks left out of the comparison.
+- `mtp-audit` finds a multi-token-prediction head that an export dropped, in
+  safetensors and GGUF. `--parent` also finds one that was removed together with
+  its config entry, and gives the size ratio with MTP left out on both sides.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
