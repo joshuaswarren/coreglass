@@ -1,0 +1,94 @@
+[
+{
+ "schema": "coreglass/fused-pass-sweep/v1",
+ "prov": "replay",
+ "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "device": "NVIDIA GB200, one GPU",
+ "model": "Qwen3-8B FP8",
+ "proposal": 16,
+ "recurrent_layers": 0,
+ "ar": [
+  {
+   "b_req": 1,
+   "context": 32768,
+   "round_ms": 3.394
+  }
+ ],
+ "cells": [
+  {"m": 1, "b_req": 1, "context": 32768, "round_ms": 4.276},
+  {"m": 2, "b_req": 1, "context": 32768, "round_ms": 4.726},
+  {"m": 3, "b_req": 1, "context": 32768, "round_ms": 4.796},
+  {"m": 4, "b_req": 1, "context": 32768, "round_ms": 5.369},
+  {"m": 5, "b_req": 1, "context": 32768, "round_ms": 5.936}
+ ]
+},
+{
+ "schema": "coreglass/fused-pass-sweep/v1",
+ "prov": "replay",
+ "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "device": "NVIDIA GB200, one GPU",
+ "model": "Qwen3-14B FP8",
+ "proposal": 16,
+ "recurrent_layers": 0,
+ "ar": [
+  {
+   "b_req": 1,
+   "context": 32768,
+   "round_ms": 4.546
+  }
+ ],
+ "cells": [
+  {"m": 1, "b_req": 1, "context": 32768, "round_ms": 6.053},
+  {"m": 2, "b_req": 1, "context": 32768, "round_ms": 6.191},
+  {"m": 3, "b_req": 1, "context": 32768, "round_ms": 6.837},
+  {"m": 4, "b_req": 1, "context": 32768, "round_ms": 7.046},
+  {"m": 5, "b_req": 1, "context": 32768, "round_ms": 7.509}
+ ]
+},
+{
+ "schema": "coreglass/fused-pass-sweep/v1",
+ "prov": "replay",
+ "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "device": "NVIDIA GB200, one GPU",
+ "model": "Qwen3.8-27B FP8",
+ "proposal": 16,
+ "recurrent_layers": 48,
+ "ar": [
+  {
+   "b_req": 1,
+   "context": 32768,
+   "round_ms": 6.499
+  }
+ ],
+ "cells": [
+  {"m": 1, "b_req": 1, "context": 32768, "round_ms": 9.968},
+  {"m": 2, "b_req": 1, "context": 32768, "round_ms": 11.04},
+  {"m": 3, "b_req": 1, "context": 32768, "round_ms": 12.116},
+  {"m": 4, "b_req": 1, "context": 32768, "round_ms": 13.142},
+  {"m": 5, "b_req": 1, "context": 32768, "round_ms": 14.1}
+ ]
+},
+{
+ "schema": "coreglass/fused-pass-sweep/v1",
+ "prov": "replay",
+ "source": "arXiv 2612.37709v1, Figure 10 (FP8, 32K context, concurrency 1): read from the vector plot, tick fit within 0.001 ms",
+ "device": "NVIDIA GB200, one GPU",
+ "model": "Gemma4-26B-A4B FP8",
+ "proposal": 16,
+ "recurrent_layers": 0,
+ "ar": [
+  {
+   "b_req": 1,
+   "context": 32768,
+   "round_ms": 3.637
+  }
+ ],
+ "cells": [
+  {"m": 1, "b_req": 1, "context": 32768, "round_ms": 4.615},
+  {"m": 2, "b_req": 1, "context": 32768, "round_ms": 5.069},
+  {"m": 3, "b_req": 1, "context": 32768, "round_ms": 5.208},
+  {"m": 4, "b_req": 1, "context": 32768, "round_ms": 5.68},
+  {"m": 5, "b_req": 1, "context": 32768, "round_ms": 5.909}
+ ]
+}
+]

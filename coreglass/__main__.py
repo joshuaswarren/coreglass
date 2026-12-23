@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import cache_place, jitter_race, msl_lint, stage_repeat
+from . import cache_place, fused_pass, jitter_race, msl_lint, stage_repeat
 
 
 def build(args):
@@ -559,6 +559,44 @@ def _define(text):
     return name, value
 
 
+def _whole_numbers(text):
+    """``1-8``, ``1024,32768`` or a mix, as a sorted tuple."""
+    out = set()
+    for part in text.split(","):
+        low, dash, high = part.partition("-")
+        if not low.strip().isdigit() or (dash and not high.strip().isdigit()):
+            raise argparse.ArgumentTypeError(f"{text!r} is not a list like 1-8 or 1024,32768")
+        out.update(range(int(low), int(high if dash else low) + 1))
+    if not out or min(out) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} holds no numbers above 0")
+    return tuple(sorted(out))
+
+
+def _fused_sweeps(args, parser):
+    """The sweeps of one ``fused-pass`` call: read from files, measured, or modeled."""
+    if args.fused_cmd == "report":
+        return [doc for path in args.sweeps for doc in fused_pass.load(path)]
+    grid = {"drafts": args.drafts, "requests": args.requests, "contexts": args.contexts, "proposal": args.proposal}
+    if args.fused_cmd == "model":
+        try:
+            stats = model_stats.model_stats(args.model)
+        except (model_stats.StatsError, weights_audit.AuditError) as exc:
+            raise ValueError(str(exc)) from None
+        tau = fused_pass.tau_curve(fused_pass.load(args.tau)) if args.tau else None
+        return [fused_pass.model_sweep(roofline.load_profile(d), stats, tau=tau, **grid)
+                for d in args.device or roofline.profiles()]
+    if args.out.is_dir() or not args.out.parent.is_dir():
+        parser.error(f"--out: {args.out} is not a file path that can be written")
+
+    def save(sweep):
+        args.out.write_text(json.dumps(sweep, indent=1) + "\n", encoding="utf-8")
+        last = sweep["cells"][-1]
+        print(f"measured context {last['context']}, b_req {last['b_req']}", file=sys.stderr)
+
+    return [fused_pass.run(args.cmd, args.device, args.model, passes=args.passes, baseline=args.baseline, save=save,
+                           recurrent_layers=args.recurrent_layers, timeout=args.timeout, **grid)]
+
+
 def _jitter_report(args, parser):
     if args.samples:
         if args.cmd or args.control:
@@ -602,6 +640,50 @@ def _race_parsers(sub):
                                             "ncu eviction-policy counters or PTX (Workbook #312); exit 1 on findings")
     cp.add_argument("path", type=Path, metavar="FILE", help="placement search .json, ncu .csv or .json, or .ptx")
     cp.set_defaults(fn=lambda a: _emit_report(a, cp, lambda: cache_place.inspect(a.path), cache_place.describe))
+
+    fup = sub.add_parser("fused-pass", help="how many next-round drafts can one self-speculative verify-and-draft pass "
+                                            "carry? Ridge, cliffs and tau against tok/s over drafts, requests and context "
+                                            "(Workbook #328); exit 1 when the sweep has holes")
+    fsub = fup.add_subparsers(dest="fused_cmd", required=True)
+    fre = fsub.add_parser("report", help="read measured sweeps, one or more devices")
+    fre.add_argument("sweeps", type=Path, nargs="+", metavar="SWEEP.json",
+                     help='{"device", "model", "cells": [{"m", "b_req", "context", "round_ms", "tau"}]}, or a list of them')
+    fru = fsub.add_parser("run", help="measure a sweep: run a command for each cell")
+    fru.add_argument("--cmd", required=True, metavar="CMD",
+                     help='reads COREGLASS_FUSED_M, _REQUESTS, _CONTEXT and _PROPOSAL; prints {"round_ms": MS, "tau": T}')
+    fru.add_argument("--device", required=True, metavar="NAME")
+    fru.add_argument("--model", required=True, metavar="NAME")
+    fru.add_argument("--out", required=True, type=Path, metavar="SWEEP.json", help="write the sweep here")
+    fru.add_argument("--passes", type=_positive_int, default=2, metavar="N", help="runs of each cell (default 2); every second one "
+                                                                        "takes M downwards against drift")
+    fru.add_argument("--baseline", action="store_true", help="also run M=0, one plain decode step, for the speedup")
+    fru.add_argument("--recurrent-layers", type=_positive_int, metavar="N", help="recurrent layers of a hybrid model")
+    fru.add_argument("--timeout", type=_positive_float, default=600.0, metavar="S", help="for one cell (default 600)")
+    fmo = fsub.add_parser("model", help="roofline floors from a model file, without a GPU")
+    fmo.add_argument("model", type=Path, metavar="MODEL", help="a .gguf file or a safetensors directory")
+    fmo.add_argument("--device", action="append", metavar="GPU",
+                     help=f"a bundled profile ({', '.join(roofline.profiles())}) or a .json one; repeat for more "
+                          "(default: all bundled)")
+    fmo.add_argument("--tau", type=Path, metavar="SWEEP.json", help="take tau from this measured sweep, for tok/s ceilings")
+    for parser in (fru, fmo):
+        parser.add_argument("--drafts", type=_whole_numbers, default=fused_pass.DRAFTS, metavar="LIST", help="M (default 1-8)")
+        parser.add_argument("--requests", type=_whole_numbers, default=fused_pass.REQUESTS, metavar="LIST",
+                            help="concurrent requests in one pass (default 1-8)")
+        parser.add_argument("--contexts", type=_whole_numbers, default=fused_pass.CONTEXTS, metavar="LIST",
+                            help="tokens of context (default 1024 to 32768, doubling)")
+        parser.add_argument("--proposal", type=_positive_int, default=fused_pass.PROPOSAL, metavar="B",
+                            help="rows of one proposal (default 16)")
+    for parser in (fre, fru, fmo):
+        parser.add_argument("--curves", action="store_true", help="also print every M")
+        parser.add_argument("--ridge-pct", type=_positive_float, default=fused_pass.RIDGE_PCT, metavar="PCT",
+                            help="slowest round on the ridge, over the smallest M (default 15)")
+        parser.add_argument("--free-pct", type=float, default=fused_pass.FREE_PCT, metavar="PCT",
+                            help="dearest step that still counts as free (default 3)")
+        parser.add_argument("--json", action="store_true", help="print the report as JSON")
+        parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+        parser.set_defaults(fn=lambda a, parser=parser: _emit_report(
+            a, parser, lambda: fused_pass.analyze(_fused_sweeps(a, parser), a.ridge_pct, a.free_pct),
+            lambda report: fused_pass.describe(report, a.curves)))
 
     jr = sub.add_parser("jitter-race", help="find a missing barrier: run a kernel with random thread delays and compare "
                                             "its output (Workbook #312); exit 1 unless a control proves the delays work")

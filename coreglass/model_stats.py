@@ -177,6 +177,27 @@ def _hf_config(path):
     return data if isinstance(data, dict) else None
 
 
+def _gated_delta(cfg, layers, conv_width=2):
+    """``{"layers", "state_bytes"}`` of the Gated DeltaNet layers of a hybrid model, or None without any.
+
+    One sequence's state in one layer is a (value heads × key dim × value dim) matrix plus the last
+    ``linear_conv_kernel_dim - 1`` inputs of the convolution over query, key and value."""
+    kinds, interval = cfg.get("layer_types"), _find(("full_attention_interval",), cfg)
+    if isinstance(kinds, list):
+        count = kinds.count("linear_attention")
+    else:
+        count = layers - layers // interval if layers and interval else 0
+    if not count:
+        return None
+    key_heads, heads, key_dim, value_dim, kernel = (_find((f"linear_{k}",), cfg) for k in (
+        "num_key_heads", "num_value_heads", "key_head_dim", "value_head_dim", "conv_kernel_dim"))
+    if None in (key_heads, heads, key_dim, value_dim, kernel):
+        return {"layers": count, "state_bytes": None}
+    width = 4 if cfg.get("mamba_ssm_dtype") == "float32" else 2
+    conv = (2 * key_heads * key_dim + heads * value_dim) * (kernel - 1)
+    return {"layers": count, "state_bytes": count * (heads * key_dim * value_dim * width + conv * conv_width)}
+
+
 def _tensor_bytes(dtype, elems):
     spec = weights_audit._DTYPES.get(dtype)
     return None if spec is None or spec[0] is None else spec[1] * elems
@@ -246,9 +267,16 @@ def _gguf_stats(path):
                 if t["name"] == "token_embd.weight"), None)
     if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
         dims["vocab"] = emb["dims"][1]
+    # llama.cpp keeps the Gated DeltaNet shape in its ssm.* keys and holds both parts of the state as F32
+    heads, inner = (md.get(f"{prefix}ssm.{k}") for k in ("time_step_rank", "inner_size"))
+    hybrid = {"full_attention_interval": md.get(f"{prefix}full_attention_interval"), "mamba_ssm_dtype": "float32",
+              "linear_num_key_heads": md.get(f"{prefix}ssm.group_count"), "linear_num_value_heads": heads,
+              "linear_key_head_dim": md.get(f"{prefix}ssm.state_size"),
+              "linear_value_head_dim": inner // heads if inner and heads else None,
+              "linear_conv_kernel_dim": md.get(f"{prefix}ssm.conv_kernel")}
     return _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
                    (body_elems, expert_elems, embed_elems), dims,
-                   md.get("general.name") or arch, unmodeled)
+                   md.get("general.name") or arch, unmodeled, _gated_delta(hybrid, dims["layers"], 4))
 
 
 def _safetensors_stats(path):
@@ -281,17 +309,21 @@ def _safetensors_stats(path):
                 body_bytes += tb
                 body_elems += elems
     cfg = _hf_config(root)
-    dims = {k: _find(keys, cfg or {}) for k, keys in _CONFIG_KEYS.items()}
+    # multimodal checkpoints keep the language model's shape under text_config
+    text = cfg.get("text_config") if cfg else None
+    text = text if isinstance(text, dict) else cfg or {}
+    dims = {k: _find(keys, text) for k, keys in _CONFIG_KEYS.items()}
     if dims["head_dim"] is None and dims["hidden"] and dims["heads"]:
         dims["head_dim"] = dims["hidden"] // dims["heads"]
     label = None
     if cfg:
         label = cfg.get("model_type") or cfg.get("_name_or_path")
     return _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
-                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled)
+                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled,
+                   _gated_delta(text, dims["layers"]))
 
 
-def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled):
+def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recurrent=None):
     body_bytes, expert_bytes, embed_bytes = byt
     body_elems, expert_elems, embed_elems = ele
     assumptions = []
@@ -320,8 +352,15 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled):
         "dims": {k: v for k, v in dims.items() if v is not None},
         "assumptions": assumptions, "unmodeled": unmodeled,
     }
+    if expert_bytes:
+        report["expert_bytes"] = expert_bytes
     kv = None
     layers, kv_heads, head_dim = dims.get("layers"), dims.get("kv_heads"), dims.get("head_dim")
+    if recurrent:
+        report["recurrent"] = recurrent
+        layers = layers - recurrent["layers"] if layers else None  # a recurrent layer keeps a state, not a KV cache
+        if recurrent["state_bytes"] is None:
+            unmodeled.append("recurrent state size: the config names no linear_* dimensions")
     if layers and head_dim:
         # KV assumes an F16 cache (the common runtime default); 2 bytes per element.
         kv = 2 * layers * (kv_heads or dims.get("heads") or 0) * head_dim * 2

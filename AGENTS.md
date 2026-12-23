@@ -48,6 +48,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Does a kernel's isolated win show in the whole decode? | `coreglass race-diverge kernel.json decode.json --share F` (two `abab` receipts) |
 | Cost of one GPU stage from runs that repeat it 5 times | `coreglass stage-repeat stages.json` |
 | Buffer placement against L2/SLC sets; L2 eviction policies in ncu output or PTX | `coreglass cache-place FILE` (`.json`, `.csv`, `.ptx`) |
+| How many drafts can one self-speculative verify-and-draft pass carry (M, requests, context)? | `coreglass fused-pass report SWEEP.json` (`run --cmd CMD --out SWEEP.json` measures one, `model MODEL --device GPU` gives floors without a GPU) |
 | Find a missing barrier with random thread delays | `coreglass jitter-race --cmd CMD --control CMD_WITHOUT_BARRIER` |
 | Tests | `python3 -m unittest discover -s tests` |
 

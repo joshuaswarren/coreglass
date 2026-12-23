@@ -13,6 +13,10 @@
 - `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
 - `cache-place` judges buffer placement searches and reads L2 eviction policies.
 - `jitter-race` looks for a missing barrier with random thread delays.
+- `fused-pass` profiles self-speculative passes that verify and draft at once
+  (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
+  requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
+  floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
@@ -73,6 +77,10 @@
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
   (107.5 of 128 GiB on an M1 Ultra).
+- `xray --context-meter` and `roofline --model` counted a KV cache for the
+  recurrent layers of Gated DeltaNet hybrids too, 4 times the real size for
+  Qwen3-Next, and found none in configs that nest the language model (Qwen3.5,
+  Qwen3.8). Only attention layers count now.
 - `xray` three counter/provenance defects the new schema validator found in the
   target parsers. A `cuobjdump --dump-sass`-only receipt no longer emits a
   fabricated `0 registers` row (the register count is now an evidence unknown,
