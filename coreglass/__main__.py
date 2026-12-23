@@ -1177,7 +1177,8 @@ def _eval_cmd(args):
         sys.stdout.write("\n".join(evaluator.summary_lines(out)) + "\n")
 
 
-def main(argv=None):
+def build_parser():
+    """The whole command line. The app makes its forms from it."""
     ap = argparse.ArgumentParser(prog="coreglass", description="Apple-Silicon inference studio for Linux. "
                                  "Run with no command to open the app.")
     sub = ap.add_subparsers(dest="command")
@@ -2051,7 +2052,11 @@ def main(argv=None):
     grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl")
     grp.set_defaults(fn=_gpu_rpc_cmd, parser=grp)
 
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     args.fn(args)
 
 

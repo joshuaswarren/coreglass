@@ -1,0 +1,311 @@
+"""The Tools view of the app: a form for every CLI command, and the runner behind it.
+
+`catalog` reads the argparse parser, so each option of a command has a control. GROUPS puts each command in the menu, and
+RECEIPTS names each receipt type that `xray` reads. tests/test_gui_parity.py fails when a command, an option or a receipt
+type is missing here.
+"""
+
+import argparse
+import json
+import os
+import secrets
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+GROUPS = {
+    "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
+                          "ingest-lab"),
+    "Receipts and counters": ("xray", "roofline", "agx-stats", "gpu-rpc", "bench-receipt", "forge-profile", "hawkeye list",
+                              "hawkeye show", "hawkeye validate", "hawkeye check"),
+    "Cost and evaluation": ("tco", "tco-diff", "eval"),
+    "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad"),
+    "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
+                            "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model"),
+    "Kernels": ("verify-ptx", "locate-error", "gate", "dead-scan", "metal-nax", "msl-lint", "race-diverge", "stage-repeat",
+                "cache-place", "jitter-race"),
+    "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
+    "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
+    "System": ("cgroup", "comm-trace"),
+    "Guards": tuple(f"guard {name}" for name in (
+        "recompiles", "iso", "quant-manifest", "ptx", "spec-cliff", "ne00", "dflash-copy", "vulkan-ts", "gdn-split", "spark-sync",
+        "fp16-promote", "vision-enc", "kv-bf16", "moe-war", "affine-scale", "dequant-roofline", "lora-fusion-break", "spde",
+        "bench-card", "license-lint", "sycl-prof", "cuda-barrier", "nan", "weight-residency", "spec-ctx", "staging-reset",
+        "anec-quant", "macos-thermal")),
+}
+READS_STDIN = {"gpu-rpc"}
+
+# Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse.
+RECEIPTS = {
+    "agx-counters": ("Apple GPU driver counters", "statistics file of the AGX driver"),
+    "agx/xe-stats": ("Mesa shader statistics", "AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs or RADV_DEBUG=shaderstats"),
+    "analyze": ("Kernel analysis", "cuda-xray analyze or metal-xray analyze"),
+    "ane-counters": ("ANE driver counters", "statistics file of the Neural Engine driver"),
+    "anec-package": ("ANE package", "mil-hwxc package manifest"),
+    "anep-package": ("ANE package for H18G", "mil-hwxc h18g-anep-package manifest"),
+    "app-wall-receipt": ("CUDA app wall time", "cuda-xray app wall receipt"),
+    "attune-handoff": ("AttuneKV handoff events", "neuralsplice KV handoff records"),
+    "attunekv": ("AttuneKV report", "coreglass attunekv --emit"),
+    "benchmark": ("Kernel benchmark", "metal-xray benchmark JSON"),
+    "bw": ("DMA and GEMV bandwidth", "coreglass/bw/1 probe"),
+    "call-timeline": ("Call timeline", "records with a lane and an event for each call"),
+    "check": ("Kernel check", "coreglass hawkeye check"),
+    "coda-dma": ("CODA DMA", "coreglass/coda-dma receipt"),
+    "coda-smcopy": ("CODA SM copy", "coreglass/coda-smcopy receipt"),
+    "compile-stats": ("Compile statistics", "Vulkan pipeline compiles or mil-hwxc compile lines"),
+    "cp-kv": ("KV checkpoints", "coreglass/cp-kv receipt"),
+    "cuobjdump-resource": ("CUDA resource usage", "cuobjdump -res-usage"),
+    "cuverflo-scan": ("CUDA overflow scan", "coreglass/cuverflo-scan receipt"),
+    "dally-tax": ("Placement tax", "coreglass/dally-tax receipt"),
+    "decode-ab": ("Decode A/B log", "omarchy-mlx decode_steady.py"),
+    "dev-check": ("CUDA device check", "cuda-xray dev-check --out"),
+    "diff-receipt": ("CUDA differential test", "cuda-xray diff-test"),
+    "dispatch-profile": ("Metal dispatch profile", "metal-xray dispatch profile"),
+    "dossier": ("CUDA kernel dossier", "cuda-xray dossier --out"),
+    "encoder-islands": ("ANE encoder islands", "ANE encoder run records"),
+    "engine-counters": ("Driver counters", "statistics file of a GPU or ANE driver"),
+    "eval-receipt": ("Kernel evaluation", "optbench evaluation rows"),
+    "exec-time": ("ANE exec time", "ane-run --time"),
+    "exec-time-raw": ("ANE exec times, raw", "a list of ANE times"),
+    "exl3-kslab-bench": ("EXL3 K-slab A/B", "omarchy-mlx scripts/exl3_kslab_ab_bench.py --out"),
+    "frame-anatomy": ("Honeykrisp frame anatomy", "HK_FRAME_ANATOMY log"),
+    "gate-report": ("Gate report", "coreglass gate --json"),
+    "gpu-counters": ("Metal GPU counters", "xctrace, Xcode or gpudebug export"),
+    "gpu-profile": ("omarchy-mlx GPU profile", "MLX_OMARCHY_GPU_PROFILE stream"),
+    "iso-claim": ("Same-work claim", "coreglass guard iso --json"),
+    "live-receipt": ("CPU live receipt", "cpu-xray live receipt"),
+    "llmprobe": ("LLM probe", "cuda-xray llmprobe --out"),
+    "locate-error": ("Error location", "coreglass locate-error --json"),
+    "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
+    "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
+    "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
+    "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
+    "op-census": ("Op census", "omarchy-mlx analysis-*.json"),
+    "pick": ("Kernel pick", "cuda-xray pick --out"),
+    "pick-cache": ("Kernel pick cache", "cuda-xray pick cache"),
+    "pipeline-stats": ("Vulkan pipeline statistics", "GGML_VK_PIPELINE_STATS or fossilize-replay"),
+    "plan": ("ANE dispatch plan", "mil-hwxc plan"),
+    "pprof-text": ("CPU profile", "cpu-xray pprof report"),
+    "profile": ("CUDA kernel profile", "cuda-xray profile"),
+    "ptx-gate-report": ("PTX gate", "coreglass guard ptx --json"),
+    "ptxas-sass": ("PTX assembler and SASS", "ptxas -v or cuobjdump -sass"),
+    "quant-manifest": ("Quantization manifest", "coreglass guard quant-manifest --json"),
+    "ring-timeline": ("ANE ring timeline", "omarchy-ane ane_timeline"),
+    "roofline": ("Roofline", "coreglass roofline --json"),
+    "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
+    "sandwich-norm-bench": ("Sandwich RMSNorm A/B", "omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out"),
+    "shader-profile": ("Metal shader profile", "metal-xray shader"),
+    "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
+    "splitk-trace": ("Split-K trace", "split-K dispatch records"),
+    "stat": ("perf counters", "perf stat"),
+    "stream-xray": ("Metal stream report", "metal-xray stream-xray"),
+    "tile-ir": ("CUDA tile IR", "cuda-xray tile-ir --out"),
+    "timeline": ("GPU timeline", "Vulkan timestamps or a metal-xray capture"),
+    "torch-compile-report": ("torch.compile report", "coreglass guard recompiles --json"),
+    "trace-analysis": ("CUDA trace analysis", "cuda-xray analyze-trace"),
+    "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
+    "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
+    "verify-sync": ("CUDA sync check", "cuda-xray verify-sync"),
+    "vulkan-timings": ("llama.cpp Vulkan op timings", "GGML_VK_PERF_LOGGER=1"),
+    "world-model": ("CUDA world model", "cuda-xray world"),
+}
+# Entries of open pull requests. They show up in the app when the pull request is merged.
+COMING = {"attn-grad", "anep-package", "decode-ab", "exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
+
+MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
+_FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
+
+
+def leaves(parser, path=()):
+    """(command, its parser) for each command that runs something."""
+    groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not groups:
+        yield " ".join(path), parser
+    for group in groups:
+        for name, sub in group.choices.items():
+            yield from leaves(sub, (*path, name))
+
+
+def name_of(action):
+    """The name of the control: the first long option, or the name of a positional."""
+    return next((s for s in action.option_strings if s.startswith("--")), (action.option_strings or [action.dest])[0])
+
+
+def options(parser):
+    """{field name: argparse action} of all that a command takes."""
+    return {name_of(a): a for a in parser._actions if not isinstance(a, argparse._HelpAction)}
+
+
+def field(name, action):
+    """The control of one option. An option that no control can fill in is an error, not a row that is left out."""
+    flag = isinstance(action, argparse._StoreTrueAction)
+    if not flag and type(action) not in (argparse._StoreAction, argparse._AppendAction):
+        raise ValueError(f"{name}: the Tools form has no control for {type(action).__name__}")
+    if action.nargs not in (None, "+", "*", "?") and not isinstance(action.nargs, int):
+        raise ValueError(f"{name}: the Tools form has no control for nargs={action.nargs!r}")
+    metavar = " ".join(action.metavar) if isinstance(action.metavar, tuple) else action.metavar or action.dest
+    typed = getattr(action.type, "__name__", "")
+    if flag:
+        kind = "flag"
+    elif action.choices:
+        kind = "choice"
+    elif typed in ("int", "float") or typed.endswith(("_int", "_float")):
+        kind = "number"
+    else:
+        kind = "file" if action.type is Path or any(w in metavar.lower() for w in _FILE_WORDS) else "text"
+    default = None if flag or callable(action.default) or action.default in (None, []) else str(action.default)
+    return {"name": name, "kind": kind, "metavar": metavar, "default": default,
+            "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
+            "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
+            "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
+            "required": bool(action.required), "choices": [str(c) for c in action.choices] if action.choices else None}
+
+
+def catalog(parser):
+    """The menu: [{group, commands: [{command, help, stdin, fields}]}] of the commands that `parser` has."""
+    have, about = dict(leaves(parser)), _help_texts(parser)
+    grouped = {name for names in GROUPS.values() for name in names}
+    menu = [(group, [n for n in names if n in have]) for group, names in GROUPS.items()]
+    menu.append(("Other", [n for n in have if n not in grouped]))
+    return [{"group": group, "commands": [{"command": n, "help": about.get(n, ""), "stdin": n in READS_STDIN,
+                                           "fields": [field(k, a) for k, a in options(have[n]).items()]} for n in names]}
+            for group, names in menu if names]
+
+
+def _help_texts(parser, path=()):
+    texts = {}
+    for group in (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)):
+        texts.update({" ".join((*path, row.dest)): row.help or "" for row in group._choices_actions})
+        for name, sub in group.choices.items():
+            texts.update(_help_texts(sub, (*path, name)))
+    return texts
+
+
+def argv(parser, command, values):
+    """The argument vector for the values of a form. argparse checks their types when the command runs."""
+    sub = dict(leaves(parser)).get(command)
+    if sub is None:
+        raise ValueError(f"no such command: {command}")
+    fields = options(sub)
+    if unknown := set(values) - set(fields):
+        raise ValueError(f"{command} has no option {', '.join(sorted(unknown))}")
+    given, positional = [], []
+    for name, action in fields.items():
+        value = values.get(name)
+        if value is None or value is False or value in ("", []):
+            continue
+        if isinstance(action, argparse._StoreTrueAction):
+            given.append(name)
+            continue
+        items = [str(v) for v in value] if isinstance(value, list) else [str(value)]
+        if not action.option_strings:
+            positional += items
+        elif isinstance(action, argparse._AppendAction) or action.nargs in (None, "?"):
+            given += [f"{name}={v}" if name.startswith("--") else f"{name}{v}" for v in items]
+        else:
+            if bad := [v for v in items if v.startswith("-")]:
+                raise ValueError(f"{name}: a value cannot start with '-': {bad[0]}")
+            given += [name, *items]
+    return [*command.split(), *given, *(["--", *positional] if positional else [])]
+
+
+def app_key(path):
+    """The key of the app, from a file that only this user can read. Without a key, any user of the machine could run
+    commands as this user through the local port."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return Path(path).read_text().strip()
+    key = secrets.token_urlsafe(24)
+    with os.fdopen(fd, "w") as f:
+        f.write(key)
+    return key
+
+
+class Tools:
+    """Runs commands as `python -m coreglass ...` in `folder` and keeps the last results."""
+    KEEP, RUNNING = 20, 4
+
+    def __init__(self, folder, parser):
+        self.folder, self.parser = Path(folder), parser
+        self.jobs, self.lock, self.count = {}, threading.Lock(), 0
+
+    def start(self, command, values, stdin=""):
+        args = argv(self.parser, command, values)
+        logs = self.folder / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            if sum(j["proc"].poll() is None for j in self.jobs.values()) >= self.RUNNING:
+                raise ValueError(f"{self.RUNNING} commands are running. Stop one first")
+            self.count += 1
+            job = str(self.count)
+            out, err = logs / f"{job}.out", logs / f"{job}.err"
+            path = [str(Path(__file__).resolve().parent.parent), *filter(None, [os.environ.get("PYTHONPATH")])]
+            with out.open("wb") as o, err.open("wb") as e:
+                proc = subprocess.Popen([sys.executable, "-m", "coreglass", *args], stdin=subprocess.PIPE, stdout=o, stderr=e,
+                                        cwd=self.folder, start_new_session=True,
+                                        env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(path)})
+            self.jobs[job] = {"proc": proc, "command": command, "line": shlex.join(["coreglass", *args]), "out": out, "err": err,
+                              "begun": time.monotonic(), "seconds": None}
+            for old in list(self.jobs)[:-self.KEEP]:
+                if self.jobs[old]["proc"].poll() is not None:
+                    gone = self.jobs.pop(old)
+                    gone["out"].unlink(missing_ok=True)
+                    gone["err"].unlink(missing_ok=True)
+        try:
+            proc.stdin.write(stdin.encode())
+            proc.stdin.close()
+        except BrokenPipeError:  # the command ended without reading it
+            pass
+        return self.status(job)
+
+    def _job(self, job):
+        if job not in self.jobs:
+            raise ValueError(f"no such job: {job}")
+        return self.jobs[job]
+
+    def status(self, job):
+        """The state and output of a job. Output that is one JSON value comes as `json`, any other as `text`."""
+        j = self._job(job)
+        code = j["proc"].poll()
+        spent = time.monotonic() - j["begun"] if j["seconds"] is None else j["seconds"]
+        if code is not None:
+            j["seconds"] = spent
+        text = _tail(j["out"])
+        found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": code,
+                 "seconds": round(spent, 1), "errors": _tail(j["err"]), "folder": str(self.folder)}
+        if code is not None and text.lstrip()[:1] in ("{", "["):
+            try:
+                return {**found, "json": json.loads(text)}
+            except ValueError:
+                pass
+        return {**found, "text": text}
+
+    def stop(self, job):
+        proc = self._job(job)["proc"]
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if proc.poll() is not None:
+                break
+            try:
+                os.killpg(proc.pid, sig)
+                proc.wait(3)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                continue
+        return self.status(job)
+
+    def stop_all(self):
+        for job in list(self.jobs):
+            self.stop(job)
+
+
+def _tail(path):
+    """The text of a log, or its last MAX_OUTPUT bytes with a note about the rest."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        f.seek(max(0, size - MAX_OUTPUT))
+        text = f.read().decode(errors="replace")
+    return text if size <= MAX_OUTPUT else f"[the first {size - MAX_OUTPUT} bytes are left out]\n{text}"

@@ -4,6 +4,7 @@ One session at a time (live, scripted run, or replay) streams into the embedded 
 Captures and rendered frames live under $XDG_DATA_HOME/coreglass.
 """
 
+import hmac
 import json
 import math
 import mimetypes
@@ -20,12 +21,13 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
+from . import app_screens, app_tools, apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
 PREFS = Path.home() / ".config/coreglass/app.json"
 ICON = Path(__file__).with_name("icon.svg")
+NO_KEY = "this window cannot run commands: open Coreglass from the app launcher, or with `coreglass app`"
 
 
 class App:
@@ -38,6 +40,9 @@ class App:
         self.log, self.error, self.cancel = [], None, threading.Event()
         prefs = json.loads(PREFS.read_text()) if PREFS.exists() else {}
         self.theme_name = prefs.get("theme", "synthwave")
+        from .__main__ import build_parser  # it imports this module
+        self.key = app_tools.app_key(DATA / "app.key")
+        self.tools = app_tools.Tools(DATA / "tools", build_parser())
 
     # -- state -------------------------------------------------------------------------------
     def palette(self):
@@ -196,6 +201,15 @@ class App:
                             theme_name=self.theme_name)
         rel = out.relative_to(DATA)
         return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None}
+
+    # -- tools -------------------------------------------------------------------------------
+    def tools_menu(self):
+        """Every command with its options, the dedicated screens, the receipt types, and files to pick from."""
+        menu = app_tools.catalog(self.tools.parser)
+        files = [p for d in ("xray", "captures", "tools") for p in (DATA / d).glob("*") if p.is_file()]
+        return {"groups": menu, "screens": app_screens.screens({c["command"] for g in menu for c in g["commands"]}),
+                "receipts": [{"kind": k, "name": n, "made_by": m} for k, (n, m) in app_tools.RECEIPTS.items()],
+                "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder)}
 
     # -- x-ray receipts ----------------------------------------------------------------------
     def _xray_path(self, name):
@@ -357,6 +371,15 @@ def handler(app):
                 return self.send_body(ICON.read_bytes(), "image/svg+xml")
             if path == "/api/state":
                 return self.json(app.state())
+            if path == "/api/tools":
+                return self.json(app.tools_menu())
+            if path == "/api/tools/job":
+                if self._loopback_only() or not self._keyed():
+                    return self.json({"error": NO_KEY}, 403)
+                try:
+                    return self.json(app.tools.status(q.get("id", "")))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/hosts":
                 return self.json(app.hosts())
             if path == "/api/captures":
@@ -416,6 +439,23 @@ def handler(app):
             origin = self.headers.get("Origin")
             return origin is not None and urlparse(origin).netloc not in ok
 
+        def _keyed(self):
+            """The page got the key of the app from the window that the app opened."""
+            return hmac.compare_digest(self.headers.get("X-Coreglass-Key", "").encode(), app.key.encode())
+
+        def body(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 1_000_000:
+                raise ValueError("the request is too large")
+            data = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+            return data
+
+        def run_tool(self):
+            form = self.body()
+            self.json(app.tools.start(form["command"], form.get("values") or {}, form.get("stdin") or ""))
+
         def do_POST(self):
             if self._loopback_only():
                 return self.send_error(403)
@@ -432,17 +472,21 @@ def handler(app):
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
                 "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
+                "/api/tools/run": self.run_tool,
+                "/api/tools/stop": lambda: self.json(app.tools.stop(q["id"])),
                 "/api/hawkeye/check": lambda: self.json(app.hawkeye_check(
                     q["chip"], q["strategy"], q["path"])),
             }
             if url.path not in actions:
                 return self.send_error(404)
+            if url.path.startswith("/api/tools/") and not self._keyed():
+                return self.json({"error": NO_KEY}, 403)
             try:
                 actions[url.path]()
-            except SystemExit as e:
+            except (SystemExit, ValueError) as e:
                 self.json({"error": str(e)}, 400)
             except KeyError as e:
-                self.json({"error": f"missing query param: {e}"}, 400)
+                self.json({"error": f"missing value: {e}"}, 400)
 
     return Handler
 
@@ -472,7 +516,7 @@ def run(port=8777, window=True):
     if already_running(port):
         print(f"coreglass app already running: {url}")
         if window:
-            open_window(url)
+            open_window(f"{url}#key={app_tools.app_key(DATA / 'app.key')}")
         return
     app = App()
     try:
@@ -484,6 +528,7 @@ def run(port=8777, window=True):
         url = f"http://127.0.0.1:{port}/"
         server = ThreadingHTTPServer(("127.0.0.1", port), handler(app))
     server.daemon_threads = True
+    url = f"{url}#key={app.key}"  # the part after # stays in the browser
     print(f"coreglass app: {url}  (data in {DATA})", flush=True)
     if window:
         open_window(url)
@@ -493,6 +538,7 @@ def run(port=8777, window=True):
         pass
     finally:
         app.stop()
+        app.tools.stop_all()
 
 
 DESKTOP = """[Desktop Entry]
