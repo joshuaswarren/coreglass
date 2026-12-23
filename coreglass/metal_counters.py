@@ -6,7 +6,8 @@ set) in three shapes, and each decodes here to the same scopes:
 
   xctrace   `xcrun xctrace export` XML of the `metal-gpu-counter-intervals`
             table: samples of the whole GPU over time. When the file also holds
-            `metal-gpu-intervals`, only samples inside GPU work count.
+            `metal-gpu-intervals`, only samples during compute work count (all GPU work when
+            no interval is labeled compute), so window drawing does not dilute a kernel.
   xcode     the Metal debugger's counter table exported as CSV: one row per
             encoder, so each encoder is a scope of its own.
   gpudebug  JSON of `{"counters": {...}}` with the statistics `gpudebug` prints
@@ -213,7 +214,9 @@ def parse_xctrace(path):
             return None
         return {"tool": "xctrace", "scopes": [], "meta": {}, "flags": [
             f"{RAW_TABLE} rows carry counter ids without names: export the {COUNTER_TABLE} table instead"]}
-    windows = _merge(found["compute"] or found["work"])  # compute work alone when any is labeled so
+    # Compute work alone when any is labeled so: these counters describe kernels, and samples taken
+    # while only the window server draws would pull every mean toward zero.
+    windows = _merge(found["compute"] or found["work"])
     sums = _scan(path, windows)["sums"] if windows else found["sums"]
     counters = {key: {"value": weighted / weight, "min": low, "max": high, "samples": count}
                 for key, (weighted, weight, low, high, count) in sums.items()}
@@ -226,7 +229,7 @@ def parse_xctrace(path):
                      "record with the Performance Limiters counter set")
     elif not windows:
         flags.append("counters are averaged over the whole recording, idle GPU time included: put the "
-                     f"{WINDOW_TABLE} table in the same file to count GPU work only")
+                     f"{WINDOW_TABLE} table in the same file to count compute work only")
     return {"tool": "xctrace", "scopes": [{"name": None, "counters": counters}] if counters else [],
             "meta": {"device": found["device"],
                      "gpu_work_ms": round(sum(e - b for b, e in windows) / 1e6, 3) if windows else None},
@@ -258,6 +261,7 @@ def parse_xcode_csv(text):
         counters = {key: {"value": value} for key in COUNTERS if (value := _number(row.get(key))) is not None}
         if not counters:
             continue
+        # Xcode writes 0.00, not a blank, in the compute columns of a render encoder
         if not any(counters.get(key, {}).get("value") for key in (OCCUPANCY, NAX_UTIL, NAX_LIMITER)):
             other += 1
             continue
@@ -451,7 +455,7 @@ def compare_markdown(scopes):
     for s in scopes:
         title = "Metal counters" + (f": {s['scope']}" if s["scope"] else "")
         lines += ["", f"## {title.replace('|', '/')}", "", f"limit: {s['shift']}", "",
-                  "| counter | before | after | change | reading |", "|---|---|---|---|---|"]
+                  "| counter | before | after | delta | change |", "|---|---|---|---|---|"]
         moved = [r for r in s["rows"] if r["change"] != "flat"]
         for r in moved:
             unit = "%" if r["unit"] == "%" else f" {r['unit']}"

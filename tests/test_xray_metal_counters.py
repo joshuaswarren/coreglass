@@ -324,6 +324,7 @@ class Diff(Case):
                 self.assertIn(exc.code, (0, None))
         text = out.getvalue()
         self.assertIn("limit: Neural Accelerator limiter 82.4% -> L1 Cache Pressure on occupancy", text)
+        self.assertIn("| counter | before | after | delta | change |", text)
         self.assertIn("| Neural Accelerator Utilization | 80.88% | 20.16% | -60.72 points | worse |", text)
 
 
