@@ -32,6 +32,8 @@
   (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
   requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
   floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `budget-cdf` compares the attempts that two models solve within a token budget, and
+  reports when a task subset changes which model leads.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import batch_parity, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
+from . import batch_parity, budget_cdf, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
 
 
 def build(args):
@@ -620,6 +620,19 @@ def _jitter_report(args, parser):
         parser.error("give --cmd, or --samples")
     return jitter_race.verify(args.cmd, args.control, runs=args.runs, delay_ns=args.delay_ns, first_seed=args.seed,
                               regex=args.output_regex, timeout=args.timeout)
+
+
+def _budget_parser(sub):
+    """`budget-cdf` (Workbook #331)."""
+    bc = sub.add_parser("budget-cdf", help="attempts solved within a token budget, for two models, with a guard for task "
+                                           "subsets that change who leads (Workbook #331); exit 1 on findings")
+    bc.add_argument("path", type=Path, metavar="ATTEMPTS.json",
+                    help='{"arms": [BASE, CANDIDATE], "attempts": [{"setting", "task", "arm", "solved", "tokens"}]}')
+    bc.add_argument("--budget", type=_positive_float, action="append", metavar="TOKENS",
+                    help="budget to compare at; repeat for more (default: \"budgets\" of the file, else the quartiles)")
+    bc.add_argument("--json", action="store_true", help="print the JSON receipt")
+    bc.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    bc.set_defaults(fn=lambda a: _emit_report(a, bc, lambda: budget_cdf.inspect(a.path, a.budget), budget_cdf.describe))
 
 
 def _race_parsers(sub):
@@ -1554,6 +1567,7 @@ def main(argv=None):
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
+    _budget_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
