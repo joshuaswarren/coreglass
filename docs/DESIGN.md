@@ -458,7 +458,11 @@ profiler receipts the fleet's `*-xray` tools emit and prints one bottleneck-attr
 summary (`coreglass/xray-report/v2`; see README "X-ray receipts" for the receipt table). Timeline traces
 (omarchy-mlx GPU profile streams, `sushi.timeline.v1`, Chrome traces) decode to one span shape (track, name,
 start, duration); one aggregator turns spans into a `timeline` row per track, attribution rows per span name,
-and a busy-share headroom row for device tracks. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
+and a busy-share headroom row for device tracks. `matmul_rate.py` adds the FLOP rate of prefill matmuls and the weight
+bandwidth of decode matmuls to omarchy-mlx profiles. The profile records no shapes, so it derives every shape that the
+element count, the workgroup counts, the allocator-rounded buffer sizes and the decode calls on the same weights allow.
+The row holds the lowest rate, with the highest in `at_most`. `--diff` calls such a row better or worse only when both
+sides know the shape equally well or the ranges do not overlap. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
 compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. `--summary [N]`
 adds the ranked bottleneck view (`coreglass/xray-summary/v1`): top attribution shares, largest headroom factors,
 and busiest device tracks, each tagged with the receipt that produced it. It does not go through

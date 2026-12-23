@@ -68,7 +68,8 @@ Timeline traces (one span model: track, name, start, duration):
   omarchy-mlx profile  NDJSON written with MLX_OMARCHY_GPU_PROFILE=<path>
                        (first record {"k":"meta","period_ns":...}): one GPU span
                        per Vulkan compute dispatch, host cost of record, submit
-                       and join
+                       and join; FLOP/s of the prefill matmuls, weight GB/s of
+                       the decode ones, dispatches without a measured time
   metal-xray timeline  `sushi.timeline.v1` JSONL ({"lane","event","ts_ns",
                        "dur_ns"}): GPU dispatches by kernel, CPU, SSD, memory
   Chrome trace         {"traceEvents": [...]} or a bare event list (metal-xray
@@ -159,6 +160,7 @@ from coreglass import (
     kernel_counters,
     locate_error,
     looped_moe,
+    matmul_rate,
     metal_counters,
     pipeline_stats,
     roofline,
@@ -197,7 +199,7 @@ def _src(path):
 
 
 def _att(component, label, value, unit, src, prov="measured", share=None, note=None,
-         monotonic=None):
+         monotonic=None, at_most=None):
     row = {"component": component, "label": label, "value": value, "unit": unit,
            "prov": prov, "src": src}
     if monotonic:
@@ -206,6 +208,8 @@ def _att(component, label, value, unit, src, prov="measured", share=None, note=N
         # The delta itself stays meaningful - jobs/s over the capture interval is
         # the useful number once the wall time between captures is known.
         row["monotonic"] = True
+    if at_most is not None:
+        row["at_most"] = at_most  # the value is the low end of a range
     if share is not None:
         row["share"] = share
     if note:
@@ -481,7 +485,8 @@ def _unwrap(ticks, bits):
 
 
 def _mlx_gpu_spans(records, meta, names, period):
-    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, plus each submission's last tick in ns.
+    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, their records in the same order, and each
+    submission's last tick in ns.
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
@@ -503,7 +508,69 @@ def _mlx_gpu_spans(records, meta, names, period):
             else f"kernel {e}"
         spans.append(("gpu", name, start * period, (t1 - start) * period))
         prev = (r.get("s", 0), t1)
-    return spans, ends
+    return spans, ordered, ends
+
+
+def _mlx_dispatches(spans, records):
+    """The timed dispatches of a GPU profile for matmul_rate, with the gap before each submission's first one."""
+    found, last, end = [], None, None
+    for (_, kernel, start, dur), r in zip(spans, records):
+        if r.get("k") != "d":
+            continue
+        gap = None if r.get("s", 0) == last else start - end if end is not None else 0
+        last, end = r.get("s", 0), start + dur
+        binds = [b for b in r.get("b") or [] if isinstance(b, list) and len(b) == 3]
+        found.append(matmul_rate.Dispatch(kernel, r.get("n") or 0, tuple(r.get(g) or 0 for g in ("gx", "gy", "gz")),
+                                          binds, dur, gap))
+    return found
+
+
+def _at_least(lo, hi, unit):
+    """The value, the high end and the start of the note of a rate row: a rate from buffer sizes is a range."""
+    lo, hi = (float(f"{x:.4g}") for x in (lo, hi))
+    return lo, hi, "exact for these buffer sizes" if lo == hi else f"at least; at most {hi:g} {unit}"
+
+
+def _mlx_matmul_rates(out, src, dispatches, top=5):
+    """FLOP rate of the prefill matmuls and weight bandwidth of the one-row matmuls. matmul_rate states the rules."""
+    for name, (rows, left), size, unit in (
+            ("prefill matmul", matmul_rate.prefill(dispatches), "flop", "GFLOP/s"),
+            ("decode weight reads", matmul_rate.decode(dispatches), "bytes", "GB/s")):  # per ns
+        ns, missing = sum(r["ns"] for r in rows), sum(left.values())
+        if rows:
+            total = {"label": f"all {'shapes' if size == 'flop' else 'kernels'}", "calls": sum(r["calls"] for r in rows),
+                     "ns": ns, size: [sum(r[size][i] for r in rows) for i in (0, 1)]}
+            for r in [total, *rows[:top]] if len(rows) > 1 else rows:
+                value, most, note = _at_least(*(x / r["ns"] for x in r[size]), unit)
+                kernels = ", ".join(k for k, _ in r["kernels"].most_common(2)) if r.get("kernels") else ""
+                out["attribution"].append(_att(
+                    "gpu", f"{name}, {r['label']}", value, unit, src, prov="modeled", at_most=most,
+                    note=f"{note}; {r['calls']} calls, {r['ns'] / 1e6:.3f} ms" + (f"; {kernels}" if kernels else "")))
+        if missing:
+            out["flags"].append(f"{name}: no rate for {missing / 1e6:.3f} of {(ns + missing) / 1e6:.3f} ms, because the "
+                                f"record does not bound the shape: {', '.join(k for k, _ in left.most_common(3))}")
+
+
+def _mlx_untimed(out, src, dispatches, top=5):
+    """Dispatches whose two stamps are the same tick. Their work ran, so the gap before them is not all idle time."""
+    rows = matmul_rate.untimed(dispatches)
+    if not rows:
+        return
+    count, first = sum(r["calls"] for r in rows), sum(d.ns <= 0 and d.gap_ns is not None for d in dispatches)
+    out["flags"].append(f"{count} of {len(dispatches)} dispatches start and end on the same tick, {first} of them the "
+                        "first of a submission: their time is missing from the kernel totals and the busy share")
+    for r in rows[:top]:
+        notes = []
+        if r["bytes"]:
+            notes.append(f"each reads at least {r['bytes'] / 1e6:.1f} MB of weights")
+        if r["timed"]:
+            notes.append(f"{len(r['timed'])} timed calls of the same size took "
+                         f"{statistics.median(r['timed']) / 1e6:.3f} ms (median)")
+        if any(r["gaps"]):
+            notes.append(f"the GPU looks idle for {statistics.median(r['gaps']) / 1e6:.3f} ms (median) before each, "
+                         f"{sum(r['gaps']) / 1e6:.3f} ms in all")
+        out["attribution"].append(_att("gpu", f"no measured time: {r['kernel']}", r["calls"], "dispatches", src,
+                                       note="; ".join(notes) or "start tick = end tick"))
 
 
 def _period(meta):
@@ -584,7 +651,7 @@ def _mlx_gpu_profile(records, bad, path):
     meta = next((r for r in records if r.get("k") == "meta"), {})
     names = next((r.get("names") for r in records if r.get("k") == "kn"), None) or []
     period = _period(meta)
-    spans, ends = _mlx_gpu_spans(records, meta, names, period) if period else ([], {})
+    spans, timed, ends = _mlx_gpu_spans(records, meta, names, period) if period else ([], [], {})
     host, record, end, floor = {}, [], {}, None
     for r in records:
         k = r.get("k")
@@ -619,6 +686,9 @@ def _mlx_gpu_profile(records, bad, path):
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
         out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
                                        "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
+    dispatches = _mlx_dispatches(spans, timed)
+    _mlx_matmul_rates(out, src, dispatches)
+    _mlx_untimed(out, src, dispatches)
     out["meta"] = {"device": meta.get("device"), "wheel": meta.get("wheel"), "label": meta.get("label") or None,
                    "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
                    "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
@@ -5246,6 +5316,16 @@ def _diff_direction(unit, delta, monotonic=False, counter=None):
     return "changed"
 
 
+def _range_direction(before, after, direction):
+    """`direction` of two rows, unless one is a range that explains the change: its low end also moves when a receipt
+    tells more or less about the shape. Ranges of one relative width know the same, so their low ends compare."""
+    if "at_most" not in before and "at_most" not in after:
+        return direction
+    (b, b_hi), (a, a_hi) = ((r["value"], r.get("at_most", r["value"])) for r in (before, after))
+    alike = abs(b_hi * a - a_hi * b) <= 0.002 * abs(b * a)
+    return direction if alike or a > b_hi or a_hi < b else "changed"
+
+
 def _diff_key(row):
     # The unit is part of the key: a row can show registers in one run and spills in the
     # next, and the difference of the two is not a number of anything.
@@ -5271,6 +5351,8 @@ def _diff_fold(rows):
     row = dict(rows[0])
     vals = [r.get("value") for r in rows]
     row["value"] = sum(vals) if all(isinstance(v, (int, float)) for v in vals) else None
+    if any("at_most" in r for r in rows):
+        row["at_most"] = sum(r.get("at_most", r.get("value")) or 0 for r in rows)
     shares = [r.get("share") for r in rows]
     row["share"] = sum(shares) if all(isinstance(s, (int, float)) for s in shares) else None
     note = row.get("note")
@@ -5389,9 +5471,9 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
                "unit": a.get("unit") or b.get("unit"),
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
-               "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv,
-                                           bool(a.get("monotonic")),
-                                           a.get("counter") or b.get("counter")),
+               "direction": _range_direction(b, a, _diff_direction(a.get("unit") or b.get("unit"), av - bv,
+                                                                  bool(a.get("monotonic")),
+                                                                  a.get("counter") or b.get("counter"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
         if a.get("counter") or b.get("counter"):
@@ -5409,7 +5491,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
     b_rows, a_rows = ([r for r in side.get("attribution", []) if not r.get("counter")] for side in (before, after))
-    for unit in {r.get("unit") for r in b_rows} | {r.get("unit") for r in a_rows}:
+    for unit in {r.get("unit") for r in [*b_rows, *a_rows] if not _is_rate_unit(r.get("unit"))}:  # nor of rates
         bt = sum(_num(r.get("value")) or 0 for r in b_rows if r.get("unit") == unit)
         at = sum(_num(r.get("value")) or 0 for r in a_rows if r.get("unit") == unit)
         totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),

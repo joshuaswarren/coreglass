@@ -20,6 +20,11 @@
   and `fossilize-replay --enable-pipeline-stats` print them: registers, spills,
   scratch and cycles per named pipeline, for RADV, Intel, Honeykrisp and NVIDIA.
   A shader whose driver reports no spill counter no longer counts as spill-free.
+- `xray` gives the FLOP/s of prefill matmuls by shape and the memory bandwidth of
+  decode matmuls from an omarchy-mlx GPU profile. It also names dispatches without a
+  measured time. In recent Honeykrisp profiles that is the first one of every
+  submission, which can hide a model's output head and show the GPU as idle.
+- `xray --diff` no longer adds up rates in its totals per unit.
 - `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
   reads the clock level and CPU boost gauges in `ane_stats`.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
