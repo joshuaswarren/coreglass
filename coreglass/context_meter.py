@@ -53,21 +53,33 @@ def local_memory():
     return _ram(), "total RAM; the default macOS GPU limit is lower" if sampler.DARWIN else "total RAM"
 
 
+def _largest_context(spare, per_token, windows):
+    """Tokens whose KV cache fits in ``spare`` bytes. A bank with a window grows up to it and is a fixed cost after."""
+    for b in sorted(windows, key=lambda b: b["window"], reverse=True):
+        beyond = (spare - sum(w["bytes_per_token"] * w["window"] for w in windows)) // per_token
+        if beyond >= b["window"]:
+            return beyond
+        # below this window the bank grows with the context like any other
+        per_token += b["bytes_per_token"]
+        windows = [w for w in windows if w is not b]
+    return max(0, spare // per_token)
+
+
 def meter(path, context, memory_gb=None):
     stats = model_stats.model_stats(path)
     limit, limit_src = (int(memory_gb * GIB), "--memory-gb") if memory_gb else local_memory()
     weights, per_token = stats["weight_bytes"], stats["kv_bytes_per_token"]
     kv = model_stats.kv_bytes(stats, context) if per_token else None
     windows = [b for b in stats.get("kv_banks") or [] if "window" in b]
-    windowed = sum(b["bytes_per_token"] * b["window"] for b in windows)  # stops growing, so it is a fixed cost
     most = stats.get("max_positions") or 2**63
     in_use = [g["vram_used_gb"] for g in sampler.darwin_gpus().values() if "vram_used_gb" in g]
+    most_fit = _largest_context(limit - weights, per_token, windows) if per_token else None
     fits = weights + (kv or 0) <= limit
     known = per_token and not stats["unmodeled"]  # a partial total can prove a miss, never a fit
     return {"schema": SCHEMA, "prov": "modeled", "model": stats["model"], "src": stats["file"], "context": context,
             "limit_bytes": limit, "limit_src": limit_src, "weight_bytes": weights, "kv_bytes_per_token": per_token,
             "kv_bytes": kv, "used_pct": round(100 * (weights + (kv or 0)) / limit, 1),
-            "max_context": min(max(0, (limit - weights - windowed) // per_token), most) if known else None,
+            "max_context": min(most_fit, most) if known else None,
             "max_positions": stats.get("max_positions"),
             "ok": fits if known or not fits else None,
             "gpu_in_use_gib": sum(in_use) if in_use else None,

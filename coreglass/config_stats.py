@@ -137,7 +137,9 @@ def stats(config, source, name=None):
     routed_params, routed_bytes = total(*routed_step)
     params, size = total(*step)
     latent = (kv_rank + rope) * KV_WIDTH
-    latent_flops = 2 * heads * (2 * kv_rank + rope)  # dot product and weighted sum in the latent space
+    # Dot product and weighted sum on the cached latents, as vLLM does; kv_b_proj then runs once a row and is counted
+    # with the parameters. The Transformers code expands every cached position first, which costs some 200 times more.
+    latent_flops = 2 * heads * (2 * kv_rank + rope)
     once = layers - loop["layers"]
     full = indexers.count("full")
     banks = [{"bank": "prelude and coda" if looped else "layers", "layers": once, "bytes_per_token": once * latent,
@@ -151,7 +153,7 @@ def stats(config, source, name=None):
     banks.append({"bank": "index keys", "layers": full, "bytes_per_token": full * index_dim * KV_WIDTH,
                   "flops_per_token": full * 2 * index_heads * index_dim, "reads": 1})
     elements, weight_bytes = total(*stored)
-    assumptions = ["sizes follow from config.json; no weight file was read", "the KV cache holds 16-bit numbers",
+    assumptions = ["sizes follow from config.json; no weight file was read", "the KV cache holds 16-bit latents, and attention runs on them without expanding them",
                    "weights read for a token leave out the vision tower and the MTP layer"]
     if looped:
         assumptions.append(f"loop cycles after the first keep their last {loop['window']} tokens; "

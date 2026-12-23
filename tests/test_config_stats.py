@@ -127,6 +127,11 @@ class Loop(unittest.TestCase):
         self.assertEqual(model_stats.attention_flops(found, 1_048_576),
                          2 * 64 * (512 + 64 + 512) * (106 * 2048 + 28 * 128) + 2 * 32 * 128 * 21 * 1_048_576)
 
+    def test_attention_on_the_latents_is_the_cheapest_way_to_use_a_latent_cache(self):
+        bank = stats()["kv_banks"][0]
+        expanded = 2 * 64 * (256 + 256) + 2 * 512 * 64 * (192 + 256)  # attend over full keys and values, after kv_b_proj
+        self.assertLess(bank["flops_per_token"] / bank["layers"], expanded / 200)
+
     def test_models_without_banks_read_their_whole_cache(self):
         plain = {"kv_bytes_per_token": 10, "dims": {"heads": 2, "head_dim": 8, "layers": 3}}
         self.assertEqual((model_stats.kv_bytes(plain, 50), model_stats.kv_read_bytes(plain, 50, rows=9)), (500, 500))
@@ -199,6 +204,21 @@ class Meter(unittest.TestCase):
             limit = (weights + window + 5000 * 95_232 + spare) / GIB
             report = context_meter.meter(self.PATH, 5000, limit)
             self.assertEqual((report["max_context"], report["ok"]), (most, spare == 0))
+
+    def test_the_largest_context_is_exact_below_the_window_too(self):
+        found, weights = stats(), 780_221_386_756
+        for most in (0, 1, 31, 127, 128, 129, 5000):
+            for spare, expect in ((0, most), (-1, most - 1)):
+                if expect >= 0:
+                    limit = (weights + model_stats.kv_bytes(found, most) + spare) / GIB
+                    self.assertEqual(context_meter.meter(self.PATH, 1, limit)["max_context"], expect, (most, spare))
+
+    def test_two_windows(self):
+        banks = [{"bytes_per_token": 10}, {"bytes_per_token": 5, "window": 100}, {"bytes_per_token": 3, "window": 40}]
+        for tokens in (0, 1, 39, 40, 41, 99, 100, 101, 1000):
+            size = model_stats.kv_bytes({"kv_banks": banks}, tokens)
+            self.assertEqual(context_meter._largest_context(size, 10, banks[1:]), tokens)
+        self.assertEqual(context_meter._largest_context(-5, 10, banks[1:]), 0)
 
     def test_more_context_than_the_model_takes(self):
         code, out, _ = run_cli("xray", "--context-meter", self.PATH, "--context", "2000000", "--memory-gb", "2048")
