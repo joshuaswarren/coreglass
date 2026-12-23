@@ -2883,6 +2883,9 @@ def _cpu_xray(d, path):
 # 0:0 spills:fills, 17 sends, scheduled with mode top-down. ..." — period-
 # separated sentences, different label vocabulary.
 _SHADER_LINE = re.compile(r"^(CS SIMD(?:8|16|32)|[A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
+# A script that dumps many shaders can name each one before its line: "-- lse_base: CS shader: ...", or
+# "shaderdb nt k4s8 CS shader: ...". Only these two marks count: a name from any other text would be a guess.
+_SHADER_NAME = re.compile(r"^(?:--|shaderdb)\s+(\S.*?):?\s+(?=(?:CS SIMD(?:8|16|32)|[A-Z]{2,3})\s+shader:)")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 # Mesa RADV (`RADV_DEBUG=shaderstats`, src/amd/vulkan/radv_pipeline.c): a shader-name
@@ -2996,7 +2999,8 @@ def parse_shaderdb_text(text, path):
             i = j + 1
             continue
         i += 1
-        m = _SHADER_LINE.match(stripped)
+        named = _SHADER_NAME.match(stripped)
+        m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
             continue
         stage, rest = m.group(1), m.group(2)
@@ -3019,7 +3023,7 @@ def parse_shaderdb_text(text, path):
                 fields, isa = bf, "intel"
         if not fields:
             continue
-        rows.append({"stage": stage, "isa": isa, "fields": fields, "raw": stripped})
+        rows.append({"stage": named[1] if named else stage, "isa": isa, "fields": fields, "raw": stripped})
     return rows
 
 
