@@ -114,7 +114,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"attn-grad", "anep-package", "decode-ab", "exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
+COMING = {"anep-package", "decode-ab", "exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
