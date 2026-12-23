@@ -423,6 +423,8 @@ def _preflight_cmd(args):
                            % (chip, who, dec["bound"], dec["tps_ceiling"],
                               args.context, pre["bound"], pre["tps_ceiling"],
                               gb, ptb, kv_s))
+                if loop := stats.get("loop"):
+                    message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
                 for line in stats.get("assumptions", []):
                     message += "\nassumption: " + line
                 for line in stats.get("unmodeled", []):
@@ -660,7 +662,8 @@ def _race_parsers(sub):
     fru.add_argument("--recurrent-layers", type=_positive_int, metavar="N", help="recurrent layers of a hybrid model")
     fru.add_argument("--timeout", type=_positive_float, default=600.0, metavar="S", help="for one cell (default 600)")
     fmo = fsub.add_parser("model", help="roofline floors from a model file, without a GPU")
-    fmo.add_argument("model", type=Path, metavar="MODEL", help="a .gguf file or a safetensors directory")
+    fmo.add_argument("model", type=Path, metavar="MODEL", help="a .gguf file, a safetensors directory, a GLM-5 config.json "
+                                                                     "or hf:OWNER/NAME for its config.json")
     fmo.add_argument("--device", action="append", metavar="GPU",
                      help=f"a bundled profile ({', '.join(roofline.profiles())}) or a .json one; repeat for more "
                           "(default: all bundled)")
@@ -1214,7 +1217,8 @@ def main(argv=None):
                    help="print the terminal tables and kernel timeline even into a pipe; a terminal gets them by "
                         "default, a pipe or -o gets the full markdown")
     x.add_argument("--context-meter", metavar="MODEL",
-                   help="memory bar for a GGUF file or safetensors directory: weights plus a KV cache of --context "
+                   help="memory bar for a GGUF file, a safetensors directory, or a GLM-5 to GLM-5.4 config.json "
+                        "(hf:zai-org/GLM-5.4 fetches only that file): weights plus a KV cache of --context "
                         "tokens against this machine's memory, and the largest context that fits; "
                         "coreglass/context-meter/v1 JSON with --json; exit 1 when it does not fit, 2 when it "
                         "cannot tell")
@@ -1383,7 +1387,8 @@ def main(argv=None):
     roof.add_argument("--bytes", type=float, help="total bytes read and written (required for calculation)")
     roof.add_argument("--stages", type=_positive_int, help="serial stages, for profiles with tau_graph in seconds")
     roof.add_argument("--measured-ms", type=float, help="compare an observed latency against the modeled floor")
-    roof.add_argument("--model", type=Path, help="GGUF file or safetensors model directory: derive the "
+    roof.add_argument("--model", type=Path, help="GGUF file, safetensors model directory, GLM-5 config.json or "
+                                                "hf:OWNER/NAME for its config.json: derive the "
                                                 "decode/prefill memory-roofline from its header (zero-GPU)")
     roof.add_argument("--context", type=int, default=8192,
                       help="prompt length for the prefill bound and KV table (default %(default)s)")

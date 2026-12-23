@@ -17,6 +17,11 @@
   (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
   requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
   floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `xray --context-meter`, `roofline --model` and `fused-pass model` size GLM-5 to
+  GLM-5.4 from their config.json, without the weights (`hf:zai-org/GLM-5.4`). For the
+  Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
+  cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
+  same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.

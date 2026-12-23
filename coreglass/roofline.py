@@ -95,21 +95,20 @@ def model_bounds(profile, stats, context=8192):
     _positive(profile.get("BW"), "BW (bytes/s)")
     pt_bytes = float(_positive(stats.get("per_token_bytes"), "per_token_bytes"))
     pt_params = float(_positive(stats.get("per_token_params"), "per_token_params"))
-    kv_raw = stats.get("kv_bytes_per_token")
-    kv_bytes = 0.0
-    if kv_raw is not None:
-        kv_bytes = float(_positive(kv_raw, "kv_bytes_per_token", allow_zero=True))
+    if stats.get("kv_bytes_per_token") is not None:
+        _positive(stats["kv_bytes_per_token"], "kv_bytes_per_token", allow_zero=True)
     if type(context) is not int or context < 1:
         raise ValueError("context must be a positive integer")
 
-    kv_term = kv_bytes * context
-    decode_bytes = pt_bytes + kv_term
-    decode = calculate(profile, 2 * pt_params, decode_bytes)
+    kv_term = float(model_stats.kv_bytes(stats, context))
+    decode_bytes = pt_bytes + model_stats.kv_read_bytes(stats, context)
+    decode_flops = 2 * pt_params + (model_stats.attention_flops(stats, context) if stats.get("kv_banks") else 0)
+    decode = calculate(profile, decode_flops, decode_bytes)
     prefill = calculate(profile, 2 * pt_params * context, pt_bytes + kv_term)
     model_block = {k: stats[k] for k in
                    ("file", "format", "model", "tensor_count", "elements",
                     "weight_bytes", "per_token_bytes", "per_token_params",
-                    "kv_bytes_per_token", "dims", "assumptions", "unmodeled")
+                    "kv_bytes_per_token", "kv_banks", "loop", "dims", "assumptions", "unmodeled")
                    if k in stats}
     assumptions = list(model_block.get("assumptions") or [])
     assumptions.append(
@@ -121,7 +120,7 @@ def model_bounds(profile, stats, context=8192):
         "profile": decode["profile"],
         "model": model_block,
         "context": context,
-        "decode": {"flops": 2 * pt_params, "bytes": decode_bytes,
+        "decode": {"flops": decode_flops, "bytes": decode_bytes,
                    "bound": decode["bound"], "floor_ms": decode["floor_ms"],
                    "tps_ceiling": 1000.0 / decode["floor_ms"]},
         "prefill": {"context": context, "flops": 2 * pt_params * context,
@@ -129,10 +128,10 @@ def model_bounds(profile, stats, context=8192):
                     "bound": prefill["bound"], "floor_ms": prefill["floor_ms"],
                     "tps_ceiling": context * 1000.0 / prefill["floor_ms"]},
     }
-    if kv_bytes:
+    if kv_term:
         marks = [1024, 8192, 32768, 131072, 1048576]
         marks = sorted({m for m in marks if m <= context} | {context})
-        result["kv_bytes_at"] = {str(m): kv_bytes * m for m in marks}
+        result["kv_bytes_at"] = {str(m): float(model_stats.kv_bytes(stats, m)) for m in marks}
     if any(isinstance(v, float) and not math.isfinite(v)
            for r in (result["decode"], result["prefill"]) for v in r.values()):
         raise ValueError("model roofline result exceeds the numeric range")

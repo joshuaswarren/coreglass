@@ -20,7 +20,7 @@ import math
 import struct
 from pathlib import Path
 
-from . import weights_audit
+from . import config_stats, hf_forensics, weights_audit
 
 SCHEMA = "coreglass/model-stats/v1"
 
@@ -212,10 +212,54 @@ def _classify(name):
     return "body"
 
 
+def kv_bytes(stats, context):
+    """Size of the KV cache of one request at ``context`` tokens. A bank with a window stops growing at it."""
+    banks = stats.get("kv_banks") or [{"bytes_per_token": stats.get("kv_bytes_per_token") or 0}]
+    return sum(b["bytes_per_token"] * min(context, b.get("window", context)) for b in banks)
+
+
+def kv_read_bytes(stats, context, rows=1):
+    """KV cache that one pass over ``rows`` tokens of a request reads. Sparse attention reads only the positions that
+    its indexer picked, up to ``topk`` for each row; a loop cycle after the first reads the first one's bank again."""
+    if not stats.get("kv_banks"):
+        return kv_bytes(stats, context)
+    return sum(b["reads"] * b["bytes_per_token"] * min(context, b.get("window", context), rows * b.get("topk", context))
+               for b in stats["kv_banks"])
+
+
+def attention_flops(stats, context):
+    """FLOP of attention over the context for one row, apart from the projections, or 0 without the shape."""
+    if stats.get("kv_banks"):
+        return sum(b["reads"] * b["flops_per_token"] * min(context, b.get("window", context), b.get("topk", context))
+                   for b in stats["kv_banks"])
+    dims = stats.get("dims") or {}
+    heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
+    if not (heads and head_dim and layers):
+        return 0
+    return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * context
+
+
+def _from_hub(repo):
+    """Stats from the config.json of a Hugging Face repo. Fetches that one file and no weights."""
+    if not hf_forensics._is_repo_id(repo):
+        raise ValueError(f"hf:{repo}: expected hf:OWNER/NAME")
+    try:
+        config = hf_forensics._get_json(hf_forensics._resolve(repo, "config.json"))
+    except hf_forensics.ForensicsError as exc:
+        raise ValueError(str(exc)) from exc
+    return config_stats.stats(config, f"hf:{repo}", repo)
+
+
 def model_stats(path):
-    """`coreglass/model-stats/v1` for one GGUF file or a model directory/file
-    of safetensors beside a ``config.json``."""
+    """`coreglass/model-stats/v1` for one GGUF file, a model directory/file of safetensors beside a ``config.json``,
+    or a config.json alone: a path to it, or ``hf:OWNER/NAME``."""
+    if str(path).startswith("hf:"):
+        return _from_hub(str(path)[3:])
     path = Path(path)
+    if not path.exists() and hf_forensics._is_repo_id(str(path)):
+        raise ValueError(f"{path}: no such file; to read the config of that Hugging Face repo, write hf:{path}")
+    if path.suffix.lower() == ".json":
+        return config_stats.stats(json.loads(path.read_text(encoding="utf-8")), str(path))
     if path.suffix.lower() == ".safetensors" or path.is_dir():
         return _safetensors_stats(path)
     return _gguf_stats(path)
@@ -281,7 +325,14 @@ def _gguf_stats(path):
 
 def _safetensors_stats(path):
     root = Path(path) if Path(path).is_dir() else Path(path).parent
-    shards = sorted(root.glob("*.safetensors"))
+    shards, cfg = sorted(root.glob("*.safetensors")), _hf_config(root)
+    if cfg and (not shards or cfg.get("model_type") in config_stats.SUPPORTED):
+        report = config_stats.stats(cfg, str(path))
+        held = sum(s.stat().st_size for s in shards)
+        if held and abs(held - report["weight_bytes"]) > 0.02 * report["weight_bytes"]:
+            report["unmodeled"].append(f"the .safetensors files hold {held / 1e9:.1f} GB, the config describes "
+                                       f"{report['weight_bytes'] / 1e9:.1f} GB")
+        return report
     if not shards:
         raise StatsError(f"{root}: no .safetensors shards to read")
     tensors, unmodeled = [], []
@@ -308,7 +359,6 @@ def _safetensors_stats(path):
             else:
                 body_bytes += tb
                 body_elems += elems
-    cfg = _hf_config(root)
     # multimodal checkpoints keep the language model's shape under text_config
     text = cfg.get("text_config") if cfg else None
     text = text if isinstance(text, dict) else cfg or {}

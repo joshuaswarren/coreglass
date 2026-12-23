@@ -34,7 +34,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from . import guards, roofline
+from . import guards, model_stats, roofline
 from .repeatability import _number
 
 SWEEP_SCHEMA = "coreglass/fused-pass-sweep/v1"
@@ -276,10 +276,11 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
     params, weights = stats["per_token_params"], stats["per_token_bytes"]
     experts, used = stats.get("expert_bytes") or 0, dims.get("experts_used")
     share = used / dims["experts"] if experts and used and dims.get("experts") else 1.0
-    heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
-    attention = 4 * heads * head_dim * (layers - recurrent.get("layers", 0)) if heads and head_dim and layers else 0
+    passes = (stats.get("loop") or {}).get("cycles", 1)
     assumptions = [*(stats.get("assumptions") or []),
-                   "one pass reads the weights once and each request's KV cache once, shared by all its drafts",
+                   "one pass reads the weights once" + (f", and those of the looped layers {passes} times" if passes > 1 else ""),
+                   "each row reads the KV positions its sparse attention picks" if stats.get("kv_banks") else
+                   "one pass reads each request's KV cache once, shared by all its drafts",
                    "2 FLOP for each parameter and row, plus attention over the context"]
     unmodeled = [*(stats.get("unmodeled") or []), "kernel launches, shape cliffs, the draft adapter and the micro-verifier"]
     if share < 1:
@@ -288,17 +289,18 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
         assumptions.append("each draft and the verified proposal read and write one recurrent state per request")
     if kv is None:
         unmodeled.append("KV cache reads: the model file does not give its shape")
-    if not attention:
+    if not model_stats.attention_flops(stats, 1):
         unmodeled.append("attention over the context: the model file does not give its shape")
     cells = []
     for context in contexts:
+        attention = model_stats.attention_flops(stats, context)
         for b_req in requests:
             for m in drafts:
                 rows = b_req * proposal * (1 + m)
                 # per_token_bytes already holds the experts of one row
                 touched = weights + experts * ((1 - (1 - share) ** rows) - share)
-                traffic = touched + b_req * ((kv or 0) * context + 2 * state * (1 + m))
-                floor = roofline.calculate(profile, rows * (2 * params + attention * context), traffic)
+                traffic = touched + b_req * (model_stats.kv_read_bytes(stats, context, rows // b_req) + 2 * state * (1 + m))
+                floor = roofline.calculate(profile, rows * (2 * params + attention), traffic)
                 cell = {"m": m, "b_req": b_req, "context": context, "round_ms": floor["floor_ms"], "bound": floor["bound"]}
                 if state:
                     cell["state_ms"] = 1000 * b_req * 2 * state * (1 + m) / profile["BW"]
