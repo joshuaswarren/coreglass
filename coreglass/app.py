@@ -236,9 +236,11 @@ class App:
         """The normalized xray report for one receipt (coreglass/xray-report/v2)."""
         return xray.load_report(self._xray_path(name))
 
-    def xray_diff(self, before, after, top=None, gate=None):
+    def xray_diff(self, before, after, top=None, gate=None, counter_gate=None):
         """The before/after diff of two receipts (coreglass/xray-diff/v1), with
-        the optional gate verdict evaluated over every diff row."""
+        the optional gate verdict evaluated over every diff row. `gate` is the
+        CLI's --ci-gate and `counter_gate` its --counter-gate: a kernel whose
+        registers grew is no row of the first and a failure of the second."""
         b_path = self._xray_path(before)
         a_path = self._xray_path(after)
         sides = {"before": xray.load_report(b_path), "after": xray.load_report(a_path)}
@@ -253,6 +255,11 @@ class App:
             worst = xray.diff_gate(d)
             d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
                          "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
+        if counter_gate is not None:
+            if not (counter_gate == counter_gate and 0 <= counter_gate < float("inf")):
+                raise SystemExit("--counter-gate must be a finite non-negative percent")
+            why = xray.counter_gate_failure(d, counter_gate)
+            d["counter_gate"] = {"threshold": counter_gate, "tripped": why is not None, "why": why}
         return d
 
     def export(self, view, p):
@@ -275,7 +282,8 @@ class App:
             spec = {"view": "diff",
                     "before": str(self._xray_path(p["before"])),
                     "after": str(self._xray_path(p["after"])),
-                    "gate": float(p["gate"]) if p.get("gate") else None}
+                    "gate": float(p["gate"]) if p.get("gate") else None,
+                    "counter_gate": float(p["counter_gate"]) if p.get("counter_gate") else None}
         else:
             raise SystemExit(f"export: unknown view {view!r}")
         fmt = p.get("fmt", "svg")
@@ -387,7 +395,8 @@ def handler(app):
                 try:
                     top = int(q["top"]) if q.get("top") else None
                     gate = float(q["gate"]) if q.get("gate") else None
-                    return self.json(app.xray_diff(q["before"], q["after"], top, gate))
+                    counter_gate = float(q["counter_gate"]) if q.get("counter_gate") else None
+                    return self.json(app.xray_diff(q["before"], q["after"], top, gate, counter_gate))
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
             if path == "/api/export":

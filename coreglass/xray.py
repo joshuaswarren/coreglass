@@ -5737,6 +5737,22 @@ def counter_gate(d):
             None if worst is None else (kernel_counters.worse_by(worst), worst))
 
 
+def counter_gate_failure(d, threshold):
+    """Why a diff fails the counter gate at `threshold` percent, or None when it passes. The CLI,
+    the app and the exported image all say it with this sentence."""
+    compared, worst = counter_gate(d)
+    if not compared:
+        return ("no kernel has counters on both sides, so the gate checked nothing "
+                "(a report saved by an older coreglass has none: pass the original receipt)")
+    if worst and worst[0] > threshold:
+        how, row = worst
+        far = ("up from zero" if how == math.inf
+               else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
+        return (f"'{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
+                f"{row['after']:g} {row['unit']}, {far} (threshold {threshold:g})")
+    return None
+
+
 def diff_markdown(d, title="xray diff"):
     """The before/after diff as a markdown table: ranked value deltas with
     their direction tag, then the new and removed rows and the per-unit totals."""
