@@ -97,6 +97,15 @@ class AnepPackage(unittest.TestCase):
                          {"matvec": (3, "TDs"), "add-bias": (3, "TDs")})
         self.assertEqual((rec["meta"]["programs"], rec["meta"]["package_bytes"]), (6, 1500))
 
+    def test_a_count_that_one_program_lacks_is_unknown_for_its_kind(self):
+        programs = [{"kind": "matvec", "bytes": 400, "taskDescriptors": 2}, {"kind": "matvec", "bytes": 400},
+                    {"kind": "add-bias", "taskDescriptors": 1}, {"kind": "add-bias", "bytes": 100, "taskDescriptors": 1}]
+        rec = parse({"schema": "mil-hwxc.h18g-anep-package.v1", "target": "H18G", "programs": programs})
+        self.assertEqual({k: (r["value"], r["note"]) for k, r in rows(rec, "compile").items()},
+                         {"add-bias": (2, "2 programs, size unknown")})
+        self.assertEqual(rec["evidence"]["unknowns"], [{"what": "no value in the receipt", "values": ["matvec"]}])
+        self.assertEqual((rec["meta"]["task_descriptors"], rec["meta"]["package_bytes"]), (None, None))
+
 
 class MissingFields(unittest.TestCase):
     def test_a_missing_time_is_unknown_and_not_zero(self):

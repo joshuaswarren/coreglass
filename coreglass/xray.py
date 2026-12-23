@@ -3639,12 +3639,17 @@ def _anep_package(d, path):
         kinds.setdefault(str(p.get("kind") or "?"), []).append(p)
 
     def total(rows, key):
-        return kernel_counters.total(*(p.get(key) for p in rows))
+        """None unless every program states the count: a sum over some of them would read as the whole."""
+        values = [p.get(key) for p in rows]
+        return sum(values) if values and all(map(_finite, values)) else None
+
+    def note(rows):
+        size = total(rows, "bytes")
+        return f"{len(rows)} programs, " + ("size unknown" if size is None else f"{size} B")
 
     layout = d.get("iovaLayout") if isinstance(d.get("iovaLayout"), dict) else {}
     return {"tool": "mil-hwxc", "kind": "anep-package", "attribution": [], "headroom": [], "flags": [],
-            "compile": [_comp("ane", kind, total(rows, "taskDescriptors"), "TDs", src,
-                              note=f"{len(rows)} programs, {total(rows, 'bytes')} B")
+            "compile": [_comp("ane", kind, total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
                         for kind, rows in sorted(kinds.items())],
             "meta": {"schema": d.get("schema"), "target": d.get("target"), "soc": d.get("soc"),
                      "artifact_format": d.get("artifactFormat"), "programs": len(programs),
