@@ -10,8 +10,8 @@ acceptance length (tau) no longer means more tokens per second:
 A sweep holds one round time, and tau if it was measured, for each (M, requests, context). For each
 request count and context the report gives
 
-* the ridge: the last M whose round stays within ``RIDGE_PCT`` of the smallest M, the rule of
-  ``guard spec-cliff``
+* the ridge: the last M whose round stays within ``RIDGE_PCT`` of the fastest round at a smaller M,
+  the rule of ``guard spec-cliff``
 * what each added draft costs. A step of ``FREE_PCT`` or less is free. A paid step that costs
   ``CLIFF_RATIO`` times the step before it or more is a cliff. A curve is flat, stairs (free and paid
   steps) or a ramp (every draft is paid).
@@ -124,12 +124,12 @@ def load(path):
 
 
 def _ridge(points, ridge_pct):
-    """(last x whose time stays within ``ridge_pct`` of the first, whether a later x crossed that limit)."""
+    """(last x whose time stays within ``ridge_pct`` of the fastest one before it, whether a later x crossed that)."""
     last, floor = points[0]
     for x, ms in points[1:]:
-        if ms > floor * (1 + ridge_pct / 100):
+        if ms >= floor * (1 + ridge_pct / 100):
             return last, True
-        last = x
+        last, floor = x, min(floor, ms)
     return last, False
 
 
@@ -146,6 +146,7 @@ def _step(before, after, free_pct):
 
 
 def _cliff(before, after):
+    """A paid step of ``CLIFF_RATIO`` times the one before it, or any paid step after one that cost nothing."""
     return (after["step"] == "paid" and before["step"] in ("free", "paid")
             and after["step_ms"] >= CLIFF_RATIO * before["step_ms"])
 
@@ -162,7 +163,7 @@ def _slice(sweep, context, b_req, ridge_pct, free_pct, findings):
     if not timed:
         return None
     present = {c["m"] for c in cells}
-    holes = [m for m in range(1, max(present)) if m not in present]
+    holes = [m for m in range(min(present), max(present)) if m not in present]
     if holes:
         findings.append({"kind": "hole", **where, "m": holes,
                          "detail": f"{at}: no cell for M={', '.join(map(str, holes))}, so the ridge may lie in the gap"})
@@ -267,6 +268,8 @@ def tau_curve(docs):
 
 def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEXTS, proposal=PROPOSAL, tau=None):
     """A `coreglass/fused-pass-sweep/v1` of roofline floors: the larger of memory time and compute time per cell."""
+    if not drafts or not requests or not contexts:
+        raise ValueError("the grid needs at least one M, one request count and one context")
     dims, kv = stats.get("dims") or {}, stats.get("kv_bytes_per_token")
     recurrent = stats.get("recurrent") or {}
     state = recurrent.get("state_bytes") or 0
@@ -292,6 +295,7 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
         for b_req in requests:
             for m in drafts:
                 rows = b_req * proposal * (1 + m)
+                # per_token_bytes already holds the experts of one row
                 touched = weights + experts * ((1 - (1 - share) ** rows) - share)
                 traffic = touched + b_req * ((kv or 0) * context + 2 * state * (1 + m))
                 floor = roofline.calculate(profile, rows * (2 * params + attention * context), traffic)
@@ -313,7 +317,7 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
 
 
 def _measure(cmd, m, b_req, context, proposal, timeout):
-    """({"round_ms": [...], "tau"}, None) or (None, why the cell has no result)."""
+    """({"round_ms": [...], "tau"}, None) or (None, why the cell has no result). The last result line counts."""
     env = {**os.environ, "COREGLASS_FUSED_M": str(m), "COREGLASS_FUSED_REQUESTS": str(b_req),
            "COREGLASS_FUSED_CONTEXT": str(context), "COREGLASS_FUSED_PROPOSAL": str(proposal)}
     with subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, env=env, start_new_session=True) as proc:
@@ -326,15 +330,19 @@ def _measure(cmd, m, b_req, context, proposal, timeout):
             raise
     if proc.returncode:
         return None, f"exit code {proc.returncode}"
-    where = f"M={m}, {_requests(b_req)}, context {context}"
     for line in reversed(out.decode(errors="replace").splitlines()):
         try:
             found = json.loads(line)
         except ValueError:
             continue
         if isinstance(found, dict) and "round_ms" in found:
-            return {"round_ms": _times(found["round_ms"], where), "tau": found.get("tau")}, None
-    raise ValueError(f'{where}: the command printed no {{"round_ms": ..., "tau": ...}} line')
+            try:
+                cell = _cell({"m": max(m, 1), "b_req": b_req, "context": context, "round_ms": found["round_ms"],
+                              "tau": found.get("tau")}, "result", proposal)
+            except ValueError as exc:
+                return None, str(exc)
+            return {"round_ms": cell["times"], "tau": cell["tau"]}, None
+    return None, 'no {"round_ms": ..., "tau": ...} line in the output'
 
 
 def run(cmd, device, model, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEXTS, proposal=PROPOSAL, passes=2,
@@ -342,7 +350,8 @@ def run(cmd, device, model, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEX
     """Measure a sweep with a command that reads COREGLASS_FUSED_* and prints one JSON line per cell.
 
     Every second pass runs M downwards, so a GPU that slows down over time does not look like a cost of M.
-    ``save`` gets the sweep so far after each request count, so a stopped run keeps what it measured."""
+    ``save`` gets the sweep so far after each request count, so a stopped run keeps what it measured. A cell that
+    fails is recorded, but when all of the first request count fail, the command itself is wrong and the run stops."""
     _count(passes, "passes")
     cells, plain = [], []
     doc = {"schema": SWEEP_SCHEMA, "prov": "measured", "device": device, "model": model, "proposal": proposal,
@@ -365,7 +374,9 @@ def run(cmd, device, model, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEX
                         continue
                     cell["round_ms"] += result["round_ms"]
                     if result["tau"] is not None:
-                        cell["tau"].append(_number(result["tau"], f"M={m} tau"))
+                        cell["tau"].append(result["tau"])
+            if not cells and all("error" in c for c in found.values()):
+                raise ValueError(f"every cell of the first request count failed, M={min(found)} with: {found[min(found)]['error']}")
             for cell in found.values():
                 cell["tau"] = statistics.fmean(cell["tau"]) if cell["tau"] else None
                 if "error" in cell:

@@ -11,10 +11,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from coreglass import __main__ as cli
 from coreglass import fused_pass as fp
-from coreglass import roofline
+from coreglass import guards, roofline
 
 FIXTURES = Path(__file__).parent / "fixtures" / "fused-pass"
 GPU = {"name": "Unit GPU", "F": 1e12, "BW": 1e11}
@@ -62,7 +63,7 @@ class PublishedCurves(unittest.TestCase):
         self.assertAlmostEqual(s["tok_s_loss_pct"], 28.4, places=1)
         self.assertAlmostEqual(s["tau_gain_pct"], 10.8, places=1)
 
-    def test_figure_9_tau_grows_five_times_more_than_the_speed(self):
+    def test_figure_9_tau_grows_much_more_than_the_speed(self):
         # "increases acceptance per target forward by 20-25% and decoding throughput by 1.5-4.8%". The figure prints tau
         # and the speedup over plain decoding, so tau / speedup is the round in units of one plain decode step.
         for context, one_draft, selected, gains in ((16384, (4.64, 3.80), (5.79, 3.98), (24.8, 4.7)),
@@ -103,6 +104,21 @@ class Sweeps(unittest.TestCase):
         s = one(sweep([10, 10.1, 10.2]))
         self.assertEqual((s["ridge_m"], s["ridge_crossed"], s["shape"], s["cliffs"]), (3, False, "flat", []))
         self.assertIn("     3+  ", fp.describe(fp.analyze([sweep([10, 10.1, 10.2])])))
+
+    def test_the_ridge_follows_the_spec_cliff_guard(self):
+        for rounds in ([10, 5, 11], [10, 10.5, 11.6], [10, 9, 10.3, 10.4], [10, 11.4, 11.5]):
+            found = one(sweep(rounds))
+            ok, reasons = guards.spec_verify_cliff([{"batch": i + 1, "ms": ms} for i, ms in enumerate(rounds)],
+                                                   widths=range(1, len(rounds) + 1))
+            with self.subTest(rounds=rounds):
+                self.assertEqual(found["ridge_crossed"], not ok)
+                self.assertIn(f"B={found['ridge_m'] + 1}:" if not ok else "", (reasons or [""])[0])
+
+    def test_a_sweep_may_start_above_one_draft(self):
+        doc = sweep([10, 11, 12, 13])
+        doc["cells"] = doc["cells"][2:]
+        report = fp.analyze([doc])
+        self.assertEqual((report["ok"], report["slices"][0]["ridge_m"]), (True, 4))
 
     def test_the_limits_are_settings(self):
         doc = sweep([10, 10.5, 11.6])
@@ -243,6 +259,11 @@ class RooflineModel(unittest.TestCase):
             self.assertAlmostEqual(cells[1000, 1, m]["round_ms"], (1e9 + 4e8 * (1 - 0.75 ** (1 + m))) / 1e11 * 1e3)
         self.assertTrue(any("experts" in a for a in doc["assumptions"]))
 
+    def test_an_empty_grid_is_refused(self):
+        for key in ("drafts", "requests", "contexts"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.cells(**{key: ()})
+
     def test_missing_shapes_are_named_and_private_paths_stay_out(self):
         doc, _ = self.cells({**STATS, "kv_bytes_per_token": None, "model": None})
         self.assertTrue(any("KV cache reads" in u for u in doc["unmodeled"]))
@@ -320,16 +341,36 @@ class Runner(EngineCase):
         self.assertEqual(kinds(report), ["failed-baseline"])
 
     def test_a_stopped_run_keeps_the_groups_it_finished(self):
-        saved = []
-        with self.assertRaises(ValueError):
-            self.run_sweep(f'if [ "$COREGLASS_FUSED_REQUESTS" = 2 ]; then echo nothing; else {self.cmd}; fi', requests=(1, 2),
-                           save=lambda doc: saved.append(json.loads(json.dumps(doc))))
+        saved, measure = [], fp._measure
+
+        def interrupted(cmd, m, b_req, *rest):
+            if b_req == 2:
+                raise KeyboardInterrupt
+            return measure(cmd, m, b_req, *rest)
+
+        with mock.patch.object(fp, "_measure", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.run_sweep(requests=(1, 2), save=lambda doc: saved.append(json.loads(json.dumps(doc))))
         self.assertEqual([len(d["cells"]) for d in saved], [3])
         self.assertEqual(len(fp.analyze(saved)["slices"]), 1)
 
-    def test_a_cell_that_hangs_times_out(self):
-        doc = self.run_sweep("sleep 30", drafts=(1,), timeout=0.2)
-        self.assertEqual(doc["cells"][0]["error"], "timeout after 0.2 s")
+    def test_unusable_output_fails_the_cell_and_not_the_sweep(self):
+        for m2, reason in (("echo hello", "no {"), ("echo '{\"round_ms\": 0}'", "above 0"),
+                           ("echo '{\"round_ms\": 5, \"tau\": 40}'", "more than a pass"), ("sleep 30", "timeout after 2 s")):
+            with self.subTest(m2=m2):
+                doc = self.run_sweep(f'if [ "$COREGLASS_FUSED_M" = 2 ]; then {m2}; else echo \'{{"round_ms": 5}}\'; fi',
+                                     timeout=2, passes=1)
+                report = fp.analyze([doc])  # the saved sweep stays readable
+                self.assertEqual([(f["kind"], f["m"]) for f in report["findings"]], [("failed-cell", 2)])
+                self.assertIn(reason, doc["cells"][1]["error"])
+
+    def test_a_command_that_never_works_stops_at_the_first_request_count(self):
+        with self.assertRaisesRegex(ValueError, "exit code 127"):
+            self.run_sweep("no-such-engine-for-coreglass 2>/dev/null", requests=(1, 2, 3))
+
+    def test_the_last_result_line_counts(self):
+        two = "echo '{\"round_ms\": 1}'; echo '{\"round_ms\": 2, \"tau\": 3}'; echo '{\"other\": 9}'"
+        cell = self.run_sweep(two, drafts=(1,), passes=1)["cells"][0]
+        self.assertEqual((cell["round_ms"], cell["tau"]), ([2.0], 3.0))
 
 
 class Command(EngineCase):

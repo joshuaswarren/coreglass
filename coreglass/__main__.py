@@ -676,7 +676,7 @@ def _race_parsers(sub):
     for parser in (fre, fru, fmo):
         parser.add_argument("--curves", action="store_true", help="also print every M")
         parser.add_argument("--ridge-pct", type=_positive_float, default=fused_pass.RIDGE_PCT, metavar="PCT",
-                            help="slowest round on the ridge, over the smallest M (default 15)")
+                            help="slowest round on the ridge, over the fastest one at a smaller M (default 15)")
         parser.add_argument("--free-pct", type=float, default=fused_pass.FREE_PCT, metavar="PCT",
                             help="dearest step that still counts as free (default 3)")
         parser.add_argument("--json", action="store_true", help="print the report as JSON")

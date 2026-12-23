@@ -787,8 +787,8 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
   the longest tau is not the fastest in 1 of 1 rows. Largest loss: context not stated, 1 request, where M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s
 ```
 
-- **Ridge M** is the last `M` whose pass stays within 15% of the smallest `M` (`--ridge-pct`), the rule of
-  `guard spec-cliff`. A `+` means that the sweep ended before the limit.
+- **Ridge M** is the last `M` whose pass stays within 15% (`--ridge-pct`) of the fastest pass at a smaller `M`, the rule
+  of `guard spec-cliff`. A `+` means that the sweep ended before the limit.
 - A **step** of 3% or less is free (`--free-pct`), a larger one is paid. A paid step that costs at least twice the step
   before it is a **cliff**. A curve is `flat`, `stairs` or a `ramp`, where every draft is paid. A step inside the spread of
   repeated runs counts as neither.
