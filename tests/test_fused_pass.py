@@ -1,6 +1,6 @@
 """fused-pass: ridge, cliffs and tau against tok/s of a self-speculative verify-and-draft pass (Workbook #328).
 
-fusespec-fig4.json and fusespec-fig10.json hold the points of Figures 4 and 10 of arXiv 2612.37709v1, read from the
+fusespec-fig3.json and fusespec-fig9.json hold the points of Figures 3 and 9 of arXiv 2612.37709v1, read from the
 vector plots. The numbers these tests expect of them are the ones the paper prints."""
 
 import contextlib
@@ -51,19 +51,19 @@ def kinds(report):
 
 
 class PublishedCurves(unittest.TestCase):
-    def test_figure_4_points_match_the_gains_printed_on_the_figure(self):
-        rows = one(fp.load(FIXTURES / "fusespec-fig4.json")[0])["rows"]
+    def test_figure_3_points_match_the_gains_printed_on_the_figure(self):
+        rows = one(fp.load(FIXTURES / "fusespec-fig3.json")[0])["rows"]
         ms, tau = [r["round_ms"] for r in rows], [r["tau"] for r in rows]
         self.assertEqual([round(100 * (ms[7] / ms[i] - 1)) for i in (0, 4)], [57, 34])
         self.assertEqual(round(100 * (tau[7] / tau[4] - 1), 1), 1.2)
 
-    def test_figure_4_the_longest_acceptance_is_not_the_fastest(self):
-        s = one(fp.load(FIXTURES / "fusespec-fig4.json")[0])
+    def test_figure_3_the_longest_acceptance_is_not_the_fastest(self):
+        s = one(fp.load(FIXTURES / "fusespec-fig3.json")[0])
         self.assertEqual((s["best_tau_m"], s["best_m"], s["ridge_m"], s["cliffs"]), (8, 2, 4, [3, 6, 8]))
         self.assertAlmostEqual(s["tok_s_loss_pct"], 28.4, places=1)
         self.assertAlmostEqual(s["tau_gain_pct"], 10.8, places=1)
 
-    def test_figure_9_tau_grows_much_more_than_the_speed(self):
+    def test_figure_8_tau_grows_much_more_than_the_speed(self):
         # "increases acceptance per target forward by 20-25% and decoding throughput by 1.5-4.8%". The figure prints tau
         # and the speedup over plain decoding, so tau / speedup is the round in units of one plain decode step.
         for context, one_draft, selected, gains in ((16384, (4.64, 3.80), (5.79, 3.98), (24.8, 4.7)),
@@ -75,8 +75,8 @@ class PublishedCurves(unittest.TestCase):
             self.assertAlmostEqual(100 * (b["tau"] / a["tau"] - 1), gains[0], places=1)
             self.assertAlmostEqual(100 * (b["tok_s"] / a["tok_s"] - 1), gains[1], places=1)
 
-    def test_figure_10_the_hybrid_is_a_ramp_and_the_others_are_stairs(self):
-        report = fp.analyze(fp.load(FIXTURES / "fusespec-fig10.json"))
+    def test_figure_9_the_hybrid_is_a_ramp_and_the_others_are_stairs(self):
+        report = fp.analyze(fp.load(FIXTURES / "fusespec-fig9.json"))
         found = {s["model"].split(" ")[0]: (s["ridge_m"], s["shape"], s["cliffs"]) for s in report["slices"]}
         # the paper gives Qwen3.8-27B M in {1, 2} and says the others hold their latency up to M = 2 to 3
         self.assertEqual(found, {"Qwen3-8B": (3, "stairs", [4]), "Qwen3-14B": (3, "stairs", [3, 5]),
@@ -84,7 +84,7 @@ class PublishedCurves(unittest.TestCase):
         self.assertTrue(report["ok"])
 
     def test_a_curve_without_tau_gives_no_throughput(self):
-        report = fp.analyze(fp.load(FIXTURES / "fusespec-fig10.json"))
+        report = fp.analyze(fp.load(FIXTURES / "fusespec-fig9.json"))
         for s in report["slices"]:
             self.assertEqual((s["best_m"], s["best_tau_m"], {r["tok_s"] for r in s["rows"]}), (None, None, {None}))
         self.assertIsNone(report["contexts"][0]["best"])
@@ -363,6 +363,18 @@ class Runner(EngineCase):
                 self.assertEqual([(f["kind"], f["m"]) for f in report["findings"]], [("failed-cell", 2)])
                 self.assertIn(reason, doc["cells"][1]["error"])
 
+    def test_an_engine_that_ends_while_it_is_stopped_fails_only_its_cell(self):
+        kill = fp.os.killpg
+
+        def late(pid, sig):
+            kill(pid, sig)
+            raise ProcessLookupError
+
+        with mock.patch.object(fp.os, "killpg", late):
+            doc = self.run_sweep('if [ "$COREGLASS_FUSED_M" = 2 ]; then sleep 30; else echo \'{"round_ms": 5}\'; fi',
+                                 timeout=1, passes=1)
+        self.assertIn("timeout after 1 s", doc["cells"][1]["error"])
+
     def test_a_command_that_never_works_stops_at_the_first_request_count(self):
         with self.assertRaisesRegex(ValueError, "exit code 127"):
             self.run_sweep("no-such-engine-for-coreglass 2>/dev/null", requests=(1, 2, 3))
@@ -375,7 +387,7 @@ class Runner(EngineCase):
 
 class Command(EngineCase):
     def test_report_exit_codes(self):
-        code, out, _ = run_cli("report", str(FIXTURES / "fusespec-fig4.json"), "--curves")
+        code, out, _ = run_cli("report", str(FIXTURES / "fusespec-fig3.json"), "--curves")
         self.assertEqual(code, 0)
         self.assertIn("M=3 5.265 ms (+7.8% cliff) tau 7.05 = 1340 tok/s", out)
         self.assertIn("M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s", out)

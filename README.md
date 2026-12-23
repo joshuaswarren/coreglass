@@ -779,12 +779,12 @@ coreglass fused-pass report m5.json gb10.json --curves
 coreglass fused-pass model model.gguf --device gb10 --tau m5.json
 ```
 
-The points of Figure 4 of the paper (Qwen3-14B, GB200), from `tests/fixtures/fused-pass/fusespec-fig4.json`:
+The points of Figure 3 of the paper (Qwen3-14B, GB200), from `tests/fixtures/fused-pass/fusespec-fig3.json`:
 
 ```text
 context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s each  tok/s all
-      -         1        4  stairs      3, 6, 8          M=8      M=2        1372       1372
-  the longest tau is not the fastest in 1 of 1 rows. Largest loss: context not stated, 1 request, where M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s
+   1024         1        4  stairs      3, 6, 8          M=8      M=2        1372       1372
+  the longest tau is not the fastest in 1 of 1 rows. Largest loss: context 1024, 1 request, where M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s
 ```
 
 - **Ridge M** is the last `M` whose pass stays within 15% (`--ridge-pct`) of the fastest pass at a smaller `M`, the rule
@@ -793,7 +793,7 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
   before it is a **cliff**. A curve is `flat`, `stairs` or a `ramp`, where every draft is paid. A step inside the spread of
   repeated runs counts as neither.
 - **Hybrid models** (Gated DeltaNet, such as Qwen3.5 and Qwen3.8) keep a recurrent state for each draft, while all drafts
-  share one KV cache. In Figure 10 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
+  share one KV cache. In Figure 9 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
   state and the request count from which it alone makes the first extra draft paid.
 - `fused-pass model` gives floors from peak rates, not predictions. It does not model kernel launches or the shapes a
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.

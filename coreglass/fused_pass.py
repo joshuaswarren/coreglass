@@ -25,6 +25,7 @@ drafts times requests, while all requests share one read of the weights.
 it gives the time of the recurrent state apart.
 """
 
+import contextlib
 import itertools
 import json
 import math
@@ -324,7 +325,8 @@ def _measure(cmd, m, b_req, context, proposal, timeout):
         try:
             out, _ = proc.communicate(timeout=timeout)
         except BaseException as exc:
-            os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended by itself in the meantime
+                os.killpg(proc.pid, signal.SIGKILL)
             if isinstance(exc, subprocess.TimeoutExpired):
                 return None, f"timeout after {timeout:g} s"
             raise
