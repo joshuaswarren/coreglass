@@ -27,6 +27,7 @@ COUNTERS = {
     "occupancy": ("Theoretical occupancy", "%", -1),
     "max_waves": ("Max waves", "waves", -1),
     "max_threads": ("Max threads", "threads", -1),
+    "max_warps": ("Max warps", "warps", -1),
     "cycles": ("Estimated cycles", "cycles", 1),
     "latency": ("Estimated latency", "cycles", 1),
     "inverse_throughput": ("Estimated inverse throughput", "cycles", 1),
@@ -60,7 +61,7 @@ def kernel(name, src, ident=None, **counters):
 
 
 def shader(row, src):
-    """The counters of one Mesa shader-stats row (`xray.parse_shaderdb_text`)."""
+    """The counters of one shader-stats row (`xray.parse_shaderdb_text`, `pipeline_stats.parse`)."""
     f, isa = row["fields"], row.get("isa", "agx")
     counters = {"scratch_bytes": f.get("scratch"), "instructions": f.get("instrs", f.get("instructions")),
                 "code_bytes": f.get("code_size"), "cycles": f.get("cycles"), "latency": f.get("latency"),
@@ -76,6 +77,8 @@ def shader(row, src):
         counters["max_threads"] = f.get("threads")
     elif isa == "intel":  # the thread count follows from the register mode
         counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
+    elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
+        counters["max_warps"] = f.get("max_warps")
     return kernel(row["stage"], src, ident=row.get("source_blake3"), **counters)
 
 

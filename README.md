@@ -249,15 +249,26 @@ entries are approximate street prices, so a comparison between the two groups fa
 more memory costs much more than the base one. The report states each price it used under `tco.assumptions.devices`.
 
 **Kernel counters.** `--diff` also compares compiler statistics kernel by kernel: Vulkan (RADV, Honeykrisp and Intel
-shader stats), Metal (metal-xray's AIR profile) and CUDA (`analyze`, `ptxas -v`, SASS, Tile IR). More registers,
-spills, scratch, local memory or estimated cycles, and lower occupancy, waves or threads, read as worse. Instruction
-count, code size and shared memory are shown but not judged, because unrolling and larger tiles raise them on purpose.
+shader stats, and the pipeline statistics of these and NVIDIA drivers), Metal (metal-xray's AIR profile) and CUDA
+(`analyze`, `ptxas -v`, SASS, Tile IR). More registers, spills, scratch, local memory or estimated cycles, and lower
+occupancy, waves, warps or threads, read as worse. Instruction count, code size and shared memory are shown but not
+judged, because unrolling and larger tiles raise them on purpose.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when no kernel could be compared. It also judges the measured
   Metal counters below. `--ci-gate` keeps judging times and rates only.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
+- Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:
+
+  ```bash
+  GGML_VK_PIPELINE_STATS=mul_mat llama-bench -m model.gguf 2> new.log   # every pipeline with mul_mat in its name
+  coreglass xray --diff old.log new.log --compare --counter-gate 5
+  ```
+
+  llama.cpp prints the first executable of a pipeline. Intel's driver can build one per SIMD width;
+  `fossilize-replay --enable-pipeline-stats stats.csv` lists them all. When two threads compile at once, llama.cpp's
+  lines mix. Those pipelines are left out and named, because the log does not say which line belongs to which.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
@@ -277,6 +288,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
+| llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes. A `gpu.pass` counts only outside its dispatches; `gpu.wait*` and `gpu.idle` are shown but are not busy time |
