@@ -7,6 +7,9 @@ The views decide nothing. A row is marked from the verdict, the count or the dif
 report, and a value that the command could not measure is named as such: the "–" of the other tables means "not
 captured", and here a row without a difference, a tensor without a comb test and a place without a logprob are other
 things.
+
+A largest change is the largest finite one, as in the report. A change that is not finite is counted among the values
+that differ, and the command names it in the finding.
 """
 
 SCREENS = [
@@ -52,9 +55,9 @@ RENDER['coreglass/attn-grad-report']=r=>{
   +xTable('length sweeps, as queries x keys: the peak may grow as the lengths do, and half a score matrix more than that is a finding. The score matrix is that of the long run',
     ['sweep','verdict','short','long','lengths grow','peak, short','peak, long','one score matrix','peak beyond the lengths','in score matrices'],
     r.sweeps.map(s=>[esc(s.id),esc(ATTN_VERDICT[s.verdict]||s.verdict),lengths(s.short),lengths(s.long),checkG(s.ratio)+'x',checkSize(s.short.peak_bytes),checkSize(s.long.peak_bytes),
-      checkSize(s.score_bytes),s.excess_bytes>0?checkSize(s.excess_bytes):'nothing',s.excess_bytes>0?checkG(s.matrices):'0']),checkHot(1,[ATTN_VERDICT.linear]))
+      checkSize(s.score_bytes),checkSize(s.excess_bytes),checkG(s.matrices)]),checkHot(1,[ATTN_VERDICT.linear]))
   +xTable('batch slices: the gradient of a view against the gradient of its copy',
-    ['slice','offset of the view','gradient',r.tolerance?'values outside the tolerance':'values that differ','first at value','largest change','is the gradient of the copy of','values'],
+    ['slice','offset of the view','gradient',r.tolerance?'values outside the tolerance':'values that differ','first at value','largest finite change','is the gradient of the copy of','values'],
     grads.map(([s,name,g])=>[esc(s.id),s.offset,esc(name),g.outside?`${g.outside} of ${g.values}`:'none',g.first===null?'':g.first,checkG(g.max_abs_change),
       g.outside?(g.equals===null?'no other slice':esc(g.equals)):'',g.values]),checkHot(3,['none']))
   +restView(r,['schema','prov','engine','tolerance','sweeps','slices','copy_repeats','findings','ok'])};
@@ -75,10 +78,10 @@ RENDER['coreglass/batch-parity-report']=r=>{
   +checkNote(`batches of ${r.batch_sizes.join(', ')} · ${checkN(c.entry,'stream')} entered a running batch · ${c.from_alone} went from decoding alone to sharing the batch, ${c.to_alone} from sharing to alone`)
   +checkNote(r.solo_repeats?`${checkN(r.solo_repeats,'stream')} ran alone twice, as the control`:'no second solo run: whether the engine repeats itself alone is not shown')
   +(mixed.length?checkNote('sampling modes mixed in one batch: '+mixed.map(b=>`${b.id} (${b.modes.join(', ')})`).join('; ')):'')
-  +xTable('largest logprob change in nats, up to the first token that differs',['where the token fell','tokens compared','largest change'],
+  +xTable('largest finite logprob change in nats, up to the first token that differs',['where the token fell','tokens compared','largest change'],
     Object.entries(r.drift).map(([place,d])=>[esc(PARITY_PLACE[place]||place),d.tokens,change(d.max_abs)]))
   +xTable('each stream in a batch against its solo run',
-    ['batch','stream','first difference','solo run','tokens alone','tokens in the batch','joins crossed','leaves crossed','entered a running batch','alone to shared','shared to alone','largest logprob change'],
+    ['batch','stream','first difference','solo run','tokens alone','tokens in the batch','joins crossed','leaves crossed','entered a running batch','alone to shared','shared to alone','largest finite logprob change'],
     r.batches.flatMap(b=>b.streams.map(s=>[esc(b.id+(b.modes.length?` (${b.modes.join(', ')})`:'')),esc(s.id),esc(parityDifference(s.difference)),esc(s.solo),s.tokens_solo,s.tokens_batch,
       s.crossings.join,s.crossings.leave,s.crossings.entry?'yes':'no',s.crossings.from_alone,s.crossings.to_alone,change(s.max_abs_change)])),checkHot(2,['none']))
   +restView(r,['schema','prov','engine','tolerance_nats','streams','exact','solo_repeats','crossings','batch_sizes','drift','batches','findings','ok'])};
@@ -110,7 +113,7 @@ RENDER['coreglass/requant-audit']=r=>{
     ...(led?[[led.silent_changes,'sealed units changed with no event that declares it',led.silent_changes>0]]:[]),
     ...(res?[[res.short_bytes?checkSize(res.short_bytes):'nothing','of the file is missing from the weights the engine holds',res.short_bytes>0]]:[])])
   +checkFindings(open)+said.map(f=>`<div class="hx declared"><b>declared</b> · ${esc(f.kind)} · ${esc(f.detail)}</div>`).join('')
-  +`<div class="sub">${esc(r.source===null?'no source named':r.source)} · ${esc(r.format||'receipt')} · a chance below ${esc(r.alpha)} is a finding · ${esc(r.prov)}</div>`
+  +`<div class="sub">${esc(r.source===null?'no source named':r.source)} · ${esc(r.format||'receipt')} · chance limit of the lattice and comb tests ${esc(r.alpha)} · ${esc(r.prov)}</div>`
   +(st&&!exl?checkNote('no EXL3 tensor in the file'):!ts.length&&!exl&&!led&&!res?checkNote('no tensor whose codes are read'):'')
   +(r.in_two_files?checkNote(`${checkN(r.in_two_files,'tensor')} in two files with one shape: the last file by name is read`):'')
   +requantTensors(ts)

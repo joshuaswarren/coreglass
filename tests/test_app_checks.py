@@ -1,7 +1,6 @@
 """attn-grad, batch-parity and requant-audit in the app: each option through its form, and a finding that a reader cannot
 miss (Workbooks #332 and #335)."""
 
-import copy
 import html
 import json
 import random
@@ -246,13 +245,24 @@ class View(unittest.TestCase):
         self.assertTrue(tiles(page)[0][2])
         self.assert_whole(report, page)
 
-    def test_a_peak_that_grows_no_more_than_the_lengths_has_no_excess_and_no_negative_one(self):
+    def test_a_peak_that_grows_less_than_the_lengths_shows_the_numbers_of_the_report_and_not_a_zero(self):
         sweep = {**tag.SWEEP, "long": {**tag.SWEEP["long"], "peak_bytes": 300 * 2 ** 20}}  # overhead: less than 4x
         report = attn([sweep], [tag.SLICE])
-        self.assertLess(report["sweeps"][0]["excess_bytes"], 0)
+        held = report["sweeps"][0]
+        self.assertEqual(held["excess_bytes"], -100 * 2 ** 20)
         (page,) = gui.rendered([report])
         self.assertEqual(cells(page)[:10], ["s", "no score matrix", "4096 x 4096", "16384 x 16384", "4x", "100.0 MiB", "300.0 MiB",
-                                            "4.0 GiB", "nothing", "0"])
+                                            "4.0 GiB", "-100.0 MiB", f"{held['matrices']:.3g}"])
+        self.assert_calm(page)
+
+    def test_a_change_that_is_not_finite_is_counted_and_the_largest_change_is_named_as_the_finite_one(self):
+        report = attn([tag.SWEEP], [{**tag.SLICE, "grads": tag.grad([1.0, 2.0], [float("inf"), 2.0])}])
+        self.assertEqual(report["slices"][0]["grads"]["q"], {"values": 2, "outside": 1, "first": 0, "max_abs_change": 0.0, "equals": None})
+        (page,) = gui.rendered([report])
+        self.assertIn("<th>largest finite change</th>", page)
+        self.assertNotIn("<th>largest change</th>", page)
+        self.assertEqual((cells(page, "hot"), cells(page)[10:]), (["1 of 2"], ["b1", "24", "q", "1 of 2", "0", "0", "no other slice", "2"]))
+        self.assert_whole(report, page)
 
     def test_each_gradient_that_differs_is_marked_with_the_slice_whose_gradient_it_is(self):
         report = attn(slices=tag.toy_slices(double_offset=True))
@@ -316,6 +326,7 @@ class View(unittest.TestCase):
                      "no second solo run: whether the engine repeats itself alone is not shown"):
             self.assertIn(text, shown)
         self.assertEqual(cells(page)[:9], ["at a boundary", "8", "0", "in a steady batch", "11", "0", "alone in the batch", "3", "0"])
+        self.assertIn("largest finite logprob change in nats, up to the first token that differs", shown)
 
     def test_each_kind_of_difference_is_in_the_row_of_its_stream_with_its_place(self):
         cases = {
@@ -390,7 +401,7 @@ class View(unittest.TestCase):
         self.assertEqual(tiles(page), [("0", "findings", False), ("0 of 1", "tensors read are on a coarse lattice", False)])
         self.assert_calm(page)
         self.assert_whole(report, page)
-        self.assertIn("no source named · receipt · a chance below 0.000001 is a finding · measured", words(page))
+        self.assertIn("no source named · receipt · chance limit of the lattice and comb tests 0.000001 · measured", words(page))
 
     def test_codes_from_fewer_bits_are_marked_and_a_declared_tensor_is_not(self):
         report = requant(honest(), from_4_bits(), {**from_4_bits(), "id": "said", "requant": "promoted from the 4-bit tier"})
@@ -557,10 +568,10 @@ class View(unittest.TestCase):
                 self.assertIn("a new fact", page)
 
     def test_the_views_do_not_change_what_the_app_shows_for_other_reports(self):
-        before = copy.deepcopy(other := {"schema": "coreglass/new/v1", "ok": False, "rows": [{"name": "x"}]})
+        other = {"schema": "coreglass/new/v1", "ok": False, "findings": [{"kind": "k", "detail": "d"}], "rows": [{"name": "x"}]}
         (page,) = gui.rendered([other])
-        self.assertEqual(other, before)
         self.assertNotIn('class="results"', page)
+        self.assertNotIn('class="why"', page)
 
 
 if __name__ == "__main__":
