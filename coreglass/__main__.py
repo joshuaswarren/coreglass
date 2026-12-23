@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, streaming, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -465,6 +465,13 @@ def _preflight_cmd(args):
             report = metal_nax.inspect(args.path)
             message = metal_nax.describe(report)
             status = 0
+        elif args.command == "train-health":
+            report = train_health.inspect(args.path)
+            message = train_health.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "sharpness":
+            report = sharpness.inspect(args.model, args.texts)
+            message = sharpness.describe(report)
         else:
             report = locate_error.locate(json.loads(args.reference.read_text()), json.loads(args.candidate.read_text()),
                                          atol=args.atol, rtol=args.rtol)
@@ -1267,7 +1274,17 @@ def main(argv=None):
                                            "simdgroup_matrix signatures; zero GPU")
     mnx.add_argument("path", type=Path, help=".metallib file")
 
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx):
+    th = sub.add_parser("train-health", help="training goodput and 6ND MFU, >=5%% checkpoint loss-drop "
+                                             "contamination alerts, unclosed <think> rate, and score change vs "
+                                             "reference run noise (Workbook #303/#304); exit 1 on findings")
+    th.add_argument("path", type=Path, metavar="RECEIPT.json",
+                    help="one or more of the sections run, checkpoint_losses, responses, scores")
+    shp = sub.add_parser("sharpness", help="diagnostic only: forward KL after +/- Gaussian weight noise "
+                                           "(sigma 1e-5, 10 directions); needs mlx-lm (Workbook #304)")
+    shp.add_argument("model", type=Path, help="local, unquantized MLX model directory")
+    shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
+
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
