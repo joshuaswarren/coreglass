@@ -288,6 +288,16 @@ class Diff(Case):
         worst = self.diff(GPUDEBUG, self.write("b.json", self.l1_thrash()))["gate_worst"]
         self.assertEqual(worst["row"]["label"], "profiled GPU time")
 
+    def test_a_counter_rate_drop_is_changed_never_a_regression(self):
+        # A -99% GiB/s counter drop is diagnostic, not a rate regression: counter
+        # rows keep their better/worse call in metal_counters and never gate.
+        doc = json.loads(GPUDEBUG.read_text())
+        doc["counters"]["l1_read_bandwidth--register_l1_read_bandwidth"]["average"] = 0.2
+        d = self.diff(GPUDEBUG, self.write("a.json", doc))
+        row = next(r for r in d["deltas"] if r["label"] == "Register L1 Read Bandwidth")
+        self.assertEqual((row["counter"], row["direction"]), ("register_l1_read_bandwidth", "changed"))
+        self.assertIsNone(d["gate_worst"])
+
     def test_percentages_are_never_totalled(self):
         d = self.diff(GPUDEBUG, self.write("a.json", self.l1_thrash()))
         self.assertEqual(set(d["value_totals"]), {"ms"})

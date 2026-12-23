@@ -5104,10 +5104,13 @@ def _is_rate_unit(unit):
     return u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}
 
 
-def _diff_direction(unit, delta, monotonic=False):
-    if monotonic:
+def _diff_direction(unit, delta, monotonic=False, counter=None):
+    if monotonic or counter is not None:
         # A since-boot counter only grows, so "up" is not a regression; the
-        # delta is informational (see _att monotonic).
+        # delta is informational (see _att monotonic). A metal counter row is
+        # diagnostic too: metal_counters.compare decides better/worse, so an
+        # L1 bandwidth drop is a workload change, not a rate regression, and
+        # never trips --ci-gate.
         return "changed"
     if _is_time_unit(unit):
         return "regression" if delta > 0 else "improvement"
@@ -5183,9 +5186,12 @@ def diff(before, after, top=10):
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
                "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv,
-                                           bool(a.get("monotonic"))),
+                                           bool(a.get("monotonic")),
+                                           a.get("counter") or b.get("counter")),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
+        if a.get("counter") or b.get("counter"):
+            row["counter"] = a.get("counter") or b.get("counter")
         bs, a_s = _num(b.get("share")), _num(a.get("share"))
         if bs is not None and a_s is not None:
             row["share_before"], row["share_after"] = bs, a_s
