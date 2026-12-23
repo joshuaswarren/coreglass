@@ -25,6 +25,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Header-only quant check (<2s): crushed bookends, IQ4_XS attn, BF16 lm_head | `coreglass inspect-quant <gguf-or-model-dir>` (exit 1 on findings) |
 | GGUF QAT/metadata, RMSNorm canary, NVFP4 embed scale (header-only) | `coreglass inspect-gguf [FILE.gguf]` |
 | Per-layer KV certificate fallback-rate + warm/priming break-even probe, 10b-K/6b-V tile bytes | `coreglass kv-cert-probe <telemetry.json>` (exit 1 on findings) |
+| Which imported KV rows a receiver should recompute and keep (AttuneKV), and what the eviction costs | `coreglass attunekv event.json` or `--demo SEED` (`--recompute B`, `--retention RHO`, `--sweep`; exit 1 on findings) |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, Vulkan pipeline statistics from llama.cpp or Fossilize, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
 | Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine) |
