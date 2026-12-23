@@ -96,6 +96,8 @@
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `xray --diff` no longer subtracts values of different units. A kernel that went
+  from 140 registers to 50 spills showed a change of -90 spills.
 - `roofline --model` stopped with a traceback on a calibration file that holds
   no JSON object. It is refused now.
 - `roofline --model` left attention over the context out of the decode FLOP of a
@@ -108,8 +110,6 @@
   that names 10 million layers or loop cycles ran for minutes. Each is refused
   now: text for `quantization_config` or `max_position_embeddings`, a number for
   `indexer_types`, more experts for a token than there are.
-- `xray --diff` no longer subtracts values of different units. A kernel that went
-  from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
   so it showed up as the top bottleneck and cut every kernel's share. Only the
   pass time outside dispatches counts now, in metal-xray timelines and in its
