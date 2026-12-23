@@ -18,6 +18,8 @@
 - `race-diverge` compares a kernel's isolated gain with the whole decode.
 - `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
 - `cache-place` judges buffer placement searches and reads L2 eviction policies.
+- `xray` reads the op timings of llama.cpp's Vulkan backend (`GGML_VK_PERF_LOGGER=1`):
+  GPU time per op, GFLOP/s and GB/s per matmul shape, and the fixed cost of a dispatch.
 - `jitter-race` looks for a missing barrier with random thread delays.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
