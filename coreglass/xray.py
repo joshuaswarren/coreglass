@@ -137,6 +137,8 @@ Compile statistics:
   pipeline statistics  VK_KHR_pipeline_executable_properties as llama.cpp
                        (GGML_VK_PIPELINE_STATS) or fossilize-replay
                        (--enable-pipeline-stats) prints it
+  ggml-vulkan timings  llama.cpp stderr with GGML_VK_PERF_LOGGER=1: GPU time per
+                       op, matmul FLOP/s and GB/s by shape, fixed dispatch cost
   hk frame anatomy     an HK_FRAME_ANATOMY log (Honeykrisp sampled submits):
                        compute-stream NAX matrix flags, per-program
                        instr/gpr/spill counters, stream timings
@@ -161,6 +163,7 @@ from coreglass import (
     attunekv,
     bench_gates,
     gate,
+    ggml_timings,
     guards,
     kernel_counters,
     locate_error,
@@ -3203,6 +3206,93 @@ def _pipeline_stats(path, found):
     return out
 
 
+def _ggml_matmuls(out, src, name, unit, rows, prov, rule, top=5):
+    """The rates of `rows`, [(shape text, calls, us, amount)], as one row over all shapes and the longest ones."""
+    fastest = max(rows, key=lambda r: r[3] / r[2])
+    whole = [("all shapes", *(sum(r[i] for r in rows) for i in (1, 2, 3)))] if len(rows) > 1 else []
+    for i, (shape, calls, us, amount) in enumerate(whole + rows[:top]):
+        note = f"{calls} dispatches, {us / 1e3:.3f} ms" + (f"; {rule}" if i == 0 else "")
+        if whole and i == 0:
+            note += f"; fastest: {fastest[0]} at {fastest[3] / fastest[2] / 1e3:.4g} {unit}"
+        out["attribution"].append(_att("gpu", f"{name}, {shape}", float(f"{amount / us / 1e3:.4g}"), unit, src, prov=prov,
+                                       note=note))
+
+
+def _ggml_timings(path, found, pipelines=None, top=12):
+    """`ggml_timings.parse` output: GPU time per op of a llama.cpp Vulkan run, and the rates of its matmuls. `pipelines`
+    is the record of the pipeline statistics in the same log."""
+    src, reports = _src(path), found["reports"]
+    ops = ggml_timings.merged(reports)
+    calls, total = sum(op.calls for op in ops), sum(op.us for op in ops)
+    out = {"tool": "llama.cpp", "kind": "vulkan-timings", "attribution": [], "headroom": [], "compile": [], "kernels": [],
+           "meta": {"reports": len(reports), "dispatches": calls, "gpu_ms": round(total / 1e3, 3)},
+           "flags": [("perf logger: a barrier follows every op, and a time includes any wait since the op before; these "
+                      "timings are not release performance")]}
+    if len(found["devices"]) == 1:
+        out["meta"]["device"] = found["devices"][0]
+    kinds = {}
+    for op in ops:
+        row = kinds.setdefault(ggml_timings.kind(op), [0, 0.0])
+        row[0], row[1] = row[0] + op.calls, row[1] + op.us
+    ranked = sorted(kinds.items(), key=lambda kv: (-kv[1][1], kv[0]))
+    rest = [row for _, row in ranked[top:]]
+    if rest:
+        ranked[top:] = [("other ops", [sum(r[0] for r in rest), sum(r[1] for r in rest)])]
+    for name, (n, us) in ranked:
+        out["attribution"].append(_att("gpu", name, round(us / n, 3), "us/dispatch", src, share=round(us / total, 4),
+                                       note=f"{n} dispatches, {us / 1e3:.3f} ms"))
+
+    many, one, together, unsized = [], [], 0.0, {}
+    for op in ops:
+        shape = ggml_timings.matmul(op)
+        if shape is None:
+            together += op.us if len(ggml_timings.members(op)) > 1 else 0.0
+            continue
+        text = f"{shape.inputs} in, {shape.outputs} out, {shape.type}"
+        text += f", {shape.matrices} experts" if shape.matrices > 1 else ""
+        text += f", batch {shape.batch}" if shape.batch > 1 else ""
+        if shape.rows * shape.batch > 1:
+            many.append((f"{shape.rows} rows, {text}", op.calls, op.us, ggml_timings.flop(shape) * op.calls))
+        elif (size := ggml_timings.matrix_bytes(shape)) is None:
+            unsized[shape.type] = unsized.get(shape.type, 0.0) + op.us
+        else:
+            one.append((text, op.calls, op.us, size * op.calls))
+    if many:
+        _ggml_matmuls(out, src, "matmul", "GFLOP/s", many, "measured", "FLOP as llama.cpp counts them")
+    if one:
+        _ggml_matmuls(out, src, "one-row matmul", "GB/s", one, "modeled", "a one-row matmul reads its matrix once")
+    cheap = min(ops, key=lambda op: op.us / op.calls)
+    fixed = cheap.us / cheap.calls
+    out["attribution"].append(_att(
+        "gpu", "fixed cost of a dispatch, at most", round(fixed, 3), "us/dispatch", src, prov="modeled",
+        note=f"the mean of the cheapest op, {cheap.name}; for all {calls} dispatches at most {fixed * calls / 1e3:.3f} ms, "
+             f"{fixed * calls / total:.1%} of the GPU time"))
+    if len(reports) > 1:
+        each = [sum(op.us for op in ops) / 1e3 for ops, _ in reports]
+        out["attribution"].append(_att(
+            "gpu", "GPU time per report, median", round(statistics.median(each), 3), "ms/report", src,
+            note=f"{len(each)} reports, {min(each):.3f} to {max(each):.3f} ms; a report is one graph unless "
+                 "GGML_VK_PERF_LOGGER_FREQUENCY was set"))
+    if lost := ggml_timings.lost(reports):
+        out["flags"].append(f"the totals in the log hold {lost / 1e3:.3f} ms more than its lines: lines are missing or mixed")
+    if together:
+        out["flags"].append(f"GGML_VK_PERF_LOGGER_CONCURRENT: {together / 1e3:.3f} ms are of ops timed together, so their "
+                            "matmuls have no rate")
+    if unsized:
+        out["flags"].append(f"one-row matmul: no read rate for {sum(unsized.values()) / 1e3:.3f} ms, because the size of "
+                            f"{', '.join(sorted(unsized))} is not known")
+    if pipelines:
+        name = f"{pipelines['tool']}:{pipelines['kind']}"
+        for key in ("attribution", "headroom", "compile", "kernels"):
+            out[key] += [{**row, "tool": name if key in ("attribution", "headroom") else pipelines["tool"],
+                          "tool_name": pipelines["tool"], "tool_kind": name} for row in pipelines.get(key, [])]
+        out["flags"] += pipelines["flags"]
+        if "evidence" in pipelines:
+            out["evidence"] = pipelines["evidence"]
+        out["meta"] = {**pipelines["meta"], **out["meta"]}
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Honeykrisp frame anatomy: the opt-in sampled-submit profiler
 # (HK_FRAME_ANATOMY log). S = sampled submit, R = render stream, C = compute
@@ -5024,6 +5114,9 @@ def parse(path):
             if any("counter-value" in r and "event" in r for r in records[:50]):
                 return _perf_stat(_perf_json_rows(records), path)
     pipelines = pipeline_stats.parse(text)
+    timings = ggml_timings.parse(text)
+    if timings:
+        return _ggml_timings(path, timings, _pipeline_stats(path, pipelines) if pipelines else None)
     if pipelines:
         return _pipeline_stats(path, pipelines)
     perf = _perf_stat_text(text, path)
