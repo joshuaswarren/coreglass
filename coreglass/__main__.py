@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, eval as evaluator, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 
 
 def build(args):
@@ -491,6 +491,17 @@ def _preflight_cmd(args):
             report = train_health.inspect(args.path)
             message = train_health.describe(report)
             status = 0 if report["ok"] else 1
+        elif args.command == "agx-stats":
+            report = agx_mesh.shader_stats(args.path, expect=args.expect)
+            message = agx_mesh.describe_shaders(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "comm-trace":
+            report = agx_mesh.comm_report(args.traces)
+            message = agx_mesh.describe_comm(report)
+        elif args.command == "bench-receipt":
+            report = bench_receipt.inspect(args.path)
+            message = bench_receipt.describe(report)
+            status = 0 if report["ok"] else 1
         elif args.command == "sharpness":
             report = sharpness.inspect(args.model, args.texts)
             message = sharpness.describe(report)
@@ -512,6 +523,17 @@ def _preflight_cmd(args):
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
+
+
+def _gpu_rpc_cmd(args):
+    def write(reply):
+        sys.stdout.write(reply)
+        sys.stdout.flush()
+
+    try:
+        gpu_rpc.serve(args.capture, sys.stdin, write)
+    except (OSError, ValueError) as exc:
+        args.parser.error(str(exc))
 
 
 def _guard_cmd(args, parser):
@@ -1771,6 +1793,27 @@ def main(argv=None):
                     help="second profile; prints CANDIDATE speedups over PROFILE")
     fp.add_argument("--json", action="store_true", help="print the report as JSON")
     fp.set_defaults(fn=_forge_profile_cmd, parser=fp)
+
+    ags = sub.add_parser("agx-stats", help="registers, scratch and spills of every AGX shader in a compiler log "
+                                           "(AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings")
+    ags.add_argument("path", type=Path, metavar="LOG", help="stderr of the compile, offline or in a Vulkan app")
+    ags.add_argument("--expect", type=int, metavar="N",
+                     help="how many shaders must be in the log; a refused shader prints no line")
+    cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
+                                            "per link and rank (Workbook #321)")
+    cmt.add_argument("traces", nargs="+", metavar="LINK=FILE",
+                     help="stderr of an AGX Mesh rank with GGML_AGX_COMM_STATS=2, or coreglass/comm-trace/v1 JSON")
+    brc = sub.add_parser("bench-receipt", help="benchmark average with the standard deviation carried over from every "
+                                               "cell, and a tampering audit per run (Workbook #320); exit 1 on findings")
+    brc.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/bench-receipt/v1 receipt")
+    for parser in (ags, cmt, brc):
+        parser.add_argument("--json", action="store_true", help="print the report as JSON")
+        parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
+
+    grp = sub.add_parser("gpu-rpc", help="serve the GPU readings of a capture as JSON-RPC 2.0 on stdin and stdout, "
+                                         "one message per line, read-only (Workbook #319)")
+    grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl")
+    grp.set_defaults(fn=_gpu_rpc_cmd, parser=grp)
 
     args = ap.parse_args(argv)
     args.fn(args)

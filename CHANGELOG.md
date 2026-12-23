@@ -22,6 +22,13 @@
   whose loss drops 5% or more beyond their category at one checkpoint, unclosed
   `<think>` tags, and score changes smaller than the reference model's run noise.
 - `sharpness` reports the forward KL after +/- Gaussian weight noise. Diagnostic only.
+- `agx-stats` lists registers, scratch and spills of every AGX shader in a Mesa
+  compiler log, without a GPU, and fails on a spill or a missing shader.
+- `comm-trace` shows the latency of exchanges between Macs for payloads up to
+  64 KiB and above, per link and rank.
+- `bench-receipt` carries the run-to-run spread of every cell into a benchmark
+  average and keeps a tampering audit per run. A flagged run waits for a person.
+- `gpu-rpc` serves the GPU readings of a capture as read-only JSON-RPC 2.0.
 - `xray` prints a terminal view when stdout is a terminal (or with `--term`):
   aligned summary tables and a per-kernel timeline. Pipes and `-o` keep the
   markdown byte for byte. Reports of receipts with start times gain an optional

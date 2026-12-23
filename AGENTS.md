@@ -39,6 +39,10 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Noise threshold and stability of repeat runs (I-MR chart, Western Electric rules 1-4) | `coreglass spc series.json` (`--baseline N`; exit 1 on findings) |
 | Interleaved A/B benchmark on the same load | `coreglass abab --a CMD --b CMD --load NAME --emit abab.json` (on a shared machine, hold `gpu_lock` around the whole command) |
 | Does a kernel or config win hold across loads? | `coreglass race-audit abab.json [...]` (exit 1 unless B stably wins on 4+ loads) |
+| Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
+| Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
+| Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
+| Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Tests | `python3 -m unittest discover -s tests` |
 
 Targets come from `~/.config/coreglass/hosts.toml` (format: `hosts.example.toml`). Each entry has

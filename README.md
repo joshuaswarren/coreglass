@@ -637,6 +637,76 @@ It exits `1` on a finding and `2` on bad input.
 subtracted from the weights, over 10 random directions. It is diagnostic only and never fails a model. It needs mlx-lm, a
 local unquantized model and about twice the model's float32 size in memory. `TEXTS` holds one text per line.
 
+## Inference across several Macs
+
+Both commands read logs and need no GPU (Workbook #321).
+
+```sh
+AGX_MESA_DEBUG=shaderdb ./my-shader-compiler 2> compile.log
+coreglass agx-stats compile.log --expect 12
+coreglass comm-trace tb4=rank0.log tb4=rank1.log rdma=other-link.json
+```
+
+- `agx-stats` lists registers, threads, scratch and spills of every AGX shader that Mesa compiled, offline or in a
+  Vulkan app. It exits `1` on a spill, on a line it cannot read, or when `--expect` does not match. Use `--expect`: a
+  shader that the compiler refuses prints no line. Mesa prints the main program only, so a spill in the preamble does
+  not show.
+- `comm-trace` shows p50, p99 and maximum latency and the payload rate for exchanges of 64 KiB or less and for larger
+  ones, per link and rank. It reads the stderr of an [AGX Mesh](https://github.com/zachcolem/agx-mesh) rank that ran
+  with `GGML_AGX_COMM_STATS=2`. You name the link, because the log does not. It refuses an incomplete trace.
+  For any other link, write JSON:
+
+```json
+{"schema": "coreglass/comm-trace/v1", "rank": 0,
+ "exchanges": [{"start_us": 0.0, "end_us": 41.3, "bytes": 65536}]}
+```
+
+## Benchmark receipts
+
+`bench-receipt` checks a benchmark average before you publish it (Workbook #320). A cell is one benchmark on one base
+model, run one or more times:
+
+```json
+{
+  "schema": "coreglass/bench-receipt/v1", "benchmark": "post-training",
+  "cells": [{"id": "gsm8k/base-4b", "weight": 1, "runs": [
+    {"id": "r1", "score": 0.61, "audit": {"tampering": "clear", "judge": "judge-model"}},
+    {"id": "r2", "score": 0.67, "audit": {"tampering": "flagged", "judge": "judge-model",
+                                          "evidence": "the answer reads the tests", "review": "pending"}}]}]
+}
+```
+
+- **Spread:** the standard deviation of the average is `sqrt(sum(w^2 * s^2))` over the cells, as in
+  [PostTrainBench v1.3](https://posttrainbench.com/blog/posttrainbench-1-3/). It assumes the cells vary independently.
+  It describes one run of every cell; the standard error describes the average of all runs. Every cell needs 2 or more
+  runs. Weights are scaled to add up to 1.
+- **Tampering:** a flagged run needs evidence and waits for a person. It stays in the average until its `review` is
+  `confirmed`, which needs a `reviewer` and takes the run out, or `dismissed`. A run without an audit is reported as not
+  audited.
+
+It exits `1` on a finding and `2` on bad input.
+
+## GPU telemetry for programs
+
+`gpu-rpc` serves the GPU readings of a capture as [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one message per
+line on stdin and stdout (Workbook #319). It only reads and opens no port. It reads the capture once, at the start.
+
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"gpu.summary","params":{"gpu":"nvidia:0","start":10,"end":20}}' |
+  coreglass gpu-rpc captures/run.jsonl
+```
+
+| Method | Arguments | Result |
+|---|---|---|
+| `block.inspect` | none | the contract version, and every method with its `args_schema` and `output_schema` |
+| `gpu.list` | none | the GPUs and which readings each has |
+| `gpu.sample` | `gpu`, optional `t` | all readings at or before `t` seconds, or the last ones |
+| `gpu.summary` | `gpu`, optional `start` and `end` | count, mean, minimum and maximum of each reading |
+
+A reading that the capture does not have is `null` with the note `not captured`. Replies leave out the host name, kernel
+and process names. The callable-block idea comes from the Rex terminal; the contract needs no Rex and contains none of
+its code.
+
 ## Output
 
 | File | Reader | Content |
