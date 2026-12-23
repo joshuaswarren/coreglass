@@ -151,7 +151,11 @@ def _read_value(r, vt, what):
 
 
 def read_gguf_header(path):
-    """{path, version, kv, tensors:[{name, ne, type, offset}]} — header only."""
+    """{path, version, kv, tensors:[{name, ne, type, offset}], data_start} — header only.
+
+    A tensor's bytes start at data_start + offset. data_start is the end of the header, rounded up to
+    general.alignment (32 when the file does not set it).
+    """
     path = str(path)
     try:
         fh = open(path, "rb")
@@ -182,7 +186,11 @@ def read_gguf_header(path):
             tensors.append({"name": name, "ne": ne,
                             "type": r.u32(f"tensor[{i}] type"),
                             "offset": r.u64(f"tensor[{i}] offset")})
-    return {"path": path, "version": version, "kv": kv, "tensors": tensors}
+        align = kv.get("general.alignment", 32)
+        if type(align) is not int or align < 1:
+            raise GgufError(f"{path}: general.alignment {align!r} is not a whole number above 0")
+        data_start = -(-r.off // align) * align
+    return {"path": path, "version": version, "kv": kv, "tensors": tensors, "data_start": data_start}
 
 
 def _numel(ne):
