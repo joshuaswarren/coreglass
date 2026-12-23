@@ -49,6 +49,9 @@
   A shader whose driver reports no spill counter no longer counts as spill-free.
 - `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
   reads the clock level and CPU boost gauges in `ane_stats`.
+- `xray` reads the decode A/B logs of omarchy-mlx (`decode_steady.py`): ms, dispatches
+  and submissions per token of each arm. It flags runs that other work slowed, and
+  says so when they change which arm wins.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
   prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
