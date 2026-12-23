@@ -161,8 +161,7 @@ async function buildFrames(){const c=caps[ci];if(!c)return;const ref=$('#ref')?.
 async function exportImg(view,params){const d=await api(`/api/export?view=${view}${params||''}`);
   if(d.error)return toast(d.error);window.open(d.png||d.svg,'_blank')}
 function exportView(){
-  if(screenKey==='xdiff'&&xb&&xa){const g=$('#xgate')?.value.trim();
-    return exportImg('diff',`&before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}${g?'&gate='+encodeURIComponent(g):''}`)}
+  if(screenKey==='xdiff'&&xb&&xa)return exportImg('diff',`&before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+xGates());
   if(screenKey.startsWith('xray|'))return exportImg('xray','&name='+encodeURIComponent(screenKey.slice(5)));
   if(st.mode==='live')return exportImg('live');
   if(st.mode==='replay'&&st.capture)return exportImg('replay','&name='+encodeURIComponent(st.capture));
@@ -222,10 +221,13 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle
   screenKey='xray|'+f.name;
   s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
   <div class="actions"><button onclick="xSet('b',${xi})">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button onclick="xSet('a',${xi})">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
-  ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em">`:''}</div>
+  ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em"><input id="xcgate" placeholder="counter-gate %" style="width:9em">`:''}</div>
   ${reportTables(r)}`}
-async function diffXray(){if(!xb||!xa)return;const g=$('#xgate')?.value.trim();
-  const u=`/api/xray/diff?before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+(g?`&gate=${encodeURIComponent(g)}`:'');
+// The two gates of `xray --diff`: --ci-gate judges times and rates, --counter-gate registers, spills and occupancy per kernel.
+function xGates(){const g=$('#xgate')?.value.trim(),c=$('#xcgate')?.value.trim();
+  return (g?'&gate='+encodeURIComponent(g):'')+(c?'&counter_gate='+encodeURIComponent(c):'')}
+async function diffXray(){if(!xb||!xa)return;
+  const u=`/api/xray/diff?before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+xGates();
   const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';
   s.innerHTML=`<h2>${esc(xb)} → ${esc(xa)}</h2><div class="sub">before/after diff · ${esc(d.counts.matched)} matched · ${esc(d.counts.changed)} changed · ${esc(d.counts.new)} new · ${esc(d.counts.removed)} removed</div>${diffTables(d)}`}
 // -- results: every key of a report is shown, a known one as its own table and any other by restView --------------------
@@ -257,17 +259,25 @@ function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.f
   return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))}
 const srcCell=s=>s?`<span title="${esc(s)}">${esc(String(s).split('/').pop())}</span>`:'';
 const dirTag=v=>v==='regression'||v==='worse'?`<span class="tag hot">${esc(v)}</span>`:v==='improvement'||v==='better'?`<span class="tag">${esc(v)}</span>`:esc(v||'');
-function diffTables(d){const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%'),kc=d.kernel_counters;
-  const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
-  return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
-  ${kc?`<div class="hx">${esc(kc.compared)} kernels compared · ${esc(kc.worse)} counters worse · ${esc(kc.better)} better${kc.in_order?`. ${esc(kc.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>`:''}
-  ${kc?xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
-    (kc.rows||[]).map(r=>[esc(r.kernel),esc(r.label),cell(r.before),cell(r.after),`${cell(r.delta)} ${esc(r.unit||'')}`,pct(r),dirTag(r.change)]),hot(6)):''}
+const hotCell=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
+// The kernel counters of a diff: what `--counter-gate` judges. A counter in percent moves by points, as the gate counts it.
+function xCounters(k){if(!k)return'';
+  const share=r=>r.unit==='%',val=(v,r)=>share(r)?esc(v+'%'):cell(v);
+  const pct=r=>share(r)?'–':r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%');
+  const lost=k.only_before||k.only_after?`<div class="hx">no counterpart: ${esc(k.only_before)} only before, ${esc(k.only_after)} only after</div>`:'';
+  return `<div class="hx">${esc(k.compared)} kernels compared · ${esc(k.unchanged)} unchanged · ${esc(k.worse)} counters worse · ${esc(k.better)} better${k.in_order?`. ${esc(k.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>
+  ${xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
+    (k.rows||[]).map(r=>[esc(r.kernel),esc(r.label),val(r.before,r),val(r.after,r),`${cell(r.delta)} ${share(r)?'points':esc(r.unit||'')}`,pct(r),dirTag(r.change)]),hotCell(6))}${lost}`}
+function diffTables(d){const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%'),kc=d.kernel_counters,hot=hotCell;
+  const gate=d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:'';
+  const cgate=d.counter_gate?`<div class="why">${d.counter_gate.tripped?'⛔ COUNTER GATE TRIPPED — '+esc(d.counter_gate.why):'✓ counter gate clear at '+esc(d.counter_gate.threshold)+'%'}</div>`:'';
+  return `${gate}${cgate}
+  ${xCounters(d.kernel_counters)}
   ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
     (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),hot(6))}
   ${xTable('new in after',['component','label','value','unit'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||'')]))}
   ${xTable('removed in after',['component','label','value','unit'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||'')]))}
-  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','rows'])},['schema','gate','deltas','new','removed'])}`}
+  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','unchanged','worse','better','in_order','rows','only_before','only_after'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
 RENDER['coreglass/xray-report']=reportTables;RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------
