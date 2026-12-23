@@ -303,7 +303,7 @@ class Views(unittest.TestCase):
         (page,) = rendered([diff])
         cells = re.findall(r"<td[^>]*>(.*?)</td>", page)
         at = cells.index("Registers")
-        self.assertEqual(cells[at - 1:at + 4], ["CS", "Registers", "49", "71", "22 registers"])
+        self.assertEqual(cells[at - 1:at + 4], ["CS", "Registers", "49", "71", "+22 registers"])
         self.assertIn(">worse<", cells[at + 5])
         for label, value in (("FS shader (21 instrs)", "22"), ("VS shader (11 instrs)", "12")):  # new, removed
             self.assertEqual(cells[cells.index(label) + 1], value)
@@ -321,7 +321,7 @@ class Views(unittest.TestCase):
         self.assertIn("COUNTER GATE TRIPPED — " + html.escape(why, quote=False), tripped)
         self.assertIn("counter gate clear at 50%", clear)
         self.assertNotIn("TRIPPED", clear)
-        for text in ("<td class=\"\">80%</td>", "<td class=\"\">-20 points</td>", "No counterpart: 2 only before, 3 only after"):
+        for text in ("<td class=\"\">80%</td>", "<td class=\"\">-20 points</td>", "no counterpart: 2 only before, 3 only after"):
             self.assertIn(text, tripped)
 
     def test_a_report_of_any_other_command_is_shown_and_escaped(self):

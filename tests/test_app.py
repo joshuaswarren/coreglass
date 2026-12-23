@@ -355,6 +355,7 @@ class CounterGate(unittest.TestCase):
         self.assertIn("&after=${encodeURIComponent(xa)}`+xGates()", page.split("async function diffXray")[1])
         self.assertIn("exportImg('diff'", page)
         self.assertIn("`+xGates());", page.split("function exportView")[1].split("\n")[1])
+        self.assertIn("${xCounters(d.kernel_counters)}", page)
         self.assertIn("d.counter_gate.why", page)
 
     @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")

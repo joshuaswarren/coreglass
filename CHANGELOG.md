@@ -4,6 +4,9 @@
 
 ### Added
 
+- The app has a **Token budget** screen for `budget-cdf`. It draws the solve
+  curves of both models and shows each sign flip above them, also a flip in the
+  token costs, which has no row in the table.
 - `attn-grad` reads the peak memory of an attention backward pass at a short and
   a long length and says whether the pass holds a full score matrix, and how many
   at least. It compares the gradient of each batch slice with the gradient of a
@@ -112,6 +115,13 @@
 
 ### Fixed
 
+- `budget-cdf` no longer reports a sign flip for two equal token costs that
+  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
+  and 0.4.
+- `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
+  member that is not a name, and for a number too large for a float. The
+  second fix also covers `stage-repeat` and the other commands that share the
+  number check. Exit 1 means a finding.
 - The app's X-Ray diff has the counter gate of `xray --diff --counter-gate`,
   next to its ci-gate, and a table of the kernel counters that moved. A shader
   whose registers grew from 49 to 71 is a removed row and a new one, which the
