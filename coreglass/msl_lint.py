@@ -15,14 +15,19 @@ around them for every thread of a threadgroup and looks for two threads on one e
 thread reads before one of them writes it does not.
 
 A loop that holds a barrier runs in step on all threads, so its iterations are walked one by
-one. In any other loop each thread may be at another iteration.
+one. In any other loop each thread may be at another iteration. A condition on a value from a
+buffer is tried with the values around its constants, one walk of the kernel for each, so a race
+is reported only when both sides run for the same value. A loop bound from a buffer is taken to
+be 1 or more.
 
 What it cannot evaluate, it reports as undecided. A clean result covers the decided accesses
 only: pointers into an array, calls that take one, and indices read from buffers are not followed.
 """
 
 import re
-from itertools import product
+from functools import lru_cache
+from itertools import combinations, product
+from math import prod
 from pathlib import Path
 
 SCHEMA = "coreglass/msl-lint/v1"
@@ -38,7 +43,9 @@ OCCUPANCY_BYTES = 16 * 1024
 DEVICE_LIMIT_BYTES = 32 * 1024
 _MAX_LOOP = 1024      # values of one loop variable
 _MAX_EVALS = 400_000  # evaluations of one access; above it the access is undecided
-_UNKNOWN_TRIPS = 4    # iterations tried for a loop whose bound comes from a buffer
+_TRIED = (0, 1, 2, 3)  # values tried for a buffer value that is only used in an index
+_MAX_VALUES = 12      # values tried for one buffer value that a condition uses
+_MAX_WALKS = 32       # walks of one kernel, each with other buffer values
 _MAX_PASSES = (64, 16, 4)  # iterations walked of a loop with a barrier, by nesting depth
 _MAX_OPEN = 256       # accesses kept since the last barrier
 
@@ -258,7 +265,7 @@ def _parse_statement(toks, i, end):
         if k + 1 >= end or toks[k][0] != "while":
             raise LintError(f"line {line}: do without while")
         j = _match(toks, k + 1)
-        return ("for", [[], toks[k + 2:j], []], body, line), j + 2
+        return ("for", [[], toks[k + 2:j], [], []], body, line), j + 2  # the fourth part marks "do"
     j = i
     while j < end:
         t = toks[j][0]
@@ -285,6 +292,7 @@ class _Expr:
 
     def __init__(self, toks, env):
         self.toks, self.env, self.i = [t for t, _ in toks], env, 0
+        self.names = {}  # symbol of a buffer value -> its name in the source
 
     def source(self):
         out = self._ternary()
@@ -377,7 +385,9 @@ class _Expr:
         if value is None:
             raise _Unresolved(tok)
         if value == _UNIFORM:
-            return "u_" + re.sub(r"\W", "_", tok)
+            symbol = "u_" + tok.replace(".", "__")
+            self.names[symbol] = tok
+            return symbol
         return value
 
 
@@ -413,6 +423,11 @@ def _symbols(src):
 
 
 def _compile(src, names, minus=_sub):
+    return _compiled(src, tuple(names), minus)
+
+
+@lru_cache(maxsize=1 << 16)
+def _compiled(src, names, minus):
     return eval(f"lambda {', '.join(names)}: {src}", {"_div": _div, "_sub": minus, "min": min, "max": max})
 
 
@@ -468,22 +483,34 @@ class _Access:
 
 
 class _Walker:
-    """Walks one kernel body with a fixed thread count and collects races between barriers."""
+    """Walks one kernel body for one thread count and one setting of the buffer values it tests.
 
-    def __init__(self, kernel, threads, constants, barrier_fns, given=False):
+    A condition is handled by what it depends on. If every thread that gets there decides it alike, only
+    that branch is walked. If it depends on the thread, both branches are walked one after the other and
+    their accesses carry it as a guard. If it cannot be evaluated, they are marked weak, or, when a
+    barrier shows that all threads must agree, tagged so that the two sides are never compared.
+    """
+
+    def __init__(self, kernel, threads, constants, barrier_fns, *, setting=(), given=False, cache=None, quiet=False):
         self.kernel, self.threads, self.barrier_fns = kernel, threads, barrier_fns
         self.sure = threads if given else SURE_THREADS
+        self.quiet = quiet     # collect the accesses only
         self.env = dict(constants)
         self.arrays = {}       # name -> {"dims": [int|None], "line": n, "bytes": n|None}
         self.loops = {}        # symbol -> values, of the loops that threads run at their own pace
+        self.setting = dict(setting)  # symbol of a buffer value -> the value of this walk
+        self.wanted = {}       # symbol -> values worth a walk
+        self.names = {}        # symbol -> its name in the source
+        self.invalid = False   # with this setting some threads would never reach a barrier
         self.path = ()         # iteration of every enclosing loop that is walked pass by pass
-        self.flow = None       # "break", "continue" or "return" once the walked path left the block
-        self.gone = ()         # (exit, conditions, uniform tags, weak): threads that left on the way here
+        self.flow = None       # how all threads left the block: "break", "continue", "return" or "mixed"
+        self.gone = ()         # (exit, conditions, tags, weak, scope): threads that left on the way here
+        self.held = []         # (exit, open accesses) of threads that skip a barrier together
         self.rest = []         # per enclosing block or loop: can a barrier still follow?
         self.seen, self.races, self.undecided, self.accesses = set(), {}, {}, {}
-        self.barrier_lines = set()
-        self.mutated = _mutated(kernel["body"])
-        self._maps = {}
+        self.barriers = {}     # line -> the guards it was reached under
+        self.mutated = kernel["mutated"]
+        self.cache = {} if cache is None else cache
         self._params()
 
     # -- setup
@@ -523,7 +550,10 @@ class _Walker:
                 self.env[name] = _UNIFORM
 
     def _source(self, toks):
-        return _Expr(toks, self.env).source()
+        expr = _Expr(toks, self.env)
+        source = expr.source()
+        self.names.update(expr.names)
+        return source
 
     # -- declarations
 
@@ -586,6 +616,94 @@ class _Walker:
                                        "scalar": not dims, "host": False}
         return True
 
+    # -- conditions
+
+    def _settle(self, source, loop=False):
+        """Give every buffer value in a condition a value, and note which other values are worth a walk."""
+        names = _uniform_symbols(source)
+        if not names:
+            return
+        text = re.sub(rf"\(T (?:%|//) {SIMD_WIDTH}\)", "T", source)
+        numbers = {int(n) for n in re.findall(r"(?<![\w.])\d+(?![\w.])", text)}
+        values = sorted({m for n in numbers for m in (n - 1, n, n + 1) if m >= loop}) or [0, 1] * (not loop)
+        values += [1, 2, 3] * loop + [self.threads] * ("T" in _symbols(text))
+        for name in names:
+            wanted = self.wanted.setdefault(name, [1])
+            wanted.extend(v for v in dict.fromkeys(values) if v not in wanted and len(wanted) < _MAX_VALUES)
+            self.setting.setdefault(name, 1)
+
+    def _who(self, guards):
+        """The threads that meet ``guards``. Conditions on a thread's own loop are left out, so it may be too many."""
+        guards = tuple(g for g in guards if not re.search(r"\bv_\d", g))
+        source = " and ".join(guards) or "True"
+        fixed = {k: v for k, v in self.setting.items() if k in _symbols(source)}
+        key = "who", source, self.threads, tuple(sorted(fixed.items()))
+        if key not in self.cache:
+            test = _compile(source, ["T", *fixed])
+            self.cache[key] = frozenset(t for t in range(self.threads) if test(t, *fixed.values()))
+        return self.cache[key]
+
+    def _decide(self, cond, guards, tags, weak):
+        """``(source, outcome)`` of a condition. The outcome is None unless all threads that get here agree."""
+        try:
+            source = self._source(cond)
+        except _Unresolved:
+            return None, None
+        self._settle(source)
+        if re.search(r"\bv_\d", source):
+            return source, None
+        left = self._after_exits(guards, tags, weak)
+        try:
+            here = self._who(left[0] if left else ("False",))
+            yes = self._who(((*left[0], source) if left else ("False",)))
+        except (ArithmeticError, TypeError):
+            return source, None
+        return source, True if here and yes == here else None if yes else False
+
+    def _guard(self, cond, source, polarity, together):
+        """``(guards, tags, weak)`` that hold when an undecided ``cond`` has this value."""
+        if source is not None:
+            return (source if polarity else f"(not {source})",), (), False
+        if together:
+            return (), ((" ".join(t for t, _ in cond) + f" @{together}#{self.path}", polarity),), False
+        parts = _split(_strip_parens(cond), "&&")
+        if not polarity or len(parts) == 1 or any(t == "||" for part in parts for t in _top_level(part)):
+            return (), (), True
+        exprs = []
+        for part in parts:
+            try:
+                exprs.append(self._source(part))
+                self._settle(exprs[-1])
+            except _Unresolved:
+                pass
+        return tuple(exprs), (), True
+
+    def _fact(self, node, name, find):
+        """A fact about a node that is the same in every walk."""
+        facts = self.kernel["facts"]
+        key = id(node), name
+        if key not in facts:
+            facts[key] = find(node)
+        return facts[key]
+
+    def _barrier_in(self, node):
+        return node is not None and self._fact(node, "barrier", lambda n: _has_barrier(n, self.barrier_fns))
+
+    def _idle(self, node):
+        """True for a branch or a loop that touches no threadgroup memory, holds no barrier and is not an exit."""
+        return self._fact(node, "idle", lambda n: not _has_exit(n) and self.kernel["matters"].isdisjoint(_words(n)))
+
+    def _reaches_barrier(self, node):
+        """True when ``node`` holds a barrier, not counting branches that are known not to run."""
+        if not self._barrier_in(node):
+            return False
+        if node[0] == "block":
+            return any(map(self._reaches_barrier, node[1]))
+        if node[0] == "if":
+            fixed = self._decide(node[1], (), (), False)[1]
+            return any(self._reaches_barrier(b) for b, runs in ((node[2], fixed is not False), (node[3], not fixed)) if runs)
+        return True
+
     # -- walk: ``state`` is the list of accesses since the last barrier
 
     def run(self):
@@ -595,7 +713,9 @@ class _Walker:
     def _block(self, stmts, state, guards, tags, weak):
         saved = dict(self.env)
         for i, node in enumerate(stmts):
-            self.rest.append(("block", any(_has_barrier(n, self.barrier_fns) for n in stmts[i + 1:])))
+            if node[0] in ("if", "for", "switch") and self._idle(node):
+                continue
+            self.rest.append(("block", any(map(self._barrier_in, stmts[i + 1:]))))
             state = self._node(node, state, guards, tags, weak)
             self.rest.pop()
             if self.flow:
@@ -617,20 +737,61 @@ class _Walker:
                 return False
         return False
 
-    def _under(self, count, exprs, tags, weak):
-        """The exits recorded after the first ``count`` happened under these conditions. ``self.flow`` is one more."""
-        inside = list(self.gone[count:])
-        if self.flow:
-            inside.append((self.flow, (), (), False))
-        self.gone = self.gone[:count] + tuple((kind, exprs + e, tags + t, weak or w) for kind, e, t, w in inside)
+    def _scope(self, kind):
+        """A number for the statement that an exit leaves. The smaller it is, the longer the thread stays away."""
+        if kind == "return":
+            return 0
+        frames = ("loop",) if kind == "continue" else ("loop", "switch")
+        at = max((i for i, (frame, _) in enumerate(self.rest) if frame in frames), default=0)
+        return 2 * at + (kind == "continue")
 
-    def _fixed(self, cond):
-        """True or False for a condition that is the same for every thread and known here, else None."""
-        try:
-            source = self._source(cond)
-            return None if _symbols(source) else bool(_constant(source))
-        except (_Unresolved, ArithmeticError):
-            return None
+    def _leave(self, kind, tags):
+        """All threads that are still here take an exit. Some may have left before by one with a smaller scope,
+        such as a continue before this return, and those come back when that scope ends."""
+        scope = self._scope(kind)
+        shorter = [g for g in self.gone if g[4] > scope]
+        self.flow = "mixed" if shorter else kind
+        stayed = self._after_exits((), tags, False, shorter) if shorter else None
+        if stayed:
+            exprs, all_tags, weak = stayed
+            self.gone += ((kind, exprs, tuple(t for t in all_tags if t not in tags), weak, scope),)
+
+    def _branch(self, body, state, guards, tags, weak, more, more_tags, more_weak):
+        """Walk one side of a condition; ``(state, exit)``. Exits inside it happened under that condition."""
+        gone, held = len(self.gone), len(self.held)
+        state = self._node(body, state, guards + more, tags + more_tags, weak or more_weak) if body else state
+        flow, self.flow = self.flow, None
+        inside = [*self.gone[gone:], *([(flow, (), (), False, self._scope(flow))] if flow and flow != "mixed" else [])]
+        self.gone = self.gone[:gone] + tuple((k, more + e, more_tags + t, more_weak or w, n) for k, e, t, w, n in inside)
+        self.held[held:] = [(k, _tagged(s, more_tags)) for k, s in self.held[held:]]
+        return state, flow
+
+    def _release(self, exits, state, start):
+        """Join the threads that skipped a barrier by one of ``exits`` with the ones that did not."""
+        for kind, held in self.held[start:]:
+            if kind in exits:
+                state = _union(state, held)
+        self.held[start:] = [h for h in self.held[start:] if h[0] not in exits]
+        return state
+
+    def _together(self, sides, state, guards, tags, weak):
+        """Walk branches of which all threads take the same one, though which one is not known."""
+        out = []
+        for body, side_tags in sides:
+            after, flow = self._branch(body, list(state), guards, tags, weak, (), side_tags, False)
+            if flow in ("break", "continue", "mixed"):
+                self.held += [(k, _tagged(after, side_tags)) for k in ("break", "continue") if flow in (k, "mixed")]
+            elif not flow:  # nothing follows a return
+                out.append((after, side_tags))
+        if not out:
+            self.flow = "mixed"
+        keys = [{a.key() for a in after} for after, _ in out]
+        merged = []
+        for i, (after, side_tags) in enumerate(out):
+            for access in after:  # what a barrier closed on the other side is open on this one only
+                here_only = not all(access.key() in k for j, k in enumerate(keys) if j != i) or len(out) < len(sides)
+                merged = _union(merged, _tagged([access], side_tags) if here_only else [access])
+        return merged
 
     def _node(self, node, state, guards, tags, weak):
         kind = node[0]
@@ -644,42 +805,20 @@ class _Walker:
             return self._loop(node, state, guards, tags, weak)
         _, cond, then, other, line = node
         state = self._reads(cond, state, guards, tags, weak)
-        fixed = self._fixed(cond)
-        if fixed is not None:
-            branch = then if fixed else other
+        source, outcome = self._decide(cond, guards, tags, weak)
+        if outcome is not None:
+            branch = then if outcome else other
             return self._node(branch, state, guards, tags, weak) if branch else state
-        together = any(_has_barrier(b, self.barrier_fns) or self._exits_together(b) for b in (then, other))
-        together = line if together else None
-        sides, exits = [], []
-        for branch, polarity in ((then, True), (other, False)):
-            more, more_tags, more_weak = self._guard(cond, polarity, together)
-            # without a barrier some threads can be on one side while others are on the other,
-            # so the second side starts from what the first one left open
-            before = list(state if together or not sides else sides[-1][0])
-            count = len(self.gone)
-            after = (self._node(branch, before, guards + more, tags + more_tags, weak or more_weak)
-                     if branch else before)
-            self._under(count, more, more_tags, more_weak)
-            exits.append(self.flow)
-            self.flow = None
-            if not (together and exits[-1] == "return"):  # nothing follows a return
-                sides.append((after, more_tags if together else ()))
+        if source is None and any(self._reaches_barrier(b) or self._exits_together(b) for b in (then, other)):
+            sides = [(b, self._guard(cond, None, p, line)[1]) for b, p in ((then, True), (other, False))]
+            return self._together(sides, state, guards, tags, weak)
+        exits = []
+        for branch, polarity in ((then, True), (other, False)):  # threads can be on both sides at once
+            state, flow = self._branch(branch, state, guards, tags, weak, *self._guard(cond, source, polarity, None))
+            exits.append(flow)
         if all(exits):
-            self.flow = exits[0] if exits[0] == exits[1] else "mixed"
-        return self._merge(sides)
-
-    @staticmethod
-    def _merge(sides):
-        """Accesses that are still open after either side. One that a barrier closed on the other side is
-        open only under the condition of its own."""
-        keys = [{a.key() for a in state} for state, _ in sides]
-        merged = {}
-        for i, (state, tags) in enumerate(sides):
-            for access in state:
-                if tags and not all(access.key() in k for j, k in enumerate(keys) if j != i):
-                    access = _changed(access, tags=tuple(dict.fromkeys(access.tags + tags)))
-                merged.setdefault(access.key(), access)
-        return list(merged.values())
+            self.flow = "mixed"  # each side has recorded its own exits
+        return state
 
     def _switch(self, node, state, guards, tags, weak):
         _, head, body, line = node
@@ -694,99 +833,73 @@ class _Walker:
                 arms[-1][1].append(child)
         try:
             source = self._source(head)
-            labels = [None if label is None else self._source(label) for label, _ in arms]
+            tests = [None if label is None else f"({source} == {self._source(label)})" for label, _ in arms]
+            other = f"(not ({' or '.join(t for t in tests if t) or 'False'}))"
+            tests = [t or other for t in tests]
         except _Unresolved:
-            source, labels = None, []
-        together = any(_has_barrier(s, self.barrier_fns) for s in stmts)
-        per_thread = source is not None and bool(_symbols(source) - _uniform_symbols(source))
-        sides = [] if any(label is None for label, _ in arms) else [(list(state), ())]
-        start = len(self.gone)
+            tests = None
+        gone, held = len(self.gone), len(self.held)
         self.rest.append(("switch", False))
-        for i in range(len(arms)):
-            run = []
-            for _, part in arms[i:]:  # an arm without an exit falls through to the next one
-                run += part
-                if part and _leaves(part[-1]):
-                    break
-            more, more_tags, more_weak = (), (), False
-            if per_thread and not together:
-                tests = [f"({source} == {label})" for label in labels if label is not None]
-                more = (f"({source} == {labels[i]})",) if labels[i] is not None else (f"(not ({' or '.join(tests) or '0'}))",)
-            elif source is not None or together:
-                name = " ".join(t for t, _ in head)
-                more_tags = tuple((f"{name} is arm {j + 1} @{line}#{self.path}", j == i) for j in range(len(arms)))
-            else:
-                more_weak = True
-            before = list(state if together or not sides else sides[-1][0])  # as for "if" above
-            count = len(self.gone)
-            after = self._block(run, before, guards + more, tags + more_tags, weak or more_weak)
-            self._under(count, more, more_tags, more_weak)
-            flow, self.flow = self.flow, None
-            if not (together and flow == "return"):
-                sides.append((after, more_tags if together else ()))
+        if tests is not None:
+            for i, (_, part) in enumerate(arms):  # threads that entered above and did not leave fall into this arm
+                self._settle(tests[i])
+                entered = f"({' or '.join(tests[:i + 1])})"
+                outcome = self._decide_source(entered, guards, tags, weak)
+                if outcome:
+                    state = self._block(part, state, guards, tags, weak)
+                    if self.flow:
+                        break
+                elif outcome is None:
+                    state, _ = self._branch(("block", part, line), state, guards, tags, weak, (entered,), (), False)
+        elif any(map(self._barrier_in, stmts)):
+            name = " ".join(t for t, _ in head)
+            sides = [(run, tuple((f"{name} is arm {j + 1} @{line}#{self.path}", j == i) for j in range(len(arms))))
+                     for i, run in enumerate(_fall_through(arms, line))]
+            if all(label is not None for label, _ in arms):
+                sides.append((None, tuple((f"{name} is arm {j + 1} @{line}#{self.path}", False) for j in range(len(arms)))))
+            state = self._together(sides, state, guards, tags, weak)
+        else:
+            for run in _fall_through(arms, line):
+                state, _ = self._branch(run, state, guards, tags, weak, (), (), True)
         self.rest.pop()
-        self.gone = self.gone[:start] + tuple(e for e in self.gone[start:] if e[0] != "break")
-        return self._merge(sides) if sides else []
+        if self.flow in ("break", "mixed"):
+            self.flow = None
+        self.gone = self.gone[:gone] + tuple(e for e in self.gone[gone:] if e[0] != "break")
+        return self._release(("break",), state, held)
 
-    def _guard(self, cond, polarity, together=None):
-        """``(expressions, uniform tags, weak)`` that hold when ``cond`` has this value.
-
-        ``together`` is the line of a condition that all threads must decide alike,
-        because a barrier depends on it. It is None for every other condition.
-        """
+    def _decide_source(self, source, guards, tags, weak):
+        """The outcome of an already translated condition, as in ``_decide``."""
+        left = self._after_exits(guards, tags, weak)
+        if left is None or re.search(r"\bv_\d", source):
+            return False if left is None else None
         try:
-            whole = self._source(cond)
-            if _symbols(whole) and _symbols(whole) == _uniform_symbols(whole):
-                return (), ((whole, polarity),), False
-        except _Unresolved:
-            pass
-        parts = _split(_strip_parens(cond), "&&")
-        if any(t == "||" for part in parts for t in _top_level(part)):
-            parts = [cond]
-        exprs, tags, weak, sources = [], [], False, []
-        for part in parts:
-            try:
-                sources.append(self._source(part))
-            except _Unresolved:
-                sources.append(None)
-        if together is not None and any(s is None or _uniform_symbols(s) for s in sources):
-            return (), ((" ".join(t for t, _ in cond) + f" @{together}#{self.path}", polarity),), False
-        if not polarity and len(parts) > 1:
-            known = all(s is not None and not _uniform_symbols(s) for s in sources)
-            return ((f"(not ({' and '.join(sources)}))",), (), False) if known else ((), (), True)
-        for src in sources:
-            if src is None:
-                weak = True
-            elif _uniform_symbols(src):
-                if _symbols(src) - _uniform_symbols(src):
-                    weak = True  # mixes a buffer value with the thread
-                else:
-                    tags.append((src, polarity))
-            else:
-                exprs.append(src if polarity else f"(not {src})")
-        return tuple(exprs), tuple(tags), weak
+            here, yes = self._who(left[0]), self._who((*left[0], source))
+        except (ArithmeticError, TypeError):
+            return None
+        return True if here and yes == here else None if yes else False
 
     def _loop(self, node, state, guards, tags, weak):
         _, head, body, line = node
         init, cond, step = (head + [[], [], []])[:3]
-        saved, path = dict(self.env), self.path
+        runs_once = len(head) > 3  # do ... while
+        saved, path, before = dict(self.env), self.path, state
         name, values, known = self._loop_values(init, cond, step)
         if init and name is None:
             state = self._simple(init, line, state, guards, tags, weak)
         if body and values != []:
-            lockstep = _has_barrier(body, self.barrier_fns)
+            lockstep = self._barrier_in(body)
             limit = _MAX_PASSES[min(len(path), len(_MAX_PASSES) - 1)]
-            if lockstep:
-                passes = self._passes(values, known, line, limit)
-            elif values is None:
-                passes = [(None, _has_exit(body), False)]
-            elif not known or (_has_exit(body) and len(values) <= limit):
-                passes = self._passes(values, known, line, limit)
+            exits = self._fact(body, "exit", _has_exit)
+            by_pass = lockstep or exits or self._fact(body, "simd", lambda n: _has_barrier(n, {"simdgroup_barrier"}))
+            if values is None:
+                passes = [(None, not lockstep and exits, False)] * (2 if lockstep else 1)
+            elif by_pass and (lockstep or len(values) <= limit):
+                passes = self._passes(values, line, limit)
             else:  # each thread runs this at its own pace; the values are tried per thread
                 symbol = f"v_{len(self.loops)}"
                 self.loops[symbol] = values
-                passes = [(symbol, _has_exit(body), False)]
-            start = len(self.gone)
+                passes = [(symbol, by_pass, False)]  # with exits this is only an approximation
+            gone, held, skipped = len(self.gone), len(self.held), [] if runs_once else before
             self.rest.append(("loop", lockstep))
             for number, (value, unsure, gap) in enumerate(passes):
                 if name is not None:
@@ -795,24 +908,30 @@ class _Walker:
                         self.env[name] = str(value)
                 if len(passes) > 1:
                     self.path = (*path, number)
-                state = self._reads(cond, [] if gap else state, guards, tags, weak or unsure)
-                state = self._node(body, state, guards, tags, weak or unsure)
+                unsure = weak or unsure or not known and value is not None
+                state = self._reads(cond, [] if gap else state, guards, tags, unsure)
+                state = self._node(body, state, guards, tags, unsure)
                 flow, self.flow = self.flow, None
-                self.gone = self.gone[:start] + tuple(e for e in self.gone[start:] if e[0] != "continue")
+                self.gone = self.gone[:gone] + tuple(e for e in self.gone[gone:] if e[0] != "continue")
+                state = self._release(("continue",), state, held)
                 if flow in ("break", "return"):
                     self.flow = "return" if flow == "return" else None
                     break
+                if values is None and lockstep:  # the loop may end here, or may not have run at all
+                    skipped = _union(skipped, state)
+            if values is None and lockstep and not self.flow:
+                state = _union(state, [_changed(a, weak=True) for a in skipped])
             self.rest.pop()
-            self.gone = self.gone[:start] + tuple(e for e in self.gone[start:] if e[0] == "return")
+            returned = [e for e in self.gone[gone:] if e[0] == "return"]
+            if any(re.search(r"\bv_\d", x) for e in returned for x in e[1]):  # it depends on the thread's iteration
+                returned = [("return", (), e[2], True, 0) for e in returned]
+            self.gone = self.gone[:gone] + tuple(returned)
+            state = self._release(("break",), state, held)
         self.env, self.path = saved, path
         return state
 
-    def _passes(self, values, known, line, limit):
+    def _passes(self, values, line, limit):
         """``(value, not certain, after a gap)`` of the iterations to walk one by one."""
-        if values is None:
-            return [(None, False, False)] * 2
-        if not known:  # two iterations are a fair guess for a bound from a buffer
-            return [(v, i > 1, False) for i, v in enumerate(values)]
         if len(values) <= limit:
             return [(v, False, False) for v in values]
         self._undecided("(loop)", line, f"{limit} of {len(values)} iterations checked")
@@ -820,17 +939,16 @@ class _Walker:
         return [(v, False, False) for v in values[:half]] + [(v, False, i == 0) for i, v in enumerate(values[-half:])]
 
     def _loop_values(self, init, cond, step):
-        """``(variable, values, bounds are known)`` of a counted loop; values is None when unknown."""
+        """``(variable, values, they are in the source)`` of a counted loop; values is None when unknown."""
         words = [t for t, _ in init]
         if "=" not in words or words.index("=") < 1:
-            return None, None, False
+            return None, None, True
         at = words.index("=")
         name = words[at - 1]
-        bounds = [t for t, _ in cond]
         try:
             start = self._source(_split(init[at + 1:])[0])
-            if _symbols(start) or name not in bounds:
-                return name, None, False
+            if name not in [t for t, _ in cond]:
+                return name, None, True
             env, self.env = self.env, {**self.env, name: "v_i"}
             try:
                 test = self._source(cond)
@@ -838,31 +956,26 @@ class _Walker:
             finally:
                 self.env = env
         except _Unresolved:
-            return name, None, False
-        known = not _uniform_symbols(test + nxt)
-        if _symbols(test + nxt) - {"v_i"} - _uniform_symbols(test + nxt):
-            return name, None, False
-        if not known:
-            if _uniform_symbols(nxt):
-                return name, None, False
-            advance, value, values = _compile(nxt, ["v_i"], _minus), int(_constant(start)), []
-            for _ in range(_UNKNOWN_TRIPS):
-                values.append(value)
-                value = advance(value)
-            return name, values, False
-        check, advance = _compile(test, ["v_i"], _minus), _compile(nxt, ["v_i"], _minus)
-        value, values = _constant(start), []
+            return name, None, True
+        if (_symbols(start) | _symbols(test) | _symbols(nxt)) - {"v_i"} - _uniform_symbols(f"{start} {test} {nxt}"):
+            return name, None, True
+        self._settle(test, loop=True)
+        self._settle(f"{start} {nxt}")
+        fixed = dict(self.setting)
+        check, advance = (_compile(s, ["v_i", *fixed], _minus) for s in (test, nxt))
+        values = []
         try:
-            while check(value):
+            value = _compile(start, list(fixed), _minus)(*fixed.values())
+            while check(value, *fixed.values()):
                 values.append(value)
                 if len(values) > _MAX_LOOP:
-                    return name, None, False
-                value = advance(value)
+                    return name, None, True
+                value = advance(value, *fixed.values())
                 if value < 0:
                     break
         except ArithmeticError:
-            return name, None, False
-        return name, values, True
+            return name, None, True
+        return name, values, not _uniform_symbols(f"{start} {nxt}")
 
     # -- simple statements
 
@@ -871,7 +984,7 @@ class _Walker:
             return state
         words = [t for t, _ in toks]
         if words[0] in ("break", "continue"):
-            self.flow = words[0]
+            self._leave(words[0], tags)
             return state
         if words[0] in ("case", "default", "using", "typedef"):
             return state
@@ -879,31 +992,48 @@ class _Walker:
             if i + 1 < len(words) and words[i + 1] == "(":
                 if word in self.kernel["macros"]:
                     self._undecided("(macro)", toks[i][1], f"{word} is not expanded")
-                if word == "threadgroup_barrier" or word in self.barrier_fns:
-                    self.barrier_lines.add(toks[i][1])
-                    flags = words[i + 2:_match(toks, i + 1)]
-                    if word in self.barrier_fns or "mem_threadgroup" in flags:
-                        return []
-                    return [_changed(a, device_barrier=True) for a in state]
-                if word == "simdgroup_barrier" and "mem_threadgroup" in words[i + 2:_match(toks, i + 1)]:
-                    return [_changed(a, simd_synced=True) for a in state]
+                if word in ("threadgroup_barrier", "simdgroup_barrier") or word in self.barrier_fns:
+                    return self._barrier(word, words[i + 2:_match(toks, i + 1)], toks[i][1], state, guards, tags, weak)
         state = self._reads(toks, state, guards, tags, weak)
         if words[0] == "return":
-            self.flow = "return"
+            self._leave("return", tags)
         else:
             self._declare(toks, line)
         return state
+
+    def _barrier(self, word, flags, line, state, guards, tags, weak):
+        left = self._after_exits(guards, tags, weak)
+        if left is None:
+            return state
+        guards, tags, weak = left
+        try:
+            here = self._who(guards)
+        except (ArithmeticError, TypeError):
+            here = range(self.threads)
+        if not here:
+            return state
+        orders = "mem_threadgroup" in flags
+        if word == "simdgroup_barrier":  # it orders the SIMD-groups whose threads run it
+            return [_changed(a, simd_synced=(*(a.simd_synced or ()), (guards, tags))) for a in state] if orders and not weak else state
+        self.barriers.setdefault(line, set()).add(guards)
+        if len(here) < self.threads:
+            if _uniform_symbols(" ".join(guards)):
+                self.invalid = True
+            else:
+                self._undecided("(barrier)", line, f"only {len(here)} of {self.threads} threads reach it")
+        if orders or word in self.barrier_fns:
+            return []
+        return [_changed(a, device_barrier=True) for a in state]
 
     def _reads(self, toks, state, guards, tags, weak):
         """Add the accesses of one statement or condition: its reads, then its writes."""
         words = [t for t, _ in toks]
         if words and _declares_array(words):
             return state
-        if self.gone:
-            left = self._after_exits(guards, tags, weak)
-            if left is None:
-                return state
-            guards, tags, weak = left
+        left = self._after_exits(guards, tags, weak)
+        if left is None:
+            return state
+        guards, tags, weak = left
         found, late = [], len(words)
         for stop in ("?", "&&", "||"):
             if stop in words:
@@ -943,25 +1073,25 @@ class _Walker:
                 uniform = False
                 if after == "=":
                     try:
-                        uniform = not _symbols(self._source(toks[j + 1:])) - _uniform_symbols(self._source(toks[j + 1:]))
+                        value = self._source(toks[j + 1:])
+                        uniform = _symbols(value) == _uniform_symbols(value)
                     except _Unresolved:
                         pass
                 found.append(_Access(write=True, uniform_rhs=uniform, **base))
         for access in sorted(found, key=lambda a: a.write):
             self.accesses.setdefault(access.key(), access)
-            for old in [*state, access]:
+            for old in [] if self.quiet else [*state, access]:
                 if old.array == access.array and (old.write or access.write):
                     self._pair(old, access)
-            if access.key() not in {a.key() for a in state}:
-                state = [*state, access]
+            state = _union(state, [access])
         if len(state) > _MAX_OPEN:
             self._undecided("(kernel)", state[0].line, f"over {_MAX_OPEN} accesses without a barrier; the oldest are dropped")
             state = state[-_MAX_OPEN:]
         return state
 
-    def _after_exits(self, guards, tags, weak):
+    def _after_exits(self, guards, tags, weak, gone=None):
         """The conditions of code that some threads no longer reach; None when all have left."""
-        for _, exprs, exit_tags, unsure in self.gone:
+        for _, exprs, exit_tags, unsure, _ in self.gone if gone is None else gone:
             if any((src, not value) in tags for src, value in exit_tags):
                 continue  # the other side of the condition
             open_tags = [t for t in exit_tags if t not in tags]
@@ -988,18 +1118,23 @@ class _Walker:
         if old.field and new.field and old.field != new.field:
             return
         if any((src, not value) in new.tags for src, value in old.tags):
-            return  # the two sides of one uniform condition
+            return  # the two sides of one condition
         try:
             hit = self._conflict(old, new)
         except (_Unresolved, ArithmeticError, TypeError) as exc:
             self._undecided(new.array, new.line, f"cannot evaluate: {exc}")
             return
         if hit is None:
+            values = _uniform_symbols(" ".join(old.index + new.index))
+            if values and old.index != new.index:  # another value could still bring the two together
+                names = ", ".join(sorted(self.names.get(v, v) for v in values))
+                self._undecided(new.array, new.line, f"index uses {names}, and only a few values were tried")
             return
-        element, first, second, unknown = hit
+        element, first, second = hit
         lanes = first // SIMD_WIDTH == second // SIMD_WIDTH
         wide = max(first, second) >= self.sure
         kind = "WAW" if old.write and new.write else "RAW" if old.write else "WAR"
+        unknown = bool(_uniform_symbols(" ".join(old.index + new.index + old.guards + new.guards)))
         weak = old.weak or new.weak or unknown or bool(old.device_barrier)
         same_value = kind == "WAW" and old.uniform_rhs and new.uniform_rhs
         certain = not (weak or same_value or lanes or wide)
@@ -1019,13 +1154,13 @@ class _Walker:
 
     def _conflict(self, old, new):
         used = _symbols(" ".join(old.index + new.index + old.guards + new.guards))
-        uniforms = sorted(_uniform_symbols(" ".join(used)))
-        if len(uniforms) > 3:
+        free = sorted(s for s in _uniform_symbols(" ".join(used)) if s not in self.setting)
+        if len(free) > 3:
             raise _Unresolved("more than three values that are not in the source")
-        unknown = bool(uniforms)
         other = None  # a conflict inside one SIMD-group, or one that needs many threads
-        for values in product(range(3), repeat=len(uniforms)):
-            setting = dict(zip(uniforms, values))
+        synced = [self._who(guards) for guards, tags in old.simd_synced or () if all(t in new.tags for t in tags)]
+        for values in product(_TRIED, repeat=len(free)):
+            setting = {**self.setting, **dict(zip(free, values))}
             one, two = self._owners(old, setting), self._owners(new, setting)
             small, large = (one, two) if len(one) <= len(two) else (two, one)
             for element in small:
@@ -1035,20 +1170,20 @@ class _Walker:
                     for b in two[element]:
                         apart = a // SIMD_WIDTH != b // SIMD_WIDTH
                         if apart and max(a, b) < self.sure:
-                            return element, a, b, unknown
-                        if other is None and (apart or (a != b and not old.simd_synced)):
-                            other = element, a, b, unknown
+                            return element, a, b
+                        if other is None and (apart or (a != b and not any(a in s and b in s for s in synced))):
+                            other = element, a, b
         return other
 
     def _owners(self, access, setting):
         """``{element: threads that touch it}`` for one setting of the values that are not in the source."""
         source = " ".join(access.index + access.guards)
         fixed = {k: v for k, v in setting.items() if k in _symbols(source)}
-        key = (access.index, access.guards, tuple(sorted(fixed.items())))
-        if key in self._maps:
-            return self._maps[key]
         private = sorted(s for s in _symbols(source) if s.startswith("v_"))
         ranges = [self.loops[s] for s in private]
+        key = (access.index, access.guards, self.threads, tuple(sorted(fixed.items())), tuple(map(tuple, ranges)))
+        if key in self.cache:
+            return self.cache[key]
         size = self.threads
         for r in ranges:
             size *= len(r)
@@ -1062,30 +1197,61 @@ class _Walker:
             for values in product(*ranges):
                 if guard(thread, *values, *tail):
                     owners = out.setdefault(index(thread, *values, *tail), [])
-                    # two threads of two SIMD groups are enough to find a conflict
-                    if thread not in owners and len(owners) < SIMD_WIDTH + 2:
+                    if thread not in owners:
                         owners.append(thread)
-        self._maps[key] = out
+        self.cache[key] = out
         return out
 
-    def in_bounds(self):
-        """``(all decided indices fit their arrays, some index depends on the thread)``."""
-        varies = False
-        for access in self.accesses.values():
-            dims = self.arrays[access.array]["dims"]
-            if access.weak or not any(dims):
-                continue
-            used = _symbols(" ".join(access.index + access.guards))
-            if _uniform_symbols(" ".join(used)):
-                continue
-            varies = varies or "T" in _symbols(" ".join(access.index))
-            try:
-                owners = self._owners(access, {})
-            except (_Unresolved, ArithmeticError, TypeError):
-                continue
-            if any(d is not None and not 0 <= i < d for element in owners for i, d in zip(element, dims)):
-                return False, varies
-        return True, varies
+    def fits(self, count):
+        """``(every decided index is in bounds and every barrier is reached, some index depends on the thread)``."""
+        threads, self.threads = self.threads, count
+        try:
+            varies = False
+            for access in self.accesses.values():
+                dims = self.arrays[access.array]["dims"]
+                if access.weak or not any(dims) or _uniform_symbols(" ".join(access.index + access.guards)):
+                    continue
+                varies = varies or "T" in _symbols(" ".join(access.index))
+                try:
+                    owners = self._owners(access, {})
+                except (_Unresolved, ArithmeticError, TypeError):
+                    continue
+                if any(d is not None and not 0 <= i < d for element in owners for i, d in zip(element, dims)):
+                    return False, varies
+            for reached in self.barriers.values():
+                for guards in reached:
+                    if not _uniform_symbols(" ".join(guards)) and len(self._who(guards)) < count:
+                        return False, varies
+            return True, varies
+        except (ArithmeticError, TypeError):
+            return True, varies
+        finally:
+            self.threads = threads
+
+
+def _fall_through(arms, line):
+    """What a thread that enters at each arm of a switch runs: that arm and the next ones up to an exit."""
+    for i in range(len(arms)):
+        run = []
+        for _, part in arms[i:]:
+            run += part
+            if part and _leaves(part[-1]):
+                break
+        yield "block", run, line
+
+
+def _changed(access, **fields):
+    """A copy of ``access`` with other field values."""
+    return _Access(**{**{k: getattr(access, k) for k in _Access.__slots__}, **fields})
+
+
+def _tagged(state, tags):
+    return [_changed(a, tags=tuple(dict.fromkeys(a.tags + tags))) for a in state] if tags else state
+
+
+def _union(state, more):
+    known = {a.key() for a in state}
+    return state + [a for a in more if a.key() not in known]
 
 
 def _declares_array(words):
@@ -1094,11 +1260,6 @@ def _declares_array(words):
         return False
     head = words[:next((i for i, w in enumerate(words) if w in ("[", "=", ",")), len(words))]
     return "*" not in head and "&" not in head
-
-
-def _changed(access, **fields):
-    """A copy of ``access`` with other field values."""
-    return _Access(**{**{k: getattr(access, k) for k in _Access.__slots__}, **fields})
 
 
 def _uniform_symbols(src):
@@ -1163,6 +1324,34 @@ def _leaves(node, words=("return", "continue", "break")):
     if node[0] == "block":
         return bool(node[1]) and _leaves(node[1][-1], words)
     return node[0] == "simple" and bool(node[1]) and node[1][0][0] in words
+
+
+def _words(node):
+    """Every token of a node, its conditions included."""
+    if node is None:
+        return
+    if node[0] == "simple":
+        yield from (t for t, _ in node[1])
+    elif node[0] == "block":
+        for child in node[1]:
+            yield from _words(child)
+    else:
+        heads = node[1] if node[0] == "for" else [node[1]]
+        yield from (t for head in heads for t, _ in head)
+        for child in node[2:4] if node[0] == "if" else node[2:3]:
+            yield from _words(child)
+
+
+def _arrays_named(params, body):
+    """Names of the threadgroup variables of a kernel."""
+    out = set()
+    for toks in (params, body):
+        words = [t for t, _ in toks]
+        for i, word in enumerate(words):
+            if word == "threadgroup":
+                end = next((j for j in range(i, len(words)) if words[j] in (";", "=", "[[")), len(words))
+                out.update(w for w in words[i + 1:end] if re.match(r"[A-Za-z_]", w))
+    return out
 
 
 def _has_exit(node, words=("return", "break", "continue")):
@@ -1263,13 +1452,29 @@ def _lint_kernel(function, threads, constants, barrier_fns, macros):
         if words[at].rstrip("uU").isdigit():
             cap = int(words[at].rstrip("uU"))
     kernel = {"params": params, "body": body, "ast": _parse_block(body, 0, len(body)),
-              "text": " ".join(t for t, _ in body), "macros": macros}
-    if threads:
-        walker, basis = _Walker(kernel, threads, constants, barrier_fns, given=True).run(), "given"
-    else:
-        walker, basis = _infer(kernel, cap, constants, barrier_fns)
+              "text": " ".join(t for t, _ in body), "macros": macros, "mutated": _mutated(body),
+              "matters": _arrays_named(params, body) | barrier_fns | macros | {"threadgroup_barrier", "simdgroup_barrier"},
+              "facts": {}}
+    cache, basis = {}, "given"
+    if not threads:
+        threads, basis = _infer(kernel, cap, constants, barrier_fns, cache)
+    walks, combinations_left = _walks(kernel, threads, constants, barrier_fns, given=basis == "given", cache=cache)
+    undecided = {}
+    if combinations_left:
+        undecided["(values)", line] = f"{len(walks)} combinations of buffer values checked, {combinations_left} not"
+    if all(w.invalid for w in walks):
+        undecided["(barrier)", line] = "some threads never reach a barrier with any of the buffer values tried"
+    walks = [w for w in walks if not w.invalid] or walks[:1]
+    arrays, barriers, decided = {}, set(), set()
+    for walk in walks:
+        arrays.update(walk.arrays)
+        barriers.update(walk.barriers)
+        decided.update((a.array, a.line, a.write, a.field) for a in walk.accesses.values())
+        for key, why in walk.undecided.items():
+            undecided.setdefault(key, why)
+    races = _join(walks)
     findings = []
-    for race in walker.races.values():
+    for race in races:
         first, second = race["lines"]
         a, b = race["threads"]
         where = race["array"] + "".join(f"[{i}]" for i in race["element"])
@@ -1282,9 +1487,9 @@ def _lint_kernel(function, threads, constants, barrier_fns, macros):
             detail += f"; {race['note']}"
         findings.append({"kind": "threadgroup-race", "severity": "error" if race["certain"] else "warning",
                          "line": second, "detail": detail})
-    sizes = {k: v["bytes"] for k, v in walker.arrays.items() if not v["host"]}
+    sizes = {k: v["bytes"] for k, v in arrays.items() if not v["host"]}
     known = sum(v for v in sizes.values() if v is not None)
-    unknown = sorted(k for k, v in walker.arrays.items() if v["bytes"] is None)
+    unknown = sorted(k for k, v in arrays.items() if v["bytes"] is None)
     prefix = "at least " if unknown else ""
     if known > DEVICE_LIMIT_BYTES:
         findings.append({"kind": "threadgroup-limit", "severity": "error", "line": line,
@@ -1294,30 +1499,81 @@ def _lint_kernel(function, threads, constants, barrier_fns, macros):
                          "detail": f"{prefix}{known:,} B of threadgroup memory is over {OCCUPANCY_BYTES:,} B: fewer "
                                    "threadgroups may fit on a GPU core at once; compare a smaller tile in a whole decode"})
     return {"kernel": name, "line": line,
-            "threads": {"count": walker.threads, "basis": basis},
+            "threads": {"count": threads, "basis": basis},
             "threadgroup_memory": {"bytes": known, "arrays": sizes, "unknown": unknown},
-            "barriers": len(walker.barrier_lines),
-            "accesses_decided": len({(a.array, a.line, a.write, a.field) for a in walker.accesses.values()}),
-            "undecided": [{"array": a, "line": n, "why": why} for (a, n), why in sorted(walker.undecided.items(),
+            "barriers": len(barriers), "accesses_decided": len(decided),
+            "undecided": [{"array": a, "line": n, "why": why} for (a, n), why in sorted(undecided.items(),
                                                                                        key=lambda kv: kv[0][1])],
-            "races": list(walker.races.values()), "findings": findings}
+            "races": races, "findings": findings}
 
 
-def _infer(kernel, cap, constants, barrier_fns):
-    """The largest threadgroup whose indices all stay inside their arrays."""
+def _settings(wanted):
+    """Settings of the buffer values, the ones that change the fewest values from 1 first."""
+    for count in range(len(wanted) + 1):
+        for names in combinations(sorted(wanted), count):
+            for values in product(*(wanted[n][1:] for n in names)):
+                yield tuple(sorted({**dict.fromkeys(wanted, 1), **dict(zip(names, values))}.items()))
+
+
+def _walks(kernel, threads, constants, barrier_fns, limit=_MAX_WALKS, **options):
+    """``(walks, settings left out)``: one walk for each setting of the buffer values that conditions use.
+
+    A walk finds out which values matter as it goes, so the list grows until no setting is new.
+    """
+    wanted, tried, walks = {}, set(), []
+    while len(walks) < limit:
+        setting = next((s for s in _settings(wanted) if s not in tried), None)
+        if setting is None:
+            return walks, 0
+        walk = _Walker(kernel, threads, constants, barrier_fns, setting=setting, **options).run()
+        full = tuple(sorted(walk.setting.items()))
+        if full == setting or full not in tried:
+            walks.append(walk)
+        tried |= {setting, full}
+        for name, values in walk.wanted.items():
+            known = wanted.setdefault(name, [])
+            known.extend(v for v in values if v not in known)
+    return walks, max(0, prod(map(len, wanted.values())) - len(walks))
+
+
+def _join(walks):
+    """The races of all walks. One that needs certain buffer values names them."""
+    joined, names = {}, {}
+    for walk in walks:
+        names.update(walk.names)
+        for key, race in walk.races.items():
+            best, found = joined.get(key, (None, []))
+            if best is None or race["certain"] > best["certain"]:
+                best, found = race, []
+            if race["certain"] == best["certain"]:
+                found.append(walk.setting)
+            joined[key] = best, found
+    out = []
+    for race, found in joined.values():
+        when = list(race["when"])
+        for symbol in sorted({s for walk in walks for s in walk.setting}):
+            tried = {walk.setting[symbol] for walk in walks if symbol in walk.setting}
+            seen = {setting[symbol] for setting in found if symbol in setting}
+            if seen and seen != tried:
+                few = [*map(str, sorted(seen)[:3]), *(["another tried value"] if len(seen) > 3 else [])]
+                when.append(f"{names.get(symbol, symbol)} is {' or '.join(few)}")
+        out.append({**race, "when": when})
+    return out
+
+
+def _infer(kernel, cap, constants, barrier_fns, cache):
+    """``(threads, basis)``: the largest threadgroup whose indices all stay inside their arrays."""
     fallback = None
-    for count in (1024, 512, 256, 128, 64, 32):
-        if count > cap and count != 32:
-            continue
-        walker = _Walker(kernel, count, constants, barrier_fns).run()
-        fits, varies = walker.in_bounds()
+    counts = [c for c in (1024, 512, 256, 128, 64, 32) if c <= cap or c == 32]
+    walks, _ = _walks(kernel, counts[0], constants, barrier_fns, limit=4, cache=cache, quiet=True)
+    for count in counts:
+        results = [walk.fits(count) for walk in walks]
+        fits, varies = all(f for f, _ in results), any(v for _, v in results)
         if fits and varies:
-            return walker, "largest that keeps every index in bounds"
+            return count, "largest that keeps every index in bounds"
         if fits and count <= DEFAULT_THREADS and fallback is None:
-            fallback = walker
-    if fallback is None:
-        fallback = _Walker(kernel, min(cap, DEFAULT_THREADS), constants, barrier_fns).run()
-    return fallback, "default"
+            fallback = count
+    return fallback or min(cap, DEFAULT_THREADS), "default"
 
 
 def lint_profile(doc, name="<profile>"):
