@@ -46,6 +46,11 @@ Supported receipts (content-sniffed, any mix in one invocation):
   metal-xray stream    {"kind": "stream_xray"} JSON: a captured window's critical
                        path — GPU busy vs SSD/CPU stalls — plus per-event
                        forensics and hotspot layers
+  Apple GPU counters   Neural Accelerator throughput, register pressure and
+                       occupancy (Instruments' Performance Limiters set), from
+                       an `xctrace export` XML, the Metal debugger's counter
+                       CSV (per encoder) or `gpudebug` JSON; `--diff` names
+                       what limits each side (coreglass.metal_counters)
   cpu-xray receipt     {"host", "memory_probe", "static_discovery"} JSON
                        (the live-receipt shape): stream GB/s, MLP probe,
                        hotspot exclusive % and Amdahl ceilings
@@ -141,7 +146,16 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline, tco
+from coreglass import (
+    bench_gates,
+    gate,
+    guards,
+    locate_error,
+    looped_moe,
+    metal_counters,
+    roofline,
+    tco,
+)
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -2583,6 +2597,38 @@ def _metal_stream_xray(d, path):
     return out
 
 
+def _metal_counters(found, path):
+    """Apple GPU hardware counters (coreglass.metal_counters): one row per counter and scope. The
+    values are percent of a unit's peak, not shares of run time, so no row carries a `share`."""
+    src = _src(path)
+    out = {"tool": found["tool"], "kind": metal_counters.KIND, "attribution": [], "headroom": [],
+           "flags": list(found["flags"]), "meta": found["meta"]}
+    for scope in found["scopes"]:
+        prefix = f"{scope['name']}: " if scope["name"] else ""
+        values = {key: stat["value"] for key, stat in scope["counters"].items()}
+        for key, (label, unit) in metal_counters.LABELS.items():
+            stat = scope["counters"].get(key)
+            if stat is None:
+                continue
+            notes = []
+            util = values.get(key.replace("_limiter", "_utilization")) if key.endswith("_limiter") else None
+            if util is not None:
+                notes.append(f"stalled {max(0.0, stat['value'] - util):.1f} points (limiter - utilization)")
+            if stat.get("min") is not None and stat.get("max") is not None:
+                notes.append(f"range {stat['min']:.4g} to {stat['max']:.4g}")
+            row = _att("gpu", prefix + label, round(stat["value"], 3), unit, src, note="; ".join(notes) or None)
+            out["attribution"].append({**row, "counter": key, "scope": scope["name"]})
+        nax = values.get(metal_counters.NAX_UTIL)
+        if nax is not None and nax >= metal_counters.NAX_IDLE:
+            out["headroom"].append(_head(f"{prefix}Neural Accelerator Utilization", round(nax, 3), 100.0, "%", src,
+                                         note="ceiling: the matrix units' peak rate"))
+        out["flags"].extend(prefix + line for line in metal_counters.reading(values))
+    if found["meta"].get("gpu_ms") is not None:
+        out["attribution"].append(_att("gpu", "profiled GPU time", found["meta"]["gpu_ms"], "ms", src,
+                                       note="profiler replay, not an application timing"))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # cpu-xray
 # ---------------------------------------------------------------------------
@@ -4707,6 +4753,8 @@ def _detect_json(d):
             and any(isinstance(k, dict) and isinstance(k.get("seconds"), (int, float))
                     and "samples" in k for k in d["kernels"])):
         return "metal-shader-profile"
+    if metal_counters.is_gpudebug(d):
+        return "gpudebug-counters"
     return None
 
 
@@ -4727,7 +4775,12 @@ def _cuda_wall(d, path):
 def parse(path):
     """Parse one receipt file into a normalized xray record, or None if unrecognized."""
     path = Path(path)
+    if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
+        found = metal_counters.parse_xctrace(path)
+        return _metal_counters(found, path) if found else None
     text = path.read_text(errors="replace")
+    if metal_counters.is_xcode_csv(text):
+        return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):
         try:
@@ -4758,6 +4811,7 @@ def parse(path):
                       "metal-shader-profile": _metal_shader_profile,
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,
+                      "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
                       "cp-kv": _cp_kv, "bw": _bw_profile,
                       "twincore-parity": _twincore_parity,
@@ -5027,7 +5081,7 @@ def load_report(path):
     dict; anything else goes through the normal ingest path."""
     p = Path(path)
     try:
-        d = json.loads(p.read_text())
+        d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
     except (OSError, json.JSONDecodeError):
         d = None
     if isinstance(d, dict) and d.get("schema") == REPORT_SCHEMA:
@@ -5143,10 +5197,11 @@ def diff(before, after, top=10):
     deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
 
     totals = {}
-    for unit in {r.get("unit") for r in before.get("attribution", [])} | \
-                {r.get("unit") for r in after.get("attribution", [])}:
-        bt = sum(_num(r.get("value")) or 0 for r in before.get("attribution", []) if r.get("unit") == unit)
-        at = sum(_num(r.get("value")) or 0 for r in after.get("attribution", []) if r.get("unit") == unit)
+    # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
+    b_rows, a_rows = ([r for r in side.get("attribution", []) if not r.get("counter")] for side in (before, after))
+    for unit in {r.get("unit") for r in b_rows} | {r.get("unit") for r in a_rows}:
+        bt = sum(_num(r.get("value")) or 0 for r in b_rows if r.get("unit") == unit)
+        at = sum(_num(r.get("value")) or 0 for r in a_rows if r.get("unit") == unit)
         totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),
                              "delta": round(at - bt, 6)}
 
@@ -5154,6 +5209,7 @@ def diff(before, after, top=10):
     # truncates the emitted lists: a regression must trip the gate even when
     # it does not rank into the top N printed rows.
     worst = _gate_worst(deltas)
+    counters = metal_counters.compare(before, after)
     return {"schema": DIFF_SCHEMA,
             "before": {"tools": before.get("tools", []), "sources": before.get("sources", []),
                        "skipped": before.get("skipped", [])},
@@ -5168,7 +5224,8 @@ def diff(before, after, top=10):
             "deltas": [{"rank": i + 1, **d} for i, d in enumerate(deltas[:top])],
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
-            "value_totals": totals}
+            "value_totals": totals,
+            **({"metal_counters": counters} if counters else {})}
 
 
 def _gate_worst(deltas):
@@ -5209,6 +5266,7 @@ def diff_markdown(d, title="xray diff"):
     tools_b = ", ".join(d["before"].get("tools") or []) or "?"
     tools_a = ", ".join(d["after"].get("tools") or []) or "?"
     lines.append(f"before: {tools_b}  |  after: {tools_a}")
+    lines += metal_counters.compare_markdown(d.get("metal_counters") or [])
     lines.append("")
     lines.append("| delta | direction | unit | component | label | before | after | share delta |")
     lines.append("|---|---|---|---|---|---|---|---|")
