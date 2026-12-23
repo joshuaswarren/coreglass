@@ -4,6 +4,9 @@
 
 ### Added
 
+- The app has a **Token budget** screen for `budget-cdf`. It draws the solve
+  curves of both models and shows each sign flip above them, also a flip in the
+  token costs, which has no row in the table.
 - `attn-grad` reads the peak memory of an attention backward pass at a short and
   a long length and says whether the pass holds a full score matrix, and how many
   at least. It compares the gradient of each batch slice with the gradient of a

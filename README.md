@@ -999,6 +999,7 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
 `coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of
 output tokens (Workbook #331). It prints the curve's value at each `--budget`, the plain solve rate, the median solved
 attempt and the tokens per solved attempt.
+In the app, the **Token budget** screen has the same options, draws the curves, and shows the findings of the guard first.
 
 ```json
 {"arms": ["base", "adapter"], "attempts_per_task": 3, "budgets": [30000],
