@@ -1251,7 +1251,7 @@ def main(argv=None):
                      help="JSON telemetry receipt (schema coreglass/prefix-cache-telemetry/v1)")
     dsd = sub.add_parser("dead-scan", help="dead-row scan over local safetensors weights: bit-exact "
                                            "+0.0/-0.0 dead rows and near-zero RMS plateau per 2-D "
-                                           "tensor; quant dtypes reported not-measurable, never 0%; "
+                                           "tensor; quant dtypes reported not-measurable, never 0%%; "
                                            "exit 1 on findings")
     dsd.add_argument("path", type=Path, help=".safetensors file or model directory")
     dsd.add_argument("--fail-pct", type=float, default=dead_scan.DEFAULT_FAIL_PCT,
@@ -1657,7 +1657,7 @@ def main(argv=None):
                                        "post-long-prompt staging-slot reset")
     psub = pr.add_subparsers(dest="parity_cmd", required=True)
     pl = psub.add_parser("logprob", help="ArtRL GDN parity: max |delta_logp| "
-                                       "and % steps over the nats tolerance "
+                                       "and %% steps over the nats tolerance "
                                        "(Inductor RoPE / fused GDN gate drift)")
     pl.add_argument("generator", help="generator logprobs JSON list or JSONL")
     pl.add_argument("trainer", help="trainer logprobs JSON list or JSONL")

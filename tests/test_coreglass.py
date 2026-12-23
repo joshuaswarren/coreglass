@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import base64
 import hashlib
@@ -1132,6 +1133,22 @@ class Render(unittest.TestCase):
             self.assertEqual(theme.get("omarchy")["name"], "synthwave")
         finally:
             theme.THEME_FILES = saved
+
+
+class Help(unittest.TestCase):
+    def test_every_command_renders_its_help(self):
+        # Python 3.14 checks help strings at startup, so one bare % stops every command there.
+        with mock.patch.object(argparse.ArgumentParser, "parse_args", autospec=True, side_effect=SystemExit) as parse, \
+                self.assertRaises(SystemExit):
+            cli.main([])
+        todo = [parse.call_args.args[0]]
+        while todo:
+            parser = todo.pop()
+            with self.subTest(parser.prog):
+                self.assertNotIn("{'", parser.format_help())
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    todo += action.choices.values()
 
 
 if __name__ == "__main__":
