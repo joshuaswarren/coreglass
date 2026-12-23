@@ -66,6 +66,7 @@ jobs:
           if [ "$rc" -eq 0 ]; then
             echo "squeal passed its selected files" >&2
           elif [ "$rc" -eq 1 ]; then
+            node "$SQUEAL_CLI" failures || true  # the gate names only the file; this names the test and the error
             exit 1
           else
             echo "fallback=true" >> "$GITHUB_OUTPUT"
