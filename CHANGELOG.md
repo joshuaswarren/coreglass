@@ -20,6 +20,9 @@
   and `fossilize-replay --enable-pipeline-stats` print them: registers, spills,
   scratch and cycles per named pipeline, for RADV, Intel, Honeykrisp and NVIDIA.
   A shader whose driver reports no spill counter no longer counts as spill-free.
+- `xray` follows omarchy-mlx's EXL3 GEMV (single pass, K-slabs, K-split) and fused
+  sandwich RMSNorm in GPU profiles and in their A/B benches. It also gives the GPU time
+  of dispatches with fewer workgroups than the GPU has compute units.
 - `xray` gives the FLOP/s of prefill matmuls by shape and the memory bandwidth of
   decode matmuls from an omarchy-mlx GPU profile. It also names dispatches without a
   measured time. In recent Honeykrisp profiles that is the first one of every
