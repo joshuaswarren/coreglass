@@ -30,6 +30,7 @@ from itertools import pairwise
 SPC_SCHEMA = "coreglass/spc/v1"
 ABAB_SCHEMA = "coreglass/abab/v1"
 RACE_SCHEMA = "coreglass/race-audit/v1"
+DIVERGE_SCHEMA = "coreglass/race-diverge/v1"
 CONTROL_SCHEMA = "coreglass/negative-control/v1"
 
 D2 = 1.128  # mean moving range of two normal draws, in sigma
@@ -314,6 +315,79 @@ def race_audit(docs, threshold=DEFAULT_THRESHOLD, flip_budget=DEFAULT_FLIP_BUDGE
             "decision": decision, "findings": findings, "ok": not findings}
 
 
+# --- isolated race against whole decode ------------------------------------
+
+
+def _gain_pct(row):
+    """``(gain, low, high)`` in percent of A. The interval covers both neighbor comparisons."""
+    if not row["a_mean"]:
+        raise ValueError(f"load {row['load']!r}: the mean of A is zero")
+    scale = 100 / abs(row["a_mean"])
+    before, after = row["gain_vs_previous_a"]["ci95"], row["gain_vs_next_a"]["ci95"]
+    return row["gain"] * scale, min(before[0], after[0]) * scale, max(before[1], after[1]) * scale
+
+
+def _saved(pct, better):
+    """Share of the time that a gain of ``pct`` percent saves."""
+    if better == "lower":
+        return pct / 100
+    if pct <= -100:
+        raise ValueError("a throughput loss of 100% or more")
+    return 1 - 1 / (1 + pct / 100)
+
+
+def divergence(isolated, decode, share=None):
+    """`coreglass/race-diverge/v1`: does a kernel's isolated win show in the whole decode?
+
+    ``share`` is the kernel's part of the decode time, from a profile. With it, the isolated
+    change predicts a decode change, and the two are compared in size and not only in sign. A
+    share is a rough number, so only less than half of the predicted change counts as a miss.
+    """
+    if share is not None and not 0 < share <= 1:
+        raise ValueError("the share must be above 0 and at most 1")
+    iso, whole = abab(isolated), abab(decode)
+    rows, findings = [], []
+    for a in iso["loads"]:
+        gain, low, high = _gain_pct(a)
+        predicted = None
+        if share is not None:
+            predicted = []
+            for value in (gain, low, high):
+                saved = share * _saved(value, iso["better"])
+                if saved >= 1:
+                    raise ValueError(f"load {a['load']!r}: the isolated interval is too wide to predict from")
+                predicted.append(100 * (saved if whole["better"] == "lower" else 1 / (1 - saved) - 1))
+        for b in whole["loads"]:
+            got, got_low, got_high = _gain_pct(b)
+            one, two = _side((low, high)), _side((got_low, got_high))
+            if not one:
+                verdict, why = "isolated-unclear", "the isolated race shows no difference"
+            elif two == -one:
+                verdict, why = "reversed", "the whole decode moves the other way"
+            elif predicted and (got_high < predicted[1] / 2 if one > 0 else got_low > predicted[2] / 2):
+                verdict = "shrinks"
+                why = f"the isolated result predicts {predicted[0]:+.2f}% here, and the decode shows less than half of it"
+            elif two == one:
+                verdict, why = "transfers", "both move the same way"
+            else:
+                verdict = "not-shown"
+                why = ("the decode runs are too noisy to show a change of the predicted size" if predicted else
+                       "the decode shows no difference; give --share to tell a missing gain from a small one")
+            rows.append({"isolated": a["load"], "decode": b["load"], "isolated_gain_pct": gain,
+                         "isolated_ci95_pct": [low, high], "decode_gain_pct": got,
+                         "decode_ci95_pct": [got_low, got_high],
+                         "predicted_decode_gain_pct": predicted[0] if predicted else None,
+                         "verdict": verdict, "why": why})
+            if verdict in ("reversed", "shrinks"):
+                findings.append({"kind": verdict, "load": b["load"],
+                                 "detail": f"{a['load']} {gain:+.2f}% alone, {got:+.2f}% in {b['load']} "
+                                           f"({got_low:+.2f} to {got_high:+.2f}): {why}"})
+    return {"schema": DIVERGE_SCHEMA, "share": share,
+            "metrics": {"isolated": isolated.get("metric"), "decode": decode.get("metric")},
+            "rows": rows, "findings": findings,
+            "ok": all(r["verdict"] == "transfers" for r in rows)}
+
+
 # --- negative controls ----------------------------------------------------
 
 
@@ -404,6 +478,20 @@ def _race_text(r):
     return lines
 
 
+def _diverge_text(r):
+    share = f", kernel share {100 * r['share']:g}%" if r["share"] is not None else ""
+    lines = [f"race-diverge: {'the isolated result holds' if r['ok'] else 'not confirmed in the whole decode'}{share}"]
+    for row in r["rows"]:
+        a, b = row["isolated_ci95_pct"], row["decode_ci95_pct"]
+        predicted = row["predicted_decode_gain_pct"]
+        lines.append(f"  {row['isolated']} -> {row['decode']}: {row['verdict']}, "
+                     f"alone {row['isolated_gain_pct']:+.2f}% ({a[0]:+.2f} to {a[1]:+.2f}), "
+                     f"decode {row['decode_gain_pct']:+.2f}% ({b[0]:+.2f} to {b[1]:+.2f})"
+                     + (f", predicted {predicted:+.2f}%" if predicted is not None else ""))
+        lines.append(f"    {row['why']}")
+    return lines
+
+
 def _control_text(r):
     return [f"negative control for {r['tool']}: {'ok' if r['ok'] else 'FAILED'}"] + [
         f"  {c['case']}: expected {c['expected']}, got {', '.join(c['got'])}, "
@@ -412,7 +500,8 @@ def _control_text(r):
 
 def text(report):
     lines = {SPC_SCHEMA: _spc_text, ABAB_SCHEMA: _abab_text, RACE_SCHEMA: _race_text,
+             DIVERGE_SCHEMA: _diverge_text,
              CONTROL_SCHEMA: _control_text}[report["schema"]](report)
-    if report.get("findings") == []:
+    if report.get("findings") == [] and report["schema"] != DIVERGE_SCHEMA:
         lines.append("  no findings")
     return "\n".join(lines)

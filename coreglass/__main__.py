@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import cache_place, jitter_race, msl_lint, stage_repeat
 
 
 def build(args):
@@ -534,6 +535,91 @@ def _gpu_rpc_cmd(args):
         gpu_rpc.serve(args.capture, sys.stdin, write)
     except (OSError, ValueError) as exc:
         args.parser.error(str(exc))
+
+
+def _emit_report(args, parser, make, describe):
+    """Run one report command: print it, write ``--emit``, exit 1 when it has a finding."""
+    if args.emit and (args.emit.is_dir() or not args.emit.parent.is_dir()):
+        parser.error(f"--emit: {args.emit} is not a file path that can be written")
+    try:
+        report = make()
+    except (OSError, ValueError) as exc:  # LintError and JSONDecodeError are ValueErrors
+        parser.error(str(exc))
+    out = json.dumps(report, indent=1)
+    if args.emit:
+        args.emit.write_text(out + "\n", encoding="utf-8")
+    print(out if args.json else describe(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+def _define(text):
+    name, eq, value = text.partition("=")
+    if not name.isidentifier() or not eq:
+        raise argparse.ArgumentTypeError("expected NAME=VALUE")
+    return name, value
+
+
+def _jitter_report(args, parser):
+    if args.samples:
+        if args.cmd or args.control:
+            parser.error("--samples cannot be combined with --cmd or --control")
+        return jitter_race.inspect(args.samples)
+    if not args.cmd:
+        parser.error("give --cmd, or --samples")
+    return jitter_race.verify(args.cmd, args.control, runs=args.runs, delay_ns=args.delay_ns, first_seed=args.seed,
+                              regex=args.output_regex, timeout=args.timeout)
+
+
+def _race_parsers(sub):
+    """Commands of Workbook #298, #300 and #312."""
+    ml = sub.add_parser("msl-lint", help="static check of Metal source: threadgroup memory that is reused without a "
+                                         "barrier, and kernels over 16 KiB of it (Workbook #298/#300); exit 1 on errors")
+    ml.add_argument("path", type=Path, metavar="FILE", help=".metal source, or a metal-xray dispatch-profile .json")
+    ml.add_argument("--threads", type=_positive_int, metavar="N",
+                    help="threads per threadgroup (default: the most that keep every index inside its array)")
+    ml.add_argument("-D", dest="defines", type=_define, action="append", default=[], metavar="NAME=VALUE",
+                    help="value of a macro or a template parameter; repeat for more")
+    ml.set_defaults(fn=lambda a: _emit_report(
+        a, ml, lambda: msl_lint.inspect(a.path, threads=a.threads, defines=dict(a.defines)), msl_lint.describe))
+
+    rd = sub.add_parser("race-diverge", help="does a kernel's win in an isolated race show in the whole decode? "
+                                             "Compares two abab receipts (Workbook #298); exit 1 unless it does")
+    rd.add_argument("isolated", type=Path, metavar="ISOLATED.json", help="abab receipt of the kernel alone")
+    rd.add_argument("decode", type=Path, metavar="DECODE.json", help="abab receipt of the whole decode")
+    rd.add_argument("--share", type=_positive_float, metavar="F",
+                    help="kernel's part of the decode time (0 to 1), to predict the size of the gain")
+    rd.set_defaults(fn=lambda a: _emit_report(
+        a, rd, lambda: repeatability.divergence(*(json.loads(p.read_text(encoding="utf-8"))
+                                                  for p in (a.isolated, a.decode)), share=a.share), repeatability.text))
+
+    sr = sub.add_parser("stage-repeat", help="cost of one GPU stage from runs that dispatch it 5 times: "
+                                             "(5x - 1x) / 4 with an interval (Workbook #300); exit 1 on findings")
+    sr.add_argument("path", type=Path, metavar="STAGES.json",
+                    help='{"unit": "ms", "repeat": 5, "stages": [{"stage": NAME, "x1": [...], "xn": [...]}]}')
+    sr.set_defaults(fn=lambda a: _emit_report(a, sr, lambda: stage_repeat.inspect(a.path), stage_repeat.describe))
+
+    cp = sub.add_parser("cache-place", help="does the memory place of a buffer cost cache hits? Placement search, "
+                                            "ncu eviction-policy counters or PTX (Workbook #312); exit 1 on findings")
+    cp.add_argument("path", type=Path, metavar="FILE", help="placement search .json, ncu .csv or .json, or .ptx")
+    cp.set_defaults(fn=lambda a: _emit_report(a, cp, lambda: cache_place.inspect(a.path), cache_place.describe))
+
+    jr = sub.add_parser("jitter-race", help="find a missing barrier: run a kernel with random thread delays and compare "
+                                            "its output (Workbook #312); exit 1 unless a control proves the delays work")
+    jr.add_argument("--cmd", metavar="CMD", help="command under test; reads COREGLASS_JITTER_SEED and COREGLASS_JITTER_NS")
+    jr.add_argument("--control", metavar="CMD", help="the same kernel with a barrier removed; the delays must break it")
+    jr.add_argument("--runs", type=_positive_int, default=jitter_race.DEFAULT_RUNS, metavar="N",
+                    help="delayed runs (default 30)")
+    jr.add_argument("--delay-ns", type=_positive_int, default=jitter_race.DEFAULT_DELAY_NS, metavar="NS",
+                    help="longest delay (default 2000)")
+    jr.add_argument("--seed", type=_positive_int, default=1, metavar="N", help="first seed (default 1)")
+    jr.add_argument("--output-regex", metavar="RE", help="compare only the matches in the output (default: all of stdout)")
+    jr.add_argument("--timeout", type=_positive_float, default=600.0, metavar="SEC", help="limit per run (default 600)")
+    jr.add_argument("--samples", type=Path, metavar="DIGESTS.json", help="judge recorded output digests instead")
+    jr.set_defaults(fn=lambda a: _emit_report(a, jr, lambda: _jitter_report(a, jr), jitter_race.describe))
+
+    for parser in (ml, rd, sr, cp, jr):
+        parser.add_argument("--json", action="store_true", help="print the JSON receipt")
+        parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
 
 
 def _guard_cmd(args, parser):
@@ -1353,6 +1439,7 @@ def main(argv=None):
     shp.add_argument("model", type=Path, help="local, unquantized MLX model directory")
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
+    _race_parsers(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")

@@ -11,6 +11,11 @@ families:
   * air.simdgroup_matrix_8x8_* — the portable simdgroup matrix intrinsics
     that also lower onto the matrix unit.
 
+The type suffix of each matmul2d run symbol gives its operand types, so the receipt counts
+int8 x int8 -> int32 products apart from the floating-point ones (Workbook #300). The mangled
+descriptor gives the tile shape, and a tile with a side of 8 or less is reported as a note: at
+that batch size the matrix units have been measured slower than the 8x8 SIMD-group kernels.
+
 Every number in the receipt is prov "measured" (present in the file) or
 "modeled" (the static op->class map). Nothing here executes a GPU.
 """
@@ -57,6 +62,23 @@ KERNEL_FAMILIES = [
 
 _HEADER_MIN = 0x60
 
+# matmul2d run symbols end in their three operand types. A tensor in memory has its address space
+# in front ("dv_i8", "tg_b16"), a cooperative tensor has none:
+#   run_dv_i8_dv_i8_dv_i32, run_cooperative_dv_i8_tg_i8_i32, run_single_thread_th_f16_dv_ui8_th_f32_v2
+# This reads all 3,310 run symbols that MPPTensorOpsMatMul2dImpl.h names in Xcode's macOS SDK.
+# No separator follows the last type in a metallib's string table.
+_OPERAND = rb"(?:(?:dv|tg|th)_)?(fp8e4m3|fp8e5m2|fp4e2m1|b16|f16|f32|ui8|ui4|ui2|i32|i8|i4|i2)"
+_RUN = re.compile(rb"__tensorops_impl_matmul2d_op_run_(cooperative_)?(?:single_thread_)?"
+                  + _OPERAND + rb"_" + _OPERAND + rb"_" + _OPERAND)
+# matmul2d_descriptor{M, N, K, ...} as a mangled template argument
+_DESCRIPTOR = re.compile(rb"matmul2d_descriptorELi(\d+)ELi(\d+)ELi(\d+)E")
+
+INT8_RUN = "i8 x i8 -> i32"
+SMALL_BATCH_ROWS = 8
+SMALL_BATCH_NOTE = ("M or N is 8 or less. For batches of 8 rows ANEMLL Forge v0.2.4 measured 73-101 GB/s on the matrix "
+                    "units of an M6 against 104-123 GB/s for the 8x8 SIMD-group kernels. MPP rejects a side below 8 with "
+                    "SIMD-group execution, so smaller batches are padded. Compare both kernels in a whole decode")
+
 
 class ScanError(ValueError):
     """Malformed metallib input."""
@@ -90,6 +112,9 @@ def scan(path) -> dict:
     op_hist = {}
     families = {}
     matrix_sig = {}
+    runs = {}
+    shapes = {}
+    int8_mods = 0
     nax_mods = 0
     coop_mods = 0
     for i, o in enumerate(offs):
@@ -100,6 +125,16 @@ def scan(path) -> dict:
             if n:
                 op_hist[op_class] = op_hist.get(op_class, 0) + 1
                 hit = True
+        module_runs = {(f"{a.decode()} x {b.decode()} -> {c.decode()}", bool(coop))
+                       for coop, a, b, c in _RUN.findall(seg)}
+        for sig in {sig for sig, _ in module_runs}:
+            row = runs.setdefault(sig, {"modules": 0, "cooperative": 0, "direct": 0})
+            row["modules"] += 1
+            row["cooperative"] += (sig, True) in module_runs
+            row["direct"] += (sig, False) in module_runs
+        int8_mods += any(sig == INT8_RUN for sig, _ in module_runs)
+        for shape in {tuple(map(int, m)) for m in _DESCRIPTOR.findall(seg)}:
+            shapes[shape] = shapes.get(shape, 0) + 1
         if hit:
             nax_mods += 1
             coop_mods += seg.count(COOP_MARKER) > 0
@@ -111,6 +146,7 @@ def scan(path) -> dict:
             sig = m.group(0).decode("latin1")
             matrix_sig[sig] = matrix_sig.get(sig, 0) + 1
 
+    small = [list(shape) for shape in sorted(shapes) if 0 < min(shape[:2]) <= SMALL_BATCH_ROWS]
     air_targets = sorted({m.group(0).decode() for m in
                           re.finditer(rb"air64_v\d+-apple-macosx\d+\.\d+\.\d+", data)})
 
@@ -125,6 +161,11 @@ def scan(path) -> dict:
                     "nax_ops_present": nax_mods,
                     "cooperative_execution": coop_mods},
         "nax_op_histogram": op_hist,
+        "matmul2d_runs": dict(sorted(runs.items())),
+        "int8_int32_modules": int8_mods,
+        "matmul2d_shapes": [{"m": m, "n": n, "k": k, "modules": count}
+                            for (m, n, k), count in sorted(shapes.items())],
+        "notes": [{"kind": "small-batch-nax", "shapes": small, "detail": SMALL_BATCH_NOTE}] if small else [],
         "kernel_family_mentions": families,
         "simdgroup_matrix_signatures": matrix_sig,
         "prov": {"counts": "measured",
@@ -152,6 +193,14 @@ def describe(report: dict) -> str:
                  f"({mods['cooperative_execution']} cooperative-execution)")
     for op, n in sorted(report["nax_op_histogram"].items()):
         lines.append(f"  {op}: {n}")
+    for sig, row in report["matmul2d_runs"].items():
+        lines.append(f"  matmul2d {sig}: {row['modules']} modules "
+                     f"({row['cooperative']} cooperative, {row['direct']} direct)")
+    for shape in report["matmul2d_shapes"]:
+        lines.append(f"  matmul2d tile {shape['m']}x{shape['n']}, K={shape['k'] or 'dynamic'}: "
+                     f"{shape['modules']} modules")
+    for note in report["notes"]:
+        lines.append(f"  note: {', '.join('x'.join(map(str, s)) for s in note['shapes'])} (MxNxK): {note['detail']}")
     for fam, n in sorted(report["kernel_family_mentions"].items()):
         lines.append(f"  kernel {fam}: {n} mentions")
     if not mods["nax_ops_present"]:
