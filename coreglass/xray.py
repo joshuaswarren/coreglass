@@ -84,8 +84,11 @@ Timeline traces (one span model: track, name, start, duration):
                        transfer / submit / readback samples on the ANE
   driver stats         `agx_stats` / `ane_stats` sysfs dumps (the producer
                        contract's `key value` lines): cumulative busy_ns and
-                       jobs, pstate/power/util gauges; one dump carries no
-                       rate — `--diff` two
+                       jobs, pstate/power/util gauges, ANE clock level and
+                       CPU boost; one dump carries no rate — `--diff` two
+  driver ring          `ane_timeline` / `agx_timeline` debugfs dumps: exec,
+                       dispatch and host gap per submission, and exec time per
+                       ANE clock level
   hawkeye check        schema "coreglass/hawkeye-check/v1": a Hawkeye matrix
                        cell check — naive vs optimized kernel times plus
                        the profiler metrics that prove the strategy engaged
@@ -3594,7 +3597,8 @@ _KV_INT = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s+(-?\d+)\s*$")
 _STATS_KEYS = ({"busy_ns", "jobs", "pstate", "power_mw",
                 "gpu_busy_ns", "gpu_total_ns", "submit_count", "kick_count",
                 "gpu_ane_overlap_pct", "host_fence_stall_ms",
-                "transient_ane_bank_mib", "prefix_block_granularity"}
+                "transient_ane_bank_mib", "prefix_block_granularity",
+                "dvfs_level", "boost_held"}
                | {f"util{i}" for i in range(1, 5)})
 
 
@@ -3603,7 +3607,8 @@ def _engine_stats(text, path):
     `key value` integer pair per line. Keys `busy_ns`, `jobs`, `pstate`, `power_mw`
     and `util1..4` are the producer contract in docs/DESIGN.md; `gpu_busy_ns`,
     `gpu_total_ns`, `submit_count` and `kick_count` are the hawkeye probe's
-    vocabulary and parse alongside them. All are measured; a single dump carries
+    vocabulary and parse alongside them. omarchy-ane adds the gauges `dvfs_level`
+    and `boost_held`. All are measured; a single dump carries
     no rate — `--diff` two dumps gives the raw since-boot deltas, and a busy
     fraction additionally needs the wall time between captures."""
     counters, kv_lines, other = {}, 0, 0
@@ -3622,7 +3627,7 @@ def _engine_stats(text, path):
     src = _src(path)
     gpu_hints = {"pstate", "power_mw", "gpu_busy_ns", "gpu_total_ns",
                  "submit_count", "kick_count"} | {f"util{i}" for i in range(1, 5)}
-    ane_hints = {"transient_ane_bank_mib", "prefix_block_granularity"}
+    ane_hints = {"transient_ane_bank_mib", "prefix_block_granularity", "dvfs_level", "boost_held"}
     if "ane_stats" in path.name:
         engine = "ane"
     elif "agx_stats" in path.name or set(counters) & gpu_hints:
@@ -3702,6 +3707,21 @@ def _engine_stats(text, path):
             comp, "KV prefix block granularity", gran, "raw", src,
             note="prefix-cache block granularity the engine pipeline was built for "
                  "(driver-defined units)"))
+    level = counters.get("dvfs_level")
+    if isinstance(level, int) and level >= 0:
+        out["attribution"].append(_att(
+            comp, "clock level held", level, "level", src,
+            note="the level the driver asked for when the file was read, not a measured clock; "
+                 "ane_timeline has the level of each job"))
+    elif isinstance(level, int):
+        # The driver drops the level at every runtime suspend, so an idle ANE reads -1 after a run at level 5.
+        out["flags"].append(f"dvfs_level {level}: the driver held no clock level when the file was read, which is "
+                            "also what an idle ANE reads; ane_timeline has the level of each job")
+    boost = counters.get("boost_held")
+    if isinstance(boost, int):
+        out["attribution"].append(_att(
+            comp, "CPU-cluster boost held", boost, "flag", src,
+            note="1 = held when the file was read"))
     return out
 
 
@@ -3856,40 +3876,73 @@ def _perf_stat_text(text, path):
 # Detection and ingestion
 # ---------------------------------------------------------------------------
 
-_RING_ROW = re.compile(r"^\s*(\d+) (\d+) (\d+) (\d+)(?: (\d+)(?: (\d+)(?: (\S+))?)?)?\s*$")
+# seq submit_ns start_ns end_ns [tasks [rc [tmst [aux [columns a later driver appends]]]]]
+_RING_ROW = re.compile(r"^\s*(\d+) (\d+) (\d+) (\d+)(?: (\d+)(?: (\d+)(?: (\S+)(?: (\d+)((?: \S+)*))?)?)?)?\s*$")
+
+
+def _ring_clock_levels(out, rows, src, wall):
+    """Exec time per ANE clock level, from the aux column of an omarchy-ane ring: the level the driver held at
+    submit + 1. The level is what the driver asked the power manager for, not a measured clock. 0 means it held
+    none, never "level 0": ane.ko writes 0 when the level is turned off, refused or has no DVFS windows, and
+    ane_t6021 always writes 0."""
+    levels = {}
+    for r in rows:
+        levels.setdefault(r["aux"] - 1 if r["aux"] else None, []).append(r)
+    if set(levels) == {None}:
+        out["flags"].append(f"clock level not captured: the driver held none for all {len(rows)} jobs "
+                            "(ane.ko: turned off, refused or no DVFS windows; ane_t6021 never reports one)")
+        return {"none": len(rows)}
+    ordered = sorted(levels.items(), key=lambda kv: -1 if kv[0] is None else kv[0], reverse=True)
+    for level, jobs in ordered:
+        where = "with no clock level held" if level is None else f"at clock level {level}"
+        row = _track_row("ane", src, [max(r["end"] - r["start"], 0) for r in jobs],
+                         _union([(r["start"], r["end"]) for r in jobs if r["end"] > r["start"]]), wall,
+                         label=f"exec {where}")
+        note = f"median exec {row['median_us']:g} us"
+        if level is not None:
+            note += "; the level the driver asked for, not a measured clock"
+        out["attribution"].append(_att("ane", f"jobs {where}", len(jobs), "jobs", src, note=note))
+        if len(ordered) > 1:
+            out["timeline"].append(row)
+    if len(ordered) > 1:
+        out["flags"].append("jobs ran at different clock levels: compare exec times level by level, "
+                            "not by the ring's median")
+    return {"none" if level is None else str(level): len(jobs) for level, jobs in ordered}
 
 
 def _ring_timeline(text, path):
     """Driver stats-ring dump (schema-less text): an `ane_timeline` or `agx_timeline` debugfs ring, lines
-    `seq submit_ns start_ns end_ns tasks rc [tmst]`, newest submission first (DESIGN.md producer contract).
+    `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest submission first (DESIGN.md producer
+    contract). Drivers only append columns: a ring that names itself may have more, and they are skipped.
 
     Contributes three timeline rows per ring: exec (start to end, the device busy span), dispatch
     (submit to start, the in-driver submit path), and host-gap (one submission's end to the next
     submit: completion signalling, the return to user space, the caller's own work, the next ioctl
-    entry - a host-side interval, not driver time). Flags rows out of newest-first ring order (a dump
-    taken mid-wrap) and rc != 0 submissions. Capture one device per dump: a glob that matches two
-    rings concatenates them and reads as one wrapped ring."""
+    entry - a host-side interval, not driver time). An ANE ring with the aux column also splits exec by
+    clock level. Flags rows out of newest-first ring order (a dump taken mid-wrap) and rc != 0
+    submissions. Capture one device per dump: a glob that matches two rings concatenates them and
+    reads as one wrapped ring."""
+    head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    names = f"{head} {Path(path).name}"
+    named = "agx_timeline" in names or "ane_timeline" in names
     rows = []
     for ln in text.splitlines():
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
         m = _RING_ROW.match(ln)
-        if not m:
+        if not m or (m[9] and not named):
             return None  # a non-ring line: this file belongs to another parser
         rows.append({"seq": int(m[1]), "submit": int(m[2]), "start": int(m[3]), "end": int(m[4]),
-                     "rc": int(m[6]) if m[6] else 0})
+                     "rc": int(m[6]) if m[6] else 0, "aux": int(m[8]) if m[8] else None})
     if len(rows) < 2:
         return None
-    head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
-    named = True
     if "agx_timeline" in head or "agx_timeline" in path.name:
         track = "gpu"
     elif "ane_timeline" in head or "ane_timeline" in path.name:
         track = "ane"
     else:
         track = "ane"  # the omarchy-ane ring is the ABI-1 producer that exists today
-        named = False
     out = {"tool": "omarchy-ane" if track == "ane" else "omarchy-gpu", "kind": "ring-timeline",
            "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
     if not named:
@@ -3924,6 +3977,9 @@ def _ring_timeline(text, path):
                                  100.0, "%", src, prov="modeled",
                                  note="submit-to-start / submit-to-completion: the in-driver submit path's share"))
     out["meta"] = {"rows": len(rows), "out_of_order": wraps, "rc_failures": rc_bad}
+    # aux is a driver-defined word: only omarchy-ane's meaning is known, so only a ring named as the ANE's is read
+    if track == "ane" and named and all(r["aux"] is not None for r in rows):
+        out["meta"]["clock_levels"] = _ring_clock_levels(out, rows, src, wall)
     return out
 
 

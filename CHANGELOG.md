@@ -20,6 +20,8 @@
   and `fossilize-replay --enable-pipeline-stats` print them: registers, spills,
   scratch and cycles per named pipeline, for RADV, Intel, Honeykrisp and NVIDIA.
   A shader whose driver reports no spill counter no longer counts as spill-free.
+- `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
+  reads the clock level and CPU boost gauges in `ane_stats`.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
   prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
@@ -61,6 +63,9 @@
 
 ### Fixed
 
+- `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
+  unrecognized receipt, because they print one more column. Columns a driver
+  appends later no longer hide the ring.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
