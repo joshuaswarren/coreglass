@@ -4,6 +4,10 @@
 
 ### Added
 
+- `train-health` checks a training or eval receipt: goodput and 6ND MFU, documents
+  whose loss drops 5% or more beyond their category at one checkpoint, unclosed
+  `<think>` tags, and score changes smaller than the reference model's run noise.
+- `sharpness` reports the forward KL after +/- Gaussian weight noise. Diagnostic only.
 - `xray` prints a terminal view when stdout is a terminal (or with `--term`):
   aligned summary tables and a per-kernel timeline. Pipes and `-o` keep the
   markdown byte for byte. Reports of receipts with start times gain an optional
