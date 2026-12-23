@@ -85,7 +85,7 @@ def _subsets(doc, known):
             raise ValueError(f"subset name {name!r} is reserved")
         if not isinstance(tasks, list) or not tasks:
             raise ValueError(f"subset {name!r}: expected a list of tasks")
-        missing = [task for task in tasks if task not in known]
+        missing = [task for task in tasks if not isinstance(task, str) or task not in known]
         if missing:
             raise ValueError(f"subset {name!r}: no attempts for task {missing[0]!r}")
     return {name: set(tasks) for name, tasks in subsets.items()}
@@ -128,12 +128,14 @@ def _curve(tasks, names, arm):
 
 
 def _cost(tasks, names, arms):
-    """Mean tokens per solved attempt of each arm, or None when an arm solves nothing."""
-    base, candidate = (_solved(tasks, names, arm) for arm in arms)
-    if not base or not candidate:
-        return None
-    base, candidate = statistics.fmean(base), statistics.fmean(candidate)
-    return {"tasks": len(names), "base": base, "candidate": candidate, "ratio": candidate / base}
+    """Mean tokens per solved attempt of each arm and the exact difference, or (0, None) when an arm solves nothing."""
+    solved = [_solved(tasks, names, arm) for arm in arms]
+    if not all(solved):
+        return 0, None
+    # exact fractions of the costs as they are written, for the reason in _share: 0.1 + 0.7 is not 0.8 in floats
+    base, candidate = (sum(Fraction(repr(t)) for t in tokens) / len(tokens) for tokens in solved)
+    return candidate - base, {"tasks": len(names), "base": float(base), "candidate": float(candidate),
+                              "ratio": float(candidate / base)}
 
 
 def _limit(budget):
@@ -192,8 +194,10 @@ def analyze(doc, budgets=None, prov="measured"):
                             "tasks: the task selection decides who leads",
                             metric="solved", budget=budget, subset=name)
         both = [t for t in everything if all(_solved(tasks, [t], arm) for arm in arms)]
-        cost = {"both-solve": _cost(tasks, both, arms), ALL: _cost(tasks, everything, arms)}
-        if cost["both-solve"] and (cost["both-solve"]["ratio"] - 1) * (cost[ALL]["ratio"] - 1) < 0:
+        part, shared = _cost(tasks, both, arms)
+        whole, overall = _cost(tasks, everything, arms)
+        cost = {"both-solve": shared, ALL: overall}
+        if part * whole < 0:
             finding("sign-flip", setting,
                     f"{arms[1]} spends {cost['both-solve']['ratio']:.2f}x the tokens of {arms[0]} per solved attempt on the "
                     f"{len(both)} tasks that both solve but {cost[ALL]['ratio']:.2f}x over all solved attempts",

@@ -240,6 +240,85 @@ class SignFlipTest(unittest.TestCase):
                          [("sign-flip", "tokens", "both-solve")])
 
 
+class SignFlipEdgeTest(unittest.TestCase):
+    """Where the guard must stay quiet, and where a small or one-sided difference must still count."""
+
+    # The adapter fails "a" and solves "b" and "c", so it leads overall and trails on "a" alone.
+    SPLIT = [rows("high", "a", [10], [None]), rows("high", "b", [None], [10]), rows("high", "c", [None], [10])]
+
+    @staticmethod
+    def flips(document, **kwargs):
+        return [(f["metric"], f["budget"], f["subset"]) for f in budget_cdf.analyze(document, **kwargs)["findings"]
+                if f["kind"] == "sign-flip"]
+
+    @staticmethod
+    def shared_task(base, adapter):
+        """One task that both arms solve at these costs, and one that only the base solves, at a high cost."""
+        return doc(rows("high", "a", base, adapter), rows("high", "b", [9e9] * len(base), [None] * len(adapter)))
+
+    def test_equal_token_costs_are_a_tie_however_they_are_written(self):
+        # (0.1 + 0.7) / 2 is 0.39999999999999997 in floats, which made the adapter look 1.0000000000000002x as expensive
+        for base, adapter in (([0.1, 0.7], [0.4, 0.4]), ([1.1, 2.2, 3.3], [2.2] * 3), ([10, 20, 30], [20] * 3)):
+            with self.subTest(base=base):
+                document = self.shared_task(base, adapter)
+                self.assertEqual(self.flips(document), [])
+                cost = budget_cdf.analyze(document)["settings"][0]["tokens_per_solved"]
+                self.assertEqual(cost["both-solve"]["ratio"], 1.0)
+                self.assertLess(cost["all-graded"]["ratio"], 1)
+
+    def test_one_token_in_a_billion_is_still_a_difference(self):
+        self.assertEqual(self.flips(self.shared_task([10**9], [10**9 + 1])), [("tokens", None, "both-solve")])
+        self.assertEqual(self.flips(self.shared_task([10**9], [10**9])), [])
+
+    def test_an_arm_that_solves_nothing_has_no_token_cost_to_flip(self):
+        report = budget_cdf.analyze(doc(rows("high", "a", [10], [None]), rows("high", "b", [20], [None])))
+        self.assertEqual(report["settings"][0]["tokens_per_solved"], {"both-solve": None, "all-graded": None})
+        self.assertEqual(report["findings"], [])
+
+    def test_exchanging_the_arms_gives_the_same_flips(self):
+        for document in (FLIP, doc(*self.SPLIT, subsets={"x": ["a"]}), self.shared_task([100], [101])):
+            found = self.flips(document)
+            self.assertTrue(found)
+            self.assertEqual(self.flips({**document, "arms": ARMS[::-1]}), found)
+
+    def test_the_order_of_the_attempts_does_not_matter(self):
+        self.assertEqual(budget_cdf.analyze({**FLIP, "attempts": FLIP["attempts"][::-1]}), budget_cdf.analyze(FLIP))
+
+    def test_a_flip_starts_at_exactly_the_budget_that_pays_for_it(self):
+        groups = [rows("high", "a", [50], [None]), rows("high", "b", [None], [50]), rows("high", "c", [None], [50])]
+        document = doc(*groups, subsets={"x": ["a"]})
+        self.assertEqual(self.flips(document, budgets=[49, 50]), [("solved", 50, "x"), ("solved", None, "x")])
+
+    def test_a_flip_that_closes_again_is_seen_at_its_own_budget_only(self):
+        # every task is solved by both in the end, and the quartiles of the costs lie above the crossing
+        groups = [rows("high", f"t{i}", [100], [100]) for i in range(8)]
+        groups += [rows("high", "p", [60], [40]), rows("high", "q", [40], [60]), rows("high", "r", [40], [60])]
+        document = doc(*groups, subsets={"x": ["p"]})
+        self.assertEqual(self.flips(document, budgets=[39, 40, 59, 60]), [("solved", 40, "x"), ("solved", 59, "x")])
+        self.assertEqual(self.flips(document), [])
+
+    def test_two_subsets_that_disagree_do_not_flip_a_tie(self):
+        # each subset is compared with all graded tasks, where nobody leads
+        report = budget_cdf.analyze(doc(*self.SPLIT[:2], subsets={"x": ["a"], "y": ["b"]}))
+        self.assertEqual([pick(report, None, name)["delta"] for name in ("all-graded", "x", "y")], [0.0, -1.0, 1.0])
+        self.assertEqual(report["findings"], [])
+
+    def test_a_subset_of_every_task_never_flips(self):
+        self.assertEqual(self.flips(doc(*self.SPLIT, subsets={"x": ["c", "b", "a", "a"]})), [])
+
+    def test_a_task_graded_for_one_arm_only_takes_no_side_in_a_subset(self):
+        # "d" is an adapter win that no comparison may use: with it, "x" would tie and hide the flip
+        only_adapter = rows("high", "d", [UNGRADED], [10])
+        report = budget_cdf.analyze(doc(*self.SPLIT, only_adapter, subsets={"x": ["a", "d"]}))
+        self.assertEqual((pick(report, None, "x")["tasks"], pick(report, None, "x")["delta"]), (1, -1.0))
+        self.assertEqual(set(kinds(report)), {"one-arm-only", "sign-flip"})
+
+    def test_a_flip_names_the_one_setting_it_is_in(self):
+        low = [rows("low", task, [10], [10]) for task in "abc"]
+        report = budget_cdf.analyze(doc(*low, *self.SPLIT, subsets={"x": ["a"]}))
+        self.assertEqual({f["setting"] for f in report["findings"]}, {"high"})
+
+
 class InputTest(unittest.TestCase):
     def test_bad_input_is_refused(self):
         good = rows("high", "a", [10], [10])
@@ -263,6 +342,10 @@ class InputTest(unittest.TestCase):
             "an unknown task in a subset": doc(good, subsets={"hard": ["zzz"]}),
             "an empty subset": doc(good, subsets={"hard": []}),
             "a reserved subset name": doc(good, subsets={"complete": ["a"]}),
+            "a subset member that is a list": doc(good, subsets={"hard": [["a"]]}),
+            "a subset member that is an object": doc(good, subsets={"hard": [{"task": "a"}]}),
+            "a cost too large for a float": doc([{**good[0], "tokens": 10**400}, good[1]]),
+            "a budget too large for a float": doc(good, budgets=[10**400]),
         }
         for name, document in bad.items():
             with self.subTest(name), self.assertRaises(ValueError):
@@ -306,7 +389,10 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(json.loads(self.run_cli(document, *argv)[1])["settings"][0]["rows"][0]["budget"], budget)
 
     def test_bad_input_exits_2(self):
-        self.assertEqual(self.run_cli({"arms": ARMS})[0], 2)
+        # a traceback exits 1, which a script reads as a finding
+        good = rows("high", "a", [10], [10])
+        for document in ({"arms": ARMS}, doc(good, subsets={"hard": [["a"]]}), doc(good, budgets=[10**400])):
+            self.assertEqual(self.run_cli(document)[0], 2)
 
 
 if __name__ == "__main__":

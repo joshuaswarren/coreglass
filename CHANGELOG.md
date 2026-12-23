@@ -103,6 +103,13 @@
 
 ### Fixed
 
+- `budget-cdf` no longer reports a sign flip for two equal token costs that
+  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
+  and 0.4.
+- `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
+  member that is not a name, and for a number too large for a float. The
+  second fix also covers `stage-repeat` and the other commands that share the
+  number check. Exit 1 means a finding.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
