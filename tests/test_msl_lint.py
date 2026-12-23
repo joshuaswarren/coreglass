@@ -231,6 +231,81 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(races(body.replace("a.mode", "sg")), [("RAW", "s", True)])
 
 
+class BufferValueTest(unittest.TestCase):
+    """Conditions on a value from a buffer: a race needs one value for which both sides run."""
+
+    def test_code_that_never_runs_for_the_same_value(self):
+        body = """threadgroup float s[64];
+        if (a.mode < 2) { return; }
+        if (tid == 0) { s[0] = x[0]; }
+        switch (a.mode) { case {ARM}: x[tid] = s[0]; break; default: break; }"""
+        self.assertEqual(races(body.replace("{ARM}", "1")), [])
+        report = lint(body.replace("{ARM}", "7"))
+        self.assertEqual([(r["kind"], r["certain"], r["when"]) for r in report["races"]], [("RAW", True, ["a.mode is 7"])])
+        self.assertIn("(when a.mode is 7)", report["findings"][0]["detail"])
+
+    def test_a_barrier_that_no_thread_reaches(self):
+        body = f"""threadgroup float s[64];
+        if (tid / 8 >= 2) {{ x[tid] = s[0]; }}
+        else if (sg >= 0) {{ s[0] = x[tid]; if (sg < 0) {{ {BARRIER} }} }}"""
+        self.assertIn(("WAR", "s", True), races(body, threads=64))
+
+    def test_a_loop_barrier_that_one_value_skips(self):
+        body = f"""threadgroup float s[64]; if (tid == 0) s[0] = x[0];
+        for (uint i = 0; i < 2; ++i) {{ if (a.mode == 0) continue; {BARRIER} }}
+        x[tid] = s[0];"""
+        report = lint(body, threads=64)["races"]
+        self.assertEqual([(r["kind"], r["certain"], r["when"]) for r in report], [("RAW", True, ["a.mode is 0"])])
+
+    def test_a_simd_group_barrier_in_one_arm_orders_that_group_only(self):
+        body = """threadgroup float s[8]; if (lane == 0) s[sg] = x[tid];
+        switch (sg) { case 0: simdgroup_barrier(mem_flags::mem_threadgroup); break; default: break; }
+        x[tid] = s[sg];"""
+        report = lint(body, threads=64)["races"]
+        self.assertEqual([(r["kind"], r["element"], r["certain"]) for r in report], [("RAW", [1], False)])
+
+    def test_a_return_after_other_threads_left_the_switch(self):
+        body = """threadgroup float s[64];
+        switch (lane / 16) { case 1: s[tid & 7] = x[tid]; break; case 0: return; }
+        s[lane & 7] = x[tid];"""  # lanes 16 to 31 of both groups get here
+        self.assertIn([16, 32 + 16], [sorted(r["threads"]) for r in lint(body, threads=64)["races"]
+                                      if r["lines"][0] == r["lines"][1] and r["certain"]])
+
+    def test_a_return_after_other_threads_continued(self):
+        body = """threadgroup float s[8];
+        for (uint i = 0; i < 2; ++i) { if (lane < 4) continue; return; }
+        s[lane] = x[tid];"""
+        self.assertEqual([(r["kind"], r["threads"], r["certain"]) for r in lint(body, threads=64)["races"]],
+                         [("WAW", [0, 32], True)])
+
+    def test_threads_that_fall_into_an_arm_count_as_one(self):
+        body = f"""threadgroup float s[64]; s[tid] = x[tid];
+        switch (sg) {{ case 1: x[tid] = 1; case 0: {BARRIER} }}
+        x[tid] = s[0];"""
+        report = lint(body, threads=64)
+        self.assertEqual((report["races"], report["undecided"]), ([], []))
+
+    def test_an_index_from_a_buffer_is_not_called_clean(self):
+        report = lint("threadgroup float s[64]; if (tid == 0) s[a.mode] = 1.0f; x[tid] = s[40];", threads=64)
+        self.assertEqual(report["races"], [])
+        self.assertIn("index uses a.mode", report["undecided"][0]["why"])
+
+    def test_a_bound_from_a_buffer(self):
+        body = "threadgroup float s[4]; for (uint t = 0; t < a.rows; ++t) {{ if (lane == 0) s[sg] = x[tid]; {} x[tid] = s[0]; {} }}"
+        self.assertEqual(races(body.format(BARRIER, BARRIER), threads=64), [])
+        report = lint(body.format(BARRIER, ""), threads=64)["races"]  # from one iteration to the next
+        self.assertEqual([(r["kind"], r["certain"], r["when"]) for r in report], [("WAR", True, ["a.rows is 2 or 3"])])
+
+    def test_too_many_values_are_reported(self):
+        tests = " ".join(f"if (a.v{i} == {i}) {{ s[tid] = {i}.0f; }}" for i in range(8))
+        report = lint("threadgroup float s[64]; " + tests, threads=64)
+        self.assertIn("combinations of buffer values", report["undecided"][0]["why"])
+
+    def test_a_barrier_that_some_threads_skip(self):
+        report = lint(f"threadgroup float s[64]; s[tid] = 1.0f; if (tid < 8) {{ {BARRIER} }}", threads=64)
+        self.assertIn("only 8 of 64 threads", report["undecided"][0]["why"])
+
+
 class PreprocessorTest(unittest.TestCase):
     BODY = "threadgroup float f[256]; f[tid] = x[tid]; {} x[tid] = f[0];"
 

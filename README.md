@@ -733,9 +733,10 @@ coreglass jitter-race --cmd './bench --kernel new' --control './bench --kernel n
 - `msl-lint` evaluates the index expressions for every thread instead of matching patterns, so a tree reduction passes
   and a reused array does not. An error is certain from the source; a warning depends on a value that is not in it. It
   does not follow pointers, helper functions that take an array, or indices read from buffers. It counts those accesses
-  as "not decided", so no finding does not mean no race. A name that `#if` needs and the file does not define is false,
-  as in the compiler, and the report lists the blocks that this leaves out. The 16 KiB limit is a rule of thumb, the
-  32 KiB one is the device limit of an M5 Max. It exits `1` on errors only.
+  as "not decided", so no finding does not mean no race. A condition on a value from a buffer is tried with the values
+  around its constants, and the finding names the values that race. A name that `#if` needs and the file does not
+  define is false, as in the compiler, and the report lists the blocks that this leaves out. The 16 KiB limit is a rule
+  of thumb, the 32 KiB one is the device limit of an M5 Max. It exits `1` on errors only.
 - `race-diverge` reports `transfers`, `reversed`, `not-shown`, `isolated-unclear` or, with the kernel's `--share` of the
   decode time, `shrinks`: the decode shows less than half of what the isolated race predicts.
 - `stage-repeat` reads `{"unit": "ms", "repeat": 5, "stages": [{"stage": "moe", "x1": [...], "xn": [...]}]}` with three or
