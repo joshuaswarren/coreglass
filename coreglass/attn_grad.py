@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 
 from .bench_receipt import _keys, _text, _unique
@@ -49,8 +50,8 @@ def _size(count):
 
 
 def _whole(value, where, least=1):
-    if type(value) is not int or value < least:
-        raise ValueError(f"{where}: expected a whole number of {least} or more")
+    if type(value) is not int or not least <= value < 2 ** 63:
+        raise ValueError(f"{where}: expected a whole number of {least} or more, below 2**63")
     return value
 
 
@@ -86,8 +87,9 @@ def _lengths(run):
 
 def _values(grad, key, where):
     values = grad[key]
-    if not isinstance(values, list) or not values or any(type(x) not in (int, float) for x in values):
-        raise ValueError(f"{where}.{key}: expected a non-empty list of numbers")
+    if not isinstance(values, list) or not values or any(
+            type(x) not in (int, float) or type(x) is int and abs(x) > sys.float_info.max for x in values):
+        raise ValueError(f"{where}.{key}: expected a non-empty list of numbers that a float can hold")
     if len(values) != len(grad["copy"]):
         raise ValueError(f"{where}.{key}: expected one value for each value of the copy")
     return values

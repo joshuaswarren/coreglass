@@ -331,6 +331,7 @@ class Cli(unittest.TestCase):
                 (sweep(itemsize=2.0), "sweeps[0].itemsize: expected a whole number"),
                 (sweep(short={"q_len": 4096, "k_len": 4096}), "sweeps[0].short: missing peak_bytes"),
                 (sweep(long={**SWEEP["long"], "peak_bytes": 0}), "sweeps[0].long.peak_bytes: expected a whole"),
+                (sweep(long={**SWEEP["long"], "peak_bytes": 10 ** 400}), "sweeps[0].long.peak_bytes: expected a whole"),
                 (sweep(long=SWEEP["short"]), "must have more queries than the short run"),
                 (sweep(long={**SWEEP["long"], "k_len": 8192}), "keys that grew by the same ratio"),
                 (sliced(offset=-1), "slices[0].offset: expected a whole number of 0 or more"),
@@ -338,6 +339,7 @@ class Cli(unittest.TestCase):
                 (sliced(grads={"q": {"copy": [1.0]}}), "slices[0].grads.q: missing view"),
                 (sliced(grads=grad([], [])), "slices[0].grads.q.copy: expected a non-empty list of numbers"),
                 (sliced(grads=grad([1.0], [True])), "slices[0].grads.q.view: expected a non-empty list of numbers"),
+                (sliced(grads=grad([10 ** 400], [10 ** 400])), "numbers that a float can hold"),
                 (sliced(grads=grad([1.0, 2.0], [1.0])), "expected one value for each value of the copy"),
                 (sliced(grads=grad([1.0], [1.0], again=[1.0, 2.0])), "slices[0].grads.q.again: expected one value")):
             code, out = self.run_cli(doc)
