@@ -29,26 +29,36 @@ FIXTURES = Path(__file__).parent / "fixtures" / "xray"
 SAMPLES = ("-a=b c", "some file.json", "3", "5m", "A=1", "1,2")  # a user types in the first that the type of an option takes
 
 
+def cli(parser, path=()):
+    """[(command, its parser)] of the CLI. It asks argparse and no function of the app: what the app leaves out by mistake
+    would be left out here too, and no test would fail."""
+    below = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    return [c for a in below for name, sub in a.choices.items() for c in cli(sub, (*path, name))] if below else [(" ".join(path), parser)]
+
+
 def missing_commands(parser):
     """Commands of the CLI without a place in the menu."""
-    placed = [name for names in app_tools.GROUPS.values() for name in names]
-    return sorted(name for name, _ in app_tools.leaves(parser) if placed.count(name) != 1)
+    placed = [c["command"] for g in app_tools.catalog(parser) if g["group"] in app_tools.GROUPS for c in g["commands"]]
+    return sorted(name for name, _ in cli(parser) if placed.count(name) != 1)
 
 
 def missing_options(parser):
     """`command option` of the CLI for which a value typed into the form does not reach the command."""
     lost = []
     shown = {c["command"]: {f["name"]: f for f in c["fields"]} for g in app_tools.catalog(parser) for c in g["commands"]}
-    for command, sub in app_tools.leaves(parser):
+    for command, sub in cli(parser):
+        fields = shown.get(command, {})
+        named = {a: next((n for n in a.option_strings or [a.dest] if n in fields), None) for a in sub._actions}
         always = [a for a in sub._actions if not a.option_strings or a.required]
-        for name, action in app_tools.options(sub).items():
+        for action in (a for a in sub._actions if not isinstance(a, argparse._HelpAction)):
+            name = named[action] or (action.option_strings or [action.dest])[-1]
             one_of = [g._group_actions for g in sub._mutually_exclusive_groups if g.required and action not in g._group_actions]
             needed = [*always, *(group[0] for group in one_of)]
-            form = shown.get(command, {}).get(name)
-            if form is None:
+            form = fields.get(name)
+            if form is None or None in [named[a] for a in needed]:
                 lost.append(f"{command} {name}")
                 continue
-            values = {n: sample(shown[command][n], a) for a in needed for n in [app_tools.name_of(a)]}
+            values = {named[a]: sample(fields[named[a]], a) for a in needed}
             values[name] = sample(form, action)
             try:
                 args = parser.parse_args(app_tools.argv(parser, command, values))
@@ -196,6 +206,16 @@ class TheTestItself(unittest.TestCase):
     def test_a_form_that_drops_an_option_is_reported(self):
         real = app_tools.argv
         with mock.patch.object(app_tools, "argv", lambda p, c, v: real(p, c, {k: x for k, x in v.items() if k != "--ref"})):
+            self.assertIn("tco --ref", missing_options(build_parser()))
+
+    def test_what_the_app_does_not_list_is_reported(self):
+        options, leaves = app_tools.options, app_tools.leaves
+        with mock.patch.object(app_tools, "options", lambda sub: {n: a for n, a in options(sub).items() if n != "--ref"}):
+            self.assertIn("tco --ref", missing_options(build_parser()))
+        with mock.patch.object(app_tools, "options", lambda sub: {n: a for n, a in options(sub).items() if a.option_strings}):
+            self.assertIn("tco-diff baseline", missing_options(build_parser()))  # a positional that the others need
+        with mock.patch.object(app_tools, "leaves", lambda parser, path=(): [(n, sub) for n, sub in leaves(parser, path) if n != "tco"]):
+            self.assertEqual(missing_commands(build_parser()), ["tco"])
             self.assertIn("tco --ref", missing_options(build_parser()))
 
     def test_a_new_receipt_type_is_reported(self):
