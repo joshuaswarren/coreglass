@@ -305,6 +305,8 @@ def _xray_cmd(args, parser):
         parser.error("--compare only applies to --diff")
     if args.ci_gate is not None and not args.diff:
         parser.error("--ci-gate only applies to --diff")
+    if args.counter_gate is not None and not args.diff:
+        parser.error("--counter-gate only applies to --diff")
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
@@ -333,18 +335,30 @@ def _xray_cmd(args, parser):
         except ValueError as exc:
             parser.error(str(exc))
         out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
-        if args.ci_gate is not None:
-            worst = xray.diff_gate(d)
-            if worst and worst[0] > args.ci_gate:
-                pct, row = worst
-                if args.out:
-                    Path(args.out).write_text(out)
-                print(out)
-                sys.stderr.write(
-                    f"ci-gate: '{row.get('label')}' regressed "
-                    f"{pct:.1f}% of its {row.get('unit')} baseline "
-                    f"(threshold {args.ci_gate}%)\n")
-                raise SystemExit(3)
+        failed = []
+        worst = xray.diff_gate(d) if args.ci_gate is not None else None
+        if worst and worst[0] > args.ci_gate:
+            pct, row = worst
+            failed.append(f"ci-gate: '{row.get('label')}' regressed "
+                          f"{pct:.1f}% of its {row.get('unit')} baseline "
+                          f"(threshold {args.ci_gate}%)\n")
+        if args.counter_gate is not None:
+            compared, worst = xray.counter_gate(d)
+            if not compared:
+                failed.append("counter-gate: no kernel has counters on both sides, so the gate checked nothing "
+                              "(a report saved by an older coreglass has none: pass the original receipt)\n")
+            elif worst and worst[0] > args.counter_gate:
+                how, row = worst
+                far = ("up from zero" if how == math.inf
+                       else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
+                failed.append(f"counter-gate: '{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
+                              f"{row['after']:g} {row['unit']}, {far} (threshold {args.counter_gate:g})\n")
+        if failed:
+            if args.out:
+                Path(args.out).write_text(out)
+            print(out)
+            sys.stderr.write("".join(failed))
+            raise SystemExit(3)
     else:
         try:
             report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
@@ -1031,6 +1045,11 @@ def main(argv=None):
                         "Evaluated over all matched deltas before --top truncation; "
                         "'new'/'removed' rows are listed in the diff but out of "
                         "gate scope (no baseline for a percent)")
+    x.add_argument("--counter-gate", type=_non_negative_float, metavar="PCT", default=None,
+                   help="with --diff: exit 3 when a kernel counter got worse by more than PCT percent of its "
+                        "before value (PCT points for a counter that is a percentage), or when no kernel could "
+                        "be compared. Judges registers, spills, scratch, occupancy and estimated cycles from "
+                        "Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--device", metavar="NAME", action="append",

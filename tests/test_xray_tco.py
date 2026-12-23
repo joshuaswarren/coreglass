@@ -74,6 +74,8 @@ class ProfileMapping(unittest.TestCase):
             ("rtx 5060 ti", "rtx_5060_ti"), ("rtx5060ti", "rtx_5060_ti"),
             ("h100_sxm", "h100_sxm"), ("gb300_nvl72", "gb300_nvl72"),
             ("NVIDIA H100 SXM", "h100_sxm"), ("GB300 NVL72", "gb300_nvl72"),
+            ("Apple M1 Ultra", "apple_m1_ultra"), ("m1-ultra", "apple_m1_ultra"),
+            ("Apple M5 Max", "apple_m5_max"), ("m5-max", "apple_m5_max"), ("Apple M4 Pro", "apple_m4_pro"),
         ]
         for name, want in pairs:
             self.assertEqual(tco.device_for_profile(name), want, name)
@@ -88,12 +90,11 @@ class ProfileMapping(unittest.TestCase):
             self.assertIsNone(tco.device_for_profile(name), repr(name))
 
     def test_unpriced_variants_resolve_to_none_not_a_family_price(self):
-        # An Ultra/Max tier or another card variant is not the machine the
-        # family entry prices; borrowing the base price would inflate the
-        # multipliers on the machines the lab actually runs.
-        for name in ("Apple M1 Ultra", "m1-ultra", "Mac Studio (M1 Ultra)",
-                     "Apple M1 Max", "Apple M2 Ultra", "Apple M2 Max", "m2-max",
-                     "Apple M5 Max", "m5-max", "Apple M5 Pro",
+        # A tier or card variant without an entry of its own is not the machine
+        # the family entry prices; borrowing that price would inflate the
+        # multipliers. Apple gives no wall power for the laptop-only chips.
+        for name in ("Apple M1 Pro", "m1-pro", "Apple M3 Pro", "Apple M3 Max", "m3-max",
+                     "Mac Studio (M1 Ultra)", "Apple M4 Ultra", "Apple M5 Max Pro",
                      "NVIDIA H100 PCIe", "NVIDIA H100 NVL", "h100", "GB300", "NVIDIA GB200 NVL72"):
             self.assertIsNone(tco.device_for_profile(name), name)
 
@@ -101,7 +102,7 @@ class ProfileMapping(unittest.TestCase):
         profiles = Path(__file__).resolve().parents[1] / "coreglass" / "profiles"
         paths = sorted(profiles.glob("*.json"))
         self.assertTrue(paths)
-        unpriced = {"rtx3090", "m1-ultra", "m5-max"}  # the cost table prices no such variant
+        unpriced = {"rtx3090"}  # the cost table prices no such card
         for path in paths:
             name = json.loads(path.read_text()).get("name")
             by_name = tco.device_for_profile(name)
@@ -176,9 +177,9 @@ class XrayTcoAttachment(unittest.TestCase):
         self.assertEqual(rep["attribution"][0]["tco"]["device"], "apple_m5")
 
     def test_unpriced_variant_or_host_metadata_gets_no_multiplier(self):
-        # "Apple M5 Max" is an unpriced tier and "m2" as host is only where
+        # "Apple M3 Max" is an unpriced tier and "m2" as host is only where
         # the run happened: neither may borrow a base-machine price.
-        variant = xray.build_report([_rate_record(50.0, device="Apple M5 Max")], [])
+        variant = xray.build_report([_rate_record(50.0, device="Apple M3 Max")], [])
         self.assertNotIn("tco", variant)
         rec = _rate_record(50.0)
         rec["meta"] = {"host": "m2"}
@@ -273,9 +274,18 @@ class XrayDiffTco(unittest.TestCase):
         self.assertEqual(d["tco"]["rows"][0]["after"]["device"], "gb10")
 
     def test_a_side_without_a_known_device_is_said_not_guessed(self):
-        d = xray.diff(self.side(60.0, "Apple M5"), self.side(90.0, "Apple M5 Max"))
+        d = xray.diff(self.side(60.0, "Apple M5"), self.side(90.0, "Apple M3 Max"))
         self.assertEqual((d["tco"]["rows"], d["tco"]["unpriced"]), ([], 1))
         self.assertIn("--device BEFORE --device AFTER", xray.diff_markdown(d))
+
+    def test_apple_tiers_are_priced_and_say_what_the_price_is(self):
+        d = xray.diff(self.side(60.0, "Apple M1 Ultra"), self.side(60.0, "Apple M5 Max"))
+        self.assertEqual(d["tco"]["assumptions"]["devices"]["apple_m5_max"],
+                         {"price_usd": 2499.0, "watts": 200.0,
+                          "basis": "US launch price of the base Mac Studio (2026), Apple's maximum wall power"})
+        self.assertIn("US launch price of the base Mac", xray.diff_markdown(d))
+        d = xray.diff(self.side(60.0, "GB10"), self.side(60.0, "GB10"))
+        self.assertNotIn("launch price", xray.diff_markdown(d))
 
     def test_no_device_leaves_the_diff_as_it_was(self):
         d = xray.diff(self.side(60.0), self.side(90.0))
@@ -356,7 +366,7 @@ class XrayTcoCli(unittest.TestCase):
             self.assertEqual(d["tco"]["rows"][0]["reading"], "same speed, same tokens per $")
             pair = ["--device", "gb10", "--device", "rx9070"]
             for bad in ([p, *pair], ["--diff", p, p, *pair, "--device", "b60"],
-                        ["--diff", p, p, "--device", "m5-max"], ["--diff", p, p, "--tco-ref", "gb10"]):
+                        ["--diff", p, p, "--device", "m3-max"], ["--diff", p, p, "--tco-ref", "gb10"]):
                 with self.assertRaises(SystemExit) as cm:
                     run(*bad)
                 self.assertEqual(cm.exception.code, 2, bad)
@@ -364,7 +374,7 @@ class XrayTcoCli(unittest.TestCase):
     def test_unknown_device_flag_is_a_parser_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _write(tmp, "llmprobe.json", LLMPROBE)
-            for device in ("rtx3090", "m5-max", "Apple M5 Max", "NVIDIA H100 PCIe"):
+            for device in ("rtx3090", "m3-max", "Apple M3 Max", "NVIDIA H100 PCIe"):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     main(["xray", str(p), "--device", device])
 

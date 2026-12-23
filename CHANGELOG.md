@@ -4,6 +4,11 @@
 
 ### Added
 
+- `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
+  CUDA: registers, spills, scratch, occupancy and estimated cycles.
+  `--counter-gate PCT` exits 3 when one got worse.
+- `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
+  prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
   tok/s, from rates measured on both sides, and says when the faster device
   costs more per token.
@@ -36,6 +41,8 @@
 
 ### Fixed
 
+- `xray --diff` no longer subtracts values of different units. A kernel that went
+  from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
   so it showed up as the top bottleneck and cut every kernel's share. Only the
   pass time outside dispatches counts now, in metal-xray timelines and in its

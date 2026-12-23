@@ -221,6 +221,7 @@ coreglass xray gpu-profile.ndjson ane-run.log plan.json      # a Vulkan trace, A
 coreglass xray --validate report.json                       # check a saved report against the JSON contract
 coreglass xray llmprobe.json --device rx9070                # measured tok/s + modeled tokens/$ multipliers
 coreglass xray --diff m5.json rx.json --device apple_m5 --device rx9070 --compare   # which one is cheaper per token
+coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, spills, occupancy per kernel; exit 3 if worse
 ```
 
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
@@ -229,9 +230,9 @@ and the effective cluster-cost multiplier against the H100/GB300 references, tak
 cost-per-hour ratio, and the reference's own speed is not measured (a top-level `tco` block states the
 assumptions once; `--tco-ref`, `--amortization-hours` must be >= 1, `--usd-per-kwh` must be >= 0, and both
 override the defaults). NAME takes a TCO device key or the exact hardware-profile name/stem listed in the cost
-table (`apple_m1`/`apple_m2`/`apple_m5`, `b60`, `rx9070`, `rx7600`, `gb10`, `rtx_5060_ti`); a tier variant the
-table does not price (an Ultra or Max Mac, an H100 PCIe/NVL) is refused instead of borrowing its family's base
-price, and a receipt with no positive tok/s row gets an empty, flagged block rather than a fabricated multiplier.
+table (`apple_m1`/`apple_m2`/`apple_m5`, their Pro, Max and Ultra desktop tiers such as `m5-max` or `m1-ultra`,
+`b60`, `rx9070`, `rx7600`, `gb10`, `rtx_5060_ti`); a variant the table does not price (an M1 Pro, M3 Pro or M3 Max,
+an H100 PCIe/NVL) is refused instead of borrowing its family's base price, and a receipt with no positive tok/s row gets an empty, flagged block rather than a fabricated multiplier.
 Without `--device`, a receipt's own device/chip metadata resolves the profile when it matches.
 
 With `--diff`, both rates are measured, so the multiplier is a real comparison: tokens per dollar after / before.
@@ -242,6 +243,21 @@ token, and the diff says so. `--ci-gate` never judges these modeled numbers. To 
 exits 3 when nothing was measured on both sides. It also reads price lists
 (`{"devices": [{"device", "price_usd", "decode_tok_s", "watts"}]}`), where the metric is tok/s per dollar of purchase
 price.
+
+Apple tiers use the US launch price of the base Mac with that chip and Apple's published maximum wall power. The other
+entries are approximate street prices, so a comparison between the two groups favors the second. A configuration with
+more memory costs much more than the base one. The report states each price it used under `tco.assumptions.devices`.
+
+**Kernel counters.** `--diff` also compares compiler statistics kernel by kernel: Vulkan (RADV, Honeykrisp and Intel
+shader stats), Metal (metal-xray's AIR profile) and CUDA (`analyze`, `ptxas -v`, SASS, Tile IR). More registers,
+spills, scratch, local memory or estimated cycles, and lower occupancy, waves or threads, read as worse. Instruction
+count, code size and shared memory are shown but not judged, because unrolling and larger tiles raise them on purpose.
+
+- `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
+  percentage), when a kernel spills for the first time, or when no kernel could be compared. It also judges the measured
+  Metal counters below. `--ci-gate` keeps judging times and rates only.
+- Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
+  capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
