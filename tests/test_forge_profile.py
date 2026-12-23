@@ -1,8 +1,17 @@
 """Workbook #304: ANEMLL Forge profile parser & comparison — M2 Max (#26) vs M5 Max (#27)."""
+import io
 import json
+import subprocess
+import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from coreglass import __main__ as cli
 from coreglass import forge_profile
+
+ROOT = Path(__file__).resolve().parents[1]
 
 # Trimmed real-shape rows from Anemll/anemll-forge#26 (M2 Max 96 GB) and #27
 # (M5 Max 128 GB), privacy-sanitized: no hostnames, no personal paths.
@@ -33,7 +42,7 @@ M2_MAX = {
          "prompt_tokens": 63332, "prefill_ms": 67134.0, "prefill_tok_s": 943.4,
          "post_prefill_decode_tok_s": 117.5, "passkey": "PASS", "thermal": "nominal"},
     ],
-    "gpu_profiles": {"mtp_stages": {"eh_proj": {"us": 76.1}, "qkv": {"us": 50.1}}},
+    "gpu_profiles": {"mtp_1step_us": {"stages": {"eh_proj": 76.1, "qkv": 50.1}, "total_us": 817.7}},
 }
 
 M5_MAX = {
@@ -111,6 +120,10 @@ class MtpStages(unittest.TestCase):
         self.assertEqual(stages["eh_proj"], 76.1)
         self.assertEqual(stages["qkv"], 50.1)
 
+    def test_draft_stage_name_still_read(self):
+        data = dict(M5_MAX, gpu_profiles={"mtp_stages": {"qkv": {"us": 28.5}}})
+        self.assertEqual(forge_profile.mtp_step_latency(data), {"qkv": 28.5})
+
     def test_missing_profiles_is_none(self):
         data = json.loads(json.dumps(M5_MAX))
         data["gpu_profiles"] = {}
@@ -148,6 +161,82 @@ class Compare(unittest.TestCase):
         md = forge_profile.render_markdown(forge_profile.compare(M2_MAX, M5_MAX))
         self.assertIn("Apple M2 Max (96 GB)", md)
         self.assertIn("4.60x", md)  # 5599.51/1216.92 in the 4K row
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.baseline = self.write("m2.json", json.dumps(M2_MAX))
+        self.candidate = self.write("m5.md", "## Summary\n```json\n" + json.dumps(M5_MAX) + "\n```\n")
+
+    def write(self, name, text):
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(["forge-profile", *argv])
+                code = 0
+            except SystemExit as exc:
+                code = exc.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def test_module_entrypoint_help(self):
+        done = subprocess.run([sys.executable, "-m", "coreglass", "forge-profile", "--help"],
+                              cwd=ROOT, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for part in ("PROFILE", "CANDIDATE", "--json"):
+            self.assertIn(part, done.stdout)
+
+    def test_two_profiles_print_the_diff(self):
+        code, out, _ = self.run_cli(self.baseline, self.candidate)
+        self.assertEqual(code, 0)
+        for part in ("A: Apple M2 Max (96 GB)", "thermal drift", "B: Apple M5 Max (128 GB)", "thermal stable",
+                     "| 4K | 1,216.92 | 5,599.51 | 4.60x |", "| c11_fp16_mtp5 | 130.50 | 254.72 | 1.95x |"):
+            self.assertIn(part, out)
+
+    def test_two_profiles_json(self):
+        code, out, _ = self.run_cli(self.baseline, self.candidate, "--json")
+        report = json.loads(out)
+        self.assertEqual((code, report["thermal"]), (0, {"a": "drift", "b": "stable"}))
+        self.assertEqual([r["prompt_size"] for r in report["prefill"]], ["4K", "16K", "64K"])
+
+    def test_one_profile_prints_the_summary(self):
+        code, out, _ = self.run_cli(self.baseline)
+        self.assertEqual(code, 0)
+        for part in ("Apple M2 Max (96 GB)", "| 64K | 943.40 | nominal |",
+                     "| c11_fp16_mtp5 | 130.50 | 24.80 | 2.80 | 59.20 |", "| eh_proj | 76.10 |"):
+            self.assertIn(part, out)
+        code, out, _ = self.run_cli(self.baseline, "--json")
+        self.assertEqual((code, json.loads(out)["mtp_stages_us"]), (0, {"eh_proj": 76.1, "qkv": 50.1}))
+
+    def test_candidate_without_decode_rate_is_unknown_not_a_crash(self):
+        rows = [{k: v for k, v in r.items() if k != "decode_tok_s"} for r in M5_MAX["decode"]]
+        code, out, _ = self.run_cli(self.baseline, self.write("gap.json", json.dumps(dict(M5_MAX, decode=rows))))
+        self.assertEqual(code, 0)
+        self.assertIn("| c11_fp16_mtp5 | 130.50 | ? | ? |", out)
+
+    def test_bad_input_exits_2(self):
+        cases = {
+            "missing file": str(self.dir / "absent.json"),
+            "bad json": self.write("bad.json", "{"),
+            "no fence": self.write("note.md", "no profile here"),
+            "no decode": self.write("short.json", json.dumps({k: v for k, v in M2_MAX.items() if k != "decode"})),
+            "scalar row": self.write("row.json", json.dumps(dict(M2_MAX, decode=[1]))),
+            "scalar system": self.write("sys.json", json.dumps(dict(M2_MAX, system="M2"))),
+            "empty name": "",
+        }
+        for label, path in cases.items():
+            for argv in ((path,), (self.baseline, path)):
+                with self.subTest(label, argv=len(argv)):
+                    code, out, err = self.run_cli(*argv)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("forge-profile:", err)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,14 @@ def parse_profile(text_or_path):
     return validate(data)
 
 
+def load(path):
+    """Read a ``profile_results.json`` or a posted summary with a ```json block."""
+    text = Path(path).read_text(encoding="utf-8")
+    if text.lstrip().startswith("{"):
+        return validate(json.loads(text))
+    return extract_from_markdown(text)
+
+
 def extract_from_markdown(md_text):
     """Pull the first ```json fenced block out of a posted SUMMARY.md."""
     m = re.search(r"```json\s*(\{.*?\})\s*```", md_text, re.DOTALL)
@@ -55,12 +63,17 @@ def validate(data):
         raise ProfileError("profile must be a JSON object")
     for section in ("schema_version", "system", "build", "decode", "prefill"):
         _require(data, section, "profile")
+    for section in ("system", "build"):
+        if not isinstance(data[section], dict):
+            raise ProfileError(f"{section}: must be an object")
     if int(data["schema_version"]) < SCHEMA_MIN:
         raise ProfileError(f"schema_version {data['schema_version']} < supported {SCHEMA_MIN}")
     for section in ("decode", "prefill"):
         rows = data[section]
         if not isinstance(rows, list) or not rows:
             raise ProfileError(f"{section}: must be a non-empty list")
+        if not all(isinstance(row, dict) for row in rows):
+            raise ProfileError(f"{section}: every row must be an object")
     return data
 
 
@@ -138,9 +151,15 @@ def prefill_scaling(data):
 
 
 def mtp_step_latency(data):
-    """MTP stage latencies (us) per stage, from gpu_profiles if present."""
-    prof = data.get("gpu_profiles") or {}
-    stages = prof.get("mtp_stages")
+    """MTP stage latencies (us) per stage, from gpu_profiles if present.
+
+    Posted profiles use ``mtp_1step_us.stages``; ``mtp_stages`` is the draft name.
+    """
+    prof = data.get("gpu_profiles")
+    if not isinstance(prof, dict):
+        return None
+    step = prof.get("mtp_1step_us")
+    stages = step.get("stages") if isinstance(step, dict) else prof.get("mtp_stages")
     if not isinstance(stages, dict):
         return None
     out = {}
@@ -193,7 +212,8 @@ def compare(profile_a, profile_b):
             "case": case,
             "a_tok_s": ra and ra["decode_tok_s"],
             "b_tok_s": rb and rb["decode_tok_s"],
-            "speedup": (rb["decode_tok_s"] / ra["decode_tok_s"]) if ra and rb and ra["decode_tok_s"] else None,
+            "speedup": (rb["decode_tok_s"] / ra["decode_tok_s"]
+                        if ra and rb and ra["decode_tok_s"] and rb["decode_tok_s"] is not None else None),
             "a_mtp_ms": ra and ra["mtp_ms_per_cyc"],
             "b_mtp_ms": rb and rb["mtp_ms_per_cyc"],
         })
@@ -207,6 +227,38 @@ def compare(profile_a, profile_b):
             "b": thermal_stability(profile_b)["verdict"],
         },
     }
+
+
+def summarize(data):
+    """One parsed profile as the report :func:`render_summary` prints."""
+    return {
+        "system": system_line(data),
+        "thermal": thermal_stability(data)["verdict"],
+        "prefill": prefill_scaling(data),
+        "decode": decode_table(data),
+        "mtp_stages_us": mtp_step_latency(data),
+    }
+
+
+def render_summary(report):
+    """Human tables for one profile from :func:`summarize` output."""
+    lines = [
+        "# Forge profile",
+        f"- {report['system']} — thermal {report['thermal']}",
+        "",
+        "| Prompt | tok/s | therm |",
+        "|---|---|---|",
+    ]
+    for r in report["prefill"]:
+        lines.append(f"| {r['prompt_size']} | {_fmt(r['prefill_tok_s'])} | {r['thermal'] or '?'} |")
+    lines += ["", "| Decode case | tok/s | cycle ms | MTP ms | accept % |", "|---|---|---|---|---|"]
+    for r in report["decode"]:
+        lines.append(f"| {r['case']} | {_fmt(r['decode_tok_s'])} | {_fmt(r['med_cyc_ms'])} | "
+                     f"{_fmt(r['mtp_ms_per_cyc'])} | {_fmt(r['accept_pct'])} |")
+    if report["mtp_stages_us"]:
+        lines += ["", "| MTP stage | us |", "|---|---|"]
+        lines += [f"| {name} | {_fmt(us)} |" for name, us in report["mtp_stages_us"].items()]
+    return "\n".join(lines)
 
 
 def render_markdown(report):
