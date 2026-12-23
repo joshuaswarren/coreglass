@@ -39,7 +39,7 @@ to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
 
 import math
 
-from coreglass import tco, xray
+from coreglass import kernel_counters, tco, xray
 
 SCHEMA = "coreglass/xray-schema/v1"
 
@@ -248,7 +248,21 @@ def waterfall_row(findings, row, path):
     _prov(findings, row, path)
 
 
-_ROWS = {"attribution": attribution_row, "headroom": headroom_row, "waterfall": waterfall_row,
+def kernel_row(findings, row, path):
+    if not isinstance(row, dict):
+        _finding(findings, path, f"expected a kernel object, got {type(row).__name__}")
+        return
+    for key in ("kernel", "src"):
+        _field(findings, row, key, path, kinds=_STR)
+    counters = _field(findings, row, "counters", path, kinds=_OBJECT)
+    for key, value in (counters if isinstance(counters, dict) else {}).items():
+        if key not in kernel_counters.COUNTERS:
+            _finding(findings, f"{path}.counters.{key}", "unknown kernel counter", WARNING)
+        if not _is_num(value):
+            _finding(findings, f"{path}.counters.{key}", f"expected a finite number, got {value!r}")
+
+
+_ROWS = {"kernels": kernel_row, "attribution": attribution_row, "headroom": headroom_row, "waterfall": waterfall_row,
          "timeline": timeline_row, "compile": compile_row, "skipped": skipped_row}
 
 
@@ -266,7 +280,7 @@ def receipt_findings(rec, *, path="$"):
             continue
         for i, row in enumerate(rows):
             _ROWS[key](findings, row, f"{path}.{key}[{i}]")
-    for key in ("timeline", "compile", "waterfall"):
+    for key in ("timeline", "compile", "waterfall", "kernels"):
         rows = _optional(findings, rec, key, path,
                          lambda v, p: _field(findings, {key: v}, key, path, kinds=_LIST))
         if rows is None:
@@ -339,6 +353,10 @@ def report_findings(report, *, path="$"):
                           lambda v, p: _field(findings, {"waterfall": v}, "waterfall", path, kinds=_LIST))
     for i, row in enumerate(waterfall or []):
         waterfall_row(findings, row, f"{path}.waterfall[{i}]")
+    kernels = _optional(findings, report, "kernels", path,
+                        lambda v, p: _field(findings, {"kernels": v}, "kernels", path, kinds=_LIST))
+    for i, row in enumerate(kernels or []):
+        kernel_row(findings, row, f"{path}.kernels[{i}]")
     devices = _optional(findings, report, "devices", path,
                         lambda v, p: _field(findings, {"devices": v}, "devices", path, kinds=_LIST))
     for i, name in enumerate(devices or []):

@@ -29,7 +29,7 @@ every measured `tok/s` attribution row (report block `tco` plus a `tco` object
 on the row). NAME may be a DEVICES key or a hardware-profile name / profile
 stem ("rx9070", "b60", "GB10", "Apple M5", ...) — `device_for_profile` maps
 the exact names the cost table describes and returns None for anything else
-(an Ultra/Max/Pro tier, a different H100 variant, a card not in the table)
+(an Apple tier without an entry, a different H100 variant, a card not in the table)
 rather than guessing a price onto the wrong part.
 """
 
@@ -58,12 +58,35 @@ DEVICES = {
 }
 DEFAULT_REFS = ("h100_sxm", "gb300_nvl72")
 
+# Apple's Pro, Max and Ultra chips, each as the cheapest desktop Mac that had it:
+# (US launch price of that base configuration, maximum wall power, Mac). Prices are Apple's
+# (press releases and original list prices). Watts are the "Max" rows of Apple's
+# support pages 102027 (Mac Studio) and 103253 (Mac mini), measured at the wall with the
+# processor fully busy, some on a larger configuration than the base one. Two things to
+# know when reading them: later price changes are not in here, and more memory costs a lot
+# more. The M1 Pro, M3 Pro and M3 Max came only in laptops, for which Apple gives no such
+# power figure, so they stay unpriced.
+APPLE_TIERS = {
+    "apple_m1_max": (1999.0, 115.0, "Mac Studio (2022)"),
+    "apple_m1_ultra": (3999.0, 215.0, "Mac Studio (2022)"),
+    "apple_m2_pro": (1299.0, 100.0, "Mac mini (2023)"),
+    "apple_m2_max": (1999.0, 145.0, "Mac Studio (2023)"),
+    "apple_m2_ultra": (3999.0, 295.0, "Mac Studio (2023)"),
+    "apple_m3_ultra": (3999.0, 270.0, "Mac Studio (2025)"),
+    "apple_m4_pro": (1399.0, 140.0, "Mac mini (2024)"),
+    "apple_m4_max": (1999.0, 145.0, "Mac Studio (2025)"),
+    "apple_m5_pro": (1699.0, 145.0, "Mac mini (2026)"),
+    "apple_m5_max": (2499.0, 200.0, "Mac Studio (2026)"),
+    "apple_m5_ultra": (5499.0, 385.0, "Mac Studio (2026)"),
+}
+DEVICES.update({name: (price, watts, 1.10) for name, (price, watts, _mac) in APPLE_TIERS.items()})
+
 # Hardware-profile names and profile stems (coreglass/profiles/*.json) mapped
 # to DEVICES keys. Each entry lists only the exact names it prices; the whole
 # normalised string must match (runs of non-alphanumerics collapse to one
-# space). A tier variant — Apple M1 Ultra / M5 Max, H100 PCIe/NVL, a card the
-# table does not list — matches nothing and resolves to None instead of
-# borrowing its family's base-machine price.
+# space). A variant the table does not list — Apple M3 Max, H100 PCIe/NVL —
+# matches nothing and resolves to None instead of borrowing its family's
+# base-machine price.
 PROFILE_ALIASES = {
     "apple_m1": ("apple m1",),
     "apple_m2": ("apple m2",),
@@ -76,6 +99,7 @@ PROFILE_ALIASES = {
                     "rtx 5060 ti", "rtx5060ti", "5060 ti", "5060ti"),
     "h100_sxm": ("nvidia h100 sxm", "h100 sxm"),
     "gb300_nvl72": ("nvidia gb300 nvl72", "gb300 nvl72"),
+    **{name: (name.removeprefix("apple_").replace("_", " "),) for name in APPLE_TIERS},  # "m5 max"
 }
 
 
@@ -101,14 +125,31 @@ def device_names():
 def device_for_profile(name):
     """Resolve a hardware-profile name, profile stem, or DEVICES key to the
     DEVICES key whose exact name it matches. Returns None for anything else —
-    a Max/Ultra tier or a different card variant gets no multiplier rather
-    than a price borrowed from a cheaper machine."""
+    an unlisted tier or card variant gets no multiplier rather than a price
+    borrowed from a cheaper machine."""
     if not isinstance(name, str):
         return None
     low = name.strip().lower()
     if low in DEVICES:
         return low
     return PROFILE_LOOKUP.get(_normalise(name))
+
+
+def basis(name):
+    """What one device's price and watts are, for a receipt's assumptions."""
+    price, watts, _overhead = DEVICES[name]
+    tier = APPLE_TIERS.get(name)
+    return {"price_usd": price, "watts": watts,
+            "basis": f"US launch price of the base {tier[2]}, Apple's maximum wall power" if tier
+            else "approximate street price and power"}
+
+
+def price_note(devices):
+    """One line for a printed table when an Apple tier is in it, else None."""
+    if not set(APPLE_TIERS).intersection(devices):
+        return None
+    return ("Apple Pro, Max and Ultra prices are the US launch price of the base Mac. "
+            "A configuration with more memory costs more per token than shown.")
 
 
 def cost_per_hour_usd(name, amort_hours=AMORTIZATION_HOURS,
@@ -196,6 +237,7 @@ def tco_receipt(rows, refs=DEFAULT_REFS, amort_hours=AMORTIZATION_HOURS,
             "multiplier": ("tokens_per_dollar(device) / tokens_per_dollar(ref), both at "
                            "the device's measured tok/s: a cost-per-hour ratio, the ref's "
                            "own speed is not measured; >1 = device cheaper per hour"),
+            "devices": {name: basis(name) for name in sorted({*refs, *(r["device"] for r in rows)})},
         },
         "refs": list(refs),
         "rows": rows,

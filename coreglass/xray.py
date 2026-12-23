@@ -150,6 +150,7 @@ from coreglass import (
     bench_gates,
     gate,
     guards,
+    kernel_counters,
     locate_error,
     looped_moe,
     metal_counters,
@@ -1166,13 +1167,20 @@ def _cuda_ptxas_sass_text(text, path):
             return out
         return None
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"kernels": len(kernels)}, "timeline": [], "compile": []}
+           "flags": [], "meta": {"kernels": len(kernels)}, "timeline": [], "compile": [], "kernels": []}
     compile_ms_total = 0.0
     static_fail = {"local_spill": 0, "icache": 0, "tcgen05": 0}
     for (name, arch), k in kernels.items():
         label = f"{name} [{arch}]" if arch else name
         spills = k.get("spill_stores", 0) + k.get("spill_loads", 0)
         regs = k.get("registers", 0)
+        # ptxas and cuobjdump print a spill line only next to a register count, and a SASS dump alone has
+        # neither: spills are a measured zero in the first case and unknown in the second
+        resources = k.get("registers") is not None
+        out["kernels"] += kernel_counters.kernel(
+            label, src, registers=k.get("registers"), spill_bytes=spills if resources else None,
+            local_bytes=k.get("lmem"), shared_bytes=k.get("smem"), barriers=k.get("barriers"),
+            instructions=k["sass_instrs"] or None, local_ops=k["sass_local_ops"] if k["sass_instrs"] else None)
         note_bits = []
         for key, lab in (("registers", "regs"), ("smem", "B smem"), ("cmem", "B cmem"),
                          ("lmem", "B lmem"), ("stack_frame", "B stack"),
@@ -1440,6 +1448,7 @@ def _cuda_analyze(d, path):
     unknowns, limitations = [], []
     kernel_facts = []
     static_fail = {"local_spill": 0, "icache": 0, "tcgen05": 0}
+    out["kernels"] = []
     for k in d.get("kernels") or []:
         if not isinstance(k, dict):
             continue
@@ -1457,6 +1466,13 @@ def _cuda_analyze(d, path):
         if occ_pct is None and isinstance(occ, (int, float)):
             occ_pct = occ
         regs = k.get("registers")
+        arch = k.get("arch") or d.get("arch")
+        out["kernels"] += kernel_counters.kernel(
+            f"{name} [{arch}]" if arch else name, src, ident=f"{k.get('name') or k.get('kernel') or name} [{arch}]",
+            registers=regs, spill_ops=kernel_counters.total(k.get("spill_stores"), k.get("spill_loads")),
+            local_bytes=k.get("local_mem_bytes"), occupancy=occ_pct,
+            local_ops=kernel_counters.total(_cuda_inst_count(inst, "local_loads"), _cuda_inst_count(inst, "local_stores")),
+            instructions=_cuda_inst_count(inst, "total_instructions"))
         local_b = k.get("local_mem_bytes") or 0
         if not spills and local_ops:
             out["flags"].append(f"{name}: {local_ops} SASS local-memory ops (loads "
@@ -1766,6 +1782,9 @@ def _cuda_dev_check(d, path):
     if spills:
         out["attribution"].append(_att("gpu", "spill traffic", spills, "spill-ops", src))
     occ = res.get("theoretical_occupancy_pct")
+    out["kernels"] = kernel_counters.kernel(
+        out["meta"]["kernel"] or "kernel", src, registers=regs, occupancy=occ,
+        spill_ops=kernel_counters.total(res.get("spill_stores"), res.get("spill_loads")))
     if occ is not None:
         out["attribution"].append(_att("gpu", "theoretical occupancy", occ, "%", src,
                                        note=res.get("occupancy_limiter")))
@@ -2040,7 +2059,7 @@ def _cuda_tile_ir(d, path):
     out = {"tool": "cuda-xray", "kind": "tile-ir", "attribution": [], "headroom": [],
            "flags": [], "meta": {"cubin": d.get("cubin"), "producer": d.get("producer"),
                                  "target_archs": d.get("target_archs"),
-                                 "kernels": len(kernels)}}
+                                 "kernels": len(kernels)}, "kernels": []}
     targets = [a for a in (d.get("target_archs") or []) if isinstance(a, str)]
     tile_ir_count, archs_seen, unknowns = 0, set(), []
     for k in kernels:
@@ -2051,6 +2070,11 @@ def _cuda_tile_ir(d, path):
             archs_seen.add(arch)
         spills = (k.get("spill_stores") or 0) + (k.get("spill_loads") or 0)
         regs = k.get("registers") or 0
+        out["kernels"] += kernel_counters.kernel(
+            label, src, ident=f"{k.get('name') or name} [{arch}]", registers=k.get("registers"),
+            spill_bytes=kernel_counters.total(k.get("spill_stores"), k.get("spill_loads")),
+            local_bytes=k.get("local_mem_bytes"), local_ops=k.get("sass_local_ops"),
+            shared_bytes=k.get("smem_bytes"), barriers=k.get("barriers"), instructions=k.get("sass_instrs"))
         note_bits = []
         for key, lab in (("registers", "regs"), ("smem_bytes", "B smem"),
                          ("local_mem_bytes", "B lmem"), ("barriers", "barriers"),
@@ -2161,6 +2185,11 @@ def _cuda_safe_kernel(d, path):
                                          "abs-err", src, note=f"reference {ref}"))
 
     res = d.get("resources") or {}
+    gate = zs if isinstance(zs, dict) else {}
+    out["kernels"] = kernel_counters.kernel(
+        d.get("kernel") or "kernel", src, registers=res.get("registers"), shared_bytes=res.get("smem_bytes"),
+        occupancy=res.get("theoretical_occupancy_pct"), local_bytes=gate.get("local_mem_bytes"),
+        spill_bytes=kernel_counters.total(gate.get("spill_stores"), gate.get("spill_loads")))
     if res.get("registers") is not None:
         out["attribution"].append(_att("gpu", "registers", res["registers"], "regs", src))
     if res.get("smem_bytes"):
@@ -2215,6 +2244,10 @@ def _metal_analyze(d, path):
     for f in est.get("bottleneck_flags") or []:
         out["flags"].append(str(f))
     regs = air.get("est_live_regs_32b")
+    out["kernels"] = kernel_counters.kernel(
+        out["meta"]["kernel"] or "kernel", src, registers=regs, max_threads=air.get("pso_max_threads_per_tg"),
+        shared_bytes=air.get("disjoint_tg_peak_bytes", air.get("static_tg_bytes")),
+        scratch_bytes=air.get("private_alloca_bytes"), barriers=air.get("barriers_total"))
     if regs:
         out["attribution"].append(_att(
             "gpu", "live registers (AIR proxy)", regs, "regs32", src,
@@ -3062,13 +3095,14 @@ def _shaderdb(path, rows):
         r["view"] = _shader_view(r)
         r["occupancy"] = (occupancy_amd(r) if r["isa"] == "amd"
                           else occupancy_xe(r) if r["isa"] == "intel" else None)
+    kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)
     rows = rows[:16]
     isas = sorted({r["isa"] for r in dedup.values()})
     out = {"tool": "shaderdb", "kind": "agx/xe-stats", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"shaders": unique, "shown": len(rows), "isas": isas}}
+           "flags": [], "meta": {"shaders": unique, "shown": len(rows), "isas": isas}, "kernels": kernels}
     spill_total = sum(r["view"]["spill"] for r in dedup.values())
     top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
     gpr_max = top_regs["view"]["regs"] if top_regs else 0
@@ -4937,7 +4971,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     ref_list = list(refs or tco.DEFAULT_REFS)
     kw = dict(tco_kw or {})
     attribution, headroom, flags, sources = [], [], [], []
-    tools, timeline, compiled, waterfall, devices = [], [], [], [], []
+    tools, timeline, compiled, waterfall, devices, kernels = [], [], [], [], [], []
     tco_rows = []
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
@@ -4972,6 +5006,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
                          "tool_kind": tool_kind, **row}
                         for row in rec.get("compile", []))
         waterfall.extend({"tool_kind": tool_kind, **row} for row in rec.get("waterfall", []))
+        kernels.extend({"tool_kind": tool_kind, **row} for row in rec.get("kernels", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
@@ -5009,6 +5044,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
     if waterfall:
         report["waterfall"] = waterfall
+    if kernels:
+        report["kernels"] = kernels
     if devices:
         report["devices"] = list(dict.fromkeys(devices))
     if resolved_device is not None or tco_rows:
@@ -5120,8 +5157,10 @@ def _diff_direction(unit, delta, monotonic=False, counter=None):
 
 
 def _diff_key(row):
+    # The unit is part of the key: a row can show registers in one run and spills in the
+    # next, and the difference of the two is not a number of anything.
     return (str(row.get("component")), str(row.get("label")),
-            str(row.get("tool_kind") or row.get("tool")))
+            str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")))
 
 
 def _diff_row(row, prefix):
@@ -5181,7 +5220,8 @@ def _diff_tco(bmap, amap, devices, tco_kw, top):
         return None
     rows.sort(key=lambda r: (-abs(math.log(r["multiplier"])) if r["multiplier"] > 0 else -math.inf,
                              str(r["label"])))
-    assumptions = tco.tco_receipt([], **tco_kw)["assumptions"]
+    assumptions = tco.tco_receipt([s for r in rows for s in (r["before"], r["after"])], refs=(),
+                                  **tco_kw)["assumptions"]
     assumptions["multiplier"] = "tokens_per_dollar(after) / tokens_per_dollar(before), both rates measured"
     return {"prov": "modeled", "assumptions": assumptions, "matched": len(rows), "unpriced": unpriced,
             "rows": rows[:top]}
@@ -5203,6 +5243,8 @@ def _diff_tco_markdown(block):
         lines.append(f"| {_cell(r['label'])} | {device} | {b['tok_s']:g} -> {a['tok_s']:g} | {r['tok_s_pct']:+g}% | "
                      f"{b['tokens_per_dollar']:,.0f} -> {a['tokens_per_dollar']:,.0f} | "
                      f"{r['tokens_per_dollar_pct']:+g}% | x{r['multiplier']:g} | {r['reading']} |")
+    if note := tco.price_note(s["device"] for r in block["rows"] for s in (r["before"], r["after"])):
+        lines += ["", note]
     if block["matched"] > len(block["rows"]):
         lines += ["", f"{block['matched'] - len(block['rows'])} more rows not shown (--top)."]
     if block["unpriced"]:
@@ -5220,6 +5262,9 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     in `after` as `new`, rows only in `before` as `removed`, and per-unit value
     totals. Rows whose value did not move count under `unchanged` and stay out
     of the ranked list; `top` bounds each emitted list.
+
+    Per-kernel compiler counters (registers, spills, occupancy) are compared kernel by
+    kernel in `kernel_counters`; `counter_gate` judges them, `diff_gate` does not.
 
     `devices` is the (before, after) pair of TCO devices or hardware profiles;
     without it each side's own device metadata is used. A priced diff gains a
@@ -5285,6 +5330,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     # it does not rank into the top N printed rows.
     worst = _gate_worst(deltas)
     counters = metal_counters.compare(before, after)
+    compiled = kernel_counters.compare(before, after, top)
     return {"schema": DIFF_SCHEMA,
             "before": {"tools": before.get("tools", []), "sources": before.get("sources", []),
                        "skipped": before.get("skipped", [])},
@@ -5301,6 +5347,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             "value_totals": totals,
             **({"metal_counters": counters} if counters else {}),
+            **({"kernel_counters": compiled} if compiled else {}),
             **({"tco": tco_block} if tco_block else {})}
 
 
@@ -5335,6 +5382,18 @@ def diff_gate(d):
     return None if g is None else (g["pct_over_before"], g["row"])
 
 
+def counter_gate(d):
+    """(counters compared at all, the worst `worse` counter as (how far, row) or None) of a diff, over
+    the per-kernel compiler counters and the measured Metal ones. See `kernel_counters.worse_by`."""
+    compiled, measured = d.get("kernel_counters") or {}, d.get("metal_counters") or []
+    rows = [compiled["gate_worst"]] if compiled.get("gate_worst") else []
+    rows += [{"kernel": s["scope"] or s["tool_kind"], **r} for s in measured for r in s["rows"]
+             if r["change"] == "worse"]
+    worst = max(rows, key=kernel_counters.worse_by, default=None)
+    return (bool(compiled.get("compared") or measured),
+            None if worst is None else (kernel_counters.worse_by(worst), worst))
+
+
 def diff_markdown(d, title="xray diff"):
     """The before/after diff as a markdown table: ranked value deltas with
     their direction tag, then the new and removed rows and the per-unit totals."""
@@ -5343,6 +5402,7 @@ def diff_markdown(d, title="xray diff"):
     tools_a = ", ".join(d["after"].get("tools") or []) or "?"
     lines.append(f"before: {tools_b}  |  after: {tools_a}")
     lines += metal_counters.compare_markdown(d.get("metal_counters") or [])
+    lines += kernel_counters.compare_markdown(d.get("kernel_counters"))
     lines += _diff_tco_markdown(d.get("tco"))
     lines.append("")
     lines.append("| delta | direction | unit | component | label | before | after | share delta |")
@@ -5452,6 +5512,8 @@ def markdown(report, title="xray"):
                          f"${r.get('cost_per_hour_usd')}/hr | {tpd_s} | " + " | ".join(mults) +
                          f" | {_cell(r.get('label'))} | `{r.get('src')}` |")
         lines.append("")
+        if note := tco.price_note(r.get("device") for r in tco_block["rows"]):
+            lines += [note, ""]
     if report["timeline"]:
         show = lambda v, unit="": "–" if v is None else f"{v:g}{unit}"
         lines.append("## Timeline")

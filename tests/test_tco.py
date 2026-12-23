@@ -33,6 +33,12 @@ class CostModel(unittest.TestCase):
         self.assertGreater(tco.cost_per_hour_usd("gb300_nvl72"),
                            tco.cost_per_hour_usd("h100_sxm"))
 
+    def test_apple_tiers_cost_more_the_larger_the_chip(self):
+        for tiers in (("m1", "m1_max", "m1_ultra"), ("m2", "m2_pro", "m2_max", "m2_ultra"), ("m4_pro", "m4_max"),
+                      ("m5", "m5_pro", "m5_max", "m5_ultra")):
+            costs = [tco.cost_per_hour_usd(f"apple_{t}") for t in tiers]
+            self.assertEqual(costs, sorted(set(costs)), tiers)
+
     def test_unknown_device_is_refused(self):
         with self.assertRaises(ValueError):
             tco.cost_per_hour_usd("a100")
