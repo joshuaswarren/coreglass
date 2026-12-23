@@ -44,7 +44,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
 | Does each stream decode the same in a mixed batch as alone, across joins and leaves? | `coreglass batch-parity receipt.json` (`--tol-nats X` gates logprobs; exit 1 on findings, also when no join or no leave was crossed) |
-| Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger) or `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0 tensors; exit 1 on findings) |
+| Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger), `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors), `coreglass requant-audit exl3-dir` (EXL3 bits against their labels), or either with `--before earlier-copy` (exit 1 on findings) |
 | Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
 | matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |

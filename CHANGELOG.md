@@ -19,6 +19,14 @@
   rescale, and sealed KV pages or tensors whose format, scale or digest changed
   between checkpoints. It reads receipts and the Q8_0 tensors of a GGUF file, and
   `--resident-bytes` compares the weights an engine holds with the file.
+- `requant-audit` reads more model files. In GGUF it reads Q4_K, IQ4_XS and
+  IQ4_NL tensors as well as Q8_0: it finds Q8_0 codes that came from Q4_K or
+  from the IQ4 table, which it names, and Q4_K or IQ4 codes that came from 2 or
+  3 bits. In safetensors it reads the bits of each EXL3 trellis from its shape
+  and compares them with `quantization_config.json` and `config.json`.
+  `--before` compares every tensor with an earlier copy of the file, by type,
+  shape and SHA-256, which also shows a rewrite at the same width. `--blocks`
+  now counts blocks of 32 codes for every type.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32
@@ -27,6 +35,8 @@
 - `race-diverge` compares a kernel's isolated gain with the whole decode.
 - `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
 - `cache-place` judges buffer placement searches and reads L2 eviction policies.
+- `xray` reads the op timings of llama.cpp's Vulkan backend (`GGML_VK_PERF_LOGGER=1`):
+  GPU time per op, GFLOP/s and GB/s per matmul shape, and the fixed cost of a dispatch.
 - `jitter-race` looks for a missing barrier with random thread delays.
 - `budget-cdf` compares the attempts that two models solve within a token budget, and
   reports when a task subset changes which model leads.
@@ -80,6 +90,9 @@
 
 ### Fixed
 
+- `xray` flags a `memory_probe` that is text, a number or a list instead of
+  crashing the whole parse with an `AttributeError`; its rows are simply
+  absent.
 - `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
@@ -121,6 +134,10 @@
   instead of being stolen by the Wave32/Wave64 mode test that ran first
   (exact-key match, plural keys fall through to the stat map).
 
+- `xray --audit-gguf` knows NVFP4, Q1_0, Q2_0, F8_E4M3 and PTQ1_0. It gave a file of
+  NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
+  mixed file. A type it does not know is now a warning, and such a file is not
+  ranked against others. `requant-audit --resident-bytes` accepts these types too.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
