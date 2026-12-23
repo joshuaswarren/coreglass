@@ -1120,7 +1120,8 @@ def main(argv=None):
                                     "attribution, roofline headroom, timelines and compile statistics from "
                                     "profiler receipts (cuda-xray, metal-xray and cpu-xray JSON, AGX/Xe shaderdb "
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
-                                    "timeline/compile-stat receipts, ane-run timings, mil-hwxc plans and benchmarks)")
+                                    "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
+                                    "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")

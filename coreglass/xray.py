@@ -126,6 +126,9 @@ Compile statistics:
                        manifest — per-program op/task-descriptor/byte counters
                        and the package's dispatch plan
   mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
+  pipeline statistics  VK_KHR_pipeline_executable_properties as llama.cpp
+                       (GGML_VK_PIPELINE_STATS) or fossilize-replay
+                       (--enable-pipeline-stats) prints it
   hk frame anatomy     an HK_FRAME_ANATOMY log (Honeykrisp sampled submits):
                        compute-stream NAX matrix flags, per-program
                        instr/gpr/spill counters, stream timings
@@ -154,6 +157,7 @@ from coreglass import (
     locate_error,
     looped_moe,
     metal_counters,
+    pipeline_stats,
     roofline,
     tco,
 )
@@ -2840,15 +2844,7 @@ _RADV_FIELD = re.compile(r"^([A-Za-z][A-Za-z0-9 _-]*?):\s*(.+?)\s*$")
 # keys. The hashes are not counters and stay out. "Subgroups per SIMD" is the
 # per-SIMD occupancy cap and maps to the shared max_waves note field; the ACO
 # rows (Instructions to VOPD) carry the instruction mix and the static cost model.
-_RADV_KEY = {"SGPRs": "sgprs", "VGPRs": "vgprs", "Spilled SGPRs": "spilled_sgprs",
-             "Spilled VGPRs": "spilled_vgprs", "Code size": "code_size",
-             "LDS size": "lds", "Scratch size": "scratch",
-             "Subgroups per SIMD": "max_waves", "Instructions": "instrs", "Copies": "copies",
-             "Branches": "branches", "Latency": "latency", "Inverse Throughput": "inv_throughput",
-             "VMEM Clause": "vmem_clauses", "SMEM Clause": "smem_clauses", "Pre-Sched SGPRs": "presched_sgprs",
-             "Pre-Sched VGPRs": "presched_vgprs", "VALU": "valu", "SALU": "salu", "VMEM": "vmem",
-             "SMEM": "smem", "VOPD": "vopd",
-             "Combined inputs": "inputs", "Combined outputs": "outputs"}
+_RADV_KEY = pipeline_stats.KEYS["amd"]
 # RADV_DEBUG=shaders additionally emits a header between the optional name
 # line and the stats block: "shader: MESA_SHADER_*", "source_blake3: {...}",
 # "workgroup_size: x, y, z", "num_ssbos: n" (radv_shader.c dump path). Those
@@ -3035,18 +3031,19 @@ def occupancy_xe(r):
 
 def _shader_view(r):
     """One shader's spill and register numbers in its own ISA's terms. RADV counts spilled registers per subgroup
-    and keeps SGPRs and VGPRs apart (different register files: never summed); AGX and Intel count spill and fill
-    instructions; Intel's register count is its GRF allocation."""
+    and keeps SGPRs and VGPRs apart (different register files: never summed); AGX, Intel and NVIDIA count spill and
+    fill instructions; Intel's register count is its GRF allocation. `spill_known` is False when the driver reported
+    no spill counter at all: zero is then not a measurement."""
     f, isa = r["fields"], r.get("isa", "agx")
     if isa == "amd":
         sv, ss = f.get("spilled_vgprs", 0), f.get("spilled_sgprs", 0)
-        return {"spill": sv + ss, "spill_unit": "spilled regs",
+        return {"spill": sv + ss, "spill_unit": "spilled regs", "spill_known": "spilled_vgprs" in f,
                 "spill_note": f"{sv} spilled VGPRs / {ss} spilled SGPRs" if sv or ss else None,
                 "regs": f.get("vgprs", 0), "regs_unit": "vgprs",
                 "regs_note": f"{f.get('vgprs', 0)} VGPRs / {f.get('sgprs', 0)} SGPRs" if "vgprs" in f else None}
     spills, fills = f.get("spills", 0), f.get("fills", 0)
     regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
-    return {"spill": spills + fills, "spill_unit": "spill-ops",
+    return {"spill": spills + fills, "spill_unit": "spill-ops", "spill_known": "spills" in f,
             "spill_note": f"{spills} spills / {fills} fills" if spills or fills else None,
             "regs": regs, "regs_unit": unit, "regs_note": f"{regs} {unit}" if regs else None}
 
@@ -3071,7 +3068,9 @@ _SHADER_NOTES = (("alu", "alu"), ("fscib", "fscib"), ("ic", "ic"), ("valu", "VAL
                  ("texture_operations", "texture ops"),
                  ("latency", "latency cycles"), ("inv_throughput", "inverse throughput"), ("sends", "sends"),
                  ("cycles", "cycles"), ("uniforms", "uniforms"), ("threads", "threads"),
-                 ("preamble_inst", "preamble inst"), ("max_waves", "max waves"), ("lds", "B LDS"),
+                 ("preamble_inst", "preamble inst"), ("max_waves", "max waves"), ("max_warps", "max warps"),
+                 ("reg_spills", "spills to other registers"), ("reg_fills", "fills from other registers"),
+                 ("lds", "B LDS"),
                  ("code_size", "B code"),
                  ("workgroup_memory_size", "B workgroup mem"), ("max_live_registers", "max live regs"),
                  ("vrt_size", "B VRT"), ("vrt_threads", "vrt threads"),
@@ -3130,18 +3129,28 @@ def _shaderdb(path, rows):
         elif r["isa"] == "agx" and v["regs"] >= 64:
             out["flags"].append(f"{label}: {v['regs']} gprs at zero spills — near the AGX occupancy edge")
     if unique:
-        spill_free = sum(1 for r in dedup.values() if not r["view"]["spill"])
-        out["meta"].update({"max_gprs": gpr_max, "max_scratch_bytes": scratch_max,
-                            "total_spill_ops": spill_total})
+        # a shader whose driver reports no spill counter is not spill-free, it is unknown
+        known = [r for r in dedup.values() if r["view"]["spill_known"]]
+        spill_free = sum(1 for r in known if not r["view"]["spill"])
+        has_scratch = any("scratch" in r["fields"] for r in dedup.values())
+        out["meta"]["max_gprs"] = gpr_max
+        if has_scratch:
+            out["meta"]["max_scratch_bytes"] = scratch_max
+        if known:
+            out["meta"]["total_spill_ops"] = spill_total
+        if len(known) < unique:
+            out["evidence"] = {"unknowns": [{"what": "spill counters the driver did not report",
+                                             "values": [r["stage"] for r in dedup.values()
+                                                        if not r["view"]["spill_known"]][:16]}]}
         alu_total = sum(r["fields"].get("alu", 0) for r in dedup.values())
         instr_total = sum(r["fields"].get("instrs", r["fields"].get("instructions", 0))
                           for r in dedup.values() if r["fields"].get("alu"))
         spill_unit = "spilled regs" if isas == ["amd"] else "ops"
-        out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit in (
-            ("unique shaders", unique, "shaders"), ("spill-free shaders", spill_free, "shaders"),
-            ("spill and fill ops, all shaders", spill_total, spill_unit),
-            ("largest register count", gpr_max, top_regs["view"]["regs_unit"]),
-            ("largest scratch", scratch_max, "B"))]
+        out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit, reported in (
+            ("unique shaders", unique, "shaders", True), ("spill-free shaders", spill_free, "shaders", known),
+            ("spill and fill ops, all shaders", spill_total, spill_unit, known),
+            ("largest register count", gpr_max, top_regs["view"]["regs_unit"], True),
+            ("largest scratch", scratch_max, "B", has_scratch)) if reported]
         if alu_total:
             out["compile"].append(_comp("shader", "ALU instructions, all shaders",
                                         alu_total, "instrs", src))
@@ -3161,15 +3170,27 @@ def _shaderdb(path, rows):
                     "occupancy below 50%", round(100.0 * below / len(occ_rows), 1),
                     100.0, "%", src, prov="modeled",
                     note=f"{below} of {len(occ_rows)} shaders below 50% theoretical occupancy"))
-        out["headroom"].append(_head(
-            "spill-free shader share", 100.0 * spill_free / unique,
-            100.0, "%", src, prov="modeled",
-            note="share of unique captured shaders with zero spill/fill ops"))
+        if known:
+            out["headroom"].append(_head(
+                "spill-free shader share", 100.0 * spill_free / len(known),
+                100.0, "%", src, prov="modeled",
+                note="share of unique captured shaders with zero spill/fill ops"))
         if alu_total and instr_total:
             out["headroom"].append(_head(
                 "ALU instruction share", 100.0 * alu_total / instr_total,
                 100.0, "%", src, prov="measured",
                 note="ALU ops as a share of all instructions across captured shaders"))
+    return out
+
+
+def _pipeline_stats(path, found):
+    """`pipeline_stats.parse` output: the same shader rows as a Mesa shaderdb log, named by pipeline."""
+    out = _shaderdb(path, found["rows"])
+    out.update(tool="vulkan", kind="pipeline-stats", flags=found["flags"] + out["flags"])
+    out["meta"]["source"] = found["source"]
+    if found["unmapped"]:
+        out.setdefault("evidence", {}).setdefault("unknowns", []).append(
+            {"what": "statistics coreglass has no counter for", "values": found["unmapped"]})
     return out
 
 
@@ -4874,6 +4895,9 @@ def parse(path):
                 return _sushi_timeline(records, bad, path)
             if any("counter-value" in r and "event" in r for r in records[:50]):
                 return _perf_stat(_perf_json_rows(records), path)
+    pipelines = pipeline_stats.parse(text)
+    if pipelines:
+        return _pipeline_stats(path, pipelines)
     perf = _perf_stat_text(text, path)
     if perf:
         return perf

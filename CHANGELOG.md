@@ -16,6 +16,10 @@
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
+- `xray` reads Vulkan pipeline statistics as llama.cpp (`GGML_VK_PIPELINE_STATS`)
+  and `fossilize-replay --enable-pipeline-stats` print them: registers, spills,
+  scratch and cycles per named pipeline, for RADV, Intel, Honeykrisp and NVIDIA.
+  A shader whose driver reports no spill counter no longer counts as spill-free.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
   prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
