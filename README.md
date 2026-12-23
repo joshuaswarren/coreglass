@@ -887,6 +887,47 @@ coreglass jitter-race --cmd './bench --kernel new' --control './bench --kernel n
 - `jitter-race` sets `COREGLASS_JITTER_SEED` and `COREGLASS_JITTER_NS`; your kernel must turn them into delays. It says
   `no-race-seen` only when the same delays break the control. Otherwise a pass is `unproven`.
 
+## Self-speculative decoding passes
+
+`coreglass fused-pass` shows how many next-round drafts one verify-and-draft pass can carry (Workbook #328). The method is
+FuseSpec ([arXiv 2612.37709](https://arxiv.org/abs/2612.37709)): one pass over the target model verifies a proposal and
+drafts the next one from `M` likely prefixes. More drafts give a longer acceptance length (tau) but a slower pass.
+
+```sh
+# Without a GPU: where each bundled GPU stops being memory-bound, for M 1-8, 1-8 requests and 1K-32K of context.
+coreglass fused-pass model model.gguf --device m5-max --device gb10 --device rx9070
+
+# Measure your engine. The command reads COREGLASS_FUSED_M, _REQUESTS, _CONTEXT and _PROPOSAL and prints one line
+# {"round_ms": 14.2, "tau": 3.9}. A cell that fails is recorded and the sweep goes on.
+coreglass fused-pass run --cmd './bench-fused' --device 'M5 Max' --model Qwen3.5-9B --baseline --out m5.json
+
+# Compare devices, and print every M.
+coreglass fused-pass report m5.json gb10.json --curves
+
+# Throughput ceilings of another GPU, with the tau you measured.
+coreglass fused-pass model model.gguf --device gb10 --tau m5.json
+```
+
+The points of Figure 3 of the paper (Qwen3-14B, GB200), from `tests/fixtures/fused-pass/fusespec-fig3.json`:
+
+```text
+context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s each  tok/s all
+   1024         1        4  stairs      3, 6, 8          M=8      M=2        1372       1372
+  the longest tau is not the fastest in 1 of 1 rows. Largest loss: context 1024, 1 request, where M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s
+```
+
+- **Ridge M** is the last `M` whose pass stays within 15% (`--ridge-pct`) of the fastest pass at a smaller `M`, the rule
+  of `guard spec-cliff`. A `+` means that the sweep ended before the limit.
+- A **step** of 3% or less is free (`--free-pct`), a larger one is paid. A paid step that costs at least twice the step
+  before it is a **cliff**. A curve is `flat`, `stairs` or a `ramp`, where every draft is paid. A step inside the spread of
+  repeated runs counts as neither.
+- **Hybrid models** (Gated DeltaNet, such as Qwen3.5 and Qwen3.8) keep a recurrent state for each draft, while all drafts
+  share one KV cache. In Figure 9 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
+  state and the request count from which it alone makes the first extra draft paid.
+- `fused-pass model` gives floors from peak rates, not predictions. It does not model kernel launches or the shapes a
+  kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
+- The command exits `1` when the sweep has holes or failed cells.
+
 ## Solve rate within a token budget
 
 `coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of
