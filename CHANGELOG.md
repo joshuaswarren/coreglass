@@ -4,6 +4,9 @@
 
 ### Added
 
+- The app has a **Token budget** screen for `budget-cdf`. It draws the solve
+  curves of both models and shows each sign flip above them, also a flip in the
+  token costs, which has no row in the table.
 - `attn-grad` reads the peak memory of an attention backward pass at a short and
   a long length and says whether the pass holds a full score matrix, and how many
   at least. It compares the gradient of each batch slice with the gradient of a
@@ -96,6 +99,9 @@
   `waterfall` list (40 time slices per kernel), checked by `--validate`.
 - `xray --context-meter MODEL [--context N] [--memory-gb GIB]`: weights plus KV
   cache against memory, and the largest context that fits.
+- The app has a form for every command and option (**Tools**, `/`), screens for shader
+  counters, attention gradients and batch parity, and cost, and a list of the receipt
+  types. A test fails when the CLI has something that the app lacks.
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
@@ -145,6 +151,10 @@
   Perfetto exports. `gpu.wait*` and `gpu.idle` no longer count as GPU busy.
 - `xray` on a metal-xray stream report names each variant of a Metal 4 kernel by
   its function constants when the kernel appears more than once.
+- In the app, an X-Ray report closed by itself within a second, and a diff left out the
+  kernel counters and the values of new and removed rows. The name of a capture could
+  run as code when its report was opened. A target that is offline no longer starts a
+  live view, and a receipt that is gone gives a message.
 - `xray --context-meter` on macOS used total RAM as the limit unless
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
