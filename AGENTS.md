@@ -25,6 +25,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Header-only quant check (<2s): crushed bookends, IQ4_XS attn, BF16 lm_head | `coreglass inspect-quant <gguf-or-model-dir>` (exit 1 on findings) |
 | GGUF QAT/metadata, RMSNorm canary, NVFP4 embed scale (header-only) | `coreglass inspect-gguf [FILE.gguf]` |
 | Per-layer KV certificate fallback-rate + warm/priming break-even probe, 10b-K/6b-V tile bytes | `coreglass kv-cert-probe <telemetry.json>` (exit 1 on findings) |
+| Which imported KV rows a receiver should recompute and keep (AttuneKV), and what the eviction costs | `coreglass attunekv event.json` or `--demo SEED` (`--recompute B`, `--retention RHO`, `--sweep`; exit 1 on findings) |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, Vulkan pipeline statistics from llama.cpp or Fossilize, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
 | Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine; `hf:zai-org/GLM-5.4` needs only the config) |
@@ -42,6 +43,8 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
 | Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
+| Does each stream decode the same in a mixed batch as alone, across joins and leaves? | `coreglass batch-parity receipt.json` (`--tol-nats X` gates logprobs; exit 1 on findings, also when no join or no leave was crossed) |
+| Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger) or `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0 tensors; exit 1 on findings) |
 | Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
 | matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |
