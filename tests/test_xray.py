@@ -3097,14 +3097,20 @@ class V03Diagnostics(unittest.TestCase):
                 self.assertIn("miss_ratio_m", " ".join(rec["flags"]))
 
     def test_cpu_xray_stream_bandwidth_must_be_a_number_above_zero(self):
-        # each of these printed as a measured bandwidth: "True GB/s", "-3 GB/s", "nan GB/s"
-        for bad in ("120.5", -3, True, float("nan"), [120.5]):
+        # most of these printed as a measured bandwidth ("True GB/s", "-3 GB/s", "nan GB/s"), and 0 was dropped silently
+        for bad in ("120.5", -3, True, float("nan"), [120.5], 0, 0.0, False, "", []):
             doc = dict(CPU_XRAY, memory_probe=dict(CPU_XRAY["memory_probe"], stream_read_gbs=bad))
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
                 rec = xray.parse(write(tmp, "cpu.json", doc))
                 self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
                 self.assertIn("stream_read_gbs", " ".join(rec["flags"]))
 
+    def test_cpu_xray_without_a_stream_bandwidth_has_no_flag_for_it(self):
+        for probe in ({}, {"stream_read_gbs": None}, None):
+            with self.subTest(probe=probe), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", dict(CPU_XRAY, memory_probe=probe)))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertNotIn("stream_read_gbs", " ".join(rec["flags"]))
 
     def test_v03_schemas_reach_report_and_markdown(self):
         with tempfile.TemporaryDirectory() as tmp:

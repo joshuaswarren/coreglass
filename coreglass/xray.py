@@ -2723,7 +2723,7 @@ def _cpu_xray(d, path):
         out["meta"]["counter_source"] = host["counter_source"]
     probe = d.get("memory_probe") or {}
     gbs = _positive(probe.get("stream_read_gbs"))
-    if probe.get("stream_read_gbs") and gbs is None:
+    if probe.get("stream_read_gbs") is not None and gbs is None:
         out["flags"].append(f"memory probe stream_read_gbs {probe['stream_read_gbs']!r} is not a bandwidth above 0; "
                             "the probe is not reported")
     if gbs:
