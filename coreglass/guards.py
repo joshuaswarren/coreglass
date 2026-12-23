@@ -2232,6 +2232,16 @@ _REDUNDANT_FRACTION = 0.5
 _TIMER_DIVERGENCE = 0.05   # event-vs-HW-timer split above 5% flags
 
 
+def _trace_kernels(trace):
+    """The kernel rows of a trace, or None when it is malformed. No kernels at all is an empty trace."""
+    kernels = (trace.get("kernels") or []) if isinstance(trace, dict) else None
+    ok = isinstance(kernels, list) and all(isinstance(k, dict) for k in kernels)
+    return kernels if ok else None
+
+
+_MALFORMED_TRACE = 'malformed trace: expected {"kernels": [{"name": ...}, ...]} — nothing was checked'
+
+
 def dequant_redundancy_guard(trace) -> tuple[bool, list[str]]:
     """Workbook #262: a dequant kernel whose decompressed output the following
     matmul re-reads pays the weight volume twice — the fused path needs one
@@ -2243,15 +2253,21 @@ def dequant_redundancy_guard(trace) -> tuple[bool, list[str]]:
                          "timer_ms": {"event": .., "hw": ..}?}, ...]}.
     """
     findings = []
-    kernels = (trace.get("kernels") or []) if isinstance(trace, dict) else []
+    kernels = _trace_kernels(trace)
+    if kernels is None:
+        return False, [_MALFORMED_TRACE]
+    for k in kernels:
+        timers = k.get("timer_ms") if isinstance(k.get("timer_ms"), dict) else {}
+        for field, v in (("output_bytes", k.get("output_bytes")), ("weight_bytes", k.get("weight_bytes")),
+                         ("timer_ms.event", timers.get("event")), ("timer_ms.hw", timers.get("hw"))):
+            if v is not None and not (_num(v) and v >= 0):
+                findings.append(f"{k.get('name')}: {field} {v!r} is not a finite non-negative number")
     for prev, cur in pairwise(kernels):
         if not (_DEQUANT_RE.search(str(prev.get("name") or ""))
                 and _MATMUL_RE.search(str(cur.get("name") or ""))):
             continue
         out_b, w_b = prev.get("output_bytes"), cur.get("weight_bytes")
-        if not (isinstance(out_b, (int, float)) and not isinstance(out_b, bool)
-                and isinstance(w_b, (int, float)) and not isinstance(w_b, bool)
-                and out_b > 0 and w_b > 0):
+        if not (_num(out_b) and _num(w_b) and out_b > 0 and w_b > 0):
             continue
         if out_b >= _REDUNDANT_FRACTION * w_b:
             findings.append(
@@ -2259,14 +2275,12 @@ def dequant_redundancy_guard(trace) -> tuple[bool, list[str]]:
                 f"{out_b / (1 << 20):.1f} MiB that {cur.get('name')} re-reads "
                 f"({out_b / w_b:.2f}x the weight volume) — the fused "
                 f"dequantize-in-registers path needs one weight read")
-    for k in kernels or []:
+    for k in kernels:
         timers = k.get("timer_ms")
         if not isinstance(timers, dict):
             continue
         event, hw = timers.get("event"), timers.get("hw")
-        if not (isinstance(event, (int, float)) and not isinstance(event, bool)
-                and isinstance(hw, (int, float)) and not isinstance(hw, bool)
-                and max(event, hw) > 0):
+        if not (_num(event) and _num(hw) and min(event, hw) >= 0 and max(event, hw) > 0):
             continue
         if abs(event - hw) / max(event, hw) > _TIMER_DIVERGENCE:
             findings.append(
@@ -2297,8 +2311,10 @@ def lora_fusion_break_guard(layer) -> tuple[bool, list[str]]:
     layer: {"kernels": [{"name", "bytes"?}, ...]} for one layer's launches, in order.
     """
     findings = []
-    kernels = layer.get("kernels") if isinstance(layer, dict) else None
-    names = [str(k.get("name") or "") for k in kernels or []]
+    kernels = _trace_kernels(layer)
+    if kernels is None:
+        return False, [_MALFORMED_TRACE]
+    names = [str(k.get("name") or "") for k in kernels]
     for i, name in enumerate(names[:-1]):
         if not (_DEQUANT_RE.search(name) and i + 1 < len(names)
                 and _RECAST_RE.search(names[i + 1])):

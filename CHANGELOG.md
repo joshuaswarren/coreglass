@@ -69,6 +69,15 @@
 
 ### Fixed
 
+- `inspect-gguf` read most `general.file_type` numbers from 9 up wrongly, so real
+  Q5_K_M and Q6_K files failed as mislabeled. It also failed Q4_K expert stacks,
+  and did not know the NVFP4 tensor type.
+- `roofline --model` counts the KV cache of a GGUF file without `key_length`, knows
+  the TQ1_0, TQ2_0 and NVFP4 tensor types, and refuses corrupt metadata cleanly.
+- `guard dequant-roofline` and `guard lora-fusion-break` passed or crashed on a
+  malformed trace. They now report it, and byte counts or timers that cannot be.
+- `eval` names each malformed or unusable headroom row instead of stopping or
+  leaving it out.
 - `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.

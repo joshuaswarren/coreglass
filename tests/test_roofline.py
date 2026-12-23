@@ -57,3 +57,15 @@ class Roofline(unittest.TestCase):
             roofline.calculate(self.profile, 1, 1, stages=1)
         with self.assertRaises(ValueError):
             roofline.calculate(self.profile, 1, 1, measured_ms=0)
+
+    def test_model_bounds_units(self):
+        stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 9e9,
+                 "per_token_params": 5e9, "kv_bytes_per_token": 1e6}
+        r = roofline.model_bounds(self.profile, stats, context=1000)
+        # decode: 10 GB at 100 GB/s = 100 ms; prefill: 1e13 FLOP at 2 TFLOP/s = 5 s
+        self.assertEqual(r["decode"]["bound"], "memory")
+        self.assertAlmostEqual(r["decode"]["floor_ms"], 100)
+        self.assertAlmostEqual(r["decode"]["tps_ceiling"], 10)
+        self.assertEqual(r["prefill"]["bound"], "compute")
+        self.assertAlmostEqual(r["prefill"]["floor_ms"], 5000)
+        self.assertAlmostEqual(r["prefill"]["tps_ceiling"], 200)

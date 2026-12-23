@@ -1107,6 +1107,31 @@ class DequantRoofline(unittest.TestCase):
         self.assertEqual(guards.dequant_redundancy_guard({"kernels": [{"name": "x"}]}), (True, []))
         self.assertEqual(guards.dequant_redundancy_guard({}), (True, []))
 
+    def test_malformed_trace_is_a_finding_not_a_clean_pass(self):
+        for trace in ([1], {"kernels": {"name": "x"}}, {"kernels": ["x", {"name": "gemm"}]}):
+            with self.subTest(trace=trace):
+                for guard in (guards.dequant_redundancy_guard, guards.lora_fusion_break_guard):
+                    ok, findings = guard(trace)
+                    self.assertFalse(ok)
+                    self.assertIn("malformed trace", findings[0])
+
+    def test_impossible_measurements_are_findings(self):
+        for kernel in ({"output_bytes": float("nan")}, {"weight_bytes": -1}, {"output_bytes": "40"},
+                       {"timer_ms": {"event": float("inf"), "hw": 1.0}},
+                       {"timer_ms": {"event": -1.0, "hw": 1.0}}):
+            with self.subTest(kernel=kernel):
+                ok, findings = guards.dequant_redundancy_guard({"kernels": [{"name": "k", **kernel}]})
+                self.assertFalse(ok)
+                self.assertEqual(len(findings), 1)
+                self.assertIn("not a finite non-negative number", findings[0])
+
+    def test_redundancy_threshold_is_half_the_weight_volume(self):
+        for out_b, clean in ((49, True), (50, False)):
+            with self.subTest(out_b=out_b):
+                ok, _ = guards.dequant_redundancy_guard({"kernels": [
+                    {"name": "requant_row", "output_bytes": out_b}, {"name": "gemm", "weight_bytes": 100}]})
+                self.assertEqual(ok, clean)
+
     def test_cli_dequant_roofline(self):
         import io
         from contextlib import redirect_stdout

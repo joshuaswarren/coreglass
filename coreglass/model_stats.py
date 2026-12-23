@@ -40,8 +40,8 @@ GGML_TYPES = {
     20: ("IQ4_NL", 32, 18), 21: ("IQ3_S", 256, 110), 22: ("IQ2_S", 256, 82),
     23: ("IQ4_XS", 256, 136), 24: ("I8", 1, 1), 25: ("I16", 1, 2),
     26: ("I32", 1, 4), 27: ("I64", 1, 8), 28: ("F64", 1, 8),
-    29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 32: ("TQ1_0", 256, 54),
-    33: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17),
+    29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54),
+    35: ("TQ2_0", 256, 66), 39: ("MXFP4", 32, 17), 40: ("NVFP4", 64, 36),
 }
 
 _GGUF_SCALARS = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2),
@@ -73,6 +73,8 @@ _EXPERT_HINTS = ("_exps", ".experts.")
 def _string(buf, pos):
     (n,) = struct.unpack_from("<Q", buf, pos)
     pos += 8
+    if n > len(buf) - pos:
+        raise struct.error("string runs past the buffer")  # gguf_header reads a larger window, then refuses
     return buf[pos:pos + n].decode("utf-8", "replace"), pos + n
 
 
@@ -149,6 +151,8 @@ def gguf_header(path):
             buf = fh.read(size)
             try:
                 return _gguf_parse(buf, path)
+            except RecursionError:
+                raise StatsError(f"{path.name}: GGUF metadata arrays nested too deep") from None
             except struct.error:
                 if len(buf) < size or size >= _GGUF_HEAD_MAX:
                     raise StatsError(
@@ -242,6 +246,8 @@ def _gguf_stats(path):
     if isinstance(kv_list, list):
         dims["kv_heads"] = max(kv_list) if kv_list else None
     hidden = dims.get("hidden")
+    if dims["head_dim"] is None and hidden and dims["heads"]:
+        dims["head_dim"] = hidden // dims["heads"]  # what llama.cpp assumes without key_length
     emb = next((t for t in header["tensors"]
                 if t["name"] == "token_embd.weight"), None)
     if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:

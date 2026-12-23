@@ -132,6 +132,33 @@ class GgufStats(unittest.TestCase):
             with self.assertRaises(model_stats.StatsError):
                 model_stats.model_stats(self.write(tmp, blob))
 
+    def test_corrupt_metadata_refuses_cleanly(self):
+        head = b"GGUF" + struct.pack("<IQQ", 3, 0, 1)
+        for label, body in (("u64 string length", struct.pack("<Q", 2**64 - 1)),
+                            ("nested arrays", _gguf_string("k") + struct.pack("<I", 9)
+                             + struct.pack("<IQ", 9, 1) * 5000)):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                with self.assertRaises(model_stats.StatsError):
+                    model_stats.model_stats(self.write(tmp, head + body))
+
+    def test_ternary_and_nvfp4_ids_follow_ggml_h(self):
+        # ggml.h: TQ1_0=34, TQ2_0=35, NVFP4=40; 32 and 33 were removed Q4_0 repacks
+        for type_id, size in ((34, 4 * 54), (35, 4 * 66), (40, 16 * 36)):
+            with self.subTest(type_id=type_id), TemporaryDirectory() as tmp:
+                stats = model_stats.model_stats(self.write(tmp, make_gguf({}, [("w", (256, 4), type_id)])))
+                self.assertEqual((stats["weight_bytes"], stats["unmodeled"]), (size, []))
+        for type_id in (32, 33):
+            with self.subTest(type_id=type_id), TemporaryDirectory() as tmp:
+                stats = model_stats.model_stats(self.write(tmp, make_gguf({}, [("w", (256, 4), type_id)])))
+                self.assertEqual((stats["weight_bytes"], len(stats["unmodeled"])), (0, 1))
+
+    def test_kv_head_dim_defaults_to_embedding_over_heads(self):
+        md = {k: v for k, v in QWEN_MD.items() if not k.endswith("key_length")}
+        with TemporaryDirectory() as tmp:
+            stats = model_stats.model_stats(self.write(tmp, make_gguf(md, [("w", (4,), 0)])))
+        # K and V * 4 layers * 2 KV heads * (256 / 8) per head * 2 bytes
+        self.assertEqual(stats["kv_bytes_per_token"], 2 * 4 * 2 * 32 * 2)
+
     def test_vocab_from_embedding_table(self):
         md = {"general.architecture": (8, "llama"),
               "llama.embedding_length": (4, 8),

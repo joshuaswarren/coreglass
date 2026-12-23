@@ -213,6 +213,72 @@ class GgufInspect(unittest.TestCase):
         self.assertEqual(header["metadata"]["tokenizer.blob"], huge)
         self.assertEqual(len(header["tensors"]), 1)
 
+    def inspect_blob(self, md, tensors):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.gguf"
+            p.write_bytes(make_gguf(md, tensors))
+            return gguf_inspect.inspect(p)["findings"]
+
+    def file_type_findings(self, ftype, type_id):
+        """Seven weight matrices of one type plus the two F32 norms every layer has."""
+        tensors = [("blk.0.ffn_up.weight", (256, 512), type_id)] * 7
+        tensors += [("blk.0.attn_norm.weight", (256,), 0)] * 2
+        return [f["detail"] for f in self.inspect_blob({"general.file_type": (4, ftype)}, tensors)
+                if f["rule"] == "metadata-mismatch"]
+
+    def test_file_type_ids_follow_llama_h(self):
+        # (LLAMA_FTYPE_MOSTLY_*, the GGML_TYPE_* its weights use)
+        for ftype, type_id in ((1, 1), (2, 2), (3, 3), (7, 8), (8, 6), (9, 7), (10, 10),
+                               (11, 11), (12, 11), (13, 11), (14, 12), (15, 12), (16, 13),
+                               (17, 13), (18, 14), (19, 16), (30, 23), (32, 30)):
+            with self.subTest(ftype=ftype):
+                self.assertEqual(self.file_type_findings(ftype, type_id), [])
+
+    def test_file_type_names_the_label_a_requant_left_behind(self):
+        for ftype, type_id, label in ((7, 12, "Q8_0"), (14, 10, "Q4_K_S"),
+                                      (17, 12, "Q5_K_M"), (18, 12, "Q6_K")):
+            with self.subTest(ftype=ftype):
+                (detail,) = self.file_type_findings(ftype, type_id)
+                self.assertIn(f"MOSTLY_{label})", detail)
+                self.assertIn("7/7 tensors", detail)
+
+    def test_file_type_outside_the_enum_is_unknown(self):
+        self.assertIn("unknown general.file_type 99", self.file_type_findings(99, 12)[0])
+
+    def test_nvfp4_type_id_needs_an_embed_scale(self):
+        embed = ("token_embd.weight", (64, 16), 40)
+        rules = [f["rule"] for f in self.inspect_blob({}, [embed])]
+        self.assertIn("nvfp4-embed-scale", rules)
+        scaled = [f["rule"] for f in self.inspect_blob({}, [embed, ("token_embd.weight_scale", (1,), 0)])]
+        self.assertNotIn("nvfp4-embed-scale", scaled)
+
+    def test_requant_trap_reports_the_real_q4_k_share(self):
+        tensors = [("blk.0.ffn_up.weight", (256, 512), 12)] * 2
+        tensors += [("blk.0.ffn_down.weight", (256, 512), 8)] * 2
+        md = {"general.name": (8, "Muse-QAT")}
+        trap = [f["detail"] for f in self.inspect_blob(md, tensors) if f["rule"] == "qat-requant-trap"]
+        self.assertEqual(len(trap), 1)
+        self.assertIn("2/4 Q4_K tensors", trap[0])
+        provenance = dict(md, **{"general.quantization_version": (4, 2)})
+        self.assertNotIn("qat-requant-trap", [f["rule"] for f in self.inspect_blob(provenance, tensors)])
+
+    def test_expert_stacks_are_a_valid_q4_k_grid(self):
+        def grid(dims):
+            return [f for f in self.inspect_blob({}, [("blk.0.ffn_down_exps.weight", dims, 12)])
+                    if f["rule"] == "qat-grid"]
+        self.assertEqual(grid((256, 64, 8)), [])
+        self.assertEqual(len(grid((300, 64, 8))), 1)
+        self.assertEqual(len(grid((256,))), 1)
+
+    def test_nested_metadata_arrays_are_inspect_error(self):
+        body = (b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + _gguf_string("k")
+                + struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "nested.gguf"
+            p.write_bytes(body)
+            with self.assertRaises(gguf_inspect.InspectError):
+                gguf_inspect.gguf_header(p)
+
     def test_truncated_header_struct_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "bad.gguf"
