@@ -344,16 +344,9 @@ def _xray_cmd(args, parser):
                           f"{pct:.1f}% of its {row.get('unit')} baseline "
                           f"(threshold {args.ci_gate}%)\n")
         if args.counter_gate is not None:
-            compared, worst = xray.counter_gate(d)
-            if not compared:
-                failed.append("counter-gate: no kernel has counters on both sides, so the gate checked nothing "
-                              "(a report saved by an older coreglass has none: pass the original receipt)\n")
-            elif worst and worst[0] > args.counter_gate:
-                how, row = worst
-                far = ("up from zero" if how == math.inf
-                       else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
-                failed.append(f"counter-gate: '{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
-                              f"{row['after']:g} {row['unit']}, {far} (threshold {args.counter_gate:g})\n")
+            why = xray.counter_gate_failure(d, args.counter_gate)
+            if why:
+                failed.append(f"counter-gate: {why}\n")
         if failed:
             if args.out:
                 Path(args.out).write_text(out)
@@ -1079,7 +1072,7 @@ def _export_cmd(args):
     elif args.view == "diff":
         if not (args.before and args.after):
             raise SystemExit("export --view diff needs --before and --after")
-        spec.update(before=args.before, after=args.after, gate=args.gate, top=args.top)
+        spec.update(before=args.before, after=args.after, gate=args.gate, counter_gate=args.counter_gate, top=args.top)
     written = export.export(spec, args.out, scale=args.scale, theme_name=args.theme)
     print("\n".join(f"{k} {v}" for k, v in written.items()))
 
@@ -1717,6 +1710,9 @@ def main(argv=None):
     ex.add_argument("--before", help="diff view: before receipt")
     ex.add_argument("--after", help="diff view: after receipt")
     ex.add_argument("--gate", type=float, metavar="PCT", help="diff view: flag regressions over PCT%%")
+    ex.add_argument("--counter-gate", type=_non_negative_float, metavar="PCT",
+                    help="diff view: flag a kernel counter that got worse by more than PCT%%, as "
+                         "`xray --diff --counter-gate` does")
     ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
     ex.add_argument("--app", default="http://127.0.0.1:8777",
                     help="running app's URL (live view source, default %(default)s)")
