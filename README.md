@@ -1009,6 +1009,8 @@ attempt and the tokens per solved attempt.
   breaks on one model's hard tasks removes exactly those. A task never graded for either model is counted, not reported.
 - A tie on one of the two sets is not a flip. A flip can also be noise: read the 95% interval beside it, which is paired
   by task. The command exits `1` on findings.
+- The guard checks the budgets in the report and no others. Without `--budget` these are the quartiles of what a solved
+  attempt cost, so name the budget that matters to you.
 
 ## Checks for a compressed model
 
