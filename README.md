@@ -789,10 +789,10 @@ $ coreglass requant-audit new.gguf --before old.gguf       # every tensor agains
 - **EXL3:** an EXL3 tensor is stored in safetensors as `<key>.trellis`, int16 `[in/16, out/16, 16 x bits]`, so its
   shape gives its bits per weight. exllamav3's converter writes the same number for each tensor of the main model
   to `quantization_config.json`, the mean without the output layer to `bits`, rounded to 0.01, and the output layer
-  to `head_bits`. A trellis with other bits than its row, a mean below `bits`, an output layer below `head_bits` and
-  a listed tensor with no trellis are findings. A trellis that the file lists and the labels do not is counted: the
-  tensors of a side model have no row. The codes of a trellis are states of a decoder and the weights are stored
-  rotated, so no lattice test applies to them.
+  to `head_bits`. Four things are findings: a trellis with other bits than its row, a mean of the listed tensors
+  below `bits`, an output layer below `head_bits`, and a listed tensor with no trellis. A trellis that the file
+  holds and the labels do not list is counted: the tensors of a side model have no row. The codes of a trellis are
+  states of a decoder and the weights are stored rotated, so no lattice test applies to them.
 - **`--before`** takes an earlier copy of the GGUF file or of the safetensors model. Each tensor is a sealed unit with
   its type and shape as the format and the SHA-256 of its bytes as the digest. A tensor of another type or shape, a
   tensor of other bytes and a tensor that is gone are findings. This is the only check that sees a rewrite at the

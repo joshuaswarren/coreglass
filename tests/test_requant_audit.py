@@ -772,12 +772,18 @@ class Exl3(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             body = ra.inspect(exl3_model(Path(tmp) / "body", exl3_layers(3), bits=4.0, head_bits=6))
             head = ra.inspect(exl3_model(Path(tmp) / "head", exl3_layers(4, head=5), bits=4.0, head_bits=6))
-            side = ra.inspect(exl3_model(Path(tmp) / "side", exl3_layers(3), bits=4.0, head_bits=6, mtp_bits=3))
+            side = exl3_model(Path(tmp) / "side", exl3_layers(3), bits=4.0, head_bits=6, mtp_bits=3)
+            listed = ra.inspect(side)
+            (side / "quantization_config.json").unlink()
+            unlisted = ra.inspect(side)
         self.assertEqual([f["detail"] for f in body["findings"]],
                          ["the trellises hold 3.00 bits per weight without the output layer, and the label says 4"])
         self.assertEqual([f["detail"] for f in head["findings"]],
                          ["the output layer holds 5 bits per weight, and the label says 6"])
-        self.assertEqual(side["findings"], [])  # a side model at 3 bits is a label too, and the mean is not below it
+        # the rate of a side model does not excuse the listed tensors, which are the main model
+        self.assertEqual(listed["findings"], body["findings"])
+        # with config.json alone a side model at 3 bits cannot be told apart, and 3 is one of the labels
+        self.assertEqual((unlisted["findings"], unlisted["exl3"]["tensors_labelled"]), ([], None))
 
     def test_a_tensor_that_lost_its_trellis_is_caught_and_a_trellis_with_no_label_is_counted(self):
         with TemporaryDirectory() as tmp:
@@ -786,15 +792,16 @@ class Exl3(unittest.TestCase):
             lost = ra.inspect(exl3_model(Path(tmp) / "lost", layers, relabel=exl3_layers(4), bits=4.0, head_bits=6))
             # the tensors of a side model have no row: bertholomus/DeepSeek-V4.1-Flash-1017-EXL3-2.5bpw lists
             # 46702 of its 47900
-            side = exl3_model(Path(tmp) / "side", {**exl3_layers(4), "mtp.0.w1": (64, 64, 6)}, relabel=exl3_layers(4),
-                              bits=4.0, head_bits=6, mtp_bits=6)
+            side = exl3_model(Path(tmp) / "side", {**exl3_layers(4), "mtp.0.w1": (64, 64, 2)}, relabel=exl3_layers(4),
+                              bits=4.0, head_bits=6, mtp_bits=2)
             doc = json.loads((side / "quantization_config.json").read_text())
             del doc["tensor_storage"]["mtp.0.w1"]
             (side / "quantization_config.json").write_text(json.dumps(doc))
             side = ra.inspect(side)
         self.assertEqual([f["detail"] for f in lost["findings"]], [
             f"{self.Q}: quantization_config.json says EXL3 at 4 bits, and the file has no trellis for it"])
-        self.assertEqual((side["findings"], side["exl3"]["tensors"], side["exl3"]["tensors_labelled"]), ([], 6, 5))
+        self.assertEqual((side["findings"], side["exl3"]["tensors"], side["exl3"]["tensors_labelled"],
+                          side["exl3"]["bits_mean"]), ([], 6, 5, 4.0))  # the mean is of the listed tensors
         self.assertIn("quantization_config.json lists 5 of them: the bits of the others are not compared",
                       ra.describe(side))
 

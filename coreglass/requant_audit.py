@@ -535,10 +535,13 @@ def _exl3(root, index):
 
     The converter writes two labels. quantization_config.json lists the bits of each tensor of the main model
     under `tensor_storage`; it leaves out the tensors of a side model, so a trellis that is not listed is counted
-    and not failed. `bits` is the mean of all tensors but the output layer, rounded to 0.01, and `head_bits` is
-    the output layer, which is the tensor named in EXL3_HEADS. A trellis that was written again with fewer bits
-    disagrees with the first label. If that label was written again too, the mean disagrees with `bits` once it
-    rounds to a lower hundredth.
+    and not failed. `bits` is the mean of the main model without the output layer, rounded to 0.01, and
+    `head_bits` is the output layer, which is the tensor named in EXL3_HEADS. A trellis that was written again
+    with fewer bits disagrees with the first label. If that label was written again too, the mean disagrees with
+    `bits` once it rounds to a lower hundredth.
+
+    The mean is taken over the listed tensors. With no `tensor_storage` the tensors of a side model cannot be told
+    apart, so the mean of all of them is compared with the lowest of `bits`, `mtp_bits` and `vision_bits`.
 
     The codes of a trellis are states of a decoder and not levels of a weight, and the weights are stored rotated.
     No lattice test applies to them, and a trellis that was written again with the same bits shows only in `before`.
@@ -570,10 +573,12 @@ def _exl3(root, index):
             note(key, f"the trellis holds {stored[key][0]:g} bits per weight, and quantization_config.json says "
                       f"{said:g}")
     head = [bits for key, (bits, _count) in stored.items() if key in EXL3_HEADS]
-    body = [row for key, row in stored.items() if key not in EXL3_HEADS]
+    body = [row for key, row in stored.items()
+            if key not in EXL3_HEADS and (storage is None or isinstance(storage.get(key), dict))]
     mean = math.fsum(bits * count for bits, count in body) / sum(count for _, count in body) if body else None
     rates = [_number(label.get(key)) for key in ("bits", "mtp_bits", "vision_bits")]
-    said, said_head = min((r for r in rates if r is not None), default=None), _number(label.get("head_bits"))
+    said = rates[0] if storage is not None else min((r for r in rates if r is not None), default=None)
+    said_head = _number(label.get("head_bits"))
     if None not in (mean, rates[0]) and round(mean, 2) < said:
         note(None, f"the trellises hold {mean:.2f} bits per weight without the output layer, and the label says "
                    f"{said:g}")
