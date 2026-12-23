@@ -133,6 +133,9 @@
   NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
   mixed file. A type it does not know is now a warning, and such a file is not
   ranked against others. `requant-audit --resident-bytes` accepts these types too.
+- `xray` reads shader-db lines with a name in front, such as `-- lse_base: CS shader:`
+  or `shaderdb nt k4s8 CS shader:`, and names the shader by it. It skipped such a log
+  as an unrecognized receipt.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
