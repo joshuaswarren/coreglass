@@ -93,6 +93,7 @@
 - `xray` reads the H18G ANEP packages of mil-hwx-compiler.
 - `xray` showed a missing time or register count in CUDA and Metal receipts as a
   measured 0. It is now listed as unknown, and so are NaN and infinite values.
+- `xray` skipped a whole llama.cpp perf log when one matmul in it took 0 us.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,

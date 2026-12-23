@@ -3258,12 +3258,19 @@ def _ggml_timings(path, found, pipelines=None, top=12):
     src, reports = _src(path), found["reports"]
     ops = ggml_timings.merged(reports)
     calls, total = sum(op.calls for op in ops), sum(op.us for op in ops)
+    untimed = sum(op.calls for op in ops if not op.us)
+    ops = [op for op in ops if op.us]
     out = {"tool": "llama.cpp", "kind": "vulkan-timings", "attribution": [], "headroom": [], "compile": [], "kernels": [],
            "meta": {"reports": len(reports), "dispatches": calls, "gpu_ms": round(total / 1e3, 3)},
            "flags": [("perf logger: a barrier follows every op, and a time includes any wait since the op before; these "
                       "timings are not release performance")]}
     if len(found["devices"]) == 1:
         out["meta"]["device"] = found["devices"][0]
+    if untimed:
+        rec = out if ops else pipelines or out
+        rec["flags"].append(f"{untimed} dispatches took 0 us in the log: the GPU did not time them, so they have no row")
+        if not ops:
+            return rec
     kinds = {}
     for op in ops:
         row = kinds.setdefault(ggml_timings.kind(op), [0, 0.0])
