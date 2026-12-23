@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, agx_mesh, attunekv, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import cache_place, jitter_race, msl_lint, stage_repeat
 
 
@@ -469,6 +469,12 @@ def _preflight_cmd(args):
         elif args.command == "kv-cert-probe":
             report = kv_cert_probe.inspect(args.path)
             message = kv_cert_probe.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "attunekv":
+            report = attunekv.inspect(args.path, demo=args.demo, with_sweep=args.sweep,
+                                      recompute_fraction=args.recompute,
+                                      retention_fraction=args.retention, retention_score=args.score)
+            message = attunekv.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "kvqsa-probe":
             report = kvqsa_probe.inspect(args.path)
@@ -1399,6 +1405,23 @@ def main(argv=None):
                                                "exit 1 on findings")
     kvp.add_argument("path", type=Path,
                      help="JSON telemetry receipt (schema coreglass/kv-cert-telemetry/v1)")
+    akv = sub.add_parser("attunekv", help="AttuneKV receiver-aware KV handoff (Workbook #327, "
+                                          "arXiv:2612.37607): which transferred message positions one "
+                                          "receiver token says to recompute and to keep, the output "
+                                          "change of the eviction, bytes kept and tokens forwarded; "
+                                          "exit 1 on findings")
+    akv.add_argument("path", nargs="?", type=Path,
+                     help="JSON handoff event (schema coreglass/attunekv-event/v1)")
+    akv.add_argument("--demo", type=int, metavar="SEED",
+                     help="run on a seeded toy cache instead of a file (numbers are marked demo)")
+    akv.add_argument("--recompute", type=float, metavar="B",
+                     help="share of message positions to recompute (default: the event's, else 0.10)")
+    akv.add_argument("--retention", type=float, metavar="RHO",
+                     help="share of message positions to keep by score (default: the event's, else 0.50)")
+    akv.add_argument("--score", choices=attunekv.RETENTION_SCORES,
+                     help="retention score (default: the event's, else removal)")
+    akv.add_argument("--sweep", action="store_true",
+                     help="also tabulate recompute 0 to 0.20 against retention 0.25 to 1")
     ksq = sub.add_parser("kvqsa-probe", help="hybrid SWA/Global KV sanity + QSA sparse-attention "
                                              "diagnostics (#15733): swa_full KV bloat, Hadamard "
                                              "rotation cosine drift, indexer-vs-gather bandwidth "
@@ -1441,7 +1464,7 @@ def main(argv=None):
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx, th, shp):
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)

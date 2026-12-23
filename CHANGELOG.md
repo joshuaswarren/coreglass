@@ -4,6 +4,10 @@
 
 ### Added
 
+- `attunekv` works out an AttuneKV handoff (arXiv:2612.37607) on a recorded event
+  or a toy cache: which transferred message positions one receiver token says to
+  recompute and to keep, how far the eviction moves that token's attention
+  output, the bytes kept and the tokens forwarded. It predicts no latency.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32
