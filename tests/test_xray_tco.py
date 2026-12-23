@@ -223,6 +223,7 @@ class XrayTcoRendering(unittest.TestCase):
         mult = row["vs"]["h100_sxm"]["effective_cluster_cost_multiplier"]
         self.assertIn(f"x{mult:g}", md)
         self.assertIn("100.25 tok/s", md)
+        self.assertIn("at the same tok/s, so a multiplier is a cost-per-hour ratio", md)
         self.assertIn("gb10", md)
 
     def test_markdown_without_tco_is_unchanged(self):
@@ -236,6 +237,76 @@ class XrayTcoRendering(unittest.TestCase):
         summary = xray.summarize(rep, top=2)
         self.assertEqual(summary["tco"], rep["tco"])
         self.assertNotIn("tco", xray.summarize(xray.build_report([_rate_record(50.0)], [])))
+
+
+class XrayDiffTco(unittest.TestCase):
+    """`xray --diff`: tokens per dollar next to tok/s, from rates measured on both sides."""
+
+    def side(self, value, device=None, **kw):
+        return xray.build_report([_rate_record(value, device=device, **kw)], [])
+
+    def test_a_faster_card_can_cost_more_per_token(self):
+        d = xray.diff(self.side(60.0), self.side(90.0), devices=("Apple M5", "rx9070"))
+        row = d["tco"]["rows"][0]
+        self.assertEqual((row["before"]["device"], row["after"]["device"]), ("apple_m5", "rx_9070"))
+        self.assertEqual((row["before"]["tok_s"], row["after"]["tok_s"]), (60.0, 90.0))
+        self.assertEqual(row["tok_s_pct"], 50.0)
+        want = 1.5 * tco.cost_per_hour_usd("apple_m5") / tco.cost_per_hour_usd("rx_9070")
+        self.assertAlmostEqual(row["multiplier"], want, places=4)
+        self.assertLess(want, 1)
+        self.assertEqual(row["reading"], "faster, fewer tokens per $")
+        self.assertIn("| decode | apple_m5 -> rx_9070 | 60 -> 90 | +50% |", xray.diff_markdown(d))
+
+    def test_the_same_rate_on_two_devices_is_still_priced(self):
+        # the rate row did not move, so it is absent from the ranked deltas
+        d = xray.diff(self.side(60.0), self.side(60.0), devices=("gb10", "arc_b60"))
+        self.assertEqual(d["deltas"], [])
+        self.assertEqual(d["tco"]["rows"][0]["reading"], "same speed, more tokens per $")
+
+    def test_one_device_moves_with_the_rate(self):
+        row = xray.diff(self.side(50.0), self.side(40.0), devices=("gb10", "gb10"))["tco"]["rows"][0]
+        self.assertEqual((row["tok_s_pct"], row["tokens_per_dollar_pct"]), (-20.0, -20.0))
+        self.assertEqual(row["reading"], "slower, fewer tokens per $")
+
+    def test_devices_come_from_the_receipts_when_not_named(self):
+        d = xray.diff(self.side(60.0, "Apple M5"), self.side(60.0, "GB10"))
+        self.assertEqual(d["tco"]["rows"][0]["after"]["device"], "gb10")
+
+    def test_a_side_without_a_known_device_is_said_not_guessed(self):
+        d = xray.diff(self.side(60.0, "Apple M5"), self.side(90.0, "Apple M5 Max"))
+        self.assertEqual((d["tco"]["rows"], d["tco"]["unpriced"]), ([], 1))
+        self.assertIn("--device BEFORE --device AFTER", xray.diff_markdown(d))
+
+    def test_no_device_leaves_the_diff_as_it_was(self):
+        d = xray.diff(self.side(60.0), self.side(90.0))
+        self.assertNotIn("tco", d)
+        self.assertNotIn("per dollar", xray.diff_markdown(d))
+
+    def test_repeated_rates_are_not_summed_into_a_price(self):
+        twice = xray.build_report([_rate_record(60.0), _rate_record(70.0)], [])
+        d = xray.diff(twice, twice, devices=("gb10", "gb10"))
+        self.assertEqual((d["tco"]["rows"], d["tco"]["unpriced"]), ([], 1))
+
+    def test_saved_reports_are_repriced_under_one_set_of_assumptions(self):
+        old = xray.build_report([_rate_record(60.0, "GB10")], [], tco_kw={"amort_hours": 100})
+        d = xray.diff(old, self.side(60.0, "GB10"), tco_kw={"amort_hours": 8760})
+        self.assertEqual(d["tco"]["assumptions"]["amortization_hours"], 8760)
+        self.assertEqual(d["tco"]["rows"][0]["multiplier"], 1.0)
+
+    def test_price_never_trips_the_measured_gate(self):
+        d = xray.diff(self.side(60.0), self.side(66.0), devices=("apple_m1", "gb10"))
+        self.assertLess(d["tco"]["rows"][0]["multiplier"], 1)
+        self.assertIsNone(xray.diff_gate(d))
+
+    def test_top_bounds_the_rows_and_says_so(self):
+        def side(k):
+            rec = _rate_record(10.0)
+            rec["attribution"] = [dict(rec["attribution"][0], label=f"run {i}", value=10.0 + k * i) for i in range(4)]
+            return xray.build_report([rec], [])
+        d = xray.diff(side(0), side(5), top=2, devices=("gb10", "gb10"))
+        self.assertEqual([r["label"] for r in d["tco"]["rows"]], ["run 3", "run 2"])  # largest move first
+        self.assertEqual(d["tco"]["matched"], 4)
+        self.assertIn("2 more rows not shown", xray.diff_markdown(d))
 
 
 class XrayTcoCli(unittest.TestCase):
@@ -268,6 +339,27 @@ class XrayTcoCli(unittest.TestCase):
                 main(["xray", str(p), "--device", "gb10", "--summary"])
             summary = json.loads(buf.getvalue())
         self.assertEqual(summary["tco"]["rows"][0]["device"], "gb10")
+
+    def test_diff_takes_one_device_or_a_before_and_after_pair(self):
+        def run(*argv):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                main(["xray", *argv])
+            return buf.getvalue()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = str(_write(tmp, "llmprobe.json", LLMPROBE))
+            d = json.loads(run("--diff", p, p, "--device", "gb10", "--device", "rx9070", "--usd-per-kwh", "0"))
+            self.assertEqual(d["tco"]["assumptions"]["usd_per_kwh"], 0.0)
+            self.assertEqual({(r["before"]["device"], r["after"]["device"]) for r in d["tco"]["rows"]},
+                             {("gb10", "rx_9070")})
+            d = json.loads(run("--diff", p, p, "--device", "gb10"))
+            self.assertEqual(d["tco"]["rows"][0]["reading"], "same speed, same tokens per $")
+            pair = ["--device", "gb10", "--device", "rx9070"]
+            for bad in ([p, *pair], ["--diff", p, p, *pair, "--device", "b60"],
+                        ["--diff", p, p, "--device", "m5-max"], ["--diff", p, p, "--tco-ref", "gb10"]):
+                with self.assertRaises(SystemExit) as cm:
+                    run(*bad)
+                self.assertEqual(cm.exception.code, 2, bad)
 
     def test_unknown_device_flag_is_a_parser_error(self):
         with tempfile.TemporaryDirectory() as tmp:

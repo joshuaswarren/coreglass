@@ -664,13 +664,19 @@ elif [ -e "$d/omlx-shutdown" ]; then
   trap 'sleep 0.4; echo "fixture omlx shutdown drained"; kill $child 2>/dev/null; exit 0' TERM
   sleep 300 &
   child=$!
+  : > "$d/omlx-ready"
   wait
   exit 0
 fi
+: > "$d/omlx-ready"
 exec sleep 300
 """)
         bin.mkdir()
-        (bin / "curl").write_text("#!/bin/sh\nexit 0\n")
+        # The readiness probe succeeds once per server start, and only after the server has logged its line:
+        # a probe that always succeeds lets the cell stop a slow server before it has written anything.
+        (bin / "curl").write_text('#!/bin/sh\ncase "$*" in\n'
+                                  f'  */v1/models) rm {base}/omlx-ready 2>/dev/null;;\n'
+                                  'esac\n')
         (bin / "python3").write_text("#!/bin/sh\n"
                                      f'case "$1" in {base}/coreglass-quiet.*) echo "1 0.99 0.0";; '
                                      f'*) exec {sys.executable} "$@";; esac\n')

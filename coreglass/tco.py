@@ -15,10 +15,14 @@ through a hosts.toml-style override. Every emitted number carries
 ``prov: "modeled"``; only the tok/s it derives from is ``measured``.
 
 `effective_cluster_cost_multiplier` is tokens_per_dollar(device) /
-tokens_per_dollar(ref): 5.0 means the device delivers five times the
-tokens per dollar of the reference — i.e. the reference's per-token cost
-is 5x the device's. It says nothing about absolute speed; the raw tok/s
-stays in the same row.
+tokens_per_dollar(ref) with BOTH at the measured device's tok/s. The rate
+cancels, so it is the ratio of the two hourly costs: 5.0 means the reference
+costs five times as much per hour. The reference was not measured, and a
+faster reference delivers more tokens per dollar than this shows.
+
+`compare` is the measured version: two rates, each measured on its own
+device, so its multiplier carries both the speed and the cost difference.
+`coreglass xray --diff --device BEFORE --device AFTER` prints it.
 
 `coreglass xray --device NAME` stamps the same modeled multipliers next to
 every measured `tok/s` attribution row (report block `tco` plus a `tco` object
@@ -153,6 +157,31 @@ def tco_row(tok_s, device, refs=DEFAULT_REFS, **kw):
     return out
 
 
+def _side(tok_s, device, **kw):
+    return {"device": device, "tok_s": tok_s,
+            "cost_per_hour_usd": round(cost_per_hour_usd(device, **kw), 4),
+            "tokens_per_dollar": round(tokens_per_dollar(tok_s, device, **kw), 1)}
+
+
+def compare(tok_s_before, device_before, tok_s_after, device_after, **kw):
+    """Two measured rates, each priced on its own device. `multiplier` is tokens
+    per dollar after / before: above 1, the after side is cheaper per token."""
+    rate = tok_s_after / tok_s_before
+    value = (tokens_per_dollar(tok_s_after, device_after, **kw)
+             / tokens_per_dollar(tok_s_before, device_before, **kw))
+
+    def word(ratio, up, down, same):
+        return same if abs(ratio - 1) < 0.0005 else up if ratio > 1 else down
+
+    return {"before": _side(tok_s_before, device_before, **kw),
+            "after": _side(tok_s_after, device_after, **kw),
+            "tok_s_pct": round(100 * (rate - 1), 2),
+            "tokens_per_dollar_pct": round(100 * (value - 1), 2),
+            "multiplier": round(value, 4),
+            "reading": word(rate, "faster", "slower", "same speed") + ", "
+            + word(value, "more", "fewer", "same") + " tokens per $"}
+
+
 def tco_receipt(rows, refs=DEFAULT_REFS, amort_hours=AMORTIZATION_HOURS,
                 usd_per_kwh=USD_PER_KWH):
     """Receipt wrapper: assumptions are stated once, rows are tco_row dicts."""
@@ -164,8 +193,9 @@ def tco_receipt(rows, refs=DEFAULT_REFS, amort_hours=AMORTIZATION_HOURS,
             "usd_per_kwh": usd_per_kwh,
             "model": ("(price_usd / amortization_hours + watts / 1000 "
                       "* usd_per_kwh) * facility_overhead"),
-            "multiplier": ("tokens_per_dollar(device) / "
-                           "tokens_per_dollar(ref); >1 = device cheaper per token"),
+            "multiplier": ("tokens_per_dollar(device) / tokens_per_dollar(ref), both at "
+                           "the device's measured tok/s: a cost-per-hour ratio, the ref's "
+                           "own speed is not measured; >1 = device cheaper per hour"),
         },
         "refs": list(refs),
         "rows": rows,

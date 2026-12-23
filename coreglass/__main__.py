@@ -308,8 +308,12 @@ def _xray_cmd(args, parser):
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
-    if args.diff and (args.device or args.tco_ref):
-        parser.error("--device and --tco-ref apply to a report, not --diff")
+    if args.diff and args.tco_ref:
+        parser.error("--tco-ref applies to a report, not --diff: a diff compares its two measured sides")
+    if len(args.device or []) > (2 if args.diff else 1):
+        parser.error("--device takes one name for a report; with --diff one name for both sides, "
+                     "or two: BEFORE then AFTER")
+    tco_kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
     if args.diff:
         report = None
         if args.bundle or args.summary or args.json:
@@ -323,7 +327,11 @@ def _xray_cmd(args, parser):
             if not report_d["attribution"] and report_d.get("skipped"):
                 reasons = "; ".join(s.get("error", "?") for s in report_d["skipped"])
                 parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
-        d = xray.diff(before, after, args.top)
+        try:
+            d = xray.diff(before, after, args.top, tco_kw=tco_kw,
+                          devices=(args.device[0], args.device[-1]) if args.device else None)
+        except ValueError as exc:
+            parser.error(str(exc))
         out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
         if args.ci_gate is not None:
             worst = xray.diff_gate(d)
@@ -338,9 +346,9 @@ def _xray_cmd(args, parser):
                     f"(threshold {args.ci_gate}%)\n")
                 raise SystemExit(3)
     else:
-        tco_kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
         try:
-            report = xray.ingest(args.paths, device=args.device, refs=args.tco_ref, tco_kw=tco_kw)
+            report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
+                                 refs=args.tco_ref, tco_kw=tco_kw)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -787,8 +795,12 @@ def _tco_diff_cmd(args, parser):
     else:
         print(out)
     worst = report["worst_regression_pct"]
-    if args.fail_on_regression is not None and worst is not None and -worst > args.fail_on_regression:
-        raise SystemExit(3)
+    if args.fail_on_regression is not None:
+        if not report["compared"]:
+            sys.stderr.write("tco-diff: no device was measured on both sides, so the gate checked nothing\n")
+            raise SystemExit(3)
+        if worst is not None and -worst > args.fail_on_regression:
+            raise SystemExit(3)
 
 
 def _export_cmd(args):
@@ -1021,11 +1033,13 @@ def main(argv=None):
                         "gate scope (no baseline for a percent)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
-    x.add_argument("--device", metavar="NAME",
+    x.add_argument("--device", metavar="NAME", action="append",
                    help="stamp each measured tok/s attribution row with modeled tokens-per-dollar "
                         "and effective cluster-cost multipliers: a TCO device key (apple_m5, rx_9070, ...) "
-                        "or a hardware-profile name/stem (m5-max, 'Apple M5 Max', rx7600, GB10, ...). "
-                        "When omitted, a receipt's own device metadata resolves the profile if it matches")
+                        "or a hardware-profile name/stem ('Apple M5', rx7600, GB10, ...). "
+                        "When omitted, a receipt's own device metadata resolves the profile if it matches. "
+                        "With --diff: tokens per dollar next to tok/s on both sides; give it twice "
+                        "(BEFORE, then AFTER) when the sides ran on different devices")
     x.add_argument("--tco-ref", action="append", metavar="NAME", choices=tco.device_names(), default=None,
                    help="TCO reference device (repeatable; default H100 + GB300)")
     x.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS,
@@ -1714,7 +1728,8 @@ def main(argv=None):
     cg.set_defaults(fn=_cgroup_cmd)
 
     td = sub.add_parser("tco-diff", help="throughput-per-dollar TCO regression diff between two "
-                        "coreglass/tco/v1 receipts (Joshua #15800): per-device decode_tok_s, "
+                        "receipts (a price list, or JSON from tco, eval --device or xray --device; "
+                        "Joshua #15800): per-device decode_tok_s, "
                         "tok/$ and J/tok deltas across Apple Silicon, Arc B60, RX 9070, "
                         "RTX 5060 Ti and GB10, plus a worst-regression CI gate")
     td.add_argument("baseline", metavar="BASELINE.json")
@@ -1723,7 +1738,8 @@ def main(argv=None):
                     help="print the coreglass/tco-diff/v1 report instead of the markdown table")
     td.add_argument("--fail-on-regression", type=float, metavar="PCT", default=None,
                     help="exit 3 when the worst regression row fell more than PCT percent "
-                         "(matched devices only; 'new'/'removed' rows stay informational)")
+                         "(matched devices only; 'new'/'removed' rows stay informational), "
+                         "or when no device was measured on both sides")
     td.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                       "(markdown, or JSON with --json)")
     td.set_defaults(fn=lambda a: _tco_diff_cmd(a, td))

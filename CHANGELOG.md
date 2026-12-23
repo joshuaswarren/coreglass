@@ -4,6 +4,11 @@
 
 ### Added
 
+- `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
+  tok/s, from rates measured on both sides, and says when the faster device
+  costs more per token.
+- `tco-diff` reads what coreglass writes: the JSON of `tco`, `eval --device` and
+  `xray --device`.
 - `xray` reads Apple GPU counters from `xctrace`, Xcode and `gpudebug` exports:
   Neural Accelerator (NAX) throughput, register pressure and occupancy. It names
   the unit that limits each kernel and what holds occupancy down, and `--diff`
