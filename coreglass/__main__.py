@@ -514,7 +514,8 @@ def _preflight_cmd(args):
             message = batch_parity.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "requant-audit":
-            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes)
+            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes,
+                                           before=args.before)
             message = requant_audit.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "sharpness":
@@ -2030,10 +2031,15 @@ def main(argv=None):
     rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
                                                "coarse lattice, empty codes, and sealed units that changed between "
                                                "checkpoints (Workbook #332); exit 1 on findings")
-    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf",
-                     help="a coreglass/requant-receipt/v1 receipt, or a GGUF file whose Q8_0 tensors are read")
+    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf|EXL3_DIR",
+                     help="a coreglass/requant-receipt/v1 receipt; a GGUF file, whose Q8_0, Q4_K, IQ4_XS and IQ4_NL "
+                          "tensors are read; or a safetensors file or directory, whose EXL3 tensors are compared "
+                          "with config.json and quantization_config.json beside them")
     rqa.add_argument("--blocks", type=int, default=requant_audit.GGUF_BLOCKS, metavar="N",
-                     help="blocks read from each Q8_0 tensor of a GGUF file (default %(default)s)")
+                     help="blocks of 32 codes read from each tensor of a GGUF file (default %(default)s)")
+    rqa.add_argument("--before", type=Path, metavar="MODEL",
+                     help="an earlier copy of the GGUF file or safetensors model: each tensor whose type, shape or "
+                          "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
     for parser in (ags, cmt, brc, bpy, rqa):
