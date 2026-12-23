@@ -40,6 +40,8 @@
 - `xray` reads the receipt that `roofline --model --emit` writes
   (`coreglass/model-roofline/v1`). It gives the decode and prefill floors,
   computed again from the saved rates.
+- `budget-cdf` compares the attempts that two models solve within a token budget, and
+  reports when a task subset changes which model leads.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
