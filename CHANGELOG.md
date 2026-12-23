@@ -4,6 +4,15 @@
 
 ### Added
 
+- `msl-lint` finds threadgroup memory that Metal source writes again while other
+  threads still read it, and kernels that use more than 16 KiB of it.
+- `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32
+  products apart, and the tile shapes. It now also counts runs without a
+  cooperative tensor, and notes batches of 8 or less.
+- `race-diverge` compares a kernel's isolated gain with the whole decode.
+- `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
+- `cache-place` judges buffer placement searches and reads L2 eviction policies.
+- `jitter-race` looks for a missing barrier with random thread delays.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.

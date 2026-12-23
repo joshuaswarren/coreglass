@@ -707,6 +707,44 @@ A reading that the capture does not have is `null` with the note `not captured`.
 and process names. The callable-block idea comes from the Rex terminal; the contract needs no Rex and contains none of
 its code.
 
+## Kernel race and timing checks
+
+Five commands check a GPU kernel before and after it is measured (Workbook #298, #300, #312). The first one and
+`metal-nax` need no GPU.
+
+```sh
+# Threadgroup memory that is written again while other threads still read it, and kernels over 16 KiB of it.
+coreglass msl-lint kernels.metal                    # --threads 128 and -D TILE=64 fill in host-side values
+coreglass metal-nax default.metallib                # operand types and tile shapes of every matmul2d module
+
+# Does a kernel that wins alone also win in the whole decode? Both files are abab receipts.
+coreglass race-diverge kernel.json decode.json --share 0.03
+
+# Cost of one stage: dispatch it 5 times and take (5x - 1x) / 4.
+coreglass stage-repeat stages.json
+
+# Does the memory place of a buffer cost L2 or SLC hits? Which L2 eviction policies ran?
+coreglass cache-place placements.json               # also ncu.csv and kernel.ptx
+
+# Delay threads at random. A changed output means a missing barrier.
+coreglass jitter-race --cmd './bench --kernel new' --control './bench --kernel new-without-barrier'
+```
+
+- `msl-lint` evaluates the index expressions for every thread instead of matching patterns, so a tree reduction passes
+  and a reused array does not. An error is certain from the source; a warning depends on a value that is not in it. It
+  does not follow pointers, helper functions that take an array, or indices read from buffers. It counts those accesses
+  as "not decided", so no finding does not mean no race. A name that `#if` needs and the file does not define is false,
+  as in the compiler, and the report lists the blocks that this leaves out. The 16 KiB limit is a rule of thumb, the
+  32 KiB one is the device limit of an M5 Max. It exits `1` on errors only.
+- `race-diverge` reports `transfers`, `reversed`, `not-shown`, `isolated-unclear` or, with the kernel's `--share` of the
+  decode time, `shrinks`: the decode shows less than half of what the isolated race predicts.
+- `stage-repeat` reads `{"unit": "ms", "repeat": 5, "stages": [{"stage": "moe", "x1": [...], "xn": [...]}]}` with three or
+  more runs each. The repeats find their data in cache, so the cost is a lower bound.
+- `cache-place` reads `{"cache": "L2", "placements": [{"page": 0, "times": [...]}]}`, 16 or more places. It picks the best place on one half
+  of the runs and reports its gain from the other half, because the best of many noisy numbers always looks good.
+- `jitter-race` sets `COREGLASS_JITTER_SEED` and `COREGLASS_JITTER_NS`; your kernel must turn them into delays. It says
+  `no-race-seen` only when the same delays break the control. Otherwise a pass is `unproven`.
+
 ## Output
 
 | File | Reader | Content |

@@ -1,4 +1,5 @@
 import struct
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -93,6 +94,59 @@ class MetalNaxTests(unittest.TestCase):
         text = metal_nax.describe(r)
         self.assertIn("descriptor", text)
         self.assertIn("gemm_splitk_nax", text)
+
+
+
+class Matmul2dTypesTest(unittest.TestCase):
+    """Symbols as Xcode's metal compiler writes them with -std=metal4.0, back to back in one string table."""
+
+    INT8 = (b"_ZTAXtlN3mpp10tensor_ops19matmul2d_descriptorELi8ELi32ELi128EEEi8_rows8"
+            b"__tensorops_impl_matmul2d_op_run_dv_i8_dv_i8_dv_i32llvm.memcpy.p0i8.p0i8.i64")
+    COOPERATIVE = (b"_ZTAXtlN3mpp10tensor_ops19matmul2d_descriptorELi64ELi64ELi128ELb0ELb1EEE"
+                   b"__tensorops_impl_matmul2d_op_run_cooperative_dv_i8_tg_i8_i32llvm.memcpy")
+    HALF = (b"_ZTAXtlN3mpp10tensor_ops19matmul2d_descriptorELi16ELi32ELi128EEEf16_rows16"
+            b"__tensorops_impl_matmul2d_op_run_dv_f16_dv_f16_dv_f16llvm.memcpy")
+
+    def scan(self, *payloads):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "x.metallib"
+            path.write_bytes(_metallib([_wrapped_module(p) for p in payloads]))
+            return metal_nax.inspect(path)
+
+    def test_int8_products_are_counted_apart(self):
+        r = self.scan(self.INT8, self.INT8, self.COOPERATIVE, self.HALF)
+        self.assertEqual(r["int8_int32_modules"], 3)
+        self.assertEqual(r["matmul2d_runs"], {
+            "f16 x f16 -> f16": {"modules": 1, "cooperative": 0, "direct": 1},
+            "i8 x i8 -> i32": {"modules": 3, "cooperative": 1, "direct": 2}})
+        self.assertIn("matmul2d i8 x i8 -> i32: 3 modules (1 cooperative, 2 direct)", metal_nax.describe(r))
+
+    def test_every_form_of_the_symbol(self):
+        for symbol, want in ((b"run_dv_b16_dv_b16_dv_f32", "b16 x b16 -> f32"),
+                             (b"run_cooperative_f16_f16_dv_f32_v2", "f16 x f16 -> f32"),
+                             (b"run_cooperative_b16_dv_i4_b16", "b16 x i4 -> b16"),
+                             (b"run_single_thread_th_f16_dv_ui8_th_f32", "f16 x ui8 -> f32"),
+                             (b"run_dv_f16_tg_fp8e5m2_tg_f32_v2", "f16 x fp8e5m2 -> f32")):
+            with self.subTest(symbol):
+                r = self.scan(b"__tensorops_impl_matmul2d_op_" + symbol + b"llvm.memcpy")
+                self.assertEqual(list(r["matmul2d_runs"]), [want])
+
+    def test_a_module_that_runs_twice_counts_once(self):
+        r = self.scan(self.INT8 + self.INT8 + self.COOPERATIVE)
+        self.assertEqual(r["matmul2d_runs"]["i8 x i8 -> i32"], {"modules": 1, "cooperative": 1, "direct": 1})
+
+    def test_small_batches_are_noted(self):
+        r = self.scan(self.INT8, self.HALF)
+        self.assertEqual([(s["m"], s["n"], s["k"]) for s in r["matmul2d_shapes"]], [(8, 32, 128), (16, 32, 128)])
+        self.assertEqual([(n["kind"], n["shapes"]) for n in r["notes"]], [("small-batch-nax", [[8, 32, 128]])])
+        self.assertEqual(self.scan(self.HALF)["notes"], [])
+
+    def test_the_batch_can_be_on_n(self):
+        r = self.scan(self.HALF.replace(b"ELi16ELi32E", b"ELi64ELi8E"))
+        self.assertEqual(r["notes"][0]["shapes"], [[64, 8, 128]])
+
+    def test_a_dynamic_side_is_not_a_small_batch(self):
+        self.assertEqual(self.scan(self.HALF.replace(b"ELi16ELi32E", b"ELi0ELi32E"))["notes"], [])
 
 
 if __name__ == "__main__":
