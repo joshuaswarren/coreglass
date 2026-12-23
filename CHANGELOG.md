@@ -118,6 +118,10 @@
   instead of being stolen by the Wave32/Wave64 mode test that ran first
   (exact-key match, plural keys fall through to the stat map).
 
+- `xray --audit-gguf` knows NVFP4, Q1_0, Q2_0, F8_E4M3 and PTQ1_0. It gave a file of
+  NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
+  mixed file. A type it does not know is now a warning, and such a file is not
+  ranked against others. `requant-audit --resident-bytes` accepts these types too.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
