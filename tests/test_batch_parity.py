@@ -225,11 +225,12 @@ class ToyEngine:
 
     `repack_bits` is the injected fault. When a stream joins, every sealed page of the streams that are already
     decoding is read back and written again through that many bits. The page still says int8. `declare` makes the
-    engine record an event for each page it writes again.
+    engine record an event for each page it writes again. `repack_on="leave"` moves the fault to the step where a
+    stream leaves: then the pages of the streams that stay are the ones written again.
     """
 
-    def __init__(self, repack_bits=None, declare=False):
-        self.repack_bits, self.declare = repack_bits, declare
+    def __init__(self, repack_bits=None, declare=False, repack_on="join"):
+        self.repack_bits, self.declare, self.repack_on = repack_bits, declare, repack_on
 
     def run(self, plan):
         """plan: {stream: (first step, tokens)}. Returns the streams, the ledger and the sealed pages of each stream.
@@ -242,7 +243,7 @@ class ToyEngine:
         for step in range(max(start + count for start, count in plan.values())):
             active = {s for s, (start, count) in plan.items() if start <= step < start + count}
             joined = sorted(active - before)
-            if joined and before & active:
+            if (joined if self.repack_on == "join" else before - active) and before & active:
                 for name in sorted(before & active):
                     for k, (codes, scale) in enumerate(pages[name] if self.repack_bits else []):
                         low, low_scale = to_codes([c * scale for c in codes], self.repack_bits)
@@ -278,12 +279,12 @@ class ToyEngine:
 PLAN = {"a": (0, 48), "b": (24, 16), "c": (30, 30)}  # a has 6 sealed pages when b joins
 
 
-def run_toy(**fault):
+def run_toy(plan=PLAN, tolerance=0, **fault):
     """The solo runs of an engine, its mixed batch, and the two receipts it would write."""
     solos = [{k: v for k, v in ToyEngine(**fault).run({s: (0, count)})[0][s].items() if k != "start"}
-             for s, (_, count) in PLAN.items()]
-    streams, ledger, pages = ToyEngine(**fault).run(PLAN)
-    parity = {"schema": bp.SCHEMA, "engine": "toy", "tolerance_nats": 0, "solo": solos,
+             for s, (_, count) in plan.items()]
+    streams, ledger, pages = ToyEngine(**fault).run(plan)
+    parity = {"schema": bp.SCHEMA, "engine": "toy", "tolerance_nats": tolerance, "solo": solos,
               "batches": [{"id": "mixed", "streams": list(streams.values())}]}
     requant = {"schema": ra.SCHEMA, "ledger": ledger,
                "tensors": [{"id": f"{s}/kv", "bits": 8, "groups": groups} for s, groups in pages.items()]}
@@ -329,6 +330,80 @@ class InjectedFault(unittest.TestCase):
                 parity, requant = run_toy(repack_bits=bits)
                 self.assertFalse(bp.check(parity)["ok"])
                 self.assertIn("silent-requant", kinds(ra.check(requant)))
+
+
+# Schedules for the toy: {name: (plan, fault on join, fault on leave)}. Each fault gives the step and the change
+# where every stream first differs from its solo run, and the steps where the ledger shows pages written again.
+# A stream differs from the first join or leave it sits through with a sealed page (PAGE tokens) of its own.
+SCHEDULES = {
+    "staggered": (PLAN, ({"a": (24, "as b joined"), "b": (30, "as c joined")}, [24, 30]),
+                  ({"a": (40, "as b left"), "c": (40, "as b left")}, [40, 48])),
+    "two join in one step": ({"a": (0, 48), "b": (20, 12), "c": (20, 20)},
+                             ({"a": (20, "as b, c joined")}, [20]),
+                             ({"a": (32, "as b left"), "c": (32, "as b left")}, [32, 40])),
+    "one joins as one leaves": ({"a": (0, 48), "b": (8, 16), "c": (24, 16)},
+                                ({"a": (8, "as b joined")}, [8, 24]),
+                                ({"a": (24, "as c joined and b left")}, [24, 40])),
+    "alone again before the next join": ({"a": (0, 48), "b": (6, 8), "c": (30, 10)},
+                                         ({"a": (6, "as b joined")}, [6, 30]), ({"a": (14, "as b left")}, [14, 40])),
+    "a join on a page seam": ({"a": (0, 40), "b": (16, 16)},
+                              ({"a": (16, "as b joined")}, [16]), ({"a": (32, "as b left")}, [32])),
+    "a join in the middle of a page": ({"a": (0, 40), "b": (18, 16)},
+                                       ({"a": (18, "as b joined")}, [18]), ({"a": (34, "as b left")}, [34])),
+    # a has no sealed page when b joins at step 3: that join has nothing to write again
+    "a join before a page is sealed": ({"a": (0, 40), "b": (3, 4), "c": (20, 8)},
+                                       ({"a": (20, "as c joined")}, [20]), ({"a": (7, "as b left")}, [7, 28])),
+    "four streams": ({"a": (0, 60), "b": (9, 30), "c": (17, 12), "d": (33, 20)},
+                     ({"a": (9, "as b joined"), "b": (17, "as c joined")}, [9, 17, 33]),
+                     ({"a": (29, "as c left"), "b": (29, "as c left"), "d": (39, "as b left")}, [29, 39, 53])),
+}
+
+
+class Schedules(unittest.TestCase):
+    def test_the_honest_engine_passes_both_gates_on_every_schedule(self):
+        for name, (plan, _join, _leave) in SCHEDULES.items():
+            with self.subTest(schedule=name):
+                parity, requant = run_toy(plan)
+                report, audit = bp.check(parity), ra.check(requant)
+                self.assertTrue(report["ok"], report["findings"])
+                self.assertEqual((report["exact"], report["drift"]["boundary"]["max_abs"]), (len(plan), 0.0))
+                self.assertGreaterEqual(min(report["crossings"]["join"], report["crossings"]["leave"]), 1)
+                self.assertTrue(audit["ok"], audit["findings"])
+
+    def test_a_requantization_at_a_join_or_at_a_leave_is_placed_on_every_schedule(self):
+        for name, (plan, *faults) in SCHEDULES.items():
+            for on, (differs, steps) in zip(("join", "leave"), faults, strict=True):
+                with self.subTest(schedule=name, on=on):
+                    parity, requant = run_toy(plan, repack_bits=4, repack_on=on)
+                    report = bp.check(parity)
+                    first = {s["id"]: s.get("difference") for s in report["batches"][0]["streams"]}
+                    self.assertEqual({k: (d["step"], d["place"]) for k, d in first.items() if d},
+                                     {k: (step, "boundary") for k, (step, _) in differs.items()})
+                    for finding, (stream, (step, change)) in zip(report["findings"], sorted(differs.items()),
+                                                                 strict=True):
+                        self.assertIn(f"mixed/{stream}: ", finding["detail"])
+                        self.assertTrue(finding["detail"].endswith(f"at step {step}, {change}"), finding["detail"])
+                    audit = ra.check(requant)
+                    silent = [f for f in audit["findings"] if f["kind"] == "silent-requant"]
+                    self.assertEqual(sorted({int(f["checkpoint"][4:]) for f in silent}), steps)
+                    self.assertEqual({f["unit"].split("/")[0] for f in silent if f["checkpoint"] == f"step{steps[0]}"},
+                                     {k for k, (step, _) in differs.items() if step == steps[0]})
+                    coarse = {f["tensor"] for f in audit["findings"] if f["kind"] == "coarse-lattice"}
+                    self.assertIn("a/kv", coarse)  # a stream with one page written again is too few codes
+                    self.assertLessEqual(coarse, {f"{k}/kv" for k in differs})
+
+    def test_a_fault_inside_the_tolerance_passes_parity_and_the_ledger_still_names_it(self):
+        for bits in (5, 6, 7):
+            with self.subTest(bits=bits):
+                parity, requant = run_toy(repack_bits=bits, tolerance=0.05)
+                report = bp.check(parity)
+                self.assertTrue(report["ok"], report["findings"])
+                self.assertEqual(report["exact"], 3)  # every token is the same; only logprobs moved
+                self.assertGreater(report["drift"]["boundary"]["max_abs"], 0.005)
+                self.assertEqual(kinds(bp.check({**parity, "tolerance_nats": 0}))[0], "logprob-mismatch")
+                audit = ra.check(requant)
+                self.assertIn("silent-requant", kinds(audit))
+                self.assertEqual(audit["tensors"][0]["lattice"]["source_bits"], bits)
 
 
 if __name__ == "__main__":
