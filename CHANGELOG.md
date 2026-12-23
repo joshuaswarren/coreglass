@@ -66,6 +66,7 @@
 - `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
+- `xray` no longer stops with a division by zero on a ring whose jobs took no time.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,

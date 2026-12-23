@@ -3713,15 +3713,19 @@ def _engine_stats(text, path):
             comp, "clock level held", level, "level", src,
             note="the level the driver asked for when the file was read, not a measured clock; "
                  "ane_timeline has the level of each job"))
-    elif isinstance(level, int):
+    elif level == -1:
         # The driver drops the level at every runtime suspend, so an idle ANE reads -1 after a run at level 5.
-        out["flags"].append(f"dvfs_level {level}: the driver held no clock level when the file was read, which is "
+        out["flags"].append("dvfs_level -1: the driver held no clock level when the file was read, which is "
                             "also what an idle ANE reads; ane_timeline has the level of each job")
+    elif isinstance(level, int):
+        out["flags"].append(f"dvfs_level {level} is not a clock level")
     boost = counters.get("boost_held")
-    if isinstance(boost, int):
+    if boost in (0, 1):
         out["attribution"].append(_att(
             comp, "CPU-cluster boost held", boost, "flag", src,
             note="1 = held when the file was read"))
+    elif isinstance(boost, int):
+        out["flags"].append(f"boost_held {boost} is not 0 or 1")
     return out
 
 
@@ -3901,7 +3905,8 @@ def _ring_clock_levels(out, rows, src, wall):
         note = f"median exec {row['median_us']:g} us"
         if level is not None:
             note += "; the level the driver asked for, not a measured clock"
-        out["attribution"].append(_att("ane", f"jobs {where}", len(jobs), "jobs", src, note=note))
+        # not "jobs": the totals of a diff add rows by unit, and ane_stats counts the same jobs since boot
+        out["attribution"].append(_att("ane", f"jobs {where}", len(jobs), "ring-jobs", src, note=note))
         if len(ordered) > 1:
             out["timeline"].append(row)
     if len(ordered) > 1:
@@ -3973,13 +3978,18 @@ def _ring_timeline(text, path):
     out["headroom"].append(_head(f"{track} busy in the ring window", round(100.0 * busy / wall, 1), 100.0, "%",
                                  src, prov="modeled", note="exec spans / ring window"))
     call_cost = busy + sum(dispatch)
-    out["headroom"].append(_head(f"{comp} dispatch share of a call", round(100.0 * sum(dispatch) / call_cost, 1),
-                                 100.0, "%", src, prov="modeled",
-                                 note="submit-to-start / submit-to-completion: the in-driver submit path's share"))
+    if call_cost:
+        out["headroom"].append(_head(f"{comp} dispatch share of a call", round(100.0 * sum(dispatch) / call_cost, 1),
+                                     100.0, "%", src, prov="modeled",
+                                     note="submit-to-start / submit-to-completion: the in-driver submit path's share"))
     out["meta"] = {"rows": len(rows), "out_of_order": wraps, "rc_failures": rc_bad}
     # aux is a driver-defined word: only omarchy-ane's meaning is known, so only a ring named as the ANE's is read
-    if track == "ane" and named and all(r["aux"] is not None for r in rows):
-        out["meta"]["clock_levels"] = _ring_clock_levels(out, rows, src, wall)
+    no_aux = sum(r["aux"] is None for r in rows)
+    if track == "ane" and named and no_aux < len(rows):
+        if no_aux:
+            out["flags"].append(f"clock level not captured: {no_aux} of {len(rows)} rows have no aux column")
+        else:
+            out["meta"]["clock_levels"] = _ring_clock_levels(out, rows, src, wall)
     return out
 
 

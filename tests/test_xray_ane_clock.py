@@ -62,7 +62,7 @@ class RingClockLevels(unittest.TestCase):
         self.assertEqual(fast["wall_ms"], rows["exec"]["wall_ms"])
         self.assertAlmostEqual(fast["busy_ms"] + slow["busy_ms"], rows["exec"]["busy_ms"])
         jobs = by_label(rec["attribution"])
-        self.assertEqual((jobs["jobs at clock level 5"]["value"], jobs["jobs at clock level 5"]["unit"]), (8, "jobs"))
+        self.assertEqual(jobs["jobs at clock level 5"]["value"], 8)
         self.assertEqual(jobs["jobs with no clock level held"]["value"], 4)
         self.assertEqual(rec["meta"]["clock_levels"], {"5": 8, "none": 4})
         self.assertTrue(any("different clock levels" in f for f in rec["flags"]), rec["flags"])
@@ -93,6 +93,16 @@ class RingClockLevels(unittest.TestCase):
         # without the ring's name, a wider table of numbers is not a ring
         self.assertIsNone(xray._ring_timeline("\n".join(f"{job} 7" for job in JOBS), Path("table.txt")))
 
+    def test_a_ring_where_only_some_rows_have_aux_says_the_split_is_missing(self):
+        rec = parsed(ring([*JOBS[:6], *(job.rsplit(" ", 1)[0] for job in JOBS[6:])]))
+        self.assertEqual((rec["meta"]["rows"], rec["attribution"]), (12, []))
+        self.assertTrue(any("6 of 12 rows have no aux column" in f for f in rec["flags"]), rec["flags"])
+
+    def test_jobs_that_took_no_time_do_not_stop_the_run(self):
+        rec = parsed(ring(["4 300 300 300 1 0 1 6", "2 200 200 200 1 0 1 6"]))
+        self.assertEqual(rec["meta"]["clock_levels"], {"5": 2})
+        self.assertNotIn("ane dispatch share of a call", by_label(rec["headroom"]))
+
     def test_diff_shows_a_changed_clock_mix_and_never_gates_on_it(self):
         d = xray.diff(xray.build_report([parsed(ring(with_aux([6] * 12)))], []), xray.build_report([parsed(RING)], []))
         moved = by_label(d["deltas"])["jobs at clock level 5"]
@@ -119,6 +129,14 @@ class StatsClockAndBoost(unittest.TestCase):
         self.assertTrue(any("dvfs_level -1" in f and "ane_timeline" in f for f in rec["flags"]), rec["flags"])
         self.assertEqual(rec["meta"]["counters"]["dvfs_level"], -1)
 
+    def test_values_the_driver_cannot_write_are_flagged_and_not_reported(self):
+        rec = parsed(STATS.replace("dvfs_level 5", "dvfs_level -2").replace("boost_held 1", "boost_held 2"), "ane_stats")
+        self.assertEqual([a["label"] for a in rec["attribution"]], ["cumulative engine busy", "completed jobs"])
+        flags = " | ".join(rec["flags"])
+        self.assertIn("dvfs_level -2 is not a clock level", flags)
+        self.assertIn("boost_held 2 is not 0 or 1", flags)
+        self.assertNotIn("idle ANE", flags)
+
     def test_the_new_keys_name_the_engine(self):
         self.assertEqual(parsed(STATS, "counters.txt")["meta"]["engine"], "ane")
         self.assertEqual(parsed(STATS, "agx_stats")["meta"]["engine"], "gpu")  # the file name still wins
@@ -136,6 +154,11 @@ class Report(unittest.TestCase):
                          (["omarchy-ane:ring-timeline", "driver-stats:ane-counters"], []))
         self.assertEqual(report_findings(rep), [])
         self.assertIn("exec at clock level 5", xray.markdown(rep))
+
+    def test_the_diff_totals_count_each_job_once(self):
+        rep = xray.ingest([FIXTURES / "ane-timeline-clock.txt", FIXTURES / "ane_stats-clock.txt"])
+        totals = xray.diff(rep, rep)["value_totals"]
+        self.assertEqual((totals["jobs"]["after"], totals["ring-jobs"]["after"]), (12, 12))
 
 
 if __name__ == "__main__":
