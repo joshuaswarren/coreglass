@@ -8,6 +8,8 @@
   or a toy cache: which transferred message positions one receiver token says to
   recompute and to keep, how far the eviction moves that token's attention
   output, the bytes kept and the tokens forwarded. It predicts no latency.
+  `xray` reads its receipts and events, and the measured handoffs of
+  neuralsplice's `tools/attune_hf.py`.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32

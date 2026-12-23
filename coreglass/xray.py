@@ -120,6 +120,11 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
                        (see coreglass.looped_moe for an example receipt)
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
+  attunekv             schema "coreglass/attunekv/v1" (`coreglass attunekv --emit`), or
+                       the event itself: positions recomputed, KV bytes kept, output
+                       change of the eviction, coverage against hindsight
+  neuralsplice handoff JSON lines of tools/attune_hf.py: KL of every arm against a
+                       full prefill, and arms that a random choice matches
 
 Compile statistics:
 
@@ -153,6 +158,7 @@ import statistics
 from pathlib import Path
 
 from coreglass import (
+    attunekv,
     bench_gates,
     gate,
     guards,
@@ -4629,6 +4635,57 @@ def _roofline_report(d, path):
     return out
 
 
+def _attunekv_report(d, path):
+    """A decision of `coreglass attunekv`. Counts, bytes and norms: no row is a time or a rate, so none trips a gate."""
+    if d["schema"] == attunekv.EVENT_SCHEMA:
+        d = attunekv.simulate(d)
+    src, prov, n = _src(path), d["prov"], d["message_positions"]
+    removal, payload, cover, forwards = d["removal"], d["payload"], d["coverage"], d["token_forwards"]
+    rows = [("message positions to recompute", len(d["recompute"]), "positions",
+             f"of {n}, b={d['recompute_fraction']:g}"),
+            ("message KV to keep", payload["retained_bytes"], "B",
+             f"{len(d['retain'])} of {n} positions, rho={d['retention_fraction']:g}, score {d['retention_score']}; "
+             f"{payload['transferred_bytes']} B transferred"),
+            ("output change of the eviction, mean", removal["output_error_mean"], "L2 norm",
+             f"max {removal['output_error_max']:.4g}; evicted rows hold {removal['evicted_attention_mean']:.2%} of the "
+             "probe's attention")]
+    if forwards:
+        rows.append(("tokens forwarded before the first output", forwards["attunekv"], "tokens",
+                     f"dense prefill {forwards['dense']}, direct reuse {forwards['direct_reuse']}; not a latency"))
+    out = {"tool": "coreglass", "kind": "attunekv", "meta": {}, "headroom": [],
+           "attribution": [_att("kv", f"handoff: {label}", value, unit, src, prov=prov, note=note)
+                           for label, value, unit, note in rows],
+           "flags": [f"{f['rule']}: {f['detail']}" for f in d["findings"]]}
+    if cover and cover["probe"] is not None:
+        out["headroom"].append(_head("later attention that the recomputed positions cover", 100 * cover["probe"],
+                                     100 * cover["oracle"], "%", src, prov=prov,
+                                     note=f"ceiling: the best {cover['positions']} positions in hindsight; a random "
+                                          f"choice covers {cover['random_expected']:.1%}"))
+    if prov == "demo":
+        out["flags"].append("attunekv: a toy cache, not a model")
+    return out
+
+
+def _attune_handoff(records, bad, path):
+    """neuralsplice tools/attune_hf.py: measured handoffs on a real model, each against a full prefill."""
+    src = _src(path)
+    arms, findings = attunekv.handoff_arms(records)
+    right = {a["layout"]: a["right"] for a in arms if a["arm"] == attunekv.HANDOFF_BASELINE}
+    out = {"tool": "neuralsplice", "kind": "attune-handoff", "meta": {}, "headroom": [], "attribution": [],
+           "flags": findings}
+    for a in arms:
+        if a["arm"] == attunekv.HANDOFF_BASELINE:
+            continue
+        full = f" ({right[a['layout']]} after a full prefill)" if a["layout"] in right else ""
+        out["attribution"].append(_att(
+            "kv", f"handoff {a['layout']}, {a['arm']}: KL to a full prefill", a["kl"], "nats", src,
+            note=f"{a['kl']:.3g}, mean of {a['cases']} cases; top-1 {a['top1']:.1%}, {a['changed']} replies changed, "
+                 f"{a['right']} right{full}"))
+    if bad:
+        out["flags"].append(f"{bad} unreadable lines skipped")
+    return out
+
+
 def _gate_report(d, path):
     """`coreglass gate CASE.json --emit` (schema "coreglass/gate/v1"): the
     Workbook #142 pre-bench verifier verdict — five offline checks (static
@@ -4864,6 +4921,8 @@ def _detect_json(d):
         return "locate-error"
     if schema == gate.SCHEMA:
         return "gate-report"
+    if schema in (attunekv.SCHEMA, attunekv.EVENT_SCHEMA):
+        return "attunekv"
     if d.get("kind") == "shader_profile":
         return "metal-shader-profile"
     if d.get("kind") == "stream_xray":
@@ -4947,7 +5006,8 @@ def parse(path):
                       "looped-moe": _looped_moe,
                       "roofline": _roofline_report,
                       "locate-error": _locate_report,
-                      "gate-report": _gate_report}[kind]
+                      "gate-report": _gate_report,
+                      "attunekv": _attunekv_report}[kind]
                 return fn(d, path)
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
@@ -4959,6 +5019,8 @@ def parse(path):
                 return _mlx_gpu_profile(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
+            if records and all(attunekv.HANDOFF_KEYS <= r.keys() for r in records):
+                return _attune_handoff(records, bad, path)
             if any("counter-value" in r and "event" in r for r in records[:50]):
                 return _perf_stat(_perf_json_rows(records), path)
     pipelines = pipeline_stats.parse(text)
