@@ -308,6 +308,34 @@ class Views(unittest.TestCase):
         for label, value in (("FS shader (21 instrs)", "22"), ("VS shader (11 instrs)", "12")):  # new, removed
             self.assertEqual(cells[cells.index(label) + 1], value)
 
+    def test_a_shader_diff_shows_the_counter_gate_and_what_it_judged(self):
+        """The page of the app and the result of the Tools form show one diff, with the gate of `xray --diff --counter-gate`."""
+        line = "{} shader: {} instrs, 410 alu, {} gprs, 0 scratch, 1024 threads, 0 loops, 0:0 spills:fills\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("a", line.format("CS", 630, 49) + line.format("VS", 11, 12)), ("b", line.format("CS", 600, 71) + line.format("FS", 21, 22))):
+                (Path(tmp) / name).write_text(text)
+            diff = xray.diff(*(xray.ingest([Path(tmp) / name]) for name in "ab"))
+        why = xray.counter_gate_failure(diff, 5.0)
+        self.assertIn("registers 49 -> 71", why)
+        share = {"kernel": "K", "counter": "occupancy", "label": "Occupancy", "unit": "%", "before": 50.0, "after": 62.5,
+                 "delta": 12.5, "delta_pct": 25.0, "change": "worse"}
+        diff["kernel_counters"]["rows"].append(share)
+        tripped, clear, none = rendered([{**diff, "counter_gate": {"threshold": 5.0, "tripped": True, "why": why}},
+                                         {**diff, "counter_gate": {"threshold": 50.0, "tripped": False, "why": None}}, diff])
+        self.assertIn("COUNTER GATE TRIPPED — " + why, html.unescape(tripped))
+        self.assertIn("counter gate clear at 50%", clear)
+        self.assertNotIn("ounter gate", none)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tripped)
+        at = cells.index("Occupancy")
+        self.assertEqual(cells[at - 1:at + 5], ["K", "Occupancy", "50%", "62.5%", "12.5 points", "–"])  # points, as the gate counts
+        self.assertIn(">worse<", cells[at + 5])
+        counts = diff["kernel_counters"]
+        self.assertEqual((counts["only_before"], counts["only_after"]), (1, 1))
+        self.assertIn("no counterpart: 1 only before, 1 only after", tripped)
+        self.assertIn(f"{counts['compared']} kernels compared · {counts['unchanged']} unchanged", tripped)
+        self.assertEqual((tripped.count('<div class="hx">kernel counters</div>'), tripped.count("counters that moved")), (1, 0),
+                         "one table of counters, not one of each pull request")
+
     def test_a_report_of_any_other_command_is_shown_and_escaped(self):
         report = {"schema": "coreglass/new/v1", "ok": False, "rows": [{"name": "<b>x</b>", "deep": {"a": [1]}}], "nothing": None, "list": [1, 2]}
         (page,) = rendered([report])
