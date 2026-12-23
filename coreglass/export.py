@@ -9,7 +9,7 @@ headless-Chrome path). `spec` is a dict keyed on `view`:
   compare {"view": "compare", "names": [spec, ...]}
   xray    {"view": "xray", "name": <receipt path>}
   diff    {"view": "diff", "before": <receipt>, "after": <receipt>,
-           "gate": optional percent}
+           "gate": optional percent, "counter_gate": optional percent}
 """
 
 import math
@@ -136,6 +136,13 @@ def _diff_svg(spec, palette):
     verdict = (f"gate {'TRIPPED' if g['tripped'] else 'clear'}: worst "
                f"{g['worst']['pct']:.1f}% on {g['worst']['row']['label']}" if g and g.get("worst")
                else (f"gate {g['threshold']}%: no regression rows" if g else None))
+    counter = spec.get("counter_gate")
+    if counter is not None:
+        if not (isinstance(counter, (int, float)) and math.isfinite(counter) and counter >= 0):
+            raise SystemExit("--counter-gate must be a finite non-negative percent")
+        why = xray.counter_gate_failure(d, counter)
+        said = f"counter-gate TRIPPED: {why}" if why else f"counter-gate clear at {counter:g}%"
+        verdict = f"{verdict} · {said}" if verdict else said
     c = d.get("counts", {})
     return _table(palette, f"xray diff · {b_name} → {a_name}",
                   f"{c.get('matched', 0)} matched · {c.get('changed', 0)} changed · "

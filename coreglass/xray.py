@@ -143,6 +143,9 @@ Compile statistics:
                        (--enable-pipeline-stats) prints it
   ggml-vulkan timings  llama.cpp stderr with GGML_VK_PERF_LOGGER=1: GPU time per
                        op, matmul FLOP/s and GB/s by shape, fixed dispatch cost
+  decode A/B logs      omarchy-mlx's decode_steady.py, alone or in a script that
+                       starts one process per arm: ms, dispatches and
+                       submissions per token, and the runs that were slowed
   hk frame anatomy     an HK_FRAME_ANATOMY log (Honeykrisp sampled submits):
                        compute-stream NAX matrix flags, per-program
                        instr/gpr/spill counters, stream timings
@@ -176,6 +179,7 @@ from coreglass import (
     pipeline_stats,
     roofline,
     tco,
+    token_ab,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -2879,6 +2883,9 @@ def _cpu_xray(d, path):
 # 0:0 spills:fills, 17 sends, scheduled with mode top-down. ..." — period-
 # separated sentences, different label vocabulary.
 _SHADER_LINE = re.compile(r"^(CS SIMD(?:8|16|32)|[A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
+# A script that dumps many shaders can name each one before its line: "-- lse_base: CS shader: ...", or
+# "shaderdb nt k4s8 CS shader: ...". Only these two marks count: a name from any other text would be a guess.
+_SHADER_NAME = re.compile(r"^(?:--|shaderdb)\s+(\S.*?):?\s+(?=(?:CS SIMD(?:8|16|32)|[A-Z]{2,3})\s+shader:)")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 # Mesa RADV (`RADV_DEBUG=shaderstats`, src/amd/vulkan/radv_pipeline.c): a shader-name
@@ -2992,7 +2999,8 @@ def parse_shaderdb_text(text, path):
             i = j + 1
             continue
         i += 1
-        m = _SHADER_LINE.match(stripped)
+        named = _SHADER_NAME.match(stripped)
+        m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
             continue
         stage, rest = m.group(1), m.group(2)
@@ -3015,7 +3023,7 @@ def parse_shaderdb_text(text, path):
                 fields, isa = bf, "intel"
         if not fields:
             continue
-        rows.append({"stage": stage, "isa": isa, "fields": fields, "raw": stripped})
+        rows.append({"stage": named[1] if named else stage, "isa": isa, "fields": fields, "raw": stripped})
     return rows
 
 
@@ -3240,6 +3248,50 @@ def _pipeline_stats(path, found):
     if found["unmapped"]:
         out.setdefault("evidence", {}).setdefault("unknowns", []).append(
             {"what": "statistics coreglass has no counter for", "values": found["unmapped"]})
+    return out
+
+
+def _decode_ab(path, runs):
+    """`token_ab.parse` output: ms, dispatches and submissions per token of each arm, and which comparisons hold."""
+    src = _src(path)
+    out = {"tool": "omarchy-mlx", "kind": "decode-ab", "attribution": [], "headroom": [], "flags": [], "compile": [],
+           "meta": {"runs": len(runs)}}
+    for group, arms in token_ab.arms(runs).items():
+        for arm, members in arms.items():
+            slow = {}
+            for prompt in token_ab.prompts(members):
+                ms = [t for t, _ in token_ab.times(members, prompt)]
+                unit = "rounds" if len(ms) > len(members) else "runs"
+                note = f"median of {len(ms)} {unit}, {min(ms):g} to {max(ms):g}" if len(ms) > 1 else "one run"
+                out["attribution"].append(_att("gpu", f"{group} {prompt}, arm {arm}", round(statistics.median(ms), 3), "ms/token",
+                                               src, note=note))
+                for t, run, over in token_ab.slowed(members, prompt):
+                    if over > slow.get(id(run), (0,))[0]:
+                        slow[id(run)] = (over, run, f"{prompt} took {t:g} ms per token, {100 * over:.1f}% over the fastest")
+            for _, run, text in slow.values():
+                state = [text.format(v) for text, v in (("load {:g}", run.load), ("chip at {:g} C", run.die)) if v is not None]
+                out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: slowed: {text} of its arm"
+                                    + (f" (at the start: {', '.join(state)})" if state else ""))
+            counts = [run.trace[letter] for run, letter in members if letter in run.trace]
+            for i, unit in enumerate(("dispatches/token", "submissions/token")):
+                for value in dict.fromkeys(c[i] for c in counts if c[i] is not None):
+                    out["attribution"].append(_att("gpu", f"{group}, arm {arm}", value, unit, src, note="dispatch trace"))
+            for run, letter in members:
+                if other := [p for at, p in run.other_tokens if at == letter]:
+                    out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: other tokens than arm A for {', '.join(other)}, "
+                                        "so its times are of different work")
+                if run.exit:
+                    out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: the process ended with exit {run.exit}")
+        base, *rest = arms
+        for arm in rest:
+            gaps = token_ab.gaps(arms[base], arms[arm])
+            for g in gaps:
+                out["compile"].append(_comp("gpu", f"{group} {g.prompt}, arm {arm} / arm {base}", round(g.median, 4), "x time", src,
+                                            note=f"medians; {g.fastest:.4f} by the fastest runs; arm {arm} is faster in {g.faster} of "
+                                                 f"{g.pairs} pairs of runs"))
+            if unsettled := [g.prompt for g in gaps if g.unsettled]:
+                out["flags"].append(f"{group}: no winner between arm {base} and arm {arm} for {', '.join(unsettled)}: runs were slowed, "
+                                    "and the fastest runs, the medians and the means do not agree. Repeat it on a quiet host")
     return out
 
 
@@ -5217,6 +5269,9 @@ def _parse(path):
         return _ggml_timings(path, timings, _pipeline_stats(path, pipelines) if pipelines else None)
     if pipelines:
         return _pipeline_stats(path, pipelines)
+    decode = token_ab.parse(text)
+    if decode:
+        return _decode_ab(path, decode)
     perf = _perf_stat_text(text, path)
     if perf:
         return perf
@@ -5735,6 +5790,22 @@ def counter_gate(d):
     worst = max(rows, key=kernel_counters.worse_by, default=None)
     return (bool(compiled.get("compared") or measured),
             None if worst is None else (kernel_counters.worse_by(worst), worst))
+
+
+def counter_gate_failure(d, threshold):
+    """Why a diff fails the counter gate at `threshold` percent, or None when it passes. The CLI,
+    the app and the exported image all say it with this sentence."""
+    compared, worst = counter_gate(d)
+    if not compared:
+        return ("no kernel has counters on both sides, so the gate checked nothing "
+                "(a report saved by an older coreglass has none: pass the original receipt)")
+    if worst and worst[0] > threshold:
+        how, row = worst
+        far = ("up from zero" if how == math.inf
+               else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
+        return (f"'{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
+                f"{row['after']:g} {row['unit']}, {far} (threshold {threshold:g})")
+    return None
 
 
 def diff_markdown(d, title="xray diff"):
