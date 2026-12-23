@@ -297,11 +297,13 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
 | omarchy-ane | resident decode `timings.tsv` (`qwen_m2_decode.py`: prompt, step, program, CALL wall ms, exec ms) | per-CALL device exec against the host round-trip around it, per-program exec, steps/s with the host round-trip removed as the ceiling |
 | omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant encoder wall + summed ANE exec_ms, submission counts, hidden/transcript divergence flags |
-| omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags |
-| linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
+| omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags; exec time per ANE clock level when the driver prints the `aux` column |
+| linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`, `dvfs_level`, `boost_held`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges, ANE clock level and CPU boost; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
 | mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
+| coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
+| neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |
 | cuda-xray | `llmprobe --out` (`cuda-xray-llmprobe/1`) | paired ABBA endpoint probe: per-arm decode tok/s, TTFT and wall medians, primary-metric verdict and refusal/parity/drift flags |
 | cuda-xray | `pick --out` (`cuda-xray-pick/3`) | palindromic ABBA variant pick: per-candidate paired speedup vs baseline with significance, winner verdict and refusal flags |
 | cuda-xray | pick cache `pick.json` (`cuda-xray-pick-cache/3`) | per-SM index of cached pick winners |
@@ -697,6 +699,108 @@ model, run one or more times:
   audited.
 
 It exits `1` on a finding and `2` on bad input.
+
+## Mixed batches and requantization
+
+Two gates for an engine that batches streams and keeps weights or caches as quantized codes (Workbook #332). Both read
+receipts and files. Neither runs a model.
+
+`batch-parity` checks that each stream decodes the same in a mixed batch as it does alone. A batch is mixed when its
+members change while it runs: a stream joins, a stream finishes, a long prompt is prefilled among decoders.
+
+```json
+{
+  "schema": "coreglass/batch-parity/v1", "engine": "my-engine", "tolerance_nats": 0.001,
+  "solo": [{"id": "a", "tokens": [5, 9, 2, 7], "logprobs": [-0.1, -0.4, -0.2, -0.3], "again": {"tokens": [5, 9, 2, 7]}},
+           {"id": "b", "tokens": [3, 3]}],
+  "batches": [{"id": "mixed", "streams": [
+    {"id": "a", "start": 0, "tokens": [5, 9, 2, 7], "logprobs": [-0.1, -0.4, -0.2, -0.3]},
+    {"id": "b", "start": 1, "tokens": [3, 3]}]}]
+}
+```
+
+- **Steps:** `start` is the batch step of a stream's first token, at one token per step. Give `steps`, the step of each
+  token, for a stream that makes several tokens in a step. `joined` is the earlier step at which its prompt entered the
+  batch. `solo` names the solo run when it is not the stream's own id, and `mode` its sampling mode.
+- **Tokens and logprobs:** token ids must match exactly. Logprobs are gated against `tolerance_nats` or `--tol-nats`.
+  With neither, the changes are reported and not gated. A logprob that is not finite is always a finding.
+- **Place:** each token is at a boundary (another stream joined or left at this token, or this stream entered a running
+  batch), in a steady batch, or alone in the batch. A finding names the place of the first difference:
+  `token 24 differs (solo 13, batch 4), at step 24, as b joined`. The report gives the largest logprob change in each
+  place, over the tokens before the first one that differs. It also counts the switches between decoding alone and
+  sharing the batch, where an engine with a separate path for a lone stream changes paths.
+- **Coverage:** it exits `1` unless a stream kept decoding while another joined, and one while another left. A batch
+  whose members never change shows nothing about boundaries.
+- **Control:** `again` is a second solo run. If two solo runs differ, a difference in the batch says nothing about
+  batching, and that is the finding.
+
+`requant-audit` looks for codes that were decoded and written again with no record of it:
+
+```json
+{
+  "schema": "coreglass/requant-receipt/v1",
+  "tensors": [{"id": "kv/layer0", "bits": 8, "groups": [[-127, 3, 18, -44], [90, -127, 0, 12]]}],
+  "ledger": {
+    "checkpoints": [
+      {"id": "step23", "units": [{"id": "a/page0", "format": "int8", "scale": 0.027, "digest": "9f2c"}]},
+      {"id": "step24", "label": "b joined", "units": [{"id": "a/page0", "format": "int8", "scale": 0.027, "digest": "51ab"}]}],
+    "events": []
+  }
+}
+```
+
+This receipt fails: `a/page0` has another digest after `b` joined, and no event declares it.
+
+- **Lattice:** `groups` are the stored codes of each quantization group. Codes that came from fewer bits sit on a coarse
+  lattice. For a group that uses m codes over a span of S, the chance that no two used codes are closer than g, if they
+  were placed at random, is `C(S-(m-1)(g-1)-1, m-2) / C(S-1, m-2)`. Fisher's method combines the groups, and the tensor
+  is a finding below 1e-6. Real data clumps, which makes the test conservative. A group needs 3 used codes.
+- **Empty and uneven codes:** a rescale within one width leaves empty codes (finer scale) or codes that hold two old
+  ones (coarser scale). A code counts as empty only between two codes that each hold `ln(codes tested / 1e-6)` elements
+  or more, which is 14 to 30 for most tensors. The report says which tensors have too few. It does not see a scale
+  that was halved exactly.
+- **Ledger:** a sealed unit (a full KV page, a loaded tensor) keeps its `format`, `scale`, `zero` and `digest` from one
+  checkpoint to the next, and stays present, unless an event declares a `requant` or an `evict` for it at that
+  checkpoint. This check is exact. A file and what an engine serves from it are two checkpoints. Without digests it
+  compares format and scale only. An event for a change that did not happen is also a finding.
+- **Declared:** a tensor with a `requant` note is reported as declared and does not fail.
+
+A coarse lattice shows how few bits the codes hold. It does not show who rewrote them: a QAT export or a table of
+evenly spaced values leaves the same lattice.
+
+It also reads a GGUF file. It tests up to `--blocks` blocks (default 1024) of every Q8_0 tensor, whole and in halves,
+because the formats that llama.cpp requantizes from use sub-blocks of 32 or 16 codes. `--resident-bytes` compares the
+bytes of weights an engine holds after loading with the bytes of the file's tensors, and lists what each repack of one
+type would save:
+
+```text
+$ coreglass requant-audit model.gguf --resident-bytes BYTES
+```
+
+An engine that repacks Q8_0 tensors to Q4_0 as it loads holds less than the file. So does one that leaves tensors out.
+
+The tests run a toy batched engine with int8 KV pages. With the fault switched on, it writes the pages of running
+streams again through 4 bits whenever a stream joins:
+
+```text
+$ coreglass batch-parity parity.json
+toy: 1 of 3 batched streams match their solo run
+  they decoded across 3 joins and 3 leaves, in batches of 1, 2, 3; 2 entered a running batch
+  switches from decoding alone to sharing the batch: 1; from sharing to alone: 1
+  largest logprob change in nats, tolerance 0: boundary 0.015 over 5 tokens, steady 0.0243 over 30 tokens, alone 0 over 35 tokens
+  no second solo run: whether the engine repeats itself alone is not shown
+  FINDING token-mismatch: mixed/a: token 24 differs (solo 13, batch 4), at step 24, as b joined
+  FINDING logprob-mismatch: mixed/b: the logprob of token 6 moves by 0.015 nats, at step 30, as c joined
+$ coreglass requant-audit requant.json
+3 tensors, 2944 codes read: 2 on a coarse lattice
+  empty and uneven codes not tested in 3 tensors: too few elements per code
+ledger: 23 sealed units over 60 checkpoints, 16 declared changes, 8 silent
+  FINDING coarse-lattice: a/kv: used codes are 18 or more apart in 7 of 12 groups (chance 1e-79), as a 4-bit source leaves them; the label says 8 bits
+  FINDING silent-requant: a/page0 at step24 (b joined): codes rewritten under the same format and scale, and no requant event declares it
+  ...
+```
+
+Both exit `1` on a finding and `2` on bad input.
 
 ## GPU telemetry for programs
 

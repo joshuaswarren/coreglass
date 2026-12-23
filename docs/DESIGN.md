@@ -371,11 +371,16 @@ through. Coreglass reads these keys:
 | `host_fence_stall_ms` | cumulative u64 | milliseconds the host blocked on engine fences since boot (the pipeline-bubble total; rate = delta / dt) |
 | `transient_ane_bank_mib` | gauge | MiB of SRAM bank space the ANE pipeline currently holds for transient intermediates |
 | `prefix_block_granularity` | gauge | KV prefix-cache block granularity the ANE pipeline was compiled for, in driver-defined units |
+| `dvfs_level` | gauge | clock level the ANE driver currently asks the power manager for; -1 when it holds none, which is also what an idle, powered-down ANE reads |
+| `boost_held` | gauge | 1 while the ANE driver holds its CPU-cluster boost |
 
 Cumulative counters never reset while the device is bound. A reader at any rate computes
 `busy = Δbusy_ns / Δt` and `jobs/s = Δjobs / Δt` without missing work between reads. The ring-buffer
 timeline for item 1 of each engine goes in debugfs lines
-`seq submit_ns start_ns end_ns tasks rc`, newest submission first, for per-submission views;
+`seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest submission first, for per-submission views.
+A driver may append columns, never insert or reorder them; xray skips the ones it does not know when the
+header names the ring. omarchy-ane's `aux` is the clock level it held at submit + 1, and 0 when it held none;
+xray then reports exec time per level.
 omarchy-ane registers the ANE ring at `/sys/kernel/debug/ane/ane_timeline` (die 0) or
 `/sys/kernel/debug/<device>/ane_timeline`. `doctor` may describe a remote target and debugfs is
 root-only (0700), so it inspects neither: the capture command it prints lets the root shell on the

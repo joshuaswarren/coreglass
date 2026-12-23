@@ -9,9 +9,9 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
+from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import cache_place, fused_pass, jitter_race, msl_lint, stage_repeat
+from . import batch_parity, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
 
 
 def build(args):
@@ -470,6 +470,12 @@ def _preflight_cmd(args):
             report = kv_cert_probe.inspect(args.path)
             message = kv_cert_probe.describe(report)
             status = 0 if report["ok"] else 1
+        elif args.command == "attunekv":
+            report = attunekv.inspect(args.path, demo=args.demo, with_sweep=args.sweep,
+                                      recompute_fraction=args.recompute,
+                                      retention_fraction=args.retention, retention_score=args.score)
+            message = attunekv.describe(report)
+            status = 0 if report["ok"] else 1
         elif args.command == "kvqsa-probe":
             report = kvqsa_probe.inspect(args.path)
             message = kvqsa_probe.describe(report)
@@ -502,6 +508,14 @@ def _preflight_cmd(args):
         elif args.command == "bench-receipt":
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "batch-parity":
+            report = batch_parity.inspect(args.path, tol=args.tol_nats)
+            message = batch_parity.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "requant-audit":
+            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes)
+            message = requant_audit.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "sharpness":
             report = sharpness.inspect(args.model, args.texts)
@@ -1481,6 +1495,23 @@ def main(argv=None):
                                                "exit 1 on findings")
     kvp.add_argument("path", type=Path,
                      help="JSON telemetry receipt (schema coreglass/kv-cert-telemetry/v1)")
+    akv = sub.add_parser("attunekv", help="AttuneKV receiver-aware KV handoff (Workbook #327, "
+                                          "arXiv:2612.37607): which transferred message positions one "
+                                          "receiver token says to recompute and to keep, the output "
+                                          "change of the eviction, bytes kept and tokens forwarded; "
+                                          "exit 1 on findings")
+    akv.add_argument("path", nargs="?", type=Path,
+                     help="JSON handoff event (schema coreglass/attunekv-event/v1)")
+    akv.add_argument("--demo", type=int, metavar="SEED",
+                     help="run on a seeded toy cache instead of a file (numbers are marked demo)")
+    akv.add_argument("--recompute", type=float, metavar="B",
+                     help="share of message positions to recompute (default: the event's, else 0.10)")
+    akv.add_argument("--retention", type=float, metavar="RHO",
+                     help="share of message positions to keep by score (default: the event's, else 0.50)")
+    akv.add_argument("--score", choices=attunekv.RETENTION_SCORES,
+                     help="retention score (default: the event's, else removal)")
+    akv.add_argument("--sweep", action="store_true",
+                     help="also tabulate recompute 0 to 0.20 against retention 0.25 to 1")
     ksq = sub.add_parser("kvqsa-probe", help="hybrid SWA/Global KV sanity + QSA sparse-attention "
                                              "diagnostics (#15733): swa_full KV bloat, Hadamard "
                                              "rotation cosine drift, indexer-vs-gather bandwidth "
@@ -1523,7 +1554,7 @@ def main(argv=None):
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
-    for parser in (roof, ptx, loc, gt, iq, ig, kvp, ksq, pcp, dsd, mnx, th, shp):
+    for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
         parser.set_defaults(fn=_preflight_cmd, parser=parser)
@@ -1976,7 +2007,22 @@ def main(argv=None):
     brc = sub.add_parser("bench-receipt", help="benchmark average with the standard deviation carried over from every "
                                                "cell, and a tampering audit per run (Workbook #320); exit 1 on findings")
     brc.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/bench-receipt/v1 receipt")
-    for parser in (ags, cmt, brc):
+    bpy = sub.add_parser("batch-parity", help="does each stream decode the same in a mixed batch as alone, across the "
+                                              "joins and leaves of the batch? (Workbook #332); exit 1 on findings")
+    bpy.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/batch-parity/v1 receipt")
+    bpy.add_argument("--tol-nats", type=float, metavar="NATS",
+                     help="largest logprob change allowed; without it and without tolerance_nats in the receipt, "
+                          "logprob changes are reported and only token ids are gated")
+    rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
+                                               "coarse lattice, empty codes, and sealed units that changed between "
+                                               "checkpoints (Workbook #332); exit 1 on findings")
+    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf",
+                     help="a coreglass/requant-receipt/v1 receipt, or a GGUF file whose Q8_0 tensors are read")
+    rqa.add_argument("--blocks", type=int, default=requant_audit.GGUF_BLOCKS, metavar="N",
+                     help="blocks read from each Q8_0 tensor of a GGUF file (default %(default)s)")
+    rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
+                     help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
+    for parser in (ags, cmt, brc, bpy, rqa):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
