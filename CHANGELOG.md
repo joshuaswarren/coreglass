@@ -19,6 +19,14 @@
   rescale, and sealed KV pages or tensors whose format, scale or digest changed
   between checkpoints. It reads receipts and the Q8_0 tensors of a GGUF file, and
   `--resident-bytes` compares the weights an engine holds with the file.
+- `requant-audit` reads more model files. In GGUF it reads Q4_K, IQ4_XS and
+  IQ4_NL tensors as well as Q8_0: it finds Q8_0 codes that came from Q4_K or
+  from the IQ4 table, which it names, and Q4_K or IQ4 codes that came from 2 or
+  3 bits. In safetensors it reads the bits of each EXL3 trellis from its shape
+  and compares them with `quantization_config.json` and `config.json`.
+  `--before` compares every tensor with an earlier copy of the file, by type,
+  shape and SHA-256, which also shows a rewrite at the same width. `--blocks`
+  now counts blocks of 32 codes for every type.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32

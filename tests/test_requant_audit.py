@@ -9,14 +9,15 @@ import random
 import struct
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from coreglass import __main__ as cli
 from coreglass import requant_audit as ra
 
-F32, Q8_0 = 0, 8
+F32, Q8_0, Q4_K, IQ4_NL, IQ4_XS = 0, 8, 12, 20, 23
+KVALUES_IQ4NL = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)  # ggml-quants.c
 
 
 def nearest(x):
@@ -294,7 +295,7 @@ class Gguf(unittest.TestCase):
         self.assertEqual([(t["name"], t["blocks"], t["blocks_total"]) for t in report["tensors"]],
                          [("honest", 200, 600), ("from_q4", 200, 600)])
         self.assertEqual(report["not_audited"], {"F32": 1})
-        self.assertIn("codes not read: 1 F32 tensor (only Q8_0 is read)", ra.describe(report))
+        self.assertIn("codes not read: 1 F32 tensor (Q8_0, Q4_K, IQ4_XS and IQ4_NL are read)", ra.describe(report))
 
     def test_a_source_with_16_code_sub_blocks_is_caught_in_half_blocks(self):
         rng = random.Random(13)  # two sub-blocks of one Q8_0 block, each with its own 6-bit scale, as Q6_K has
@@ -334,19 +335,597 @@ class Gguf(unittest.TestCase):
                 ra.inspect(doc, resident_bytes=10)
 
 
+# Real block layouts. The decoders follow dequantize_row_* of ggml-quants.c. The encoders write valid blocks from the
+# range of each sub-block, without the error search that llama.cpp adds.
+
+def f16(x):
+    return struct.unpack("<e", struct.pack("<e", x))[0]
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def q8_0_block(values):
+    """32 values as a block_q8_0, as quantize_row_q8_0_ref writes it: the largest magnitude goes to 127."""
+    d = max(abs(v) for v in values) / 127
+    return struct.pack("<e32b", d, *(nearest(v / d) if d else 0 for v in values))
+
+
+def q8_0_values(raw):
+    d, *codes = struct.unpack("<e32b", raw)
+    return [f32(d * c) for c in codes]
+
+
+def q4_k_block(values):
+    """256 values as a block_q4_K, packed as quantize_row_q4_K_ref packs it: 8 sub-blocks of 32, each
+    `d * sc * code - dmin * m` with 6-bit sc and m."""
+    subs = [values[i:i + 32] for i in range(0, 256, 32)]
+    lows = [min(0.0, *sub) for sub in subs]
+    steps = [(max(sub) - low) / 15 for sub, low in zip(subs, lows, strict=True)]
+    d, dmin = f16(max(steps) / 63), f16(-min(lows) / 63)
+    sc = [min(63, nearest(step / d)) if d else 0 for step in steps]
+    ms = [min(63, nearest(-low / dmin)) if dmin else 0 for low in lows]
+    codes = [[max(0, min(15, nearest((v + dmin * m) / (d * s)))) if s else 0 for v in sub]
+             for sub, s, m in zip(subs, sc, ms, strict=True)]
+    scales = bytearray(12)
+    for j in range(8):
+        if j < 4:
+            scales[j], scales[j + 4] = sc[j], ms[j]
+        else:
+            scales[j + 4] = (sc[j] & 15) | ((ms[j] & 15) << 4)
+            scales[j - 4] |= (sc[j] >> 4) << 6
+            scales[j] |= (ms[j] >> 4) << 6
+    pairs = bytes(a | (b << 4) for j in range(0, 8, 2) for a, b in zip(codes[j], codes[j + 1], strict=True))
+    return struct.pack("<ee", d, dmin) + bytes(scales) + pairs
+
+
+def q4_k_values(raw):
+    """dequantize_row_q4_K, with get_scale_min_k4 written out."""
+    d, dmin = struct.unpack_from("<ee", raw)
+    scales, out = raw[4:16], []
+    for j in range(8):
+        if j < 4:
+            sc, m = scales[j] & 63, scales[j + 4] & 63
+        else:
+            sc = (scales[j + 4] & 15) | ((scales[j - 4] >> 6) << 4)
+            m = (scales[j + 4] >> 4) | ((scales[j] >> 6) << 4)
+        pair = raw[16 + 32 * (j // 2):48 + 32 * (j // 2)]
+        out += [f32(f32(d * sc) * ((b >> 4) if j % 2 else (b & 15)) - f32(dmin * m)) for b in pair]
+    return out
+
+
+def iq4_codes(values, scale):
+    """The place in the table that is nearest to each value. A scale of 0 gives the place of 1, as llama.cpp does."""
+    return [min(range(16), key=lambda k: abs(KVALUES_IQ4NL[k] * scale - v)) if scale else 8 for v in values]
+
+
+def iq4_bytes(codes):
+    return bytes(codes[j] | (codes[j + 16] << 4) for j in range(16))
+
+
+def iq4_split(raw):
+    return [b & 15 for b in raw] + [b >> 4 for b in raw]
+
+
+def iq4_xs_block(values):
+    """256 values as a block_iq4_xs: 8 sub-blocks of 32, each `d * (ls - 32) * table[code]` with 6-bit ls. The
+    largest magnitude of a sub-block goes to the far end of the table, -127, so a scale can be below zero."""
+    subs = [values[i:i + 32] for i in range(0, 256, 32)]
+    scales = [max(sub, key=abs) / -127 for sub in subs]
+    d = f16(max(scales, key=abs) / 31)
+    ls = [max(-32, min(31, nearest(s / d))) if d else 0 for s in scales]
+    high = sum(((step + 32) >> 4) << (2 * ib) for ib, step in enumerate(ls))
+    low = bytes(((ls[k] + 32) & 15) | (((ls[k + 1] + 32) & 15) << 4) for k in range(0, 8, 2))
+    return struct.pack("<eH", d, high) + low + b"".join(
+        iq4_bytes(iq4_codes(sub, d * step)) for sub, step in zip(subs, ls, strict=True))
+
+
+def iq4_xs_values(raw):
+    """dequantize_row_iq4_xs."""
+    d, high = struct.unpack_from("<eH", raw)
+    out = []
+    for ib in range(8):
+        ls = ((raw[4 + ib // 2] >> (4 * (ib % 2))) & 15) | (((high >> (2 * ib)) & 3) << 4)
+        out += [f32(f32(d * (ls - 32)) * KVALUES_IQ4NL[c]) for c in iq4_split(raw[8 + 16 * ib:24 + 16 * ib])]
+    return out
+
+
+def iq4_nl_block(values):
+    """32 values as a block_iq4_nl: one f16 scale and 32 places in the table."""
+    d = f16(max(values, key=abs) / -127)
+    return struct.pack("<e", d) + iq4_bytes(iq4_codes(values, d))
+
+
+def iq4_nl_values(raw):
+    (d,) = struct.unpack_from("<e", raw)
+    return [f32(d * KVALUES_IQ4NL[c]) for c in iq4_split(raw[2:18])]
+
+
+CODECS = {Q8_0: (32, 34, q8_0_block, q8_0_values), Q4_K: (256, 144, q4_k_block, q4_k_values),
+          IQ4_NL: (32, 18, iq4_nl_block, iq4_nl_values), IQ4_XS: (256, 136, iq4_xs_block, iq4_xs_values)}
+
+
+def encode(kind, values):
+    count, _size, block, _values = CODECS[kind]
+    return b"".join(block(values[i:i + count]) for i in range(0, len(values), count))
+
+
+def decode(kind, raw):
+    _count, size, _block, values = CODECS[kind]
+    return [v for i in range(0, len(raw), size) for v in values(raw[i:i + size])]
+
+
+def through(kind, values):
+    """The fault: the values after a file of this type held them."""
+    return decode(kind, encode(kind, values))
+
+
+def coarse(values, bits):
+    """What a K-quant of 2 or 3 bits decodes to: sub-blocks of 16, each on evenly spaced levels of its own. Q2_K
+    keeps an offset and 4 levels, and Q3_K keeps 8 levels about zero."""
+    out = []
+    for i in range(0, len(values), 16):
+        sub = values[i:i + 16]
+        if bits == 2:
+            low = min(0.0, *sub)
+            step = (max(sub) - low) / 3
+            out += [low + step * max(0, min(3, nearest((v - low) / step))) if step else low for v in sub]
+        else:
+            step = max(abs(v) for v in sub) / 4
+            out += [step * max(-4, min(3, nearest(v / step))) if step else 0.0 for v in sub]
+    return out
+
+
+def weights(rng, kind, count):
+    return [0.02 * v for v in draw(rng, kind, count)]
+
+
+def chunks(values, size=32):
+    return [values[i:i + size] for i in range(0, len(values), size)]
+
+
+def gguf_of(tmp, name="m.gguf", **tensors):
+    """A GGUF file of {tensor name: (ggml type, values)}."""
+    rows = [(key, [len(values)], kind, encode(kind, values)) for key, (kind, values) in tensors.items()]
+    return write_gguf(Path(tmp) / name, [("norm.weight", [64], F32, bytes(256)), *rows])
+
+
+# One block of a real file for each type, and what gguf-py 0.19 reads from it: the SHA-256 of its codes and three of
+# its values. Q4_K, IQ4_XS and Q8_0 are from bartowski/Qwen_Qwen3-0.6B-GGUF and IQ4_NL is from
+# bartowski/SmolLM2-135M-Instruct-GGUF (its IQ4_XS file).
+REAL_BLOCKS = {
+    Q8_0: (  # blk.13.ffn_up.weight
+             "360f039daedefb32ff03e641320bd11131e1db5342d2441ef448cd59bde635c481f9",
+             "8a426321a4baf017666820a759ecbe4e1e62cb5dba212c0c14f6e1de970fc262",
+             {0: 0.0013203620910644531, 31: -0.0030808448791503906}),
+    Q4_K: (  # blk.13.ffn_down.weight
+             ("6f067412f3edf5f1f5f0a9f3f511a25f4df44ac791ced9c4b788aa8b0694cbb96ba940a8caf68acf8c3b633896b5a94a"
+              "6f706aa483e7e575a7a9a66bd9fa9160a42658860288d2815a9973bc678022a97779e7a77f788c379071d965c88877ba"
+              "b53abcb80588aeb3bd5a87b2ff68ee58b65a9408336898857b32834264915cad543695231b57c36f67e77a5066989488"),
+             "acc691da20528a466ed48c201135320e397286ef93b238885a9efea92cfe5c1d",
+             {0: 0.02333599328994751, 37: 0.015199899673461914, 255: 0.007727146148681641}),
+    IQ4_NL: (  # blk.22.ffn_gate.weight
+             "3f98bbb74a86614e4aa2af7b68df73d3c8db",
+             "db5667f991a7a8ede69b76b28a089d70b3571fdaae33695d0c30241470a2c357",
+             {0: -0.07878494262695312, 31: -0.14305686950683594}),
+    IQ4_XS: (  # blk.13.ffn_up.weight
+             ("e980c030687430af993d6b740cd4074919e4e4ebf2b9dabb055d67aa8bca4554e1f799de88b78cb6c9e82f8439655886"
+              "9a7a8705858cc8f55ae4b6decec14a35a2e3d6d951fba029477554149a68b6652b75e98a9630735d4f692c09a7943267"
+              "9d8c2d874a7f555125320c1d989a6ca34a473a4a8b5b9a42cb6cb26bc6c94ab8eae90760c28d5a4b"),
+             "2e43c551c3c56440aec1d6bd244483f576585a782120c29ca1a51c87598e999f",
+             {0: 0.004333019256591797, 37: 0.00902712345123291, 255: -0.014971137046813965}),
+}
+
+
+class Blocks(unittest.TestCase):
+    def test_the_readers_give_the_codes_that_gguf_py_reads_from_real_blocks(self):
+        self.assertEqual(ra.IQ4_TABLE, KVALUES_IQ4NL)
+        for kind, (hexed, digest, values) in REAL_BLOCKS.items():
+            with self.subTest(kind=kind):
+                raw = bytes.fromhex(hexed)
+                self.assertEqual(len(raw), CODECS[kind][1])
+                codes = [c & 255 for group in ra.GGUF_CODES[kind][1](raw) for c in group]
+                self.assertEqual(hashlib.sha256(bytes(codes)).hexdigest(), digest)
+                got = decode(kind, raw)
+                for at, value in values.items():
+                    self.assertEqual(got[at], value)
+
+    def test_a_block_holds_its_values_to_half_a_step(self):
+        rng = random.Random(20)
+        values = weights(rng, "gauss", 256)
+        for kind, steps in ((Q8_0, 254), (Q4_K, 15)):
+            for sub, back in zip(chunks(values), chunks(through(kind, values)), strict=True):
+                step = (max(sub) - min(0.0, *sub)) / steps
+                self.assertLess(max(abs(a - b) for a, b in zip(sub, back, strict=True)), 0.75 * step)
+        for kind in (IQ4_XS, IQ4_NL):  # the widest gap of the table is 24 of its 240
+            for sub, back in zip(chunks(values), chunks(through(kind, values)), strict=True):
+                self.assertLess(max(abs(a - b) for a, b in zip(sub, back, strict=True)),
+                                0.75 * 24 / 127 * max(abs(v) for v in sub))
+
+    def test_the_table_chance_matches_a_count_of_every_subset(self):
+        low, high = 2, 13
+        between = KVALUES_IQ4NL[low + 1:high]
+        for kept in (2, 4):
+            for gap in (20, 30, 45):
+                fits = [c for c in combinations(between, kept)
+                        if min(b - a for a, b in pairwise((KVALUES_IQ4NL[low], *c, KVALUES_IQ4NL[high]))) >= gap]
+                if not fits:
+                    continue
+                with self.subTest(kept=kept, gap=gap):
+                    codes = [KVALUES_IQ4NL.index(v) for v in (KVALUES_IQ4NL[low], *fits[0], KVALUES_IQ4NL[high])]
+                    score, found_gap, _points, used = ra.lattice(codes, KVALUES_IQ4NL)
+                    wide = [c for c in combinations(between, kept)
+                            if min(b - a for a, b in pairwise((KVALUES_IQ4NL[low], *c, KVALUES_IQ4NL[high])))
+                            >= found_gap]
+                    self.assertEqual(used, kept + 2)
+                    self.assertAlmostEqual(math.exp(-score), len(wide) / math.comb(len(between), kept))
+        self.assertEqual(ra.lattice([3, 4, 5, 6], KVALUES_IQ4NL)[0], 0.0)
+
+
+class Formats(unittest.TestCase):
+    def test_q8_0_made_from_q4_k_or_iq4_is_caught_and_the_iq4_table_is_named(self):
+        rng = random.Random(21)
+        for kind in ("gauss", "uniform", "sparse", "relu"):
+            values = weights(rng, kind, 256 * 24)
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                report = ra.inspect(gguf_of(tmp, honest=(Q8_0, values), q4_k=(Q8_0, through(Q4_K, values)),
+                                            iq4_xs=(Q8_0, through(IQ4_XS, values)),
+                                            iq4_nl=(Q8_0, through(IQ4_NL, values))))
+                self.assertEqual([f["tensor"] for f in report["findings"]], ["q4_k", "iq4_xs", "iq4_nl"])
+                rows = {t["name"]: (t["lattice"]["source"], t["lattice"]["source_bits"]) for t in report["tensors"]}
+                self.assertEqual(rows, {"honest": (None, rows["honest"][1]), "q4_k": (None, 4),
+                                        "iq4_xs": ("IQ4", 4), "iq4_nl": ("IQ4", 4)})
+                self.assertIn("as the IQ4 table leaves them; the label says 8 bits", report["findings"][1]["detail"])
+                self.assertIn("as a 4-bit source leaves them; the label says 8 bits", report["findings"][0]["detail"])
+
+    def test_honest_q4_k_and_iq4_tensors_pass(self):
+        rng = random.Random(22)
+        for kind in KINDS:
+            values = weights(rng, kind, 256 * 24)
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                report = ra.inspect(gguf_of(tmp, a=(Q4_K, values), b=(IQ4_XS, values), c=(IQ4_NL, values)))
+                self.assertEqual(report["findings"], [])
+                self.assertEqual([(t["type"], t["bits"], t["blocks"]) for t in report["tensors"]],
+                                 [("Q4_K", 4, 192), ("IQ4_XS", 4, 192), ("IQ4_NL", 4, 192)])
+
+    def test_q4_k_and_iq4_made_from_2_or_3_bits_are_caught(self):
+        rng = random.Random(23)
+        for kind in ("gauss", "uniform", "relu"):
+            values = weights(rng, kind, 256 * 24)
+            for bits in (2, 3):
+                low = coarse(values, bits)
+                with self.subTest(kind=kind, bits=bits), TemporaryDirectory() as tmp:
+                    report = ra.inspect(gguf_of(tmp, a=(Q4_K, low), b=(IQ4_XS, low), c=(IQ4_NL, low)))
+                    self.assertEqual([f["tensor"] for f in report["findings"]], ["a", "b", "c"])
+                    self.assertEqual([t["group_size"] for t in report["tensors"]], [16, 16, 16])
+                    self.assertIn("table values of the used codes are", report["findings"][1]["detail"])
+                    if kind != "relu":  # values of one sign use half the levels of a source that is even about zero
+                        self.assertIn(f"as a {bits}-bit source leaves them; the label says 4 bits",
+                                      report["findings"][0]["detail"])
+
+    def test_blocks_counts_32_codes_for_every_type(self):
+        values = weights(random.Random(24), "gauss", 256 * 24)
+        with TemporaryDirectory() as tmp:
+            report = ra.inspect(gguf_of(tmp, a=(Q4_K, values), b=(Q8_0, values)), blocks=60)
+        self.assertEqual([(t["blocks"], t["blocks_total"]) for t in report["tensors"]], [(64, 192), (60, 192)])
+
+    def test_a_rewrite_at_the_same_width_shows_only_against_the_earlier_file(self):
+        rng = random.Random(25)
+        values = weights(rng, "gauss", 256 * 24)
+        with TemporaryDirectory() as tmp:
+            before = gguf_of(tmp, "before.gguf", a=(Q4_K, values), b=(IQ4_XS, values), c=(Q8_0, values))
+            after = gguf_of(tmp, "after.gguf", a=(Q4_K, through(IQ4_XS, values)), b=(IQ4_XS, through(Q4_K, values)),
+                            c=(Q8_0, values))
+            self.assertTrue(ra.inspect(after)["ok"])
+            report = ra.inspect(after, before=before)
+            same = ra.inspect(after, before=gguf_of(tmp, "copy.gguf", a=(Q4_K, through(IQ4_XS, values)),
+                                                    b=(IQ4_XS, through(Q4_K, values)), c=(Q8_0, values)))
+        self.assertEqual([(f["kind"], f["unit"]) for f in report["findings"]],
+                         [("silent-requant", "a"), ("silent-requant", "b")])
+        self.assertEqual(report["findings"][0]["detail"],
+                         "a: other bytes under the same type and shape since the earlier copy")
+        self.assertEqual(report["ledger"], {"checkpoints": 2, "sealed_units": 4, "without_digest": 0,
+                                            "declared_changes": 0, "silent_changes": 2})
+        self.assertTrue(same["ok"])
+        self.assertEqual(same["ledger"]["silent_changes"], 0)
+
+    def test_a_tensor_of_another_type_or_shape_and_a_missing_one_show_against_the_earlier_file(self):
+        values = weights(random.Random(26), "gauss", 256 * 8)
+        with TemporaryDirectory() as tmp:
+            before = gguf_of(tmp, "before.gguf", a=(Q8_0, values), b=(Q4_K, values), c=(Q4_K, values))
+            after = gguf_of(tmp, "after.gguf", a=(Q4_K, values), b=(Q4_K, values[:1024]), new=(Q4_K, values))
+            report = ra.inspect(after, before=before)
+        self.assertEqual([(f["kind"], f["unit"]) for f in report["findings"]],
+                         [("silent-requant", "a"), ("silent-requant", "b"), ("silent-drop", "c")])
+        self.assertEqual([f["detail"] for f in report["findings"]],
+                         ["a: format 'Q8_0 2048' -> 'Q4_K 2048' since the earlier copy",
+                          "b: format 'Q4_K 2048' -> 'Q4_K 1024' since the earlier copy",
+                          "c: is gone since the earlier copy"])
+
+    def test_dims_that_end_in_ones_are_the_same_shape(self):
+        raw = encode(Q4_K, weights(random.Random(29), "gauss", 256 * 8))
+        with TemporaryDirectory() as tmp:  # llama-quantize writes [1024, 2, 1, 1] where the converter wrote [1024, 2]
+            before = write_gguf(Path(tmp) / "before.gguf", [("a", [1024, 2], Q4_K, raw), ("b", [1, 1], F32, bytes(4))])
+            after = write_gguf(Path(tmp) / "after.gguf", [("a", [1024, 2, 1, 1], Q4_K, raw), ("b", [1], F32, bytes(4))])
+            report = ra.inspect(after, before=before)
+            other = ra.inspect(write_gguf(Path(tmp) / "other.gguf", [("a", [2048, 1], Q4_K, raw)]), before=before)
+        self.assertEqual((report["ok"], report["ledger"]["sealed_units"]), (True, 2))
+        self.assertEqual([f["detail"] for f in other["findings"]],
+                         ["a: format 'Q4_K 1024x2' -> 'Q4_K 2048' since the earlier copy",
+                          "b: is gone since the earlier copy"])
+
+    def test_before_is_refused_for_a_receipt_another_kind_of_file_and_the_same_file(self):
+        values = weights(random.Random(27), "gauss", 256)
+        with TemporaryDirectory() as tmp:
+            model = gguf_of(tmp, a=(Q4_K, values))
+            doc = Path(tmp) / "r.json"
+            doc.write_text(json.dumps(receipt([[1, 2, 3]])))
+            exl3_model(Path(tmp) / "exl3", {"model.layers.0.q_proj": (64, 64, 4)})
+            for path, before, message in ((doc, model, "this is a receipt"), (model, doc, "are not both GGUF files"),
+                                          (model, Path(tmp) / "exl3", "are not both GGUF files"),
+                                          (model, model, "this is the same file")):
+                with self.assertRaisesRegex(ValueError, message):
+                    ra.inspect(path, before=before)
+
+
+def write_safetensors(path, tensors):
+    """A safetensors file of {name: (dtype, shape, bytes)}: the length of the header, the header, the data."""
+    header, data = {}, bytearray()
+    for name, (dtype, shape, raw) in tensors.items():
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [len(data), len(data) + len(raw)]}
+        data += raw
+    head = json.dumps(header, separators=(",", ":")).encode()
+    head += b" " * (-len(head) % 8)
+    path.write_bytes(struct.pack("<Q", len(head)) + head + bytes(data))
+    return path
+
+
+def exl3_layer(key, n_in, n_out, bits, seed=0):
+    """What exllamav3 stores for one linear layer, as in turboderp/Qwen3-0.6B-exl3 and in the files of version
+    1.6: a sign vector for each side, the trellis as int16 [in / 16, out / 16, 16 * bits], and a scalar that names
+    the codebook where the rate is not whole. The trellis bytes are random: the auditor never decodes them."""
+    rng = random.Random(f"{key}/{seed}")
+    shape = [n_in // 16, n_out // 16, int(16 * bits)]
+    out = {f"{key}.suh": ("F16", [n_in], struct.pack(f"<{n_in}e", *(rng.choice((-1.0, 1.0)) for _ in range(n_in)))),
+           f"{key}.svh": ("F16", [n_out], struct.pack(f"<{n_out}e", *(rng.gauss(0, 1) for _ in range(n_out)))),
+           f"{key}.trellis": ("I16", shape, random.Random(f"{key}/{bits}/{seed}").randbytes(2 * math.prod(shape)))}
+    if bits != int(bits):
+        out[f"{key}.mul1"] = ("I32", [], struct.pack("<I", 0x83DCD12D))
+    return out
+
+
+def exl3_labels(tensors, **label):
+    """config.json and quantization_config.json as exllamav3's converter writes them from the stored tensors."""
+    dtypes = {"F16": "torch.float16", "I16": "torch.int16", "I32": "torch.int32"}
+    storage = {}
+    for name, (dtype, shape, raw) in tensors.items():
+        row = storage.setdefault(name.rpartition(".")[0], {"stored_tensors": {}})
+        row["stored_tensors"][name] = {"shape": shape, "n_bytes": len(raw), "dtype": dtypes[dtype]}
+        if name.endswith(".trellis"):
+            rate = shape[2] / 16
+            row.update(quant_format="exl3", bits_per_weight=int(rate) if rate == int(rate) else rate)
+    label = {"quant_method": "exl3", "version": "1.6.0", **label}
+    return {"quantization_config": label}, {**label, "tensor_storage": storage}
+
+
+def exl3_model(root, layers, *, seeds=None, relabel=None, **label):
+    """A model directory of {key: (in, out, bits)}. `relabel` gives the layers that the labels are written from."""
+    tensors = {"model.embed_tokens.weight": ("F16", [8, 64], bytes(1024))}
+    for key, (n_in, n_out, bits) in layers.items():
+        tensors.update(exl3_layer(key, n_in, n_out, bits, (seeds or {}).get(key, 0)))
+    said = dict(tensors)
+    for key, (n_in, n_out, bits) in (relabel or {}).items():
+        said.update(exl3_layer(key, n_in, n_out, bits))
+    root.mkdir(parents=True, exist_ok=True)
+    write_safetensors(root / "model.safetensors", tensors)
+    for name, doc in zip(("config.json", "quantization_config.json"), exl3_labels(said, **label), strict=True):
+        (root / name).write_text(json.dumps(doc))
+    return root
+
+
+LAYERS = {f"model.layers.{i}.{part}": shape for i in range(2)
+          for part, shape in (("self_attn.q_proj", (64, 128)), ("mlp.down_proj", (192, 64)))}
+
+
+def exl3_layers(bits, head=6):
+    return {**{key: (*shape, bits) for key, shape in LAYERS.items()}, "lm_head": (64, 256, head)}
+
+
+class Exl3(unittest.TestCase):
+    Q = "model.layers.0.self_attn.q_proj"
+
+    def test_an_honest_model_passes_and_its_bits_are_read_from_the_trellis(self):
+        with TemporaryDirectory() as tmp:
+            mixed = {**exl3_layers(4), self.Q: (64, 128, 3), "model.layers.1.self_attn.q_proj": (64, 128, 5),
+                     "model.layers.1.mlp.down_proj": (192, 64, 3.5)}
+            for name, layers, bits, by_bits in (("even", exl3_layers(4), 4.0, {"4": 4, "6": 1}),
+                                                ("mixed", mixed, 3.85, {"3": 1, "3.5": 1, "4": 1, "5": 1, "6": 1})):
+                with self.subTest(name=name):
+                    report = ra.inspect(exl3_model(Path(tmp) / name, layers, bits=bits, head_bits=6))
+                    self.assertEqual((report["findings"], report["ok"], report["format"]), ([], True, "safetensors"))
+                    self.assertEqual(report["exl3"], {
+                        "tensors": 5, "elements": 2 * 64 * 128 + 2 * 192 * 64 + 64 * 256, "by_bits": by_bits,
+                        "bits_mean": bits, "bits_label": bits, "head_bits": 6, "head_bits_label": 6,
+                        "tensors_labelled": 5})
+                    self.assertEqual(report["not_audited"], {"F16": 1})
+            text = ra.describe(report)
+        self.assertIn("5 EXL3 tensors: 1 at 3 bits, 1 at 3.5 bits, 1 at 4 bits, 1 at 5 bits, 1 at 6 bits", text)
+        self.assertIn("3.85 bits per weight without the output layer, label 3.85", text)
+        self.assertIn("6 bits per weight in the output layer, label 6", text)
+
+    def test_a_trellis_written_again_with_fewer_bits_is_caught_by_the_label_of_its_tensor(self):
+        with TemporaryDirectory() as tmp:
+            root = exl3_model(Path(tmp), {**exl3_layers(4), self.Q: (64, 128, 3)}, relabel=exl3_layers(4),
+                              bits=4.0, head_bits=6)
+            report = ra.inspect(root)
+            alone = ra.inspect(root / "model.safetensors")
+        self.assertEqual([(f["kind"], f["tensor"]) for f in report["findings"]],
+                         [("bits-not-as-labelled", self.Q), ("bits-not-as-labelled", None)])
+        self.assertEqual(report["findings"][0]["detail"], f"{self.Q}: the trellis holds 3 bits per weight, and "
+                                                          "quantization_config.json says 4")
+        self.assertEqual(report["findings"][1]["detail"], "the trellises hold 3.80 bits per weight without the output "
+                                                          "layer, and the label says 4")
+        self.assertEqual(alone["findings"], report["findings"])
+
+    def test_labels_written_again_from_the_file_leave_the_mean_and_the_output_layer(self):
+        with TemporaryDirectory() as tmp:
+            body = ra.inspect(exl3_model(Path(tmp) / "body", exl3_layers(3), bits=4.0, head_bits=6))
+            head = ra.inspect(exl3_model(Path(tmp) / "head", exl3_layers(4, head=5), bits=4.0, head_bits=6))
+            side = ra.inspect(exl3_model(Path(tmp) / "side", exl3_layers(3), bits=4.0, head_bits=6, mtp_bits=3))
+        self.assertEqual([f["detail"] for f in body["findings"]],
+                         ["the trellises hold 3.00 bits per weight without the output layer, and the label says 4"])
+        self.assertEqual([f["detail"] for f in head["findings"]],
+                         ["the output layer holds 5 bits per weight, and the label says 6"])
+        self.assertEqual(side["findings"], [])  # a side model at 3 bits is a label too, and the mean is not below it
+
+    def test_a_tensor_that_lost_its_trellis_is_caught_and_a_trellis_with_no_label_is_counted(self):
+        with TemporaryDirectory() as tmp:
+            layers = exl3_layers(4)
+            del layers[self.Q]
+            lost = ra.inspect(exl3_model(Path(tmp) / "lost", layers, relabel=exl3_layers(4), bits=4.0, head_bits=6))
+            # the tensors of a side model have no row: bertholomus/DeepSeek-V4.1-Flash-1017-EXL3-2.5bpw lists
+            # 46702 of its 47900
+            side = exl3_model(Path(tmp) / "side", {**exl3_layers(4), "mtp.0.w1": (64, 64, 6)}, relabel=exl3_layers(4),
+                              bits=4.0, head_bits=6, mtp_bits=6)
+            doc = json.loads((side / "quantization_config.json").read_text())
+            del doc["tensor_storage"]["mtp.0.w1"]
+            (side / "quantization_config.json").write_text(json.dumps(doc))
+            side = ra.inspect(side)
+        self.assertEqual([f["detail"] for f in lost["findings"]], [
+            f"{self.Q}: quantization_config.json says EXL3 at 4 bits, and the file has no trellis for it"])
+        self.assertEqual((side["findings"], side["exl3"]["tensors"], side["exl3"]["tensors_labelled"]), ([], 6, 5))
+        self.assertIn("quantization_config.json lists 5 of them: the bits of the others are not compared",
+                      ra.describe(side))
+
+    def test_a_model_with_all_labels_written_again_shows_only_against_the_earlier_file(self):
+        with TemporaryDirectory() as tmp:
+            before = exl3_model(Path(tmp) / "before", exl3_layers(4), bits=4.0, head_bits=6)
+            fewer = exl3_model(Path(tmp) / "fewer", {**exl3_layers(4), self.Q: (64, 128, 3)}, bits=3.8, head_bits=6)
+            same = exl3_model(Path(tmp) / "same", exl3_layers(4), seeds={self.Q: 1}, bits=4.0, head_bits=6)
+            for root in (fewer, same):
+                self.assertTrue(ra.inspect(root)["ok"])
+            fewer, same = ra.inspect(fewer, before=before), ra.inspect(same, before=before)
+            copy = ra.inspect(exl3_model(Path(tmp) / "copy", exl3_layers(4), bits=4.0, head_bits=6), before=before)
+        self.assertEqual([(f["kind"], f["unit"]) for f in fewer["findings"]],
+                         [("silent-requant", f"{self.Q}.trellis")])
+        self.assertIn("format 'EXL3 4 bits, I16 4x8x64' -> 'EXL3 3 bits, I16 4x8x48'", fewer["findings"][0]["detail"])
+        self.assertEqual([(f["kind"], f["unit"]) for f in same["findings"]],
+                         [("silent-requant", f"{self.Q}.suh"), ("silent-requant", f"{self.Q}.svh"),
+                          ("silent-requant", f"{self.Q}.trellis")])
+        self.assertIn("other bytes under the same type and shape since the earlier copy",
+                      same["findings"][2]["detail"])
+        self.assertEqual((copy["ok"], copy["ledger"]["sealed_units"], copy["ledger"]["silent_changes"]), (True, 16, 0))
+
+    def test_a_file_with_no_labels_and_one_with_no_trellis_are_reported_and_not_failed(self):
+        with TemporaryDirectory() as tmp:
+            root = exl3_model(Path(tmp) / "m", exl3_layers(4), bits=4.0, head_bits=6)
+            for name in ("config.json", "quantization_config.json"):
+                (root / name).unlink()
+            bare = ra.inspect(root)
+            plain = ra.inspect(write_safetensors(Path(tmp) / "plain.safetensors",
+                                                 {"w": ("F16", [4, 4], bytes(32)), "i": ("I16", [2, 2, 2], bytes(16))}))
+        self.assertEqual((bare["ok"], bare["exl3"]["bits_label"], bare["exl3"]["tensors_labelled"]), (True, None, None))
+        self.assertIn("no quantization_config.json beside the file: the bits of each tensor are not compared",
+                      ra.describe(bare))
+        self.assertIn("4 bits per weight without the output layer, no label", ra.describe(bare))
+        self.assertEqual((plain["ok"], plain["exl3"], plain["not_audited"]), (True, None, {"F16": 1, "I16": 1}))
+        self.assertEqual(ra.describe(plain), "no EXL3 tensor in the file\n  not EXL3: 1 F16 tensor, 1 I16 tensor")
+
+    def test_shards_are_read_as_one_model_and_a_second_copy_of_a_tensor_needs_the_same_shape(self):
+        # bertholomus/DeepSeek-V4.1-Flash-1017-EXL3-2.5bpw repeats 12 of its tensors in a second file
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = exl3_layer(self.Q, 64, 128, 4)
+            write_safetensors(root / "model-00001-of-00002.safetensors", first)
+            write_safetensors(root / "model-00002-of-00002.safetensors", exl3_layer("lm_head", 64, 256, 6))
+            report = ra.inspect(root)
+            write_safetensors(root / "model-00003-of-00002.safetensors", exl3_layer(self.Q, 64, 128, 4, seed=1))
+            twice = ra.inspect(root)
+            units = {u["id"]: u["digest"] for u in ra.seal(root)}
+            write_safetensors(root / "model-00004-of-00002.safetensors", exl3_layer(self.Q, 64, 128, 3))
+            with self.assertRaisesRegex(ValueError, "is in two files with different shapes"):
+                ra.inspect(root)
+        self.assertEqual((report["exl3"]["tensors"], report["exl3"]["bits_mean"], report["exl3"]["head_bits"],
+                          report["in_two_files"]), (2, 4.0, 6, 0))
+        self.assertEqual((twice["exl3"]["tensors"], twice["in_two_files"], twice["ok"]), (2, 3, True))
+        self.assertIn("3 tensors in two files with one shape: the last file by name is read", ra.describe(twice))
+        self.assertEqual(units[f"{self.Q}.trellis"],
+                         hashlib.sha256(exl3_layer(self.Q, 64, 128, 4, seed=1)[f"{self.Q}.trellis"][2]).hexdigest())
+
+    def test_malformed_files_and_labels_are_refused(self):
+        good = {"dtype": "I16", "shape": [1, 1, 16], "data_offsets": [0, 32]}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for header, message in (([], "header"), ({"a.trellis": {**good, "shape": [1, "1", 16]}}, "whole numbers"),
+                                    ({"a.trellis": {**good, "data_offsets": [0, 64]}}, "not inside the file"),
+                                    ({"a.trellis": {**good, "data_offsets": [8, 0]}}, "not inside the file"),
+                                    ({"a.trellis": {**good, "dtype": 7}}, "expected a dtype"),
+                                    ({"a.trellis": {"dtype": "I16"}}, "malformed")):
+                head = json.dumps(header).encode()
+                (root / "m.safetensors").write_bytes(struct.pack("<Q", len(head)) + head + bytes(32))
+                with self.subTest(header=header), self.assertRaisesRegex(ValueError, message):
+                    ra.inspect(root / "m.safetensors")
+            head = json.dumps({"a.trellis": good}).encode()
+            (root / "m.safetensors").write_bytes(struct.pack("<Q", len(head)) + head + bytes(32))
+            for label, message in (("[", "quantization_config.json"), ("[]", "expected an object"),
+                                   ('{"tensor_storage": []}', "an object under tensor_storage"),
+                                   ('{"tensor_storage": {"a": 1}}', "tensor_storage.a: expected an object")):
+                (root / "quantization_config.json").write_text(label)
+                with self.subTest(label=label), self.assertRaisesRegex(ValueError, message):
+                    ra.inspect(root)
+            (root / "quantization_config.json").write_text('{"bits": "4", "head_bits": true, "tensor_storage": {}}')
+            bare = ra.inspect(root)  # labels that are not numbers are no labels
+            self.assertEqual((bare["ok"], bare["exl3"]["bits_label"], bare["exl3"]["head_bits_label"]),
+                             (True, None, None))
+            (root / "empty").mkdir()
+            with self.assertRaisesRegex(ValueError, "no .safetensors file"):
+                ra.inspect(root / "empty")
+
+
 class Cli(unittest.TestCase):
+    def run_argv(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(["requant-audit", *map(str, argv)])
+                code = 0
+            except SystemExit as exc:
+                code = exc.code or 0
+        return code, out.getvalue() + err.getvalue()
+
     def run_cli(self, doc, *argv):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "r.json"
             path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                try:
-                    cli.main(["requant-audit", str(path), *argv])
-                    code = 0
-                except SystemExit as exc:
-                    code = exc.code or 0
-        return code, out.getvalue() + err.getvalue()
+            return self.run_argv(path, *argv)
+
+    def test_model_files_exit_1_on_a_finding_and_2_on_a_file_that_cannot_be_read(self):
+        values = weights(random.Random(28), "gauss", 256 * 24)
+        with TemporaryDirectory() as tmp:
+            good = exl3_model(Path(tmp) / "good", exl3_layers(4), bits=4.0, head_bits=6)
+            bad = exl3_model(Path(tmp) / "bad", exl3_layers(3), relabel=exl3_layers(4), bits=4.0, head_bits=6)
+            old = gguf_of(tmp, "old.gguf", a=(Q4_K, values), b=(IQ4_XS, values))
+            new = gguf_of(tmp, "new.gguf", a=(Q4_K, through(IQ4_XS, values)), b=(IQ4_XS, values))
+            low = gguf_of(tmp, "low.gguf", a=(Q4_K, coarse(values, 2)))
+            code, out = self.run_argv(good)
+            self.assertEqual((code, out.splitlines()[0]), (0, "5 EXL3 tensors: 4 at 4 bits, 1 at 6 bits"))
+            code, out = self.run_argv(bad)
+            self.assertEqual((code, out.count("FINDING bits-not-as-labelled")), (1, 5))
+            self.assertEqual(self.run_argv(bad, "--before", good)[1].count("FINDING silent-requant"), 4)
+            self.assertEqual(self.run_argv(new)[0], 0)
+            code, out = self.run_argv(new, "--before", old)
+            self.assertEqual((code, out.count("FINDING")), (1, 1))
+            self.assertIn("ledger: 3 sealed units over 2 checkpoints, 0 declared changes, 1 silent", out)
+            report = json.loads(self.run_argv(low, "--json")[1])
+            self.assertEqual((report["ok"], report["format"], kinds(report)), (False, "gguf", ["coarse-lattice"]))
+            for argv, message in (((new, "--before", good), "are not both GGUF files"),
+                                  ((good, "--resident-bytes", "10"), "this is a safetensors model"),
+                                  ((Path(tmp) / "missing.gguf",), "No such file"),
+                                  ((new, "--before", Path(tmp) / "missing.gguf"), "No such file")):
+                code, out = self.run_argv(*argv)
+                self.assertEqual(code, 2, out)
+                self.assertIn(message, out)
 
     def test_exit_codes(self):
         rng = random.Random(15)

@@ -18,12 +18,23 @@ A coarse lattice proves how few bits the codes hold. It does not prove who rewro
 table of evenly spaced values leaves the same lattice. A tensor that declares its requantization is
 reported and not failed.
 
-Given a GGUF file, the lattice check reads its Q8_0 tensors, and ``resident_bytes`` compares the weights an
-engine holds after loading with the bytes of the file's tensors. Standard library only.
+Model files are read too:
+
+* GGUF: the lattice check reads the Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors. It finds Q8_0 codes that came from
+  Q4_K or from the IQ4 table, and Q4_K or IQ4 codes that came from 2 or 3 bits. ``resident_bytes`` compares the
+  weights an engine holds after loading with the bytes of the file's tensors.
+* safetensors with EXL3 tensors: the bits each trellis holds, from its shape, against the labels the converter
+  wrote beside the file.
+* ``before``: an earlier copy of either kind. Every tensor is a sealed unit of the ledger, so a tensor of
+  another type or shape, or of other bytes, is a finding. Only this sees a rewrite at the same width.
+
+Standard library only.
 """
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import math
 import statistics
@@ -32,7 +43,7 @@ from collections import Counter
 from itertools import pairwise
 from pathlib import Path
 
-from . import gguf_audit
+from . import float_audit, gguf_audit
 from .bench_receipt import _keys, _text, _unique
 
 SCHEMA = "coreglass/requant-receipt/v1"
@@ -45,25 +56,96 @@ EVENTS = ("requant", "evict")
 # What an engine can repack a tensor to as it loads, to hold fewer bytes than the file.
 REPACKS = (("F32", "F16"), ("F32", "BF16"), ("F16", "Q8_0"), ("BF16", "Q8_0"), ("Q8_0", "Q6_K"), ("Q8_0", "Q4_0"),
            ("Q6_K", "Q4_K"), ("Q5_K", "Q4_K"))
-_Q8_0, _Q8_0_BLOCK, _Q8_0_BYTES = 8, 32, 34
+GROUP = 32            # codes that share one scale in Q8_0, Q4_K, IQ4_XS and IQ4_NL
+EXL3_HEADS = ("lm_head", "head")  # the output layer: `head_bits` is its label, and `bits` leaves it out
+IQ4_TABLE = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)  # kvalues_iq4nl, ggml-quants.c
+KNOWN_SHARE = 0.9     # of the coarse groups must fit a known table for the finding to name it
+
+
+def _roundf(x):
+    return int(math.copysign(math.floor(abs(x) + 0.5), x))
+
+
+# What Q8_0 makes of 32 values of the IQ4 table: the largest one used goes to 127, under either sign of the scale.
+IQ4_IN_Q8_0 = tuple(frozenset(sign * _roundf(v * 127 / abs(top)) for v in IQ4_TABLE if abs(v) <= abs(top))
+                    for top in IQ4_TABLE for sign in (1, -1))
+
+
+def _nibbles(raw):
+    return [b & 15 for b in raw], [b >> 4 for b in raw]
+
+
+def _split(raw):
+    """32 codes in 16 bytes: codes 0 to 15 are in the low 4 bits and codes 16 to 31 in the high 4."""
+    low, high = _nibbles(raw)
+    return low + high
+
+
+def _q8_0_codes(raw):
+    """block_q8_0: an f16 scale, then 32 int8 codes."""
+    return [list(struct.unpack_from("<32b", raw, 2))]
+
+
+def _q4_k_codes(raw):
+    """block_q4_K: f16 d and dmin, 12 bytes of 6-bit scales and mins, then 8 sub-blocks of 32 codes.
+
+    Two sub-blocks share 32 bytes: the first is in the low 4 bits of each byte and the second in the high 4.
+    """
+    return [codes for at in range(16, 144, 32) for codes in _nibbles(raw[at:at + 32])]
+
+
+def _iq4_xs_codes(raw):
+    """block_iq4_xs: f16 d, 6 bytes of 6-bit scales, then 8 sub-blocks of 32 codes, each a place in IQ4_TABLE."""
+    return [_split(raw[at:at + 16]) for at in range(8, 136, 16)]
+
+
+def _iq4_nl_codes(raw):
+    """block_iq4_nl: an f16 scale, then 32 codes, each a place in IQ4_TABLE."""
+    return [_split(raw[2:18])]
+
+
+# ggml type -> (bits of one code, groups of GROUP codes in one block of the file, value of each code if not even)
+GGUF_CODES = {8: (8, _q8_0_codes, None), 12: (4, _q4_k_codes, None), 20: (4, _iq4_nl_codes, IQ4_TABLE),
+              23: (4, _iq4_xs_codes, IQ4_TABLE)}
 
 
 def _log_comb(n, k):
     return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
 
 
-def lattice(codes):
+@functools.cache
+def _spread(points, inner, gap):
+    """Ways to keep the first and last of `points` and `inner` of those between, each `gap` or more from the next."""
+    ways = [[1] + [0] * (inner + 1)] + [[0] * (inner + 2) for _ in points[1:]]
+    for j in range(1, len(points)):
+        for i in range(j):
+            if points[j] - points[i] >= gap:
+                for kept in range(inner + 1):
+                    ways[j][kept + 1] += ways[i][kept]
+    return ways[-1][inner + 1]
+
+
+def lattice(codes, table=None):
     """(-ln p, smallest gap, lattice points, codes used) of one group. p is 1 below three used codes or at gap 1.
 
-    The lattice points are the used codes and the ones skipped between them, counted in steps of the smallest gap.
+    The lattice points are the used codes and the ones skipped between them. One step is the mean of the gaps
+    below twice the smallest, because a step that is not a whole number of codes leaves gaps of two sizes.
+    `table` holds the value of each code where the values are not evenly spaced. The gaps are then between values,
+    and the chance is counted over the table values between the two outermost used ones.
     """
     used = sorted(set(codes))
+    points = tuple(table[used[0]:used[-1] + 1]) if table else None
+    used = [table[c] for c in used] if table else used
     gaps = [b - a for a, b in pairwise(used)]
     if len(used) < 3 or min(gaps) < 2:
         return 0.0, min(gaps, default=None), None, len(used)
     span, gap, inner = used[-1] - used[0], min(gaps), len(used) - 2
-    score = _log_comb(span - 1, inner) - _log_comb(span - (len(used) - 1) * (gap - 1) - 1, inner)
-    return score, gap, 1 + sum(round(g / gap) for g in gaps), len(used)
+    if table:
+        score = _log_comb(len(points) - 2, inner) - math.log(_spread(points, inner, gap))
+    else:
+        score = _log_comb(span - 1, inner) - _log_comb(span - (len(used) - 1) * (gap - 1) - 1, inner)
+    single = [g for g in gaps if g < 2 * gap]
+    return score, gap, 1 + round(span * len(single) / sum(single)), len(used)
 
 
 def log_fisher(total, groups):
@@ -83,15 +165,24 @@ def _log10(ln_p):
     return round(ln_p / math.log(10), 2)
 
 
-def _lattice_report(groups, alpha):
-    """Lattice evidence over the groups of one tensor."""
-    rows = [lattice(g) for g in groups]
+def _lattice_report(groups, alpha, table=None, known=()):
+    """Lattice evidence over the groups of one tensor.
+
+    `known` names tables of values that are not evenly spaced: (name, bits, sets of codes that a group of them
+    leaves). A table is the source when KNOWN_SHARE of the coarse groups fit one of its sets.
+    """
+    rows = [lattice(g, table) for g in groups]
     coarse = [(gap, points) for score, gap, points, _used in rows if score > 0]
     ln_p = log_fisher(math.fsum(r[0] for r in rows), len(rows))
-    return {"groups": len(rows), "coarse_groups": len(coarse), "codes_used_max": max(r[3] for r in rows),
-            "log10_p": _log10(ln_p), "caught": ln_p <= math.log(alpha),
-            "source_bits": statistics.median_high(math.ceil(math.log2(p)) for _, p in coarse) if coarse else None,
-            "gap": statistics.median_high(g for g, _ in coarse) if coarse else None}
+    report = {"groups": len(rows), "coarse_groups": len(coarse), "codes_used_max": max(r[3] for r in rows),
+              "log10_p": _log10(ln_p), "caught": ln_p <= math.log(alpha), "source": None,
+              "source_bits": statistics.median_high(math.ceil(math.log2(p)) for _, p in coarse) if coarse else None,
+              "gap": statistics.median_high(g for g, _ in coarse) if coarse else None}
+    for name, bits, sets in known if report["caught"] else ():
+        used = [frozenset(g) for g, row in zip(groups, rows, strict=True) if row[0] > 0]
+        if sum(any(u <= s for s in sets) for u in used) >= KNOWN_SHARE * len(used):
+            report.update(source=name, source_bits=bits)
+    return report
 
 
 def _chernoff(count, mean):
@@ -149,18 +240,19 @@ def _codes(row, where):
     return groups
 
 
-def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=True):
+def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=True, table=None, known=()):
     """One tensor's report and its findings. `groups` are the quantization groups, each a list of codes."""
-    lat = _lattice_report(groups, alpha)
+    lat = _lattice_report(groups, alpha, table, known)
     cmb = _comb_report(groups, alpha, zero) if comb else None
     report = {"name": name, "bits": bits, "elements": sum(len(g) for g in groups), "declared": declared,
               "lattice": lat, "comb": cmb}
     found = {}
     if lat["caught"]:
+        source = f"the {lat['source']} table leaves" if lat["source"] else f"a {lat['source_bits']}-bit source leaves"
         found["coarse-lattice"] = (
-            f"used codes are {lat['gap']} or more apart in {lat['coarse_groups']} of {_n(lat['groups'], 'group')} "
-            f"(chance 1e{lat['log10_p']:.0f}), as a {lat['source_bits']}-bit source leaves them; "
-            f"the label says {bits} bits")
+            f"{'table values of the ' if table else ''}used codes are {lat['gap']} or more apart in "
+            f"{lat['coarse_groups']} of {_n(lat['groups'], 'group')} (chance 1e{lat['log10_p']:.0f}), "
+            f"as {source} them; the label says {bits} bits")
     if cmb and cmb["empty"]:
         every = cmb["period"]
         found["empty-codes"] = f"{_n(cmb['empty'], 'empty code')} between codes that each hold {cmb['need']} or more"
@@ -195,8 +287,11 @@ def _units(point, where):
     return units
 
 
-def audit_ledger(ledger):
-    """Sealed units that changed or went missing between checkpoints with no event that declares it."""
+def audit_ledger(ledger, *, files=False):
+    """Sealed units that changed or went missing between checkpoints with no event that declares it.
+
+    `files` words the findings for two copies of a model file, where a unit is a tensor and no event exists.
+    """
     _keys(ledger, "ledger", ("checkpoints",), ("events",))
     points = _unique(ledger["checkpoints"], "ledger.checkpoints")
     if len(points) < 2:
@@ -232,7 +327,8 @@ def audit_ledger(ledger):
                 if None in (old["digest"], new["digest"]):
                     blind.add(name)
                 elif not changes and old["digest"] != new["digest"]:
-                    changes = ["codes rewritten under the same format and scale"]
+                    changes = ["other bytes under the same type and shape" if files else
+                               "codes rewritten under the same format and scale"]
                 cover, finding = "requant", "silent-requant"
             if not changes:
                 continue
@@ -241,7 +337,8 @@ def audit_ledger(ledger):
                 used.add((point["id"], name))
             else:
                 findings.append({"kind": finding, "unit": name, "checkpoint": point["id"], "declared": False,
-                                 "detail": f"{name} {at}: {'; '.join(changes)}, and no {cover} event declares it"})
+                                 "detail": f"{name}: {'; '.join(changes)} since the earlier copy" if files else
+                                           f"{name} {at}: {'; '.join(changes)}, and no {cover} event declares it"})
     silent = len(findings)
     findings += [{"kind": "event-without-change", "unit": unit, "checkpoint": point, "declared": False,
                   "detail": f"{unit} at {point}: a {kind} event is declared, and the sealed unit did not change so"}
@@ -286,10 +383,8 @@ def _resident(header, resident_bytes):
         raise ValueError("resident bytes: expected a whole number above 0")
     by_type = Counter()
     for t in header["tensors"]:
-        if t["type"] not in gguf_audit.TYPES:
-            raise ValueError(f"{header['path']}: {t['name']} has type {t['type']}, whose size is not known")
-        name, block, size = gguf_audit.TYPES[t["type"]]
-        by_type[name] += -(-math.prod(t["ne"]) // block) * size
+        size = _gguf_bytes(header, t)
+        by_type[gguf_audit.type_name(t["type"])] += size
     counts = Counter(gguf_audit.type_name(t["type"]) for t in header["tensors"])
     bpw = {name: size * 8 / block for name, block, size in gguf_audit.TYPES.values()}
     short = max(0, sum(by_type.values()) - resident_bytes)
@@ -312,63 +407,282 @@ def _mib(count):
     return f"{count / 2 ** 20:,.1f} MiB"
 
 
-def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None):
-    """Lattice check of the Q8_0 tensors of a GGUF file, on `blocks` evenly spaced blocks of each.
+def _gguf(path):
+    try:
+        return gguf_audit.read_gguf_header(path)
+    except gguf_audit.GgufError as exc:
+        raise ValueError(str(exc)) from exc
 
-    A Q8_0 block is 32 codes. The sources that llama.cpp requantizes from use sub-blocks of 32 (Q4_0, Q4_K, Q5_K)
-    or 16 (Q6_K, Q3_K), so each block is tested whole and in halves.
+
+def _gguf_bytes(header, t):
+    if t["type"] not in gguf_audit.TYPES:
+        raise ValueError(f"{header['path']}: {t['name']} has type {t['type']}, whose size is not known")
+    _name, block, size = gguf_audit.TYPES[t["type"]]
+    return -(-math.prod(t["ne"]) // block) * size
+
+
+def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, before=None):
+    """Lattice check of the Q8_0, Q4_K and IQ4_XS tensors of a GGUF file, on `blocks` evenly spaced blocks of each.
+
+    All three keep one scale for 32 codes. The formats that llama.cpp requantizes from keep one for 32 codes
+    (Q4_0, Q4_K, Q5_K, IQ4_XS) or for 16 (Q2_K, Q3_K, Q6_K), so every 32 codes are tested whole and in halves.
 
     `resident_bytes` is the size of the weights an engine holds after it loaded this file. An engine that repacks
-    tensors to fewer bits as it loads holds less than the file's tensors.
+    tensors to fewer bits as it loads holds less than the file's tensors. `before` is an earlier copy of the file.
     """
     if type(blocks) is not int or blocks < 1:
         raise ValueError("blocks: expected a whole number above 0")
-    try:
-        header = gguf_audit.read_gguf_header(path)
-    except gguf_audit.GgufError as exc:
-        raise ValueError(str(exc)) from exc
+    header = _gguf(path)
     tensors, findings, skipped = [], [], Counter()
     with open(path, "rb") as fh:
         for t in header["tensors"]:
-            count = math.prod(t["ne"]) // _Q8_0_BLOCK
-            if t["type"] != _Q8_0 or not count:
-                skipped[gguf_audit.type_name(t["type"])] += 1
+            kind = gguf_audit.type_name(t["type"])
+            bits, read, table = GGUF_CODES.get(t["type"], (None, None, None))
+            block, size = gguf_audit.TYPES[t["type"]][1:] if read else (1, 0)
+            count = math.prod(t["ne"]) // block
+            if not read or not count:
+                skipped[kind] += 1
                 continue
-            groups = []
-            for k in range(min(blocks, count)):
-                fh.seek(header["data_start"] + t["offset"] + (k * count // min(blocks, count)) * _Q8_0_BYTES + 2)
-                raw = fh.read(_Q8_0_BLOCK)
-                if len(raw) != _Q8_0_BLOCK:
+            groups, take = [], min(-(-blocks * GROUP // block), count)
+            for k in range(take):
+                fh.seek(header["data_start"] + t["offset"] + (k * count // take) * size)
+                raw = fh.read(size)
+                if len(raw) != size:
                     raise ValueError(f"{path}: {t['name']} ends before its data does")
-                groups.append(list(struct.unpack("<32b", raw)))
+                groups += read(raw)
             best = None
-            for size in (_Q8_0_BLOCK, _Q8_0_BLOCK // 2):
-                parts = [g[i:i + size] for g in groups for i in range(0, _Q8_0_BLOCK, size)]
-                report, found = audit_codes(t["name"], 8, parts, alpha=alpha / 2, comb=False)
-                report["group_size"] = size
+            for part in (GROUP, GROUP // 2):
+                parts = [g[i:i + part] for g in groups for i in range(0, GROUP, part)]
+                report, found = audit_codes(t["name"], bits, parts, alpha=alpha / 2, comb=False, table=table,
+                                            known=(("IQ4", 4, IQ4_IN_Q8_0),) if bits == 8 else ())
+                report["group_size"] = part
                 if best is None or report["lattice"]["log10_p"] < best[0]["lattice"]["log10_p"]:
                     best = report, found
             report, found = best
-            report.update(blocks=len(groups), blocks_total=count)
+            report.update(type=kind, blocks=len(groups), blocks_total=count * block // GROUP)
             tensors.append(report)
             findings += found
     resident = None
     if resident_bytes is not None:
         resident, found = _resident(header, resident_bytes)
         findings += found
-    return _report(str(path), tensors, None, findings, alpha, format="gguf", resident=resident,
+    ledger, found = _against(before, path)
+    return _report(str(path), tensors, ledger, findings + found, alpha, format="gguf", resident=resident,
                    not_audited=dict(sorted(skipped.items())))
 
 
-def inspect(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None):
+def _safetensors(path):
+    """(directory, {tensor: file, start, size, dtype, shape}, tensors in two files) of a safetensors file or a
+    directory of them.
+
+    Real models repeat a few tensors in two files. exllamav3 loads the copy it lists last, so a copy with the same
+    dtype and shape is accepted, and the last file by name is the one read. A copy of another shape is refused.
+    """
+    path = Path(path)
+    files = sorted(path.glob("*.safetensors")) if path.is_dir() else [path]
+    if not files:
+        raise ValueError(f"{path}: no .safetensors file in the directory")
+    index, twice = {}, 0
+    for file in files:
+        try:
+            data_start, tensors = float_audit.safetensors_header(file)
+            room = file.stat().st_size - data_start
+        except (float_audit.AuditError, OSError) as exc:
+            raise ValueError(str(exc)) from exc
+        for name, t in tensors.items():
+            shape, span = t["shape"], t["data_offsets"]
+            if not isinstance(t["dtype"], str) or not isinstance(shape, list) or any(
+                    type(n) is not int or n < 0 for n in shape):
+                raise ValueError(f"{file.name}: {name}: expected a dtype and a shape of whole numbers")
+            if not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span) or not (
+                    0 <= span[0] <= span[1] <= room):
+                raise ValueError(f"{file.name}: {name}: its bytes {span!r} are not inside the file")
+            if name in index:
+                if (index[name]["dtype"], index[name]["shape"]) != (t["dtype"], shape):
+                    raise ValueError(f"{path}: {name} is in two files with different shapes")
+                twice += 1
+            index[name] = {"file": file, "start": data_start + span[0], "size": span[1] - span[0],
+                           "dtype": t["dtype"], "shape": shape}
+    return (path if path.is_dir() else path.parent), index, twice
+
+
+def _exl3_bits(t):
+    """Bits per weight of an EXL3 trellis: int16 [in / 16, out / 16, 16 * bits]. None for any other tensor."""
+    if t["dtype"] != "I16" or len(t["shape"]) != 3 or not all(t["shape"]):
+        return None
+    bits = t["shape"][2] / 16
+    return int(bits) if bits.is_integer() else bits
+
+
+def _label(root, name):
+    try:
+        doc = json.loads((root / name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{root / name}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError(f"{root / name}: expected an object")
+    return doc
+
+
+def _number(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def _exl3(root, index):
+    """(summary, findings) of the EXL3 tensors: the bits each trellis holds, against the labels beside the file.
+
+    The converter writes two labels. quantization_config.json lists the bits of each tensor of the main model
+    under `tensor_storage`; it leaves out the tensors of a side model, so a trellis that is not listed is counted
+    and not failed. `bits` is the mean of all tensors but the output layer, rounded to 0.01, and `head_bits` is
+    the output layer, which is the tensor named in EXL3_HEADS. A trellis that was written again with fewer bits
+    disagrees with the first label. If that label was written again too, the mean disagrees with `bits` once it
+    rounds to a lower hundredth.
+
+    The codes of a trellis are states of a decoder and not levels of a weight, and the weights are stored rotated.
+    No lattice test applies to them, and a trellis that was written again with the same bits shows only in `before`.
+    """
+    stored = {name[:-len(".trellis")]: (_exl3_bits(t), 256 * t["shape"][0] * t["shape"][1])
+              for name, t in index.items() if name.endswith(".trellis") and _exl3_bits(t)}
+    if not stored:
+        return None, []
+    label = _label(root, "quantization_config.json")
+    storage = label.get("tensor_storage")
+    label = label or _label(root, "config.json").get("quantization_config") or {}
+    if not isinstance(label, dict) or not isinstance(storage, dict | None):
+        raise ValueError(f"{root}: quantization_config: expected an object, and an object under tensor_storage")
+    found = []
+
+    def note(key, detail):
+        found.append({"kind": "bits-not-as-labelled", "tensor": key, "declared": False,
+                      "detail": (f"{key}: " if key else "") + detail})
+
+    for key, row in (storage or {}).items():
+        if not isinstance(row, dict):
+            raise ValueError(f"{root / 'quantization_config.json'}: tensor_storage.{key}: expected an object")
+        said = _number(row.get("bits_per_weight"))
+        if row.get("quant_format") != "exl3" or said is None:
+            continue
+        if key not in stored:
+            note(key, f"quantization_config.json says EXL3 at {said:g} bits, and the file has no trellis for it")
+        elif stored[key][0] != said:
+            note(key, f"the trellis holds {stored[key][0]:g} bits per weight, and quantization_config.json says "
+                      f"{said:g}")
+    head = [bits for key, (bits, _count) in stored.items() if key in EXL3_HEADS]
+    body = [row for key, row in stored.items() if key not in EXL3_HEADS]
+    mean = math.fsum(bits * count for bits, count in body) / sum(count for _, count in body) if body else None
+    rates = [_number(label.get(key)) for key in ("bits", "mtp_bits", "vision_bits")]
+    said, said_head = min((r for r in rates if r is not None), default=None), _number(label.get("head_bits"))
+    if None not in (mean, rates[0]) and round(mean, 2) < said:
+        note(None, f"the trellises hold {mean:.2f} bits per weight without the output layer, and the label says "
+                   f"{said:g}")
+    if head and said_head is not None and min(head) < said_head:
+        note(None, f"the output layer holds {min(head):g} bits per weight, and the label says {said_head:g}")
+    summary = {"tensors": len(stored), "elements": sum(count for _, count in stored.values()),
+               "by_bits": {f"{bits:g}": n for bits, n in sorted(Counter(b for b, _ in stored.values()).items())},
+               "bits_mean": None if mean is None else round(mean, 4), "bits_label": rates[0],
+               "head_bits": min(head, default=None), "head_bits_label": said_head,
+               "tensors_labelled": None if storage is None else sum(
+                   1 for key in stored if isinstance(storage.get(key), dict))}
+    return summary, found
+
+
+def audit_safetensors(path, *, alpha=ALPHA, before=None):
+    """The EXL3 tensors of a safetensors file, or of a directory of them, against the labels beside them."""
+    root, index, twice = _safetensors(path)
+    exl3, findings = _exl3(root, index)
+    part = {name.rpartition(".")[0] for name in index if name.endswith(".trellis") and _exl3_bits(index[name])}
+    other = Counter(t["dtype"] for name, t in index.items() if name.rpartition(".")[0] not in part)
+    ledger, found = _against(before, path)
+    return _report(str(path), [], ledger, findings + found, alpha, format="safetensors", exl3=exl3,
+                   in_two_files=twice, not_audited=dict(sorted(other.items())))
+
+
+def _sha256(fh, start, size, where):
+    fh.seek(start)
+    digest = hashlib.sha256()
+    while size:
+        chunk = fh.read(min(size, 1 << 20))
+        if not chunk:
+            raise ValueError(f"{where} ends before its data does")
+        digest.update(chunk)
+        size -= len(chunk)
+    return digest.hexdigest()
+
+
+def kind_of(path):
+    """'gguf', 'safetensors' or 'receipt'."""
+    path = Path(path)
+    if path.is_dir() or path.suffix == ".safetensors":
+        return "safetensors"
+    with open(path, "rb") as fh:
+        return "gguf" if fh.read(4) == b"GGUF" else "receipt"
+
+
+def seal(path):
+    """The sealed units of a model file: each tensor with its type and shape as the format and the SHA-256 of
+    its bytes as the digest."""
+    units = []
+    if kind_of(path) == "gguf":
+        header = _gguf(path)
+        with open(path, "rb") as fh:
+            for t in header["tensors"]:
+                where = f"{path}: {t['name']}"
+                units.append({"id": t["name"], "format": f"{gguf_audit.type_name(t['type'])} {_by(_trimmed(t['ne']))}",
+                              "digest": _sha256(fh, header["data_start"] + t["offset"], _gguf_bytes(header, t), where)})
+        return units
+    by_file = {}
+    for name, t in _safetensors(path)[1].items():
+        by_file.setdefault(t["file"], []).append((name, t))
+    for file, rows in by_file.items():
+        with open(file, "rb") as fh:
+            for name, t in rows:
+                bits = _exl3_bits(t) if name.endswith(".trellis") else None
+                units.append({"id": name, "format": (f"EXL3 {bits:g} bits, " if bits else "")
+                              + f"{t['dtype']} {_by(t['shape'])}",
+                              "digest": _sha256(fh, t["start"], t["size"], f"{file}: {name}")})
+    return units
+
+
+def _by(shape):
+    return "x".join(str(n) for n in shape) or "scalar"
+
+
+def _trimmed(ne):
+    """GGUF dims without trailing ones: llama-quantize writes [1024, 3072, 1, 1] for a tensor of [1024, 3072]."""
+    ne = list(ne)
+    while len(ne) > 1 and ne[-1] == 1:
+        ne.pop()
+    return ne
+
+
+def _against(before, after):
+    """(ledger report, findings) of a model file against an earlier copy of it. Every tensor is a sealed unit and
+    no event is declared, so each tensor that changed or is gone is a finding."""
+    if before is None:
+        return None, []
+    if kind_of(before) != kind_of(after) or kind_of(before) == "receipt":
+        raise ValueError(f"before: {before} and {after} are not both GGUF files or both safetensors")
+    if Path(before).resolve() == Path(after).resolve():
+        raise ValueError("before: expected an earlier copy, and this is the same file")
+    return audit_ledger({"checkpoints": [{"id": "before", "units": seal(before)},
+                                         {"id": "after", "units": seal(after)}]}, files=True)
+
+
+def inspect(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, before=None):
     if not isinstance(alpha, float) or not 0 < alpha < 1:
         raise ValueError("alpha: expected a number between 0 and 1")
-    with open(path, "rb") as fh:
-        magic = fh.read(4)
-    if magic == b"GGUF":
-        return audit_gguf(path, blocks=blocks, alpha=alpha, resident_bytes=resident_bytes)
+    kind = kind_of(path)
+    if kind == "gguf":
+        return audit_gguf(path, blocks=blocks, alpha=alpha, resident_bytes=resident_bytes, before=before)
     if resident_bytes is not None:
-        raise ValueError("resident bytes are compared with a GGUF file, and this is a receipt")
+        raise ValueError("resident bytes are compared with a GGUF file, and this is a "
+                         + ("receipt" if kind == "receipt" else "safetensors model"))
+    if kind == "safetensors":
+        return audit_safetensors(path, alpha=alpha, before=before)
+    if before is not None:
+        raise ValueError("before: expected two model files, and this is a receipt")
     return check(json.loads(Path(path).read_text(encoding="utf-8")), alpha=alpha)
 
 
@@ -380,10 +694,28 @@ def describe(report):
         untested = sum(1 for t in tensors if t["comb"] and not t["comb"]["codes_tested"])
         if untested:
             lines.append(f"  empty and uneven codes not tested in {_n(untested, 'tensor')}: too few elements per code")
+    if exl := report.get("exl3"):
+        lines.append(f"{_n(exl['tensors'], 'EXL3 tensor')}: "
+                     + ", ".join(f"{n} at {bits} bits" for bits, n in exl["by_bits"].items()))
+        for what, held, said in (("without the output layer", exl["bits_mean"], exl["bits_label"]),
+                                 ("in the output layer", exl["head_bits"], exl["head_bits_label"])):
+            if held is not None:
+                lines.append(f"  {held:.4g} bits per weight {what}, "
+                             + ("no label" if said is None else f"label {said:g}"))
+        if exl["tensors_labelled"] is None:
+            lines.append("  no quantization_config.json beside the file: the bits of each tensor are not compared")
+        elif exl["tensors_labelled"] < exl["tensors"]:
+            lines.append(f"  quantization_config.json lists {exl['tensors_labelled']} of them: the bits of the "
+                         "others are not compared")
+    elif report.get("format") == "safetensors":
+        lines.append("no EXL3 tensor in the file")
+    if report.get("in_two_files"):
+        lines.append(f"  {_n(report['in_two_files'], 'tensor')} in two files with one shape: the last file by name "
+                     "is read")
     if report.get("not_audited"):
-        lines.append("  codes not read: " + ", ".join(_n(n, f"{name} tensor")
-                                                       for name, n in report["not_audited"].items())
-                     + " (only Q8_0 is read)")
+        rest = ", ".join(_n(n, f"{name} tensor") for name, n in report["not_audited"].items())
+        lines.append(f"  not EXL3: {rest}" if report.get("format") == "safetensors" else
+                     f"  codes not read: {rest} (Q8_0, Q4_K, IQ4_XS and IQ4_NL are read)")
     if res := report.get("resident"):
         lines.append(f"weights: {_mib(res['resident_bytes'])} held by the engine, "
                      f"{_mib(res['file_bytes'])} in the file")
@@ -395,6 +727,6 @@ def describe(report):
         if led["without_digest"]:
             lines.append(f"  no digest for {_n(led['without_digest'], 'unit')}: only format and scale are compared")
     if not lines:
-        lines.append("no Q8_0 tensor to read")
+        lines.append("no tensor whose codes are read")
     return "\n".join(lines + [f"  {'DECLARED' if f['declared'] else 'FINDING'} {f['kind']}: {f['detail']}"
                               for f in report["findings"]])

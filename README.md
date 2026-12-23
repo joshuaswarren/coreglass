@@ -769,16 +769,39 @@ This receipt fails: `a/page0` has another digest after `b` joined, and no event 
 A coarse lattice shows how few bits the codes hold. It does not show who rewrote them: a QAT export or a table of
 evenly spaced values leaves the same lattice.
 
-It also reads a GGUF file. It tests up to `--blocks` blocks (default 1024) of every Q8_0 tensor, whole and in halves,
-because the formats that llama.cpp requantizes from use sub-blocks of 32 or 16 codes. `--resident-bytes` compares the
-bytes of weights an engine holds after loading with the bytes of the file's tensors, and lists what each repack of one
-type would save:
+It also reads model files:
 
 ```text
+$ coreglass requant-audit model.gguf                       # codes of the Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors
 $ coreglass requant-audit model.gguf --resident-bytes BYTES
+$ coreglass requant-audit exl3-model-dir                   # EXL3 tensors against the labels beside them
+$ coreglass requant-audit new.gguf --before old.gguf       # every tensor against an earlier copy
 ```
 
-An engine that repacks Q8_0 tensors to Q4_0 as it loads holds less than the file. So does one that leaves tensors out.
+- **GGUF codes:** it tests up to `--blocks` blocks of 32 codes (default 1024) of every Q8_0, Q4_K, IQ4_XS and IQ4_NL
+  tensor, whole and in halves, because the formats that llama.cpp requantizes from keep one scale for 32 or 16
+  codes. An IQ4 code is a place in a table of 16 values that are not evenly spaced. Its gaps are measured between
+  table values, and the chance is counted over the subsets of the table. A Q8_0 tensor whose groups hold only what
+  Q8_0 makes of that table is named as made from IQ4.
+- **`--resident-bytes`** compares the bytes of weights an engine holds after loading with the bytes of the file's
+  tensors, and lists what each repack of one type would save. An engine that repacks Q8_0 tensors to Q4_0 as it loads
+  holds less than the file. So does one that leaves tensors out.
+- **EXL3:** an EXL3 tensor is stored in safetensors as `<key>.trellis`, int16 `[in/16, out/16, 16 x bits]`, so its
+  shape gives its bits per weight. exllamav3's converter writes the same number for each tensor of the main model
+  to `quantization_config.json`, the mean without the output layer to `bits`, rounded to 0.01, and the output layer
+  to `head_bits`. A trellis with other bits than its row, a mean below `bits`, an output layer below `head_bits` and
+  a listed tensor with no trellis are findings. A trellis that the file lists and the labels do not is counted: the
+  tensors of a side model have no row. The codes of a trellis are states of a decoder and the weights are stored
+  rotated, so no lattice test applies to them.
+- **`--before`** takes an earlier copy of the GGUF file or of the safetensors model. Each tensor is a sealed unit with
+  its type and shape as the format and the SHA-256 of its bytes as the digest. A tensor of another type or shape, a
+  tensor of other bytes and a tensor that is gone are findings. This is the only check that sees a rewrite at the
+  same width, such as Q4_K written again from IQ4_XS, or a trellis written again with the same bits.
+
+On bartowski's GGUF files of Qwen3-0.6B and SmolLM2-135M and on 8 EXL3 models it reports nothing. After
+`llama-quantize --allow-requantize` on the Qwen3-0.6B files it reports every tensor whose source had fewer bits than
+its new type: Q4_K and IQ4_XS written as Q8_0, and Q2_K and Q3_K written as Q4_K or IQ4_XS. It reports no tensor whose
+source had the same bits or more, such as Q4_K written as IQ4_XS. Those need `--before`.
 
 The tests run a toy batched engine with int8 KV pages. With the fault switched on, it writes the pages of running
 streams again through 4 bits whenever a stream joins:
