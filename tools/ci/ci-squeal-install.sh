@@ -11,7 +11,10 @@ set -euo pipefail
 
 work="$RUNNER_TEMP/squeal-$GITHUB_RUN_ID"
 mkdir -p "$work"
-curl -fsSL -o "$work/squeal.tar.gz" \
+# A transient 504 from github.com failed the whole Squeal share run once on
+# main (2026-12-23 01:23Z, curl exit 22). Retry before giving up; the
+# checksum below still guards whatever we actually downloaded.
+curl -fSL --retry 4 --retry-delay 2 --retry-all-errors -o "$work/squeal.tar.gz" \
   "https://github.com/hearsay-tools/squeal/archive/refs/tags/squeal--v0.1.812.tar.gz"
 (cd "$work" && printf '%s *%s\n' "$SQUEAL_PIN_SHA256" squeal.tar.gz | sha256sum -c)
 tar -xzf "$work/squeal.tar.gz" -C "$work"
