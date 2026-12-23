@@ -1249,7 +1249,7 @@ class Malformed(unittest.TestCase):
         self.assertEqual((rec["kind"], rec["meta"]["chip"], rec["attribution"], rec["timeline"]),
                          ("profile", "rtx_5090", [], []))
         rec = parsed({**CUDA_PROFILE, "timeline": {"top_kernels": [None, {"short_name": "k", "total_us": None}]}})
-        self.assertEqual([(a["label"], a["value"]) for a in rec["attribution"]], [("k", 0.0)])
+        self.assertEqual((rec["attribution"], rec["evidence"]["unknowns"][0]["values"]), ([], ["k"]))
 
     def test_a_null_program_entry_is_ignored(self):
         plan = parsed({**HWXC_PLAN, "programs": [None, HWXC_PLAN["programs"][1]]})

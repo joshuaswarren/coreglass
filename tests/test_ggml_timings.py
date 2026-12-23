@@ -177,6 +177,16 @@ class Reports(Files):
         self.assertTrue(any("no read rate for 1.000 ms, because the size of new9 is not known" in f for f in rep["flags"]))
         self.assertEqual(self.rows(rep)["one-row matmul, 8 in, 8 out, f32"]["value"], round(256 / 9 / 1e3, 5))
 
+    def test_an_op_of_0_us_was_not_timed(self):
+        rep = self.read(report(line("MUL", 2, 50), line("MUL_MAT_VEC f32 m=8 n=1 k=8", 3, 0), line("ADD", 1, 0)))
+        rows = self.rows(rep)
+        self.assertEqual(rep["skipped"], [])
+        self.assertEqual({label: r["value"] for label, r in rows.items()}, {"MUL": 50, "fixed cost of a dispatch, at most": 50})
+        self.assertTrue(any("4 dispatches took 0 us" in f for f in rep["flags"]))
+        rep = self.read(report(line("ADD", 1, 0)))
+        self.assertEqual((rep["attribution"], rep["skipped"]), ([], []))
+        self.assertTrue(any("1 dispatches took 0 us" in f for f in rep["flags"]))
+
     def test_rows_in_one_batch_are_a_flop_rate(self):
         flop = 9728 * 512 * (2 * 2560 - 1)
         row = self.rows(self.read(report(line("MUL_MAT q4_K m=9728 n=512 k=2560", 3, 9000, flop))))["matmul, 512 rows, 2560 in, 9728 out, q4_K"]
