@@ -758,6 +758,26 @@ coreglass jitter-race --cmd './bench --kernel new' --control './bench --kernel n
 - `jitter-race` sets `COREGLASS_JITTER_SEED` and `COREGLASS_JITTER_NS`; your kernel must turn them into delays. It says
   `no-race-seen` only when the same delays break the control. Otherwise a pass is `unproven`.
 
+## Solve rate within a token budget
+
+`coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of
+output tokens (Workbook #331). It prints the curve's value at each `--budget`, the plain solve rate, the median solved
+attempt and the tokens per solved attempt.
+
+```json
+{"arms": ["base", "adapter"], "attempts_per_task": 3, "budgets": [30000],
+ "attempts": [{"setting": "high", "task": "t1", "arm": "base", "solved": true, "tokens": 46100},
+              {"setting": "high", "task": "t1", "arm": "adapter", "solved": null}]}
+```
+
+- Use one file per benchmark. `"solved": null` is an attempt that was never graded, such as a sandbox failure.
+- The curve uses only the tasks with every attempt graded in every setting. The guard compares each difference on those
+  tasks with the same difference on all graded tasks, and reports `sign-flip` when the other model leads. It does the
+  same for each list in an optional `"subsets": {"hard": ["t1"]}`, and for the tokens per solved attempt on the tasks
+  that both models solve.
+- A tie on one of the two sets is not a flip. A flip can also be noise: read the 95% interval beside it, which is paired
+  by task. The command exits `1` on findings.
+
 ## Output
 
 | File | Reader | Content |
