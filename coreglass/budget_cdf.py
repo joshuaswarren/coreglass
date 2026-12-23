@@ -8,7 +8,8 @@ Curves of several settings are comparable only on the same tasks, so they use th
 attempt graded in every setting. The solve-rate table uses all tasks graded for both arms. On two
 different task sets the same difference can have opposite signs. Tokens per solved attempt have
 the same problem: they are compared on the tasks that both arms solve. The guard computes each
-difference on both sets and reports every one that changes sign.
+difference on both sets and reports every one that changes sign. A task graded for one arm only is
+in neither set, so the guard names it: a sandbox that breaks on one model's hard tasks removes them.
 """
 
 import json
@@ -95,6 +96,10 @@ def _share(attempts, budget):
     return Fraction(sum(1 for t in attempts if t is not None and (budget is None or t <= budget)), len(attempts))
 
 
+def _mean_share(tasks, names, arm):
+    return sum(_share(tasks[n][arm], None) for n in names) / len(names)
+
+
 def _difference(tasks, names, arms, budget):
     """Mean over tasks of each arm's share solved within ``budget``, and the paired difference."""
     base, candidate = ([_share(tasks[n][arm], budget) for n in names] for arm in arms)
@@ -154,6 +159,13 @@ def analyze(doc, budgets=None, prov="measured"):
         everything = sorted(task for task, by_arm in tasks.items() if all(by_arm[arm] for arm in arms))
         if not everything:
             raise ValueError(f"setting {setting!r}: no task is graded for both arms")
+        one_arm = {arm: sorted(t for t, by_arm in tasks.items() if by_arm[arm] and t not in everything) for arm in arms}
+        for arm, lost in one_arm.items():
+            if lost:
+                shown = ", ".join(lost[:5]) + (f" and {len(lost) - 5} more" if len(lost) > 5 else "")
+                finding("one-arm-only", setting,
+                        f"{len(lost)} of {len(tasks)} tasks are graded for {arm} only and are in no comparison; {arm} "
+                        f"solves {100 * float(_mean_share(tasks, lost, arm)):.1f}% there: {shown}", arm=arm, tasks=lost)
         sets = {COMPLETE: [t for t in everything if t in complete]}
         sets.update((name, [t for t in everything if t in members]) for name, members in named.items())
         for name in [name for name, members in sets.items() if not members]:
@@ -189,6 +201,8 @@ def analyze(doc, budgets=None, prov="measured"):
         curve_tasks = sets.get(COMPLETE, [])
         solved = {arm: _solved(tasks, curve_tasks, arm) for arm in arms}
         out.append({"setting": setting, "left_out": [t for t in everything if t not in complete],
+                    "one_arm_only": one_arm,
+                    "never_graded": sorted(t for t, by_arm in tasks.items() if not any(by_arm.values())),
                     "curves": {arm: _curve(tasks, curve_tasks, arm) for arm in arms},
                     "median_solved": {arm: statistics.median(s) if s else None for arm, s in solved.items()},
                     "rows": rows, "tokens_per_solved": cost})
@@ -205,7 +219,8 @@ def describe(report):
     lines = [f"attempts solved within a budget of output tokens: {base} -> {candidate}, difference in points (95% interval)"]
     for s in report["settings"]:
         left_out = f", {len(s['left_out'])} not complete and left out of the curve" if s["left_out"] else ""
-        lines.append(f"{s['setting']}: {s['rows'][0]['tasks']} tasks graded{left_out}")
+        never = f"; {len(s['never_graded'])} never graded" if s["never_graded"] else ""
+        lines.append(f"{s['setting']}: {s['rows'][0]['tasks']} tasks graded for both{left_out}{never}")
         for r in s["rows"]:
             ci = f" ({100 * r['ci95'][0]:+.1f} to {100 * r['ci95'][1]:+.1f})" if r["ci95"] else ""
             lines.append(f"  {_limit(r['budget']):>16}  {r['set']:<10} {r['tasks']:>4} tasks  {100 * r['base']:.1f}% -> "

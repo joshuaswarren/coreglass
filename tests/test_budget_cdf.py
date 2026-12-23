@@ -132,6 +132,62 @@ class TaskSetTest(unittest.TestCase):
         self.assertEqual(pick(report, None, "all-graded")["base"], 0.5)  # not 3 of 4 attempts
 
 
+class OneArmTest(unittest.TestCase):
+    """A task that only one arm was graded on is in no comparison, so the report must name it."""
+
+    GROUPS = [rows("high", t, [10], [10]) for t in ("a", "b")] + [rows("high", f"h{i}", [10], [UNGRADED]) for i in range(8)]
+
+    def test_tasks_that_one_arm_lost_are_a_finding(self):
+        report = budget_cdf.analyze(doc(*self.GROUPS))
+        lost = [f"h{i}" for i in range(8)]
+        self.assertEqual(report["settings"][0]["one_arm_only"], {"base": lost, "adapter": []})
+        self.assertEqual([(f["kind"], f["arm"], f["tasks"]) for f in report["findings"]], [("one-arm-only", "base", lost)])
+        self.assertFalse(report["ok"])
+        self.assertIn("8 of 10 tasks are graded for base only and are in no comparison; base solves 100.0% there: "
+                      "h0, h1, h2, h3, h4 and 3 more", budget_cdf.describe(report))
+        self.assertEqual(pick(report, None, "all-graded")["tasks"], 2)
+
+    def test_an_arm_with_no_row_at_all_counts_the_same(self):
+        only = [row for row in rows("high", "c", [10], [None]) if row["arm"] == "adapter"]
+        report = budget_cdf.analyze(doc(rows("high", "a", [10], [10]), only))
+        self.assertEqual([(f["arm"], f["tasks"]) for f in report["findings"]], [("adapter", ["c"])])
+        self.assertIn("adapter solves 0.0% there", report["findings"][0]["detail"])
+
+    def test_a_task_lost_for_both_arms_is_counted_but_favours_nobody(self):
+        report = budget_cdf.analyze(doc(rows("high", "a", [10], [10]), rows("high", "b", [UNGRADED], [UNGRADED])))
+        self.assertEqual(report["settings"][0]["never_graded"], ["b"])
+        self.assertEqual(report["findings"], [])
+        self.assertIn("1 tasks graded for both; 1 never graded", budget_cdf.describe(report))
+
+    def test_every_task_of_the_file_is_accounted_for(self):
+        setting = budget_cdf.analyze(doc(*self.GROUPS, rows("high", "n", [UNGRADED], [UNGRADED]),
+                                         rows("high", "p", [10, 10], [10, UNGRADED])))["settings"][0]
+        lost = sum(len(tasks) for tasks in setting["one_arm_only"].values())
+        self.assertEqual((setting["rows"][0]["tasks"], lost, len(setting["never_graded"])), (3, 8, 1))
+
+
+class PublishedFlipTest(unittest.TestCase):
+    """The card of the OpenCode adapter, Terminal-Bench 2.1 at `xhigh`: 72.6% -> 75.0% on the 82 tasks of its table,
+    78.1% -> 76.7% on the 73 complete tasks of its chart.
+
+    The attempts are rebuilt from those four numbers: 171 and 168 of 219 solved on the complete tasks, 5 and 11 of 18
+    on the nine others. The real attempts are not published."""
+
+    @staticmethod
+    def tasks(prefix, count, graded, base, adapter, lost):
+        def attempts(solved, i):
+            return [1000 if k < solved else None for k in range(i, count * graded, count)] + [UNGRADED] * lost
+        return [rows("xhigh", f"{prefix}{i}", attempts(base, i), attempts(adapter, i)) for i in range(count)]
+
+    def test_the_published_end_points_flip(self):
+        report = budget_cdf.analyze(doc(*self.tasks("c", 73, 3, 171, 168, 0), *self.tasks("p", 9, 2, 5, 11, 1)))
+        table, curve = pick(report, None, "all-graded"), pick(report, None, "complete")
+        self.assertEqual([(r["tasks"], round(100 * r["base"], 1), round(100 * r["candidate"], 1)) for r in (table, curve)],
+                         [(82, 72.6, 75.0), (73, 78.1, 76.7)])
+        self.assertTrue(curve["sign_flip"])
+        self.assertIn(("sign-flip", None), [(f["kind"], f["budget"]) for f in report["findings"]])
+
+
 class SignFlipTest(unittest.TestCase):
     def test_the_complete_subset_changes_who_leads(self):
         report = budget_cdf.analyze(FLIP, budgets=[1000])
@@ -232,7 +288,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("SIGN FLIP", out)
         self.assertIn("sign-flip: high: at 1,000 tokens", out)
-        self.assertIn("4 tasks graded, 2 not complete and left out of the curve", out)
+        self.assertIn("4 tasks graded for both, 2 not complete and left out of the curve", out)
 
     def test_a_clean_file_exits_0_and_writes_the_receipt(self):
         receipt = self.dir / "receipt.json"

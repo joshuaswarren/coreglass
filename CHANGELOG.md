@@ -10,6 +10,15 @@
   output, the bytes kept and the tokens forwarded. It predicts no latency.
   `xray` reads its receipts and events, and the measured handoffs of
   neuralsplice's `tools/attune_hf.py`.
+- `batch-parity` compares each stream of a mixed batch with its solo run, token
+  by token, and says whether the first difference is where a stream joined or
+  left, in a steady batch, or with the stream alone. It refuses a receipt in
+  which no stream decoded across a join and a leave.
+- `requant-audit` finds quantized codes that were written twice with no record:
+  codes on a lattice that fewer bits leave, empty and uneven codes after a
+  rescale, and sealed KV pages or tensors whose format, scale or digest changed
+  between checkpoints. It reads receipts and the Q8_0 tensors of a GGUF file, and
+  `--resident-bytes` compares the weights an engine holds with the file.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32
