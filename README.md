@@ -551,6 +551,39 @@ coreglass race-audit abab.json
 
 `--negative-control` on any of the three runs known-bad inputs and one honest input, and exits `1` if one is misjudged.
 
+## Training and eval health
+
+`train-health` checks one JSON receipt with any of these four sections (Workbook #303/#304):
+
+```json
+{
+  "run": {"wall_s": 475200, "active_s": 435283, "tokens": 5.5e12, "active_params": 3.6e9,
+          "gpus": 1024, "peak_flops_per_gpu": 989.4e12},
+  "checkpoint_losses": {"docs": [{"id": "a.py", "category": "code", "losses": [0.41, 0.40, 0.39]},
+                                 {"id": "b.py", "category": "code", "losses": [0.52, 0.51, 0.50]},
+                                 {"id": "c.py", "category": "code", "losses": [0.47, 0.46, 0.38]}]},
+  "responses": {"think_in_prompt": false, "texts": [{"text": "<think>...", "finish_reason": "stop"}]},
+  "scores": {"metric": "AIME", "better": "higher", "reference": [75.4, 71.7], "candidate": [72.9]}
+}
+```
+
+- `run` reports goodput (active time / wall time) and MFU, from an estimate of `6 * active parameters * tokens` FLOPs.
+  The last four fields are optional together. Use the peak for the precision you train in.
+- `checkpoint_losses` flags a document whose loss drops 5% or more beyond its category median between two consecutive
+  checkpoints. That suggests the training data contains the document or a close copy. It is a reason to check, not
+  proof. A category needs 3 or more documents, and contamination of half a category hides itself. Use `null` for a
+  missing loss.
+- `responses` counts responses that open `<think>` and never close it, and how many of those hit the token limit. It does
+  not change the exit code. Set `think_in_prompt` when the chat template opens the tag.
+- `scores` compares a score with the spread of 2 or more runs of the unchanged reference model. `inside-noise` does not
+  show that nothing was lost. Two reference runs give a very wide floor, so use 4 or more.
+
+It exits `1` on a finding and `2` on bad input.
+
+`coreglass sharpness MODEL TEXTS` measures how far the output moves when Gaussian noise of sigma 1e-5 is added to and
+subtracted from the weights, over 10 random directions. It is diagnostic only and never fails a model. It needs mlx-lm, a
+local unquantized model and about twice the model's float32 size in memory. `TEXTS` holds one text per line.
+
 ## Output
 
 | File | Reader | Content |

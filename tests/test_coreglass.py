@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import base64
 import hashlib
@@ -258,7 +259,7 @@ class Remote(unittest.TestCase):
         """On a `local` target the coreglass process that asks is an ancestor, and its argv carries the step
         commands, so a busy pattern from those steps must not make the run refuse itself."""
         import subprocess, sys
-        marker = "coreglass-test-job-7f3a"
+        marker = f"coreglass-test-job-{os.getpid()}"  # the check sees the whole machine, so another test run must not match
         pats = json.dumps([marker])
         parent = f"{sys.executable} - '' '' '{pats}'; exit $?"
         own = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True, timeout=30)
@@ -288,7 +289,7 @@ class Remote(unittest.TestCase):
             "os.listdir = lambda p='.': gone(p) if proc(p) else listdir(p)",
             "builtins.open = lambda p, *a, **k: gone(p) if proc(p) else real_open(p, *a, **k)",
             "exec(sys.stdin.read())"))
-        marker = "coreglass-test-mac-9c2e"
+        marker = f"coreglass-test-mac-{os.getpid()}"
         parent = f"{sys.executable} -c {shlex.quote(hide_proc)} '' '' '{json.dumps([marker])}'; exit $?"
         own = subprocess.run(["sh", "-c", parent], input=remote.PREFLIGHT, text=True, capture_output=True, timeout=30)
         self.assertEqual(own.returncode, 0, own.stderr)
@@ -1132,6 +1133,22 @@ class Render(unittest.TestCase):
             self.assertEqual(theme.get("omarchy")["name"], "synthwave")
         finally:
             theme.THEME_FILES = saved
+
+
+class Help(unittest.TestCase):
+    def test_every_command_renders_its_help(self):
+        # Python 3.14 checks help strings at startup, so one bare % stops every command there.
+        with mock.patch.object(argparse.ArgumentParser, "parse_args", autospec=True, side_effect=SystemExit) as parse, \
+                self.assertRaises(SystemExit):
+            cli.main([])
+        todo = [parse.call_args.args[0]]
+        while todo:
+            parser = todo.pop()
+            with self.subTest(parser.prog):
+                self.assertNotIn("{'", parser.format_help())
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    todo += action.choices.values()
 
 
 if __name__ == "__main__":
