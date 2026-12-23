@@ -149,6 +149,30 @@ class Refusals(unittest.TestCase):
                             (config(loop_swa_window=0), "loop_swa_window"), (config(hidden_size=True), "hidden_size")):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 config_stats.stats(doc, "x")
+    def test_a_malformed_field_is_refused_too(self):
+        # the file can come from the hub. Each of these raised AttributeError, TypeError or OverflowError,
+        # or walked layers for minutes
+        def quant(**change):
+            doc = config()
+            doc["quantization_config"].update(change)
+            return doc
+
+        many = 10**7
+        for doc, reason in (({**config(), "quantization_config": "mxfp8"}, "quantization_config"),
+                            (quant(modules_to_not_convert=7), "modules_to_not_convert"),
+                            (quant(modules_to_not_convert=[1]), "modules_to_not_convert"),
+                            (quant(quant_method=[]), "quant_method"),
+                            (config(indexer_types=5), "indexer_types"),
+                            (config(indexer_types=[{}] * 78), "indexer_types"),
+                            (config(max_position_embeddings="1M"), "max_position_embeddings"),
+                            (config(num_nextn_predict_layers="1"), "num_nextn_predict_layers"),
+                            (config(num_nextn_predict_layers=many), "num_nextn_predict_layers"),
+                            (config(loop_cycles=many), "loop_cycles"),
+                            (config(num_hidden_layers=many, loop_coda_layers=many - 54, indexer_types=None),
+                             "num_hidden_layers"),
+                            (config(num_experts_per_tok=10**30), "num_experts_per_tok")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                config_stats.stats(doc, "x")
 
 
 class Sources(unittest.TestCase):

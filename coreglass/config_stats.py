@@ -25,12 +25,15 @@ SCHEMA = "coreglass/model-stats/v1"
 LOOPED = "glm_loop"
 SUPPORTED = (LOOPED, "glm_moe_dsa")
 KV_WIDTH = 2  # bytes of one cached number
+# Layers and loop cycles are walked one by one, and the config can come from the hub: it must not walk for minutes.
+LAYERS_MOST, CYCLES_MOST = 4096, 64
 
 
-def _need(cfg, key, minimum=1):
+def _need(cfg, key, minimum=1, most=None):
     value = cfg.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ValueError(f"config.json: {key} must be a whole number of {minimum} or more, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= (most or value):
+        span = f"from {minimum} to {most}" if most else f"of {minimum} or more"
+        raise ValueError(f"config.json: {key} must be a whole number {span}, got {value!r}")
     return value
 
 
@@ -40,7 +43,7 @@ def _packing(quant):
         return None
     method, block = quant.get("quant_method"), quant.get("weight_block_size")
     # one scale for each block: UE8M0 takes one byte, the FP32 scale of plain FP8 takes four
-    width = {"mxfp8": 1, "fp8": 4}.get(method)
+    width = {"mxfp8": 1, "fp8": 4}.get(method) if isinstance(method, str) else None
     if width is None or not (isinstance(block, list) and len(block) == 2 and all(isinstance(b, int) and b > 0 for b in block)):
         raise ValueError(f"config.json: no weight size known for quant_method {method!r} with blocks {block!r}")
     return lambda rows, cols: rows * cols + width * math.ceil(rows / block[0]) * math.ceil(cols / block[1])
@@ -50,7 +53,7 @@ def _regions(cfg, layers, looped):
     if not looped:
         return {"prelude": layers, "layers": 0, "cycles": 1, "coda": 0, "window": None}
     loop = {"prelude": _need(cfg, "loop_prelude_layers", 0), "layers": _need(cfg, "loop_layers"),
-            "cycles": _need(cfg, "loop_cycles"), "coda": _need(cfg, "loop_coda_layers", 0),
+            "cycles": _need(cfg, "loop_cycles", most=CYCLES_MOST), "coda": _need(cfg, "loop_coda_layers", 0),
             "window": _need(cfg, "loop_swa_window")}
     if loop["prelude"] + loop["layers"] + loop["coda"] != layers:
         raise ValueError(f"config.json: prelude, loop and coda layers do not add up to num_hidden_layers {layers}")
@@ -76,22 +79,31 @@ def stats(config, source, name=None):
                          "give the weight files")
     looped = config["model_type"] == LOOPED
     cfg = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
-    layers, h, vocab = (_need(cfg, k) for k in ("num_hidden_layers", "hidden_size", "vocab_size"))
+    layers, h, vocab = _need(cfg, "num_hidden_layers", most=LAYERS_MOST), _need(cfg, "hidden_size"), _need(cfg, "vocab_size")
     heads, q_rank, kv_rank = (_need(cfg, k) for k in ("num_attention_heads", "q_lora_rank", "kv_lora_rank"))
     qk, nope, rope, v = (_need(cfg, k) for k in ("qk_head_dim", "qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim"))
     index_heads, index_dim, topk = (_need(cfg, k) for k in ("index_n_heads", "index_head_dim", "index_topk"))
     experts, used, moe = (_need(cfg, k) for k in ("n_routed_experts", "num_experts_per_tok", "moe_intermediate_size"))
     mlp, shared = _need(cfg, "intermediate_size"), _need(cfg, "n_shared_experts", 0)
-    dense, mtp = _need(cfg, "first_k_dense_replace", 0), cfg.get("num_nextn_predict_layers") or 0
+    dense = _need(cfg, "first_k_dense_replace", 0)
+    mtp = 0 if cfg.get("num_nextn_predict_layers") is None else _need(cfg, "num_nextn_predict_layers", 0, LAYERS_MOST)
+    most = None if cfg.get("max_position_embeddings") is None else _need(cfg, "max_position_embeddings")
+    if used > experts:
+        raise ValueError(f"config.json: num_experts_per_tok {used} is more than the {experts} n_routed_experts")
     loop = _regions(cfg, layers, looped)
     indexers = cfg.get("indexer_types") or ["full"] * layers  # GLM-5 and 5.1: every layer has its own
-    if len(indexers) != layers or set(indexers) - {"full", "shared"}:
+    if not isinstance(indexers, list) or len(indexers) != layers or any(i not in ("full", "shared") for i in indexers):
         raise ValueError(f"config.json: indexer_types must name full or shared for each of the {layers} layers")
     quant = config.get("quantization_config")
+    if quant is not None and not isinstance(quant, dict):
+        raise ValueError("config.json: quantization_config must be an object")
     packed = _packing(quant)
+    unpacked = (quant or {}).get("modules_to_not_convert") or []
+    if not isinstance(unpacked, list) or not all(isinstance(m, str) for m in unpacked):
+        raise ValueError("config.json: modules_to_not_convert must be a list of module names")
     # the GLM-5.3 config writes indexers_proj; its checkpoint has the matrix as indexer.weights_proj in BF16
     plain = {m.replace("language_model.", "").removeprefix("model.").replace(".indexers_proj", ".indexer.weights_proj")
-             for m in (quant or {}).get("modules_to_not_convert") or []}
+             for m in unpacked}
 
     def matrix(module, rows, cols, count=1):
         """(elements, bytes) of ``count`` equal matrices of one module."""
@@ -166,7 +178,7 @@ def stats(config, source, name=None):
         "expert_bytes": routed_bytes,  # as read in one pass, so a looped layer counts once for each cycle
         "dims": {"layers": layers, "heads": heads, "hidden": h, "vocab": vocab, "experts": experts, "experts_used": used},
         "kv_bytes_per_token": sum(b["bytes_per_token"] for b in banks if "window" not in b), "kv_banks": banks,
-        "max_positions": cfg.get("max_position_embeddings"), "assumptions": assumptions, "unmodeled": [],
+        "max_positions": most, "assumptions": assumptions, "unmodeled": [],
     }
     if looped:
         report["loop"] = {**loop, "stored_layers": layers, "layer_passes": once + loop["cycles"] * loop["layers"]}
