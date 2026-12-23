@@ -107,7 +107,7 @@ class ShaderNames(Forms):
                          [("lse_base", "name", "registers", 49, 71, "worse"), ("lse_base", "name", "instructions", 630, 594, "changed")])
         cells = re.findall(r"<td[^>]*>(.*?)</td>", page_of(diff))
         at = cells.index("Registers")
-        self.assertEqual(cells[at - 1:at + 4], ["lse_base", "Registers", "49", "71", "22 registers"])
+        self.assertEqual(cells[at - 1:at + 4], ["lse_base", "Registers", "49", "71", "+22 registers"])
         self.assertIn(">worse<", cells[at + 5])
 
     def test_the_counter_gate_of_the_form_names_the_shader(self):
