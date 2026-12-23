@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import cache_place, jitter_race, msl_lint, stage_repeat
+from . import batch_parity, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
 
 
 def build(args):
@@ -508,6 +508,14 @@ def _preflight_cmd(args):
         elif args.command == "bench-receipt":
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "batch-parity":
+            report = batch_parity.inspect(args.path, tol=args.tol_nats)
+            message = batch_parity.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "requant-audit":
+            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes)
+            message = requant_audit.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "sharpness":
             report = sharpness.inspect(args.model, args.texts)
@@ -1917,7 +1925,22 @@ def main(argv=None):
     brc = sub.add_parser("bench-receipt", help="benchmark average with the standard deviation carried over from every "
                                                "cell, and a tampering audit per run (Workbook #320); exit 1 on findings")
     brc.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/bench-receipt/v1 receipt")
-    for parser in (ags, cmt, brc):
+    bpy = sub.add_parser("batch-parity", help="does each stream decode the same in a mixed batch as alone, across the "
+                                              "joins and leaves of the batch? (Workbook #332); exit 1 on findings")
+    bpy.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/batch-parity/v1 receipt")
+    bpy.add_argument("--tol-nats", type=float, metavar="NATS",
+                     help="largest logprob change allowed; without it and without tolerance_nats in the receipt, "
+                          "logprob changes are reported and only token ids are gated")
+    rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
+                                               "coarse lattice, empty codes, and sealed units that changed between "
+                                               "checkpoints (Workbook #332); exit 1 on findings")
+    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf",
+                     help="a coreglass/requant-receipt/v1 receipt, or a GGUF file whose Q8_0 tensors are read")
+    rqa.add_argument("--blocks", type=int, default=requant_audit.GGUF_BLOCKS, metavar="N",
+                     help="blocks read from each Q8_0 tensor of a GGUF file (default %(default)s)")
+    rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
+                     help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
+    for parser in (ags, cmt, brc, bpy, rqa):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
