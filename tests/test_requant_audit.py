@@ -250,6 +250,13 @@ class Ledger(unittest.TestCase):
                              (ledger([self.page], [self.page], events=[event]), "not a checkpoint after the first"),
                              (ledger([self.page], [self.page, self.page]), "ids must be unique"),
                              (ledger([self.page], [{"id": "x"}]), "missing format"),
+                             (ledger([self.page], [self.page], events=[{**event, "checkpoint": ["c1"]}]),
+                              "expected a non-empty string"),
+                             (ledger([self.page], [self.page], events=[{**event, "unit": {}}]),
+                              "expected a non-empty string"),
+                             ({"schema": ra.SCHEMA, "ledger": {"checkpoints": [{"id": "c0", "units": []},
+                                                                               {"id": "c1", "units": []}],
+                                                               "events": None}}, "ledger.events: expected a list"),
                              (ledger([self.page], [self.page], events=[{**event, "checkpoint": "c1", "kind": "x"}]),
                               "expected one of requant, evict")):
             with self.assertRaisesRegex(ValueError, message):
@@ -357,6 +364,8 @@ class Cli(unittest.TestCase):
                              (receipt({"id": "t", "bits": 4, "groups": [[0, 16]]}), "more than 4 bits hold"),
                              (receipt({"id": "t", "bits": 8, "groups": [[0.5]]}), "codes are whole numbers"),
                              (receipt({"id": "t", "bits": 8, "groups": []}), "non-empty list"),
+                             (receipt({"id": "t", "bits": 8, "groups": [[1]], "zero": "0"}), "the whole code"),
+                             (receipt([[1]], source=float("nan")), "source: expected a non-empty string"),
                              (receipt([[1]], extra=1), "unknown extra")):
             code, out = self.run_cli(doc)
             self.assertEqual(code, 2, out)

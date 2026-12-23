@@ -202,9 +202,13 @@ def audit_ledger(ledger):
     if len(points) < 2:
         raise ValueError("ledger.checkpoints: a change needs 2 or more checkpoints")
     events = {}
+    if not isinstance(ledger.get("events", []), list):
+        raise ValueError("ledger.events: expected a list")
     for i, event in enumerate(ledger.get("events", [])):
         where = f"ledger.events[{i}]"
         _keys(event, where, ("checkpoint", "unit", "kind"), ("note",))
+        for key in ("checkpoint", "unit"):
+            _text(event[key], f"{where}.{key}")
         if event["kind"] not in EVENTS:
             raise ValueError(f"{where}.kind: expected one of {', '.join(EVENTS)}")
         if event["checkpoint"] not in {p["id"] for p in points[1:]}:
@@ -252,10 +256,14 @@ def check(doc, *, alpha=ALPHA):
         raise ValueError(f"schema must be {SCHEMA!r}")
     if "tensors" not in doc and "ledger" not in doc:
         raise ValueError("receipt: give tensors, a ledger, or both")
+    if "source" in doc:
+        _text(doc["source"], "source")
     tensors, findings, ledger = [], [], None
     for i, row in enumerate(_unique(doc["tensors"], "tensors") if "tensors" in doc else []):
         where = f"tensors[{i}]"
         _keys(row, where, ("id", "bits", "groups"), ("zero", "requant"))
+        if type(row.get("zero", 0)) is not int:
+            raise ValueError(f"{where}.zero: expected the whole code that stands for 0.0")
         declared = _text(row["requant"], f"{where}.requant") if "requant" in row else None
         report, found = audit_codes(row["id"], row["bits"], _codes(row, where), alpha=alpha, zero=row.get("zero", 0),
                                     declared=declared)
