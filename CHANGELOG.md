@@ -4,6 +4,10 @@
 
 ### Added
 
+- `xray` reads Apple GPU counters from `xctrace`, Xcode and `gpudebug` exports:
+  Neural Accelerator (NAX) throughput, register pressure and occupancy. It names
+  the unit that limits each kernel and what holds occupancy down, and `--diff`
+  shows how that limit moved.
 - `train-health` checks a training or eval receipt: goodput and 6ND MFU, documents
   whose loss drops 5% or more beyond their category at one checkpoint, unclosed
   `<think>` tags, and score changes smaller than the reference model's run noise.

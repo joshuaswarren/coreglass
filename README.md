@@ -272,9 +272,35 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
 | metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
+| Instruments | `xcrun xctrace export` XML of the `metal-gpu-counter-intervals` table | Apple GPU counters over time: Neural Accelerator (NAX) throughput, register pressure and occupancy. Counts only compute work when the file also holds `metal-gpu-intervals` |
+| Xcode Metal debugger | counter table exported as CSV | the same counters per encoder, so each encoder gets its own limit |
+| gpudebug (macOS 27) | JSON `{"counters": {"<group>--<counter>": {"average", "min", "max", "unit"}}}`, optional `shader` and `frame` | the same counters for one captured dispatch, plus registers and spilled bytes |
 | optbench | `optbench_apple_eval.py --out` / `optbench_v5_eval.py --out` receipt JSONL (`dataset` names an `OptBench*` suite) | solve count and rate, per-tier token spend and wall time, the failed-task share of a run's tokens as headroom, and a flag for parity-exact candidates that missed the speed floor |
 | any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
 | omarchy-mlx | stderr capture with `SDPA-ONEDISP refuse=` lines (`MLX_OMARCHY_SDPA_ONEDISP=1` + `MLX_OMARCHY_SDPA_ONEDISP_DEBUG=1`) | per-clause refusal census for the one-dispatch decode-SDPA gate, with the gate-value signature behind each veto |
+
+**Apple GPU counters (M5 Neural Accelerators, register pressure, occupancy).** Instruments records
+nothing unless a counter set is chosen: in Recording Options pick *Performance Limiters*, save it as a
+template, and record with that template.
+
+```bash
+xcrun xctrace export --input run.trace --output counters.xml \
+  --xpath '/trace-toc/run[@number="1"]/data/table[@schema="metal-gpu-counter-intervals"]'
+coreglass xray counters.xml                            # what limits this kernel
+coreglass xray --diff before.xml after.xml --compare   # what limits it now, and what moved
+```
+
+`gpudebug` prints one counter at a time, so that JSON is assembled from its per-counter statistics.
+
+- A *limiter* counts the time a unit was busy or stalled, a *utilization* only the work it did. The
+  difference is the stall. A high Neural Accelerator limiter with a small stall means the matrix units are
+  fed. A large stall means they wait for data.
+- A *pressure influence* says what lowers occupancy: registers, L1 or memory. Spilled bytes with a zero
+  register influence are not what limits occupancy.
+- Low occupancy alone is not a problem: matrix kernels on an M5 run near 17%.
+- `--diff` marks only NAX utilization, pressure influences and spills as better or worse. `--ci-gate`
+  still judges times and rates, never these percentages.
+- The cut-offs (5% influence, 10% limiter, 10-point stall) are heuristics from published M5 profiles.
 
 A timeline row has the span count, the time covered by spans (overlap counts once), the window from first start to
 last end, and the median and p99 span. The omarchy-mlx stream follows the rule of that project's own analyzer: on
