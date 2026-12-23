@@ -103,6 +103,12 @@
 
 ### Fixed
 
+- The app's X-Ray diff has the counter gate of `xray --diff --counter-gate`,
+  next to its ci-gate, and a table of the kernel counters that moved. A shader
+  whose registers grew from 49 to 71 is a removed row and a new one, which the
+  ci-gate leaves out: the app said "gate clear" for a diff the CLI fails with
+  exit 3. `coreglass export --view diff` takes `--counter-gate` too. The CLI,
+  the app and the exported image give the reason in the same sentence.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
