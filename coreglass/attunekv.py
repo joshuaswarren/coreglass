@@ -44,7 +44,9 @@ sees, in causal order, and should include ``t0`` itself::
 A query head gives either its ``query`` (attention is then computed from the
 keys) or its measured ``attention`` over all rows. ``kv_head`` is the
 grouped-query mapping ``g(h)``. ``later_attention``, ``tokens`` and ``model``
-are optional; what they feed is ``None`` in the report when they are absent.
+are optional; what they feed is ``None`` in the report when they are absent or
+null. A measured row may miss a sum of 1 by up to 0.01, which 16-bit attention
+needs; neuralsplice's ``xkv.attune`` has the same limit.
 
 Output schema ``coreglass/attunekv/v1``. Every number is computed from the
 event (``prov: modeled``) or from a seeded toy cache (``prov: demo``). The
@@ -67,6 +69,7 @@ DEFAULT_RETENTION_FRACTION = 0.50
 DENOMINATOR_CLAMP = 1e-6            # max(1 - a_i, 1e-6), Appendix C.3
 BF16_BYTES = 2
 ATTENTION_SUM_TOLERANCE = 1e-6
+MEASURED_SUM_TOLERANCE = 1e-2       # a measured row in BF16 or FP16 sums to 1 within a few 1e-3
 RETENTION_SCORES = ("removal", "attention", "vatp")
 
 RULE_PROBE_BELOW_RANDOM = "probe-below-random"
@@ -81,9 +84,12 @@ class AttuneError(ValueError):
 def _number(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise AttuneError(f"{name} must be a number, got {value!r}")
-    x = float(value)
+    try:
+        x = float(value)
+    except OverflowError:  # a JSON integer has no size limit
+        x = math.inf
     if not math.isfinite(x):
-        raise AttuneError(f"{name} must be finite, got {value!r}")
+        raise AttuneError(f"{name} must be finite, got {str(value)[:40]}")
     return x
 
 
@@ -120,12 +126,13 @@ def _rows(value: Any, name: str, *, count: int | None = None, dim: int | None = 
     return [_vector(row, f"{name}[{i}]", dim=dim) for i, row in enumerate(value)]
 
 
-def _probabilities(value: Any, name: str, *, count: int | None = None) -> list[float]:
+def _probabilities(value: Any, name: str, *, count: int | None = None,
+                   tolerance: float = ATTENTION_SUM_TOLERANCE) -> list[float]:
     probs = _vector(value, name, dim=count)
     if any(p < 0.0 for p in probs):
         raise AttuneError(f"{name} has a negative probability")
     total = math.fsum(probs)
-    if abs(total - 1.0) > ATTENTION_SUM_TOLERANCE:
+    if abs(total - 1.0) > tolerance:
         raise AttuneError(f"{name} sums to {total:.9g}, expected 1: give attention over every "
                           "position the token sees, not renormalized over the messages")
     return probs
@@ -343,7 +350,7 @@ def _heads(event: dict[str, Any]) -> tuple[list[tuple[list[float], list[list[flo
             values = _rows(head.get("values"), f"{name}.values", count=rows)
             rows = len(values)
             keys = _rows(head["keys"], f"{name}.keys", count=rows) if "keys" in head else None
-            elements += 2 * len(values[0])
+            elements += len((keys or values)[0]) + len(values[0])  # without keys, as wide as the values
             kv.append((keys, values))
         for hi, head in enumerate(raw_q):
             name = f"layers[{li}].query_heads[{hi}]"
@@ -354,7 +361,8 @@ def _heads(event: dict[str, Any]) -> tuple[list[tuple[list[float], list[list[flo
                 raise AttuneError(f"{name}.kv_head is {g}, the layer has {len(kv)} KV heads")
             keys, values = kv[g]
             if "attention" in head:
-                attention = _probabilities(head["attention"], f"{name}.attention", count=rows)
+                attention = _probabilities(head["attention"], f"{name}.attention", count=rows,
+                                           tolerance=MEASURED_SUM_TOLERANCE)
             elif "query" in head:
                 if keys is None:
                     raise AttuneError(f"{name} gives a query, but KV head {g} has no keys")
@@ -441,7 +449,7 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
                              **_removal_summary(heads, other["evict"])})
 
     cover = None
-    if "later_attention" in event:
+    if event.get("later_attention") is not None:
         later = _vector(event["later_attention"], "later_attention", dim=rows)
         if any(x < 0.0 for x in later):
             raise AttuneError("later_attention has a negative value")
@@ -469,7 +477,7 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
     payload["saved_bytes"] = payload["transferred_bytes"] - payload["retained_bytes"]
 
     forwards = None
-    if "tokens" in event:
+    if event.get("tokens") is not None:
         tokens = event["tokens"]
         if not isinstance(tokens, dict):
             raise AttuneError("'tokens' must be an object")
@@ -497,12 +505,13 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
 
 
 def sweep(event: dict[str, Any], *, recompute_fractions: Sequence[float] = (0.0, 0.05, 0.10, 0.20),
-          retention_fractions: Sequence[float] = (0.25, 0.50, 0.75, 1.0)) -> list[dict[str, Any]]:
+          retention_fractions: Sequence[float] = (0.25, 0.50, 0.75, 1.0),
+          retention_score: str | None = None) -> list[dict[str, Any]]:
     """One row per pair of budgets: what each setting recomputes, keeps and costs."""
     table = []
     for b in recompute_fractions:
         for rho in retention_fractions:
-            report = simulate(event, recompute_fraction=b, retention_fraction=rho)
+            report = simulate(event, recompute_fraction=b, retention_fraction=rho, retention_score=retention_score)
             table.append({
                 "recompute_fraction": report["recompute_fraction"],
                 "retention_fraction": report["retention_fraction"],
@@ -558,6 +567,49 @@ def synthetic_event(seed: int = 0, *, receiver_tokens: int = 8, message_tokens: 
             "tokens": {"receiver_owned": receiver_tokens, "suffix": suffix_tokens}}
 
 
+# ---------------------------------------------------------- measured handoffs
+
+HANDOFF_KEYS = frozenset({"case", "layout", "arm", "kl", "top1", "gold", "same"})
+HANDOFF_BASELINE, HANDOFF_EVERYTHING = "full_prefill", "recompute_all"
+HANDOFF_CONTROLS = {"default": "random_recompute", "keep50": "keep50_random"}  # arm: the same arm with a random choice
+SPLICE_TOLERANCE = 1e-6
+
+
+def handoff_arms(records: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(one row per layout and arm, findings) of the JSON lines that neuralsplice's ``tools/attune_hf.py`` writes.
+
+    Each line compares one handoff with the same receiver after a full prefill. The tool appends to its file, so a
+    case that ran twice counts once, with its last line. Arms are compared on the cases they share.
+    """
+    runs: dict[tuple[str, str], dict[Any, dict[str, Any]]] = {}
+    for i, record in enumerate(records):
+        for key in ("kl", "top1"):
+            _number(record.get(key), f"line {i + 1} {key}")
+        for key in ("gold", "same"):
+            if not isinstance(record.get(key), bool):
+                raise AttuneError(f"line {i + 1} {key} must be true or false, got {record.get(key)!r}")
+        runs.setdefault((str(record["layout"]), str(record["arm"])), {})[record["case"]] = record
+    arms, findings = [], []
+    for (layout, arm), cases in runs.items():
+        got = list(cases.values())
+        arms.append({"layout": layout, "arm": arm, "cases": len(got), "kl": _mean([r["kl"] for r in got]),
+                     "top1": _mean([r["top1"] for r in got]), "changed": sum(not r["same"] for r in got),
+                     "right": sum(r["gold"] for r in got)})
+        if arm == HANDOFF_EVERYTHING and max(abs(r["kl"]) for r in got) > SPLICE_TOLERANCE:
+            findings.append(f"{layout}: recomputing the whole message does not give the full prefill "
+                            f"(KL up to {max(abs(r['kl']) for r in got):.3g}), so the splice is wrong and no arm counts")
+        baseline = runs.get((layout, HANDOFF_BASELINE), {})
+        if missing := len(baseline.keys() - cases.keys()):
+            findings.append(f"{layout}, {arm}: {missing} of {len(baseline)} cases are missing")
+        control = runs.get((layout, HANDOFF_CONTROLS.get(arm, "")), {})
+        if shared := cases.keys() & control.keys():
+            chosen, random_kl = (_mean([side[c]["kl"] for c in shared]) for side in (cases, control))
+            if chosen >= random_kl:
+                findings.append(f"{layout}, {arm}: mean KL {chosen:.4g} is not below the {random_kl:.4g} of a random "
+                                f"choice ({HANDOFF_CONTROLS[arm]}, {len(shared)} cases)")
+    return arms, findings
+
+
 def inspect(path: str | Path | None = None, *, demo: int | None = None, with_sweep: bool = False,
             **overrides: Any) -> dict[str, Any]:
     """Run :func:`simulate` on an event JSON file, or on the toy event of seed ``demo``.
@@ -573,12 +625,13 @@ def inspect(path: str | Path | None = None, *, demo: int | None = None, with_swe
         try:
             event = json.loads(Path(path).read_text())
         except json.JSONDecodeError as exc:
-            raise AttuneError(f"{path}: invalid JSON ({exc})") from exc
+            raise AttuneError(f"{path}: invalid JSON ({exc}). A handoff event is one JSON object; coreglass xray "
+                              "reads the JSON lines of a measured handoff") from exc
     report = simulate(event, **overrides)
     if path is not None:
         report["file"] = str(path)
     if with_sweep:
-        report["sweep"] = sweep(event)
+        report["sweep"] = sweep(event, retention_score=overrides.get("retention_score"))
     return report
 
 
