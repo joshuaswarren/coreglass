@@ -84,6 +84,11 @@
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `xray` printed a bandwidth that was no number as a measured one: `True GB/s`,
+  `nan GB/s` or `-3 GB/s` for the stream read of a cpu-xray receipt, and
+  `0 GB/s` or a negative rate, crossover and split for a `coreglass/bw/1`
+  probe. Such a value is now named in a flag and not reported. A `bw` receipt
+  with text in one field is no longer skipped as a whole.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
