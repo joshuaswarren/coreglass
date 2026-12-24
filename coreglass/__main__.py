@@ -712,9 +712,10 @@ def _compression_parsers(sub):
                     help="seconds that all requests to --url get together (default %(default)s). When they are over, the "
                          "command stops with exit 2 and says how far it came")
     ma.add_argument("--server-cmd", metavar="COMMAND",
-                    help="a llama-server command line, in quotes, to check against the head of a .gguf file. It is not "
-                         "run. Findings: no --spec-type draft-mtp for a file that has a head, and --cpu-moe, --n-cpu-moe, "
-                         "--n-cpu-ffn or -ot that keep the head's tensors on the CPU")
+                    help="a llama-server command line, in quotes, to check against the head of a .gguf file, also behind "
+                         "env, sudo, numactl or docker run -e. It is not run. Findings: no --spec-type draft-mtp for a file "
+                         "that has a head, and --cpu-moe, --n-cpu-moe, --n-cpu-ffn or -ot that keep the head's tensors on "
+                         "the CPU")
     for parser in (hs, ma):
         parser.add_argument("--json", action="store_true", help="print the JSON receipt")
         parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")

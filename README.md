@@ -1286,6 +1286,9 @@ of options, for variables and for types come from the source of that build.
   a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
 - Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all
   options: no `-ot` comes ahead of `LLAMA_ARG_CPU_MOE`. Variables that are set elsewhere are not seen.
+- llama-server may stand behind another program: `env`, `sudo`, `numactl`, `cd DIR &&`, or `docker run -e NAME=VALUE`
+  with `llama-server` or the image `llama.cpp:server`. Only its own options and variables count, not those of the program
+  in front, or of a command after `;`, `|` or `&&`. A command without llama-server is refused with exit 2.
 - Each `--spec-type` adds to the ones before it, and `--spec-default` adds `ngram-mod`, which is not the MTP head. With
   `-md FILE` and no type, llama-server takes the type from that file, so the result is `unknown`.
 - The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes.

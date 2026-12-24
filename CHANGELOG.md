@@ -16,7 +16,9 @@
   tensors on the CPU.
   It reads the overrides in order, since the first that matches a tensor wins,
   and the `LLAMA_ARG_*` variables in front of the command before all options, as
-  llama-server does. Each `--spec-type` adds to the ones before it.
+  llama-server does. Each `--spec-type` adds to the ones before it. llama-server
+  may stand behind `env`, `sudo`, `numactl` or `docker run -e`; a command of
+  another program is refused.
 - The app has an **MTP head** screen for `mtp-audit`, with every option and every
   value of a report: the fingerprints, each head tensor against the published
   one, what the server sent, and where the command places each head tensor.
