@@ -5,6 +5,7 @@ out by hand from the rules of llama.cpp: 2 bytes for each KV element, 4 for each
 
 import contextlib
 import io
+import itertools
 import json
 import re
 import sys
@@ -156,6 +157,18 @@ class Windows(unittest.TestCase):
                     message = context_meter.text(report)
                     self.assertIn("last 128 tokens only", message)
                     self.assertNotIn("KV cache not captured", message)
+
+    def test_capacity_solver_matches_exhaustive_two_window_sizes(self):
+        banks = tuple(itertools.product(range(1, 5), range(1, 4)))
+        for growth, (w1, b1), (w2, b2), budget in itertools.product(range(4), banks, banks, range(-1, 31)):
+            windows = [{"window": w1, "bytes_per_token": b1}, {"window": w2, "bytes_per_token": b2}]
+            bounded = growth == 0 and budget >= w1 * b1 + w2 * b2
+            # With at least one byte of growth per token and at most 30 spare bytes,
+            # no finite answer can exceed 30 tokens.
+            want = None if bounded else max((n for n in range(31)
+                                             if n * growth + min(n, w1) * b1 + min(n, w2) * b2 <= budget), default=0)
+            self.assertEqual(context_meter._largest_context(budget, growth, windows), want,
+                             (growth, windows, budget))
 
 
 class States(unittest.TestCase):
