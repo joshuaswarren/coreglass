@@ -1258,15 +1258,23 @@ the first 64 KiB of 8 tensors of the head block (`blk.40.*` in Qwen4-35B-A3B). A
 `coreglass mtp-audit MODEL.gguf --server-cmd 'llama-server -m MODEL.gguf --cpu-moe --spec-type draft-mtp'` checks a
 llama-server command line against the head. The command does not run: the result is modeled from the options, by what
 llama.cpp documents in `docs/speculative.md` and what
-[discussion #33910](https://github.com/ggml-org/llama.cpp/discussions/33910) found for build b13024.
+[discussion #33910](https://github.com/ggml-org/llama.cpp/discussions/33910) found for build b13024. The rules for the order
+of options, for variables and for types come from the source of that build.
 
 - `mtp-skipped`: the file has a head and the command has no `--spec-type draft-mtp`, so the server does not draft with
   it.
 - `cpu-mtp`: `--cpu-moe`, `--n-cpu-moe N` or an `-ot` override keeps tensors of the head on the CPU while the head
   drafts. `--cpu-moe` names no block, so it takes the head's experts too; `--n-cpu-moe N` does when N is past the head
   block. The first override that matches a tensor wins, so `-ot 'blk\.40\.ffn_\w+=CUDA0'` helps only in front of
-  `--cpu-moe`. With `-md FILE` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is flagged.
-- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named.
+  `--cpu-moe`. `--n-cpu-ffn N` does to the dense FFN tensors of a head what `--n-cpu-moe N` does to experts. With
+  `-md FILE` or `--spec-draft-hf REPO` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is
+  flagged.
+- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named. With `-hf` there is
+  a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
+- Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all
+  options: no `-ot` comes ahead of `LLAMA_ARG_CPU_MOE`. Variables that are set elsewhere are not seen.
+- Each `--spec-type` adds to the ones before it, and `--spec-default` adds `ngram-mod`, which is not the MTP head. With
+  `-md FILE` and no type, llama-server takes the type from that file, so the result is `unknown`.
 - The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes.
 
 ## Output

@@ -97,11 +97,18 @@ class Server:
         return sum(max(0, end + 1 - max(start, begin)) for _, start, end, _ in self.requests)
 
 
+def stopped_clock():
+    """No time passes. The budget is seconds of the real clock, which a busy machine spends without any server."""
+    return mock.patch.object(mtp_audit, "_now", lambda: 0.0)
+
+
 def examples():
     """Reports with every part of one: a stale head and a command that keeps it on the CPU, a draft file, a parent, a
-    dropped head, and a head that the command does not ask for. tests/test_gui_output.py shows each on the page."""
+    dropped head, a head that the command does not ask for, and a draft file that says itself how it drafts.
+    tests/test_gui_output.py shows each on the page."""
     url, command = HOST + "model.gguf", r"llama-server -m stale.gguf -cmoe -ot 'blk\.40\.ffn_\w+=CUDA0' --spec-type draft-mtp"
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(mtp_audit.urllib.request, "urlopen", Server({url: model()})):
+    server = mock.patch.object(mtp_audit.urllib.request, "urlopen", Server({url: model()}))
+    with tempfile.TemporaryDirectory() as tmp, server, stopped_clock():
         def local(name, body):
             (Path(tmp) / name).write_bytes(body)
             return Path(tmp) / name
@@ -109,7 +116,8 @@ def examples():
                 mtp_audit.inspect(url=url, server_cmd="llama-server -m model.gguf --spec-type draft-mtp -md d.gguf"),
                 mtp_audit.inspect(local("model.gguf", model()), local("parent.gguf", model()), fingerprint=True, samples=2),
                 mtp_audit.inspect(local("none.gguf", model(TRUNK))),
-                mtp_audit.inspect(local("model.gguf", model()), server_cmd="llama-server -m model.gguf --spec-type ngram-mod")]
+                mtp_audit.inspect(local("model.gguf", model()), server_cmd="llama-server -m model.gguf --spec-type ngram-mod"),
+                mtp_audit.inspect(local("model.gguf", model()), server_cmd="llama-server -m model.gguf -md d.gguf")]
 
 
 class Case(unittest.TestCase):
@@ -125,9 +133,9 @@ class Case(unittest.TestCase):
 
     def serve(self, files, **options):
         server = Server({HOST + name: body for name, body in files.items()}, **options)
-        patch = mock.patch.object(mtp_audit.urllib.request, "urlopen", server)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(mtp_audit.urllib.request, "urlopen", server), stopped_clock()):
+            patch.start()
+            self.addCleanup(patch.stop)
         return server
 
     def kinds(self, *args, **options):
@@ -371,7 +379,7 @@ class ServerCommandTest(Case):
                          [(name, "CPU", "--cpu-moe") for name in EXPERTS])
         self.assertEqual([(o["from"], o["device"]) for o in server["overrides"]], [("--cpu-moe", "CPU"), ("-ot", "CPU")])
         self.assertEqual(report["prov"], "measured")
-        self.assertIn("llama-server (modeled from the command): drafts with the head in the model file; --spec-type draft-mtp; "
+        self.assertIn("llama-server (modeled from the command): drafts with the head in the model file; types draft-mtp; "
                       "3 of 5 head tensors on the CPU", mtp_audit.describe(report))
 
     def test_an_override_for_the_head_must_come_first(self):
@@ -395,6 +403,23 @@ class ServerCommandTest(Case):
         self.assertEqual(self.lint(self.LAUNCH.format("--n-cpu-moe 99"))[0]["server"]["overrides"][0],
                          {"from": "--n-cpu-moe 99", "pattern": r"blk\.I\.ffn_(up|down|gate|gate_up)_(ch|)exps", "device": "CPU"})
 
+    def test_n_cpu_ffn_reaches_the_dense_tensors_of_a_head(self):
+        """A dense model has no experts, so its head stays on the GPU with --cpu-moe and leaves it with --n-cpu-ffn."""
+        names = [f"blk.40.ffn_{part}.weight" for part in ("down", "gate", "up")]
+        dense = self.local(model((*TRUNK, "blk.40.attn_q.weight", *names, "blk.40.nextn.eh_proj.weight")), "dense.gguf")
+        ahead = r"-ot 'blk\.40\.ffn_\w+=CUDA0'"
+        for command, came_from in (("llama-server {} --n-cpu-ffn 41", "--n-cpu-ffn 41"), ("llama-server {} -ncffn 99", "-ncffn 99"),
+                                   (f"LLAMA_ARG_N_CPU_FFN=41 llama-server {{}} {ahead}", "LLAMA_ARG_N_CPU_FFN 41")):
+            with self.subTest(command):
+                report, kinds = self.lint(command.format("--spec-type draft-mtp"), dense)
+                self.assertEqual(kinds, ["cpu-mtp"])
+                self.assertEqual([(t["name"], t["from"]) for t in report["server"]["head"] if t["device"]], [(name, came_from) for name in names])
+                self.assertEqual(report["server"]["overrides"][0]["pattern"], r"blk\.I\.ffn_(up|down|gate)\.")
+                self.assertNotIn("experts", report["findings"][0]["detail"])
+        for command in ("--n-cpu-ffn 40", "--n-cpu-ffn 0", "--cpu-moe", "--n-cpu-moe 99", f"{ahead} --n-cpu-ffn 99"):
+            self.assertEqual(self.lint(f"llama-server --spec-type draft-mtp {command}", dense)[1], [], command)
+        self.assertEqual(self.lint(self.LAUNCH.format("--n-cpu-ffn 99"))[1], [])  # the head of this one has experts only
+
     def test_a_head_that_the_command_does_not_ask_for(self):
         report, kinds = self.lint("llama-server -m model.gguf -ngl 99")
         self.assertEqual(kinds, ["mtp-skipped"])
@@ -405,13 +430,44 @@ class ServerCommandTest(Case):
         report, kinds = self.lint("llama-server -m model.gguf --spec-type ngram-mod,ngram-simple --cpu-moe")
         self.assertEqual(kinds, ["mtp-skipped"])  # and no cpu-mtp: a head that does not draft is nowhere too slow
         self.assertIn("it drafts with ngram-mod, ngram-simple", report["findings"][0]["detail"])
-        for asks in ("--spec-type=draft-mtp", "--spec-type ngram-mod,draft-mtp", "--spec-type none --spec-type draft-mtp"):
+        for asks in ("--spec_type draft-mtp", "--spec-type ngram-mod,draft-mtp", "--spec-type none --spec-type draft-mtp"):
             self.assertEqual(self.lint(f"llama-server -m model.gguf {asks}")[1], [], asks)
         self.assertEqual(self.lint("LLAMA_ARG_SPEC_TYPE=draft-mtp CUDA_VISIBLE_DEVICES=0 ./build/bin/llama-server -m model.gguf")[1], [])
-        self.assertEqual(self.lint("llama-server -m model.gguf --spec-type draft-mtp --spec-type none")[1], ["mtp-skipped"])
-        report, kinds = self.lint("llama-server -m model.gguf --spec-default")
-        self.assertEqual(kinds, [])
-        self.assertIn("whether that default drafts with the MTP head is not modeled", report["notes"][-1])
+
+    def test_each_option_adds_its_types(self):
+        """llama-server puts the types of each option behind those it has. Only within one list does "none" drop the rest."""
+        for command, types in (("llama-server --spec-type draft-mtp --spec-type ngram-mod", ["draft-mtp", "ngram-mod"]),
+                               ("llama-server --spec-type draft-mtp --spec-type none", ["draft-mtp"]),
+                               ("llama-server --spec-default --spec-type draft-mtp", ["ngram-mod", "draft-mtp"]),
+                               ("LLAMA_ARG_SPEC_TYPE=draft-mtp llama-server --spec-type ngram-mod", ["draft-mtp", "ngram-mod"]),
+                               ("llama-server --spec-type draft-mtp,none", []), ("llama-server --spec-default", ["ngram-mod"])):
+            with self.subTest(command):
+                report, kinds = self.lint(command)
+                self.assertEqual((report["server"]["spec_types"], kinds), (types, [] if "draft-mtp" in types else ["mtp-skipped"]))
+        self.assertIn("and it drafts with ngram-mod", report["findings"][0]["detail"])  # --spec-default is no MTP
+
+    def test_the_environment_comes_before_every_option(self):
+        ahead = r"llama-server -m model.gguf -ot 'blk\.40\.ffn_\w+=CUDA0' --spec-type draft-mtp"
+        self.assertEqual(self.lint(f"{ahead} --cpu-moe")[1], [])
+        for name, value in (("LLAMA_ARG_CPU_MOE", "1"), ("LLAMA_ARG_N_CPU_MOE", "99"), ("LLAMA_ARG_OVERRIDE_TENSOR", "exps=CPU")):
+            with self.subTest(name):
+                report, kinds = self.lint(f"{name}={value} {ahead}")
+                self.assertEqual((kinds, report["server"]["head_on_cpu"]["tensors"], report["notes"]), (["cpu-mtp"], 3, []))
+                self.assertIn(f"llama-server reads {name} before every option, so no -ot comes ahead of it: unset it, or put "
+                              r"'blk\.40\.ffn_\w+=DEVICE' first in LLAMA_ARG_OVERRIDE_TENSOR", report["findings"][0]["detail"])
+        for calm in ("LLAMA_ARG_CPU_MOE=0", "LLAMA_ARG_N_CPU_MOE=40", r"LLAMA_ARG_CPU_MOE=1 LLAMA_ARG_OVERRIDE_TENSOR='blk\.40\.=CUDA0'",
+                     "LLAMA_ARG_N_GPU_LAYERS=0 LLAMA_ARG_CPU_MOE=1"):
+            self.assertEqual(self.lint(f"{calm} {ahead}")[1], [], calm)
+        self.assertEqual(self.lint(f"LLAMA_ARG_N_GPU_LAYERS=0 LLAMA_ARG_CPU_MOE=1 {ahead} -ngl 99")[1], ["cpu-mtp"])  # the option is read last
+
+    def test_a_draft_file_without_a_type_says_itself_how_it_drafts(self):
+        for command in ("llama-server -m model.gguf -md d.gguf", "LLAMA_ARG_SPEC_DRAFT_MODEL=d.gguf llama-server -m model.gguf"):
+            report, kinds = self.lint(command)
+            self.assertEqual((kinds, report["server"]["drafts_with"], report["server"]["draft_model"]), ([], "unknown", "d.gguf"))
+            self.assertIn("no --spec-type, so llama-server takes the type from that file", report["notes"][0])
+            self.assertIn("drafts with what the draft file d.gguf asks for, which was not read", mtp_audit.describe(report))
+        self.assertEqual(self.lint("llama-server -m model.gguf -md d.gguf -cmoed")[1], ["cpu-mtp"])
+        self.assertEqual(self.lint("llama-server -m model.gguf -md d.gguf --spec-type none")[1], ["mtp-skipped"])  # a type was given
 
     def test_a_draft_file(self):
         base = "llama-server -m model.gguf --cpu-moe --spec-type draft-mtp -md mtp-Q8_0.gguf"
@@ -419,6 +475,9 @@ class ServerCommandTest(Case):
         self.assertEqual((kinds, report["server"]["drafts_with"], report["server"]["draft_model"]), ([], "draft-file", "mtp-Q8_0.gguf"))
         self.assertIn("drafts with the file mtp-Q8_0.gguf, so the head in the model file (0.000 GiB) is not what drafts", report["notes"][-1])
         self.assertIn("drafts with the draft file mtp-Q8_0.gguf", mtp_audit.describe(report))
+        for option in ("-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"):
+            report, kinds = self.lint(f"llama-server --cpu-moe --spec-type draft-mtp {option} user/repo")
+            self.assertEqual((kinds, report["server"]["drafts_with"], report["server"]["draft_model"]), ([], "draft-file", "user/repo"), option)
         for option in ("--spec-draft-cpu-moe", "-cmoed", "--cpu-moe-draft"):
             report, kinds = self.lint(f"{base} {option}")
             self.assertEqual(kinds, ["cpu-mtp"])
@@ -434,11 +493,18 @@ class ServerCommandTest(Case):
         self.assertEqual(kinds, ["mtp-missing"])
         self.assertEqual(self.lint("llama-server -m plain.gguf --spec-type draft-mtp -md mtp.gguf", plain)[1], [])
         self.assertEqual(self.lint("llama-server -m plain.gguf --cpu-moe", plain)[1], [])
+        report, kinds = self.lint("llama-server -hf org/model --spec-type draft-mtp", plain)
+        self.assertEqual(kinds, [])
+        self.assertIn("llama-server also looks in org/model for a head in a file of its own", report["notes"][-1])
+        report, kinds = self.lint("llama-server -hf org/model --cpu-moe --spec-type draft-mtp")  # a file with a head
+        self.assertEqual(kinds, ["cpu-mtp"])
+        self.assertIn("it drafts with that and not with this file", report["notes"][-1])
+        self.assertEqual(self.lint("llama-server -hf org/model --spec-type draft-mtp -md d.gguf")[0]["notes"][:-1], [])
 
     def test_what_the_command_says_beside_that(self):
         report, _ = self.lint("LLAMA_ARG_CPU_MOE=1 llama-server -m /models/other.gguf --spec-type draft-mtp -ot '(=CPU'")
-        self.assertEqual(len(report["notes"]), 3)
-        for note, part in zip(report["notes"], ("LLAMA_ARG_CPU_MOE is set in front of the command", "the pattern '(' of an override could not be read",
+        self.assertEqual(len(report["notes"]), 2)
+        for note, part in zip(report["notes"], ("the pattern '(' of an override could not be read",
                                                 "the command loads /models/other.gguf, and the audit read")):
             self.assertIn(part, note)
         split = self.local(model(), "m-00002-of-00002.gguf")
@@ -465,6 +531,7 @@ class ServerCommandTest(Case):
                                  ("llama-server -ot", "-ot has no value"), ("llama-server -ot blk=", "'blk=' is not PATTERN=DEVICE"),
                                  ("llama-server -ot a=CPU,b", "'b' is not PATTERN=DEVICE"),
                                  ("llama-server --n-cpu-moe many", "--n-cpu-moe many is not a whole number"),
+                                 ("llama-server --spec-type=draft-mtp", "llama-server does not start with --spec-type=draft-mtp"),
                                  ("llama-server --spec-type draft-mtp -md d.gguf -ncmoed x", "-ncmoed x is not a whole number")):
             with self.subTest(command), self.assertRaisesRegex(ValueError, f"--server-cmd: .*{re.escape(message)}"):
                 self.lint(command)
@@ -553,7 +620,7 @@ class AppTest(Case):
             for broken in ("undefined", "NaN", "[object"):
                 self.assertNotIn(broken, shown)
             self.assertNotIn("more from this report", page)  # no key of the report is left to the folded rest
-        stale, other, parent, none, skipped = gui.rendered(reports)
+        stale, other, parent, none, skipped, unread = gui.rendered(reports)
         report = reports[0]
         for cells in ([">model<", ">1<", ">1<", ">40<", ">5<", ">480 bytes<", ">10<"],  # the model: layers, blocks, tensors, sizes
                       [f">{report['remote'][key]:g}<" for key in ("files", "requests", "seconds", "budget_s")],
@@ -571,6 +638,8 @@ class AppTest(Case):
         self.assertIn("res warn", none)  # a head that was dropped
         self.assertIn('<div class="res warn"><b>no MTP head</b><span>is what llama-server drafts with</span></div>', skipped)
         self.assertIn("no override in the command", skipped)
+        self.assertIn("what the draft file asks for, which was not read: d.gguf", unread)
+        self.assertNotIn("no MTP head", unread)
 
     def test_the_card_runs_the_command_and_gets_its_report(self):
         """Through the app as a user does it: the form of the card, the command as its own process, the JSON back."""
@@ -598,7 +667,8 @@ class AppTest(Case):
 
 
 # What the page says in words where the report has a value of the program.
-MTP_WORDS = {"head": "the head in the model file", "draft-file": "a draft file", "none": "no MTP head"}
+MTP_WORDS = {"head": "the head in the model file", "draft-file": "a draft file", "none": "no MTP head",
+             "unknown": "what the draft file asks for, which was not read"}
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ SCREENS = [
 
 JS = r"""
 // -- MTP head: mtp-audit ----------------------------------------------------------------------------------------------
-const MTP_DRAFTS={head:'the head in the model file','draft-file':'a draft file',none:'no MTP head'};
+const MTP_DRAFTS={head:'the head in the model file','draft-file':'a draft file',unknown:'what the draft file asks for, which was not read',none:'no MTP head'};
 const mtpList=a=>a&&a.length?esc(a.join(', ')):'none';
 const mtpShort=h=>h?`<code title="${esc(h)}">${esc(h.slice(0,16))}</code>`:'not sampled';
 const mtpSeen=v=>v===null||v===undefined?'not given by the server':esc(v);
@@ -74,12 +74,12 @@ function mtpRemote(re){if(!re)return '';
 function mtpServer(s){if(!s)return '';
   const cpu=d=>String(d||'').toUpperCase()==='CPU';
   return `<div class="hx">${esc(s.program)}, ${esc(s.prov)} from the command, which did not run: <code>${esc(s.command)}</code></div>`
-  +factTable('',[['drafts with',(MTP_DRAFTS[s.drafts_with]||s.drafts_with)+(s.draft_model?`: ${s.draft_model}`:'')],['--spec-type',s.spec_types.join(', ')||'none'],
+  +factTable('',[['drafts with',(MTP_DRAFTS[s.drafts_with]||s.drafts_with)+(s.draft_model?`: ${s.draft_model}`:'')],['types of speculative decoding',s.spec_types.join(', ')||'none'],
     ['--spec-default',s.spec_default?'given':'not given'],['model that the command loads',s.model===null?'not named in the command':s.model],
     ['head tensors on the CPU',`${s.head_on_cpu.tensors} of ${s.head.length}, ${checkSize(s.head_on_cpu.bytes)}`]])
-  +xTable('where the command sends tensors, in its order. The first that matches a tensor wins. With --n-cpu-moe N, I is each block number below N',['order','from','pattern','to'],
+  +xTable('where the command sends tensors, in its order. The first that matches a tensor wins. With --n-cpu-moe N or --n-cpu-ffn N, I is each block number below N',['order','from','pattern','to'],
     s.overrides.map((o,i)=>[i+1,esc(o.from),`<code>${esc(o.pattern)}</code>`,esc(o.device)]))
-  +(s.overrides.length?'':checkNote('no override in the command: -ot, --cpu-moe and --n-cpu-moe are not given'))
+  +(s.overrides.length?'':checkNote('no override in the command: -ot, --cpu-moe, --n-cpu-moe and --n-cpu-ffn are not given'))
   +xTable('each tensor of the head, and the override that places it',['tensor','size','placed on','by','a later override that does not reach it'],
     s.head.map(t=>[esc(t.name),t.bytes===null?'unknown':checkSize(t.bytes),t.device===null?'no override: where -ngl puts its block':esc(t.device),t.from===null?'':esc(t.from),t.later===null?'':`<code>${esc(t.later)}</code>`]),
     (row,j)=>j===2&&cpu(row[2])&&s.drafts_with==='head'?'hot':'')
