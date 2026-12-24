@@ -11,6 +11,7 @@ import os
 import secrets
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -60,7 +61,8 @@ RECEIPTS = {
     "check": ("Kernel check", "coreglass hawkeye check"),
     "coda-dma": ("CODA DMA", "coreglass/coda-dma receipt"),
     "coda-smcopy": ("CODA SM copy", "coreglass/coda-smcopy receipt"),
-    "compile-stats": ("Compile statistics", "Vulkan pipeline compiles or mil-hwxc compile lines"),
+    "compile": ("ANE compile log", "mil-hwxc compile lines"),
+    "compile-stats": ("Compile statistics", "Vulkan pipeline compiles (vulkan-compile-stats/1)"),
     "cp-kv": ("KV checkpoints", "coreglass/cp-kv receipt"),
     "cuobjdump-resource": ("CUDA resource usage", "cuobjdump -res-usage"),
     "cuverflo-scan": ("CUDA overflow scan", "coreglass/cuverflo-scan receipt"),
@@ -118,7 +120,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"exl3-kslab-bench", "sandwich-norm-bench"}
+COMING = set()
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
@@ -144,6 +146,11 @@ def options(parser):
     return {name_of(a): a for a in parser._actions if not isinstance(a, argparse._HelpAction)}
 
 
+def needed(action):
+    """False for a list that may be empty. Python 3.11 has `required` on such a positional, but its help shows [NAME ...]."""
+    return bool(action.required) and action.nargs != "*"
+
+
 def field(name, action, others=()):
     """The control of one option. An option that no control can fill in is an error, not a row that is left out.
     `others` are the options of which one is needed when this one is empty."""
@@ -167,7 +174,7 @@ def field(name, action, others=()):
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
             "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
-            "required": bool(action.required), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
+            "required": needed(action), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
 
 
 def catalog(parser):
@@ -233,6 +240,26 @@ def argv(parser, command, values):
                 raise ValueError(f"{name}: a value cannot start with '-': {bad[0]}")
             given += [name, *items]
     return [*command.split(), *given, *(["--", *positional] if positional else [])]
+
+
+def in_app(command, values, port):
+    """The values of a form, with the addresses that are other ones in the app than in a shell. `port` is that of the app.
+    The dashboard of `live` and `run` has the default port of the app, and `export --view live` asks the app at that port.
+    An address that the user typed stays. The command line on the page shows what was filled in."""
+    if command in ("live", "run") and not values.get("--port") and not values.get("--headless"):
+        return {**values, "--port": str(_free_port(8777))}
+    if command == "export" and values.get("--view") == "live" and not values.get("--app"):
+        return {**values, "--app": f"http://127.0.0.1:{port}"}
+    return values
+
+
+def _free_port(wanted):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", wanted))
+        except OSError:
+            s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def receipts(source):

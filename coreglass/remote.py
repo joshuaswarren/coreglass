@@ -620,13 +620,28 @@ def _commit():
         return "unknown"
 
 
+def _records(capture):
+    """The records of a capture. A file that is not one ends with the reason."""
+    name = Path(capture).name
+    try:
+        lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
+    except OSError as e:
+        raise SystemExit(f"{name}: {e.strerror}") from None
+    except ValueError:
+        raise SystemExit(f"{name}: not a capture, or a damaged one: a line is no JSON") from None
+    lines = [m for m in lines if isinstance(m, dict)]
+    if not any(isinstance(m.get("meta"), dict) for m in lines):
+        raise SystemExit(f"{name}: not a capture: no meta line")
+    return lines
+
+
 def phases(capture):
     """Per-phase means of a capture: the idle baseline, then each step of its .run.json (or each mark span),
     plus each step's workload result with derived energy, bandwidth, and host cost per token.
 
     This is the mechanical check for the producer acceptance items in docs/DESIGN.md.
     """
-    lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
+    lines = _records(capture)
     meta = next(m["meta"] for m in lines if "meta" in m)
     samples = [m for m in lines if "cpu" in m]
     if not samples:
