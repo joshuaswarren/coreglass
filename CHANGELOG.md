@@ -233,6 +233,30 @@
   from the start, hid its output.
 - A run that is opened again from the list has what was typed into its form. The
   form was empty.
+- `roofline --model`, `fused-pass model` and `xray --context-meter` read every
+  part of a GGUF file that `gguf-split` wrote in parts. They counted the part
+  that was named, so the limit was too high and a model that does not fit could
+  "fit". A missing part is an error.
+- `roofline --model` sums the KV heads over the layers when a GGUF file gives
+  each layer its own number. It took the largest one for every layer, so a real
+  run could pass the "ceiling". It says when it counts no KV cache, and when
+  the context is longer than the model file names. The text has every assumption
+  that the receipt has, and `xray` repeats what a receipt leaves out.
+- `roofline --model` gives an error for a broken safetensors file, not a
+  traceback, and names the GGUF file in a folder that has one. `--list` with
+  `--model`, and `--context` without it, are refused. They did nothing.
+- `tco --tok-s` refuses `nan` and `inf`, which gave a receipt that is no JSON.
+  `tco-diff` takes a rate, price or power below zero as not captured. -5 to -10
+  tok/s was "improved". It shows a change of -0.01% as that and not as -0.0%,
+  and a `|` in a device name no longer breaks the table.
+- `xray --diff` of two shader logs pairs a shader whose instruction count
+  changed, when its name is there once on each side. It was listed as one new
+  and one removed shader. `agx-stats` keeps the name that a log gives a shader,
+  and refuses `--expect` below 1.
+- `inspect-gguf FILE` says how much it read and that it found nothing. It
+  printed only the canary. For one part of a split file it says so.
+- An EXL3 K-slab bench with the switch off or misspelled says that. It said that
+  no shape was large enough.
 - 59 options had no help text, in `--help` and under their control in the
   Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
   and `parity logprob`, and 28 options and arguments of `app`, `build`,

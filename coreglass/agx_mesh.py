@@ -44,7 +44,9 @@ def shader_stats(path, expect=None):
     for row in rows:
         if row["isa"] != "agx":
             continue
-        shader = {"shader": f"{row['stage']} {len(shaders) + 1}", "stage": row["stage"],
+        # a log can name each shader; the name alone is enough while it is the only one
+        named = row["raw"].startswith(("--", "shaderdb ")) and all(s["shader"] != row["stage"] for s in shaders)
+        shader = {"shader": row["stage"] if named else f"{row['stage']} {len(shaders) + 1}", "stage": row["stage"],
                   **{key: row["fields"].get(field) for key, field in _FIELDS.items()}}
         shaders.append(shader)
         missing = [key for key in _NEEDED if shader[key] is None]
