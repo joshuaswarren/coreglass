@@ -159,6 +159,14 @@
   command that is still running after 150 s is killed. The button reads
   **Kill** while the command finishes, and ends it at once. When the app closes,
   each running command gets 10 s.
+- The app's sidebar lists and the Hawkeye matrix can be used from the keyboard.
+  Every target, capture, receipt, screen, chip and matrix cell that a click
+  opens is now reachable with Tab and opens with Enter or Space, and shows the
+  focus outline. The single-letter shortcuts still work.
+- A sidebar list that fails to refresh says the reason where the list is,
+  instead of showing stale contents as if they were fresh. Building shareable
+  frames no longer leaves "rendering frames…" on screen when the build fails;
+  it returns to the capture.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
