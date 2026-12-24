@@ -27,8 +27,8 @@ GROUPS = {
                                 "mtp-audit"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
                             "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model"),
-    "Kernels": ("verify-ptx", "locate-error", "gate", "dead-scan", "metal-nax", "msl-lint", "race-diverge", "stage-repeat",
-                "cache-place", "jitter-race", "b-sweep"),
+    "Kernels": ("verify-ptx", "locate-error", "gate", "dead-scan", "metal-nax", "ane-binary-point", "msl-lint",
+                "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep"),
     "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
     "System": ("cgroup", "comm-trace"),
@@ -118,7 +118,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
+COMING = {"exl3-kslab-bench", "sandwich-norm-bench"}
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")

@@ -4,6 +4,12 @@
 
 ### Added
 
+- `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
+  the Neural Engine's accumulator, and names the settings that give a matmul its
+  exact sum. It finds an engine that ignores the setting, a loss at the setting
+  in use, and a K order that changes the sum. The app has it on the **ANE
+  accumulator** screen. The limits are modeled from what ane-native documents
+  for an M4.
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.
@@ -170,6 +176,14 @@
   command that is still running after 150 s is killed. The button reads
   **Kill** while the command finishes, and ends it at once. When the app closes,
   each running command gets 10 s.
+- The app's sidebar lists and the Hawkeye matrix can be used from the keyboard.
+  Every target, capture, receipt, screen, chip and matrix cell that a click
+  opens is now reachable with Tab and opens with Enter or Space, and shows the
+  focus outline. The single-letter shortcuts still work.
+- A sidebar list that fails to refresh says the reason where the list is,
+  instead of showing stale contents as if they were fresh. Building shareable
+  frames no longer leaves "rendering frames…" on screen when the build fails;
+  it returns to the capture.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
@@ -284,6 +298,9 @@
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
+- The app screen for `roofline --model` and `xray --context-meter` is named
+  **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
+  GGUF file or safetensors directory.
 
 ### Added
 

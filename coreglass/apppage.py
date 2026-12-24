@@ -86,6 +86,7 @@ th{color:var(--dim);font-weight:600}td.hot{color:var(--sun-top);text-shadow:0 0 
 aside input,.card input:not([type=checkbox]),.card select,.card textarea{background:color-mix(in srgb,var(--panel) 90%,transparent);color:var(--text);
   border:1px solid var(--edge);border-radius:8px;padding:7px 9px;font:12.5px 'JetBrains Mono',monospace;width:100%;box-sizing:border-box}
 .card :focus-visible,aside :focus-visible{outline:2px solid var(--glow1);outline-offset:1px}
+[role="button"]:focus-visible{outline:2px solid var(--glow1);outline-offset:1px}
 .tg{margin-bottom:4px}.tg summary,.opts summary{cursor:pointer;color:var(--text);font-size:13px;padding:5px 4px}.tg summary span{color:var(--dim);margin-left:8px;font-size:12px}
 button.tool{display:block;width:100%;text-align:left;border:0;background:none;padding:5px 10px 5px 20px;font:12.5px 'JetBrains Mono',monospace;color:var(--dim)}
 button.tool:hover{color:var(--text)}
@@ -135,9 +136,11 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 function toast(msg){const t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',6000)}
 const inTheWay=()=>`stop the ${st.mode} view first`, whyNot=e=>`<div class="why">${esc(e)}</div>`;
 async function post(p){const r=await fetch(p,{method:'POST'}).catch(()=>null),j=r?await r.json().catch(()=>({})):{error:GONE};if(j.error)toast(j.error);return j}
-async function loadHosts(){const d=await api('/api/hosts');hosts=d.hosts||[];renderHosts();if(d.error)$('#hosts').innerHTML=whyNot(d.error)}
+async function loadHosts(){const d=await api('/api/hosts');hosts=d.hosts||[];renderHosts();
+  if(d.error)$('#hosts').innerHTML=whyNot(d.error);
+  else if(!hosts.length)$('#hosts').innerHTML=`<div class="hx">No targets yet. Copy hosts.example.toml to<br>${esc(d.file)}</div>`}
 function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflight,[cls,txt]=badge(h);
-  const busy=h.blockers.length>0;return `<div class="host ${i===hi?'sel':''}" onclick="hi=${i};renderHosts()">
+  const busy=h.blockers.length>0;return `<div class="host ${i===hi?'sel':''}" role="button" tabindex="0" onclick="hi=${i};renderHosts()">
   <div class="hn"><kbd>${i+1}</kbd><b>${esc(h.name)}</b><span class="badge ${cls}">${txt}</span></div>
   <div class="hm">${esc(p.reachable?p.model.replace(/^Apple /,''):h.ssh)}</div>
   ${p.reachable?`<div class="hx">${esc(p.arch)} · load ${p.load1.toFixed(2)} · GPU ${p.stats.some(s=>s==='agx_stats'||s.startsWith('drm:'))?'stats':'irq'}${p.stats.includes('vulkan:honeykrisp')?' · Honeykrisp':''} · MLX ${p.mlx_python?'✓':'–'}</div>
@@ -146,7 +149,7 @@ function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflig
   <div class="hb"><button title="watch this target live, as coreglass live does" onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>
   <button class="primary" title="capture this target while the built-in probe runs, as coreglass run does" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('')}
 async function loadCaps(){const d=await api('/api/captures');caps=d.error?[]:d;renderCaps();if(d.error)$('#caps').innerHTML=whyNot(d.error)}
-function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" onclick="pickCap(${i})">
+function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" role="button" tabindex="0" onclick="pickCap(${i})">
   <div class="cn">${esc(c.name.replace(/\.jsonl$/,''))}</div><div class="cm">${esc(c.when)} · ${esc(c.host)}${c.seconds?` · ${c.seconds}s`:''}</div>
   <div>${c.kind==='run'?c.steps.map(s=>`<span class="tag">${esc(s)}</span>`).join(''):c.kind==='damaged'?'<span class="tag hot">DAMAGED</span>':'<span class="tag">LIVE</span>'}${c.built?'<span class="tag">FRAMES</span>':''}${picked.has(c.name)?'<span class="tag hot">MARKED</span>':''}</div></div>`).join('')
   :'<div class="hx">Captures land here. Press <kbd>r</kbd> to make one.</div>'}
@@ -217,7 +220,7 @@ function xSet(side,i){const n=xrays[i]&&xrays[i].name;if(!n)return;if(side==='b'
 async function loadXray(){const d=await api('/api/xray');if(d.error)return toast(d.error);xrayDir=d.dir;setXrays(d.files,xrays[xi]?.name)}
 // A new receipt moves the others in the list. The picked one is known by its name, or BEFORE and AFTER get another file.
 function setXrays(files,name){xrays=files;xi=files.findIndex(f=>f.name===name);renderXrays()}
-function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" onclick="xi=${i};renderXrays();showXray()">
+function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" role="button" tabindex="0" onclick="xi=${i};renderXrays();showXray()">
   <div class="cn">${esc(f.name)}</div><div class="cm">${esc(f.when)} · ${(f.bytes/1024).toFixed(1)} KiB</div>
   <div>${xb===f.name?'<span class="tag hot">BEFORE</span>':''}${xa===f.name?'<span class="tag hot">AFTER</span>':''}</div></div>`).join('')
   :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>`;
@@ -307,7 +310,7 @@ const key=(()=>{const m=location.hash.match(/key=([\w-]+)/);if(m){sessionStorage
 async function keyed(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'X-Coreglass-Key':key},body:body?JSON.stringify(body):undefined}).catch(()=>null);
   const j=r?await r.json().catch(()=>({error:'HTTP '+r.status})):{error:GONE,gone:true};if(j.error)toast(j.error);return j}
 async function loadTools(){const m=await api('/api/tools');if(m.error)return $('#tools').innerHTML=whyNot(m.error);menu=m;
-  $('#screens').innerHTML=menu.screens.map((s,i)=>`<div class="cap" data-screen="${esc(s.id)}" onclick="showScreen(${i})"><div class="cn">${esc(s.title)}</div><div class="cm">${esc(s.about)}</div></div>`).join('');
+  $('#screens').innerHTML=menu.screens.map((s,i)=>`<div class="cap" data-screen="${esc(s.id)}" role="button" tabindex="0" onclick="showScreen(${i})"><div class="cn">${esc(s.title)}</div><div class="cm">${esc(s.about)}</div></div>`).join('');
   $('#files').innerHTML=menu.files.map(f=>`<option value="${esc(f)}">`).join('');renderTools()}
 function renderTools(){if(!menu)return;const w=$('#toolq').value.trim().toLowerCase();
   $('#tools').innerHTML=menu.groups.map((g,i)=>{const hits=g.commands.map((c,j)=>[c,j]).filter(([c])=>!w||`${c.command} ${c.help} ${c.fields.map(f=>f.name).join(' ')}`.toLowerCase().includes(w));
@@ -371,7 +374,7 @@ async function loadHawkeye(){const d=await api('/api/hawkeye');hk=d.error?null:d
 function hkMatrix(){if(!hk)return;hki=-1;hkc=null;renderHawkeyes();return showHawkeye()}
 function renderHawkeyes(){$('#hawkeyes').innerHTML=hk&&hk.chips.length?hk.chips.map((c,i)=>{
   const cells=hk.cells[c.id]||{}, n=Object.keys(cells).length, bad=Object.values(cells).filter(x=>x.problems&&x.problems.length).length;
-  return `<div class="cap ${i===hki?'sel':''}" onclick="hki=${i};hkc=null;renderHawkeyes();showHawkeye()">
+  return `<div class="cap ${i===hki?'sel':''}" role="button" tabindex="0" onclick="hki=${i};hkc=null;renderHawkeyes();showHawkeye()">
   <div class="cn">${esc(c.id)}</div><div class="cm">${esc(c.name)}</div>
   <div><span class="tag">${n} cells</span>${bad?`<span class="tag hot">${bad} problems</span>`:''}</div></div>`}).join('')
   :'<div class="hx">Hawkeye matrix unavailable.</div>'}
@@ -404,7 +407,7 @@ async function showHawkeye(){const s=$('#stage');if(!hk)return;if(st.mode!=='idl
 function hkMatrixTable(){return `<div class="tw"><table><tr><th>chip \\ strategy</th>${hk.strategies.map(st2=>`<th>${esc(st2.id)}</th>`).join('')}</tr>
   ${hk.chips.map((c,i)=>`<tr><td>${esc(c.id)}</td>${hk.strategies.map((st2,j)=>{const cell=(hk.cells[c.id]||{})[st2.id];
     if(!cell)return'<td>–</td>';const bad=cell.problems&&cell.problems.length;
-    return `<td class="${bad?'hot':''}" style="cursor:pointer" onclick="hkc={chip:hk.chips[${i}].id,strategy:hk.strategies[${j}].id};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
+    return `<td class="${bad?'hot':''}" style="cursor:pointer" role="button" tabindex="0" onclick="hkc={chip:hk.chips[${i}].id,strategy:hk.strategies[${j}].id};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
 async function hawkeyeCheck(){const p=$('#hkpath')?.value?.trim();if(!hkc)return;if(!p)return toast('type the path of a receipt first');
   const r=await post(`/api/hawkeye/check?chip=${encodeURIComponent(hkc.chip)}&strategy=${encodeURIComponent(hkc.strategy)}&path=${encodeURIComponent(p)}`);
   const el=$('#hkresult');if(!el)return;if(r.error){el.innerHTML=`<div class="why">${esc(r.error)}</div>`;return}
@@ -430,7 +433,9 @@ async function poll(){const now=await api('/api/state'),pill=$('#status');
   if(st.error&&st.error!==poll._err){poll._err=st.error;toast(st.error)}stage()}
 function toggleTheme(){post('/api/theme?name='+(st.theme==='omarchy'?'synthwave':'omarchy')).then(()=>location.reload())}
 function toggleHelp(){$('#help').hidden=!$('#help').hidden}
-document.addEventListener('keydown',e=>{if(e.target.closest('input,textarea,select,summary')||(e.target.closest('button')&&(e.key==='Enter'||e.key===' '))||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;
+document.addEventListener('keydown',e=>{const act=e.target.closest&&e.target.closest('[role="button"]');
+  if(act&&e.target===act&&(e.key==='Enter'||e.key===' ')){e.preventDefault();act.click();return}
+  if(e.target.closest('input,textarea,select,summary')||(e.target.closest('button')&&(e.key==='Enter'||e.key===' '))||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;
   if($('#splash')&&!$('#splash').classList.contains('gone'))return $('#splash').classList.add('gone');
   if(k==='?')return toggleHelp();if(k==='/'){e.preventDefault();return $('#toolq').focus()}if(k==='e')return exportView();if(k==='Escape'){if(!$('#help').hidden)return toggleHelp();return st.mode!=='idle'&&stop()}
   if(/^[1-9]$/.test(k)&&hosts[+k-1]){hi=+k-1;renderHosts()}
