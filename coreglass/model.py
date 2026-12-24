@@ -59,10 +59,20 @@ def anonymize(b):
         chip = re.search(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b", cap.get("model", ""))
         swaps |= {cap["host"]: chip.group(0) if chip else "target", cap["src"]: "capture"}
         swaps |= {cap["kernel"]: ""} if cap.get("kernel") else {}
-    text = json.dumps(b)
-    for old, new in sorted(swaps.items(), key=lambda kv: -len(kv[0])):
-        text = text.replace(old, new)
-    return json.loads(text)
+    longest_first = sorted(swaps.items(), key=lambda kv: -len(kv[0]))
+    ours = {"schema", "prov", "component", "lane"}  # one of a few words of this code, and the frames look them up
+
+    def strip(value):
+        if isinstance(value, dict):  # a host named "mac" is no part of the key "macos_ms", and one named "gpu" no component
+            return {k: v if k in ours else strip(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        if isinstance(value, str):
+            for old, new in longest_first:
+                value = value.replace(old, new)
+        return value
+
+    return strip(b)
 
 
 def _check_prov(node, where="bundle"):
