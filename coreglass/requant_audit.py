@@ -408,8 +408,9 @@ def _mib(count):
 
 
 def _gguf(path):
+    """The header of each file of the model."""
     try:
-        return gguf_audit.read_gguf_header(path)
+        return gguf_audit.read_gguf_model(path)
     except gguf_audit.GgufError as exc:
         raise ValueError(str(exc)) from exc
 
@@ -432,10 +433,10 @@ def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, be
     """
     if type(blocks) is not int or blocks < 1:
         raise ValueError("blocks: expected a whole number above 0")
-    header = _gguf(path)
+    parts = _gguf(path)
     tensors, findings, skipped = [], [], Counter()
-    with open(path, "rb") as fh:
-        for t in header["tensors"]:
+    for header, t in [(header, t) for header in parts for t in header["tensors"]]:
+        with open(header["path"], "rb") as fh:
             kind = gguf_audit.type_name(t["type"])
             bits, read, table = GGUF_CODES.get(t["type"], (None, None, None))
             block, size = gguf_audit.TYPES[t["type"]][1:] if read else (1, 0)
@@ -448,12 +449,12 @@ def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, be
                 fh.seek(header["data_start"] + t["offset"] + (k * count // take) * size)
                 raw = fh.read(size)
                 if len(raw) != size:
-                    raise ValueError(f"{path}: {t['name']} ends before its data does")
+                    raise ValueError(f"{header['path']}: {t['name']} ends before its data does")
                 groups += read(raw)
             best = None
             for part in (GROUP, GROUP // 2):
-                parts = [g[i:i + part] for g in groups for i in range(0, GROUP, part)]
-                report, found = audit_codes(t["name"], bits, parts, alpha=alpha / 2, comb=False, table=table,
+                pieces = [g[i:i + part] for g in groups for i in range(0, GROUP, part)]
+                report, found = audit_codes(t["name"], bits, pieces, alpha=alpha / 2, comb=False, table=table,
                                             known=(("IQ4", 4, IQ4_IN_Q8_0),) if bits == 8 else ())
                 report["group_size"] = part
                 if best is None or report["lattice"]["log10_p"] < best[0]["lattice"]["log10_p"]:
@@ -464,7 +465,7 @@ def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, be
             findings += found
     resident = None
     if resident_bytes is not None:
-        resident, found = _resident(header, resident_bytes)
+        resident, found = _resident({**parts[0], "tensors": [t for header in parts for t in header["tensors"]]}, resident_bytes)
         findings += found
     ledger, found = _against(before, path)
     return _report(str(path), tensors, ledger, findings + found, alpha, format="gguf", resident=resident,
@@ -630,12 +631,12 @@ def seal(path):
     its bytes as the digest."""
     units = []
     if kind_of(path) == "gguf":
-        header = _gguf(path)
-        with open(path, "rb") as fh:
-            for t in header["tensors"]:
-                where = f"{path}: {t['name']}"
-                units.append({"id": t["name"], "format": f"{gguf_audit.type_name(t['type'])} {_by(_trimmed(t['ne']))}",
-                              "digest": _sha256(fh, header["data_start"] + t["offset"], _gguf_bytes(header, t), where)})
+        for header in _gguf(path):
+            with open(header["path"], "rb") as fh:
+                for t in header["tensors"]:
+                    where = f"{header['path']}: {t['name']}"
+                    units.append({"id": t["name"], "format": f"{gguf_audit.type_name(t['type'])} {_by(_trimmed(t['ne']))}",
+                                  "digest": _sha256(fh, header["data_start"] + t["offset"], _gguf_bytes(header, t), where)})
         return units
     by_file = {}
     for name, t in _safetensors(path)[1].items():

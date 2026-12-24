@@ -1,4 +1,5 @@
-import json
+import contextlib
+import io
 import struct
 import tempfile
 import unittest
@@ -185,6 +186,48 @@ class KvWarnings(unittest.TestCase):
                            [("blk.0.attn_k.weight", [256, 256], Q4_K)])
             r = g.kv_quant_warnings(g.read_gguf_header(p))
             self.assertEqual(r["warnings"], [])
+
+
+class SplitModel(unittest.TestCase):
+    """A model that gguf-split wrote in parts is judged whole. One part said OK for what another part holds."""
+    def parts(self, tmp, stem, *tensors):
+        return [write_gguf(Path(tmp) / f"{stem}-{i + 1:05d}-of-{len(tensors):05d}.gguf", rows,
+                           {"split.count": len(tensors), "split.no": i}) for i, rows in enumerate(tensors)]
+
+    def test_any_part_gives_the_findings_of_the_whole_model(self):
+        rows = [("token_embd.weight", [512, 100], Q8_0), ("blk.0.attn_k.weight", [256, 256], Q2_K), ("blk.0.ffn_up.weight", [100, 512], F16)]
+        with tempfile.TemporaryDirectory() as tmp:
+            whole = g.audit([write_gguf(Path(tmp) / "whole.gguf", rows)])
+            first, second = self.parts(tmp, "m", rows[:1], rows[1:])
+            for given in ([first], [second], [first, second], [second, first]):
+                with self.subTest(given=[p.name for p in given]):
+                    report, text = g.run(given)
+                    (file,) = report["files"]
+                    self.assertFalse(report["ok"])
+                    self.assertEqual((file["tensors"], file["bpw"], file["parts"]), (3, whole["files"][0]["bpw"], 2))
+                    self.assertEqual([c.get("unaligned") or c.get("warnings") for c in report["checks"]],
+                                     [c.get("unaligned") or c.get("warnings") for c in whole["checks"]])
+                    self.assertIn("3 tensors in 2 parts", text)
+
+    def test_two_split_models_are_ranked_by_all_of_their_weights(self):
+        """The first parts alone rank the other way round: 8.5 bits against 4.5."""
+        with tempfile.TemporaryDirectory() as tmp:
+            low = self.parts(tmp, "low", [("blk.0.attn_q.weight", [512, 512], Q8_0)], [("blk.0.ffn_down.weight", [512, 4096], Q2_K)])
+            high = self.parts(tmp, "high", [("blk.0.attn_q.weight", [512, 512], Q4_K)], [("blk.0.ffn_down.weight", [512, 4096], Q8_0)])
+            for given in ([low[0], high[0]], [*low, *high], [high[1], low[1]]):
+                with self.subTest(given=[p.name for p in given]):
+                    inversions = g.audit(given)["checks"][-1]["inversions"]
+                    self.assertEqual([i["tensor"] for i in inversions], ["blk.0.attn_q.weight"])
+
+    def test_a_missing_part_is_named_and_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = self.parts(tmp, "m", [("a", [256], F16)], [("b", [256], F16)])
+            second.unlink()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as end:
+                cli.main(["xray", "--audit-gguf", str(first)])
+            self.assertEqual(end.exception.code, 2)
+            self.assertIn(second.name, err.getvalue())
 
 
 class Cli(unittest.TestCase):

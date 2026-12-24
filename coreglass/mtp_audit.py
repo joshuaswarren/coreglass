@@ -75,6 +75,7 @@ _VALUE_OPTIONS = {
     "n-cpu-ffn": ("-ncffn", "--n-cpu-ffn"),
     "n-cpu-moe-draft": ("-ncmoed", "--n-cpu-moe-draft", "--spec-draft-n-cpu-moe", "--spec-draft-ncmoe"),
     "gpu-layers": ("-ngl", "--gpu-layers", "--n-gpu-layers"),
+    "device": ("-dev", "--device"),
 }
 _FLAG_OPTIONS = {
     "cpu-moe": ("-cmoe", "--cpu-moe"),
@@ -85,7 +86,8 @@ _KIND = {name: (kind, takes) for table, takes in ((_VALUE_OPTIONS, True), (_FLAG
          for kind, names in table.items() for name in names}
 # In the order in which llama-server reads them, which is before all options of the command.
 _ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe", "LLAMA_ARG_N_CPU_MOE": "n-cpu-moe",
-        "LLAMA_ARG_N_CPU_FFN": "n-cpu-ffn", "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_MODEL": "model",
+        "LLAMA_ARG_N_CPU_FFN": "n-cpu-ffn", "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_DEVICE": "device",
+        "LLAMA_ARG_MODEL": "model",
         "LLAMA_ARG_HF_REPO": "repo", "LLAMA_ARG_SPEC_DRAFT_HF_REPO": "draft",
         "LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "cpu-moe-draft", "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "n-cpu-moe-draft",
         "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft", "LLAMA_ARG_SPEC_TYPE": "spec"}
@@ -616,9 +618,10 @@ def _lint(command, model, head):
     elif asks and not draft and not has_head:
         findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has no "
                          "MTP head and the command names no draft file (-md)"})
-    no_gpu = "gpu-layers" in last and last["gpu-layers"][1].strip() == "0"
+    no_gpu = next((f"{last[kind][0]} {none}" for kind, none in (("gpu-layers", "0"), ("device", "none"))
+                   if kind in last and last[kind][1].strip() == none), None)
     if drafts_with == "head" and on_cpu and no_gpu:
-        notes.append(f"{last['gpu-layers'][0]} 0 keeps every tensor on the CPU, so the overrides move nothing: the head "
+        notes.append(f"{no_gpu} keeps every tensor on the CPU, so the overrides move nothing: the head "
                      "drafts from system memory like the rest")
     elif drafts_with == "head" and on_cpu:
         by = list(dict.fromkeys(row["from"] for row in on_cpu))
