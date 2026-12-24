@@ -97,12 +97,18 @@ class Server:
         return sum(max(0, end + 1 - max(start, begin)) for _, start, end, _ in self.requests)
 
 
+def stopped_clock():
+    """No time passes. The budget is seconds of the real clock, which a busy machine spends without any server."""
+    return mock.patch.object(mtp_audit, "_now", lambda: 0.0)
+
+
 def examples():
     """Reports with every part of one: a stale head and a command that keeps it on the CPU, a draft file, a parent, a
     dropped head, a head that the command does not ask for, and a draft file that says itself how it drafts.
     tests/test_gui_output.py shows each on the page."""
     url, command = HOST + "model.gguf", r"llama-server -m stale.gguf -cmoe -ot 'blk\.40\.ffn_\w+=CUDA0' --spec-type draft-mtp"
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(mtp_audit.urllib.request, "urlopen", Server({url: model()})):
+    server = mock.patch.object(mtp_audit.urllib.request, "urlopen", Server({url: model()}))
+    with tempfile.TemporaryDirectory() as tmp, server, stopped_clock():
         def local(name, body):
             (Path(tmp) / name).write_bytes(body)
             return Path(tmp) / name
@@ -127,9 +133,9 @@ class Case(unittest.TestCase):
 
     def serve(self, files, **options):
         server = Server({HOST + name: body for name, body in files.items()}, **options)
-        patch = mock.patch.object(mtp_audit.urllib.request, "urlopen", server)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(mtp_audit.urllib.request, "urlopen", server), stopped_clock()):
+            patch.start()
+            self.addCleanup(patch.stop)
         return server
 
     def kinds(self, *args, **options):
