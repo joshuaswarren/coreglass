@@ -193,6 +193,8 @@ def _gated_delta(cfg, layers, conv_width=2):
         "num_key_heads", "num_value_heads", "key_head_dim", "value_head_dim", "conv_kernel_dim"))
     if None in (key_heads, heads, key_dim, value_dim, kernel):
         return {"layers": count, "state_bytes": None}
+    # mamba_ssm_dtype sets the matrix only. The convolution inputs keep the model's own type (vLLM does the same),
+    # so F32 beside 2 bytes is meant. llama.cpp keeps both parts as F32 and passes conv_width=4.
     width = 4 if cfg.get("mamba_ssm_dtype") == "float32" else 2
     conv = (2 * key_heads * key_dim + heads * value_dim) * (kernel - 1)
     return {"layers": count, "state_bytes": count * (heads * key_dim * value_dim * width + conv * conv_width)}

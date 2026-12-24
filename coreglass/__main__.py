@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import batch_parity, budget_cdf, cache_place, jitter_race, msl_lint, requant_audit, stage_repeat
+from . import attn_grad, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -344,16 +344,9 @@ def _xray_cmd(args, parser):
                           f"{pct:.1f}% of its {row.get('unit')} baseline "
                           f"(threshold {args.ci_gate}%)\n")
         if args.counter_gate is not None:
-            compared, worst = xray.counter_gate(d)
-            if not compared:
-                failed.append("counter-gate: no kernel has counters on both sides, so the gate checked nothing "
-                              "(a report saved by an older coreglass has none: pass the original receipt)\n")
-            elif worst and worst[0] > args.counter_gate:
-                how, row = worst
-                far = ("up from zero" if how == math.inf
-                       else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
-                failed.append(f"counter-gate: '{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
-                              f"{row['after']:g} {row['unit']}, {far} (threshold {args.counter_gate:g})\n")
+            why = xray.counter_gate_failure(d, args.counter_gate)
+            if why:
+                failed.append(f"counter-gate: {why}\n")
         if failed:
             if args.out:
                 Path(args.out).write_text(out)
@@ -511,12 +504,17 @@ def _preflight_cmd(args):
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
             status = 0 if report["ok"] else 1
+        elif args.command == "attn-grad":
+            report = attn_grad.inspect(args.path, tol=args.tol)
+            message = attn_grad.describe(report)
+            status = 0 if report["ok"] else 1
         elif args.command == "batch-parity":
             report = batch_parity.inspect(args.path, tol=args.tol_nats)
             message = batch_parity.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "requant-audit":
-            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes)
+            report = requant_audit.inspect(args.path, blocks=args.blocks, resident_bytes=args.resident_bytes,
+                                           before=args.before)
             message = requant_audit.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "sharpness":
@@ -635,6 +633,26 @@ def _budget_parser(sub):
     bc.add_argument("--json", action="store_true", help="print the JSON receipt")
     bc.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     bc.set_defaults(fn=lambda a: _emit_report(a, bc, lambda: budget_cdf.inspect(a.path, a.budget), budget_cdf.describe))
+
+
+def _compression_parsers(sub):
+    """`hard-strata` and `mtp-audit` (Workbook #333)."""
+    hs = sub.add_parser("hard-strata", help="does a mean score hide a loss on hard reasoning? Compares each stratum of "
+                                            "benchmarks with the whole set (Workbook #333); exit 1 on findings")
+    hs.add_argument("path", type=Path, metavar="SCORES.json",
+                    help='{"arms": [BASE, CANDIDATE, ...], "benchmarks": [{"benchmark", "stratum", "scores"}]}')
+    hs.add_argument("--floor", type=_positive_float, metavar="F",
+                    help=f"share of the base's score that every stratum must keep (default {hard_strata.FLOOR})")
+    ma = sub.add_parser("mtp-audit", help="did an export drop the multi-token-prediction (MTP) head? Reads headers and "
+                                          "config.json only (Workbook #333); exit 1 on findings")
+    ma.add_argument("path", type=Path, metavar="MODEL", help="safetensors model directory, or a .gguf file")
+    ma.add_argument("--parent", type=Path, metavar="ORIGINAL",
+                    help="the model it was made from; finds a head that was removed together with its config entry")
+    for parser in (hs, ma):
+        parser.add_argument("--json", action="store_true", help="print the JSON receipt")
+        parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    hs.set_defaults(fn=lambda a: _emit_report(a, hs, lambda: hard_strata.inspect(a.path, a.floor), hard_strata.describe))
+    ma.set_defaults(fn=lambda a: _emit_report(a, ma, lambda: mtp_audit.inspect(a.path, a.parent), mtp_audit.describe))
 
 
 def _race_parsers(sub):
@@ -1057,7 +1075,7 @@ def _export_cmd(args):
     elif args.view == "diff":
         if not (args.before and args.after):
             raise SystemExit("export --view diff needs --before and --after")
-        spec.update(before=args.before, after=args.after, gate=args.gate, top=args.top)
+        spec.update(before=args.before, after=args.after, gate=args.gate, counter_gate=args.counter_gate, top=args.top)
     written = export.export(spec, args.out, scale=args.scale, theme_name=args.theme)
     print("\n".join(f"{k} {v}" for k, v in written.items()))
 
@@ -1179,7 +1197,8 @@ def _eval_cmd(args):
         sys.stdout.write("\n".join(evaluator.summary_lines(out)) + "\n")
 
 
-def main(argv=None):
+def build_parser():
+    """The whole command line. The app makes its forms from it."""
     ap = argparse.ArgumentParser(prog="coreglass", description="Apple-Silicon inference studio for Linux. "
                                  "Run with no command to open the app.")
     sub = ap.add_subparsers(dest="command")
@@ -1573,6 +1592,7 @@ def main(argv=None):
 
     _race_parsers(sub)
     _budget_parser(sub)
+    _compression_parsers(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
@@ -1696,6 +1716,9 @@ def main(argv=None):
     ex.add_argument("--before", help="diff view: before receipt")
     ex.add_argument("--after", help="diff view: after receipt")
     ex.add_argument("--gate", type=float, metavar="PCT", help="diff view: flag regressions over PCT%%")
+    ex.add_argument("--counter-gate", type=_non_negative_float, metavar="PCT",
+                    help="diff view: flag a kernel counter that got worse by more than PCT%%, as "
+                         "`xray --diff --counter-gate` does")
     ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
     ex.add_argument("--app", default="http://127.0.0.1:8777",
                     help="running app's URL (live view source, default %(default)s)")
@@ -2026,6 +2049,14 @@ def main(argv=None):
     brc = sub.add_parser("bench-receipt", help="benchmark average with the standard deviation carried over from every "
                                                "cell, and a tampering audit per run (Workbook #320); exit 1 on findings")
     brc.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/bench-receipt/v1 receipt")
+    agr = sub.add_parser("attn-grad", help="does the attention backward pass hold a full score matrix, and does a "
+                                           "batch slice get the gradient its copy gets? (Workbook #335); exit 1 on "
+                                           "findings")
+    agr.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/attn-grad/v1 receipt")
+    agr.add_argument("--tol", type=float, metavar="FRACTION",
+                     help="largest difference allowed between a view's gradient and its copy's, as a fraction of "
+                          "the copy's largest gradient; without it and without tolerance in the receipt, they must "
+                          "be the same numbers")
     bpy = sub.add_parser("batch-parity", help="does each stream decode the same in a mixed batch as alone, across the "
                                               "joins and leaves of the batch? (Workbook #332); exit 1 on findings")
     bpy.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/batch-parity/v1 receipt")
@@ -2035,13 +2066,18 @@ def main(argv=None):
     rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
                                                "coarse lattice, empty codes, and sealed units that changed between "
                                                "checkpoints (Workbook #332); exit 1 on findings")
-    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf",
-                     help="a coreglass/requant-receipt/v1 receipt, or a GGUF file whose Q8_0 tensors are read")
+    rqa.add_argument("path", type=Path, metavar="RECEIPT.json|MODEL.gguf|EXL3_DIR",
+                     help="a coreglass/requant-receipt/v1 receipt; a GGUF file, whose Q8_0, Q4_K, IQ4_XS and IQ4_NL "
+                          "tensors are read; or a safetensors file or directory, whose EXL3 tensors are compared "
+                          "with config.json and quantization_config.json beside them")
     rqa.add_argument("--blocks", type=int, default=requant_audit.GGUF_BLOCKS, metavar="N",
-                     help="blocks read from each Q8_0 tensor of a GGUF file (default %(default)s)")
+                     help="blocks of 32 codes read from each tensor of a GGUF file (default %(default)s)")
+    rqa.add_argument("--before", type=Path, metavar="MODEL",
+                     help="an earlier copy of the GGUF file or safetensors model: each tensor whose type, shape or "
+                          "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
-    for parser in (ags, cmt, brc, bpy, rqa):
+    for parser in (ags, cmt, brc, agr, bpy, rqa):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
@@ -2050,7 +2086,11 @@ def main(argv=None):
     grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl")
     grp.set_defaults(fn=_gpu_rpc_cmd, parser=grp)
 
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     args.fn(args)
 
 

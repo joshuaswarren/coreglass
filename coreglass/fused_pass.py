@@ -147,7 +147,7 @@ def _step(before, after, free_pct):
 
 
 def _cliff(before, after):
-    """A paid step of ``CLIFF_RATIO`` times the one before it, or any paid step after one that cost nothing."""
+    """A paid step of ``CLIFF_RATIO`` times the step before it or more. That step may be free, but not noise."""
     return (after["step"] == "paid" and before["step"] in ("free", "paid")
             and after["step_ms"] >= CLIFF_RATIO * before["step_ms"])
 
@@ -356,7 +356,8 @@ def run(cmd, device, model, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEX
 
     Every second pass runs M downwards, so a GPU that slows down over time does not look like a cost of M.
     ``save`` gets the sweep so far after each request count, so a stopped run keeps what it measured. A cell that
-    fails is recorded, but when all of the first request count fail, the command itself is wrong and the run stops."""
+    fails is recorded, but when all of the first request count fail, the command itself is wrong and the run stops.
+    That sweep is saved only when its baseline worked, so a wrong command does not overwrite an older file."""
     _count(passes, "passes")
     cells, plain = [], []
     doc = {"schema": SWEEP_SCHEMA, "prov": "measured", "device": device, "model": model, "proposal": proposal,
@@ -380,15 +381,16 @@ def run(cmd, device, model, *, drafts=DRAFTS, requests=REQUESTS, contexts=CONTEX
                     cell["round_ms"] += result["round_ms"]
                     if result["tau"] is not None:
                         cell["tau"].append(result["tau"])
-            if not cells and all("error" in c for c in found.values()):
-                raise ValueError(f"every cell of the first request count failed, M={min(found)} with: {found[min(found)]['error']}")
+            broken = not cells and all("error" in c for c in found.values())
             for cell in found.values():
                 cell["tau"] = statistics.fmean(cell["tau"]) if cell["tau"] else None
                 if "error" in cell:
                     cell["round_ms"] = cell["tau"] = None
                 cells.append(cell)
-            if save:
+            if save and not (broken and all("error" in p for p in plain)):
                 save(doc)
+            if broken:
+                raise ValueError(f"every cell of the first request count failed, M={min(found)} with: {found[min(found)]['error']}")
     return doc
 
 

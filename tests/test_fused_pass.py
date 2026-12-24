@@ -384,8 +384,20 @@ class Runner(EngineCase):
         self.assertIn("timeout after 1 s", doc["cells"][1]["error"])
 
     def test_a_command_that_never_works_stops_at_the_first_request_count(self):
-        with self.assertRaisesRegex(ValueError, "exit code 127"):
-            self.run_sweep("no-such-engine-for-coreglass 2>/dev/null", requests=(1, 2, 3))
+        saved = []
+        for baseline in (False, True):
+            with self.subTest(baseline=baseline), self.assertRaisesRegex(ValueError, "exit code 127"):
+                self.run_sweep("no-such-engine-for-coreglass 2>/dev/null", requests=(1, 2, 3), baseline=baseline, save=saved.append)
+        self.assertEqual(saved, [])  # nothing was measured, so an older file stays as it is
+
+    def test_a_working_baseline_is_kept_when_every_fused_cell_fails(self):
+        out = self.dir / "sweep.json"
+        with self.assertRaisesRegex(ValueError, "exit code 3"):
+            self.run_sweep('[ "$COREGLASS_FUSED_M" = 0 ] || exit 3; echo \'{"round_ms": 5}\'', requests=(1, 2), baseline=True,
+                           save=lambda doc: out.write_text(json.dumps(doc)))
+        doc, = fp.load(out)
+        self.assertEqual(doc["ar"], [{"b_req": 1, "context": 1024, "round_ms": [5.0]}])
+        self.assertEqual(kinds(fp.analyze([doc])), ["failed-cell"] * 3)
 
     def test_the_last_result_line_counts(self):
         two = "echo '{\"round_ms\": 1}'; echo '{\"round_ms\": 2, \"tau\": 3}'; echo '{\"other\": 9}'"
