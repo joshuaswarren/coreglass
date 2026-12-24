@@ -26,5 +26,7 @@ RENDER['coreglass/ane-energy-report']=r=>{
   +(r.run?`<div class="hx">command, status ${esc(r.run.status)}: <code>${esc(r.run.command)}</code></div>`:'')
   +xTable('channels that were added. W is the mean of the whole window',['engine','channel','J','W'],
     engines.flatMap(([k,e])=>e.channels.map(c=>[esc(ENERGY_NAME[k]||k),esc(c.name),energyG(c.joules),energyG(c.joules/r.seconds)])))
-  +restView(r,['schema','prov','chip','macos','root','seconds','run','expect_ane','engines','findings','ok'])};
+  +xTable('memory traffic of the Neural Engine',['place','read','written'],[['dram','DRAM'],['fabric','fabric']].map(([k,name])=>[name,
+    ...['read','written'].map(d=>{const n=(r.ane_traffic||{})[`${k}_${d}`];return n===null||n===undefined?'not captured':`${energyG(n/1e6)} MB`})]))
+  +restView(r,['schema','prov','chip','macos','root','seconds','run','expect_ane','engines','ane_traffic','findings','ok'])};
 """

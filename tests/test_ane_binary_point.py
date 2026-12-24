@@ -96,6 +96,70 @@ class Documented(unittest.TestCase):
         self.assertEqual(kinds(abp.check(doc)), ["order"])
 
 
+class MeasuredOnM1(unittest.TestCase):
+    """The outputs of an M1 under Linux: 126 as 256 terms in five K orders, small products, sums at the edge of the range,
+    and a whole matmul. Three calls of each program gave the same bits."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.path = Path(__file__).parent / "fixtures/ane/binary-point-m1.json"
+        cls.doc = json.loads(cls.path.read_text())
+
+    def test_the_engine_adds_as_modeled(self):
+        report = abp.check(self.doc)
+        self.assertEqual(kinds(report), ["no-setting"])
+        self.assertEqual(verdicts(report)["cancels to 126", 20], "overflow-zero")
+        self.assertEqual(verdicts(report)["cancels to 126", 16], "exact")
+
+    def test_an_overflow_that_reads_as_0_is_a_finding_at_the_setting_in_use(self):
+        report = abp.check(self.doc, use=20)
+        details = [f["detail"] for f in report["findings"] if f.get("case") == "cancels to 126"]
+        self.assertEqual(len(details), 5)
+        self.assertIn("products of both signs overflow, which gives 0", details[0])
+
+    def test_a_0_without_overflow_on_both_sides_stays_unexplained(self):
+        self.assertEqual(kinds(abp.check(receipt(case([2048, 1], [1, 1], [(20, 0), (4, 2048)])))), ["unexplained"])
+
+    def test_the_error_of_the_matmul_against_double_precision(self):
+        report = abp.check(self.doc, use=16, max_error=3e-4)
+        self.assertNotIn("error", kinds(report))
+        rows = {r["b"]: r for r in report["matmul"]["runs"]}
+        self.assertEqual(rows[None]["error"], rows[16]["error"])
+        self.assertEqual([f"{rows[b]['error']:.3e}" for b in (4, 16, 20)], ["5.290e-01", "2.218e-04", "2.120e-04"])
+        self.assertEqual((rows[4]["lost"], rows[31]["overflow"], rows[31]["error"]), (10, 158, None))
+        for use, limit, expected in ((8, 3e-4, "the relative error is 0.0287"), (31, 3e-4, "158 outputs overflow"),
+                                     (None, 1e-4, "with the compiler's choice, the relative error is 0.000222")):
+            details = [f["detail"] for f in abp.check(self.doc, use=use, max_error=limit)["findings"] if f["kind"] == "error"]
+            self.assertEqual(len(details), 1)
+            self.assertIn(expected, details[0])
+        self.assertIn("error-not-run", kinds(abp.check(self.doc, use=5, max_error=1)))
+
+    def test_the_command_and_the_screen_show_it(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            main(["ane-binary-point", str(self.path), "--use", "8", "--max-error", "0.001"])
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("B=20: 0.000212, 1 times that", out.getvalue())
+        (page,) = gui.rendered([json.loads(json.dumps(abp.check(self.doc, use=8, max_error=1e-3), allow_nan=False))])
+        self.assertEqual(page.count("OVER THE LIMIT"), 1)
+        self.assertIn("0 after overflow both ways", page)
+        self.assertNotIn("undefined", page)
+
+    def test_a_bad_matmul_is_refused(self):
+        good = {"reference": [1, 2], "runs": [{"b": 16, "out": [1, 2]}]}
+        abp.check(receipt(*means(), matmul=good, max_error=0))
+        for matmul in ({**good, "reference": [0, 0]}, {**good, "reference": [1e6, 1]}, {**good, "runs": []},
+                       {**good, "runs": good["runs"] * 2}, {**good, "runs": [{"b": 16, "out": [1]}]},
+                       {**good, "runs": [{"b": 16, "out": [1, None]}]}, {**good, "runs": [{"b": 3, "out": [1, 2]}]}):
+            with self.assertRaises(ValueError):
+                abp.check(receipt(*means(), matmul=matmul))
+        for options in ({"max_error": -1}, {"max_error": INF}):
+            with self.assertRaises(ValueError):
+                abp.check(receipt(*means(), matmul=good), **options)
+        with self.assertRaisesRegex(ValueError, "needs a matmul"):
+            abp.check(receipt(*means()), max_error=1)
+
+
 class Toy(unittest.TestCase):
     def random_case(self, rng, name, bits, **options):
         k = rng.choice((1, 4, 33, 128))
