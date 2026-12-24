@@ -6,6 +6,8 @@ line must be an option (or alias) of that command tree — the README cannot
 drift from the CLI the way docs/CLI.md cannot.
 """
 import argparse
+import importlib
+import pkgutil
 import re
 import sys
 import unittest
@@ -51,9 +53,26 @@ def fenced_sh_lines():
     return lines
 
 
+def screen_titles():
+    import coreglass as pkg
+    titles = set()
+    for m in pkgutil.iter_modules(pkg.__path__):
+        if m.name.startswith("app_"):
+            mod = importlib.import_module(f"coreglass.{m.name}")
+            for s in getattr(mod, "SCREENS", []):
+                titles.add(s["title"])
+    return titles
+
+
 class ReadmeParityTest(unittest.TestCase):
     def setUp(self):
         self.options = catalog()
+
+    def test_every_named_screen_exists(self):
+        names = set(re.findall(r"\*\*([A-Z][^*]{3,40})\*\* screen", README.read_text(encoding="utf-8")))
+        titles = screen_titles()
+        for name in names:
+            assert name in titles, f"README names the **{name}** screen, which no app module's SCREENS list defines"
 
     def test_every_named_command_exists(self):
         text = README.read_text(encoding="utf-8")
