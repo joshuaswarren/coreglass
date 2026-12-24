@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 
 from .bench_receipt import _keys, _text, _unique
@@ -130,6 +131,14 @@ def _setting(value, where):
     return value
 
 
+def _check_output(value, where):
+    """Keep NaN/Inf measurements as outcomes, but reject integers too big to compare."""
+    if type(value) not in (int, float):
+        raise ValueError(f"{where}: expected a number")
+    if type(value) is int and abs(value) > sys.float_info.max:
+        raise ValueError(f"{where}: the number is too large")
+
+
 def _runs(case, where):
     """[(fractional bits or None, name of the K order, output)] in the order of the receipt."""
     if not isinstance(case["runs"], list) or not case["runs"]:
@@ -138,8 +147,7 @@ def _runs(case, where):
     for i, run in enumerate(case["runs"]):
         at = f"{where}.runs[{i}]"
         _keys(run, at, ("b", "out"), ("order",))
-        if type(run["out"]) not in (int, float):
-            raise ValueError(f"{at}.out: expected a number")
+        _check_output(run["out"], f"{at}.out")
         b = None if run["b"] is None else _setting(run["b"], f"{at}.b")
         runs.append((b, _text(run["order"], f"{at}.order") if "order" in run else "as listed", run["out"]))
     return runs
@@ -227,8 +235,10 @@ def _matmul(doc, use, max_error, findings):
         b, out = None if run["b"] is None else _setting(run["b"], f"{at}.b"), run["out"]
         if b in rows:
             raise ValueError(f"{at}: a second run with {_bits(b)}")
-        if not isinstance(out, list) or len(out) != len(reference) or any(type(v) not in (int, float) for v in out):
+        if not isinstance(out, list) or len(out) != len(reference):
             raise ValueError(f"{at}.out: expected {len(reference)} numbers, one for each of the reference")
+        for j, value in enumerate(out):
+            _check_output(value, f"{at}.out[{j}]")
         overflow = sum(not math.isfinite(v) for v in out)
         # The outputs that are left after an overflow say nothing about the error of the matmul.
         error = None if overflow else math.dist(out, reference) / norm

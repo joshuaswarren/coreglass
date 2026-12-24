@@ -363,6 +363,8 @@ def _remote_header(net, url):
         data += net.get(url, len(data), size - 1)
         try:
             return model_stats._gguf_parse(data, name)
+        except RecursionError:
+            raise ValueError(f"{name}: GGUF metadata arrays nested too deep") from None
         except struct.error:
             if len(data) < size or size >= model_stats._GGUF_HEAD_MAX:
                 raise ValueError(f"{name}: truncated or oversized GGUF header") from None

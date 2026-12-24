@@ -160,6 +160,19 @@ class MeasuredOnM1(unittest.TestCase):
         self.assertIn("0 after overflow both ways", page)
         self.assertNotIn("undefined", page)
 
+    def test_out_of_range_json_integers_name_the_output_field(self):
+        oversized = 10 ** 400
+        cases = receipt(case([1], [1], [(4, oversized)]))
+        matmul = {"reference": [1, 2], "runs": [{"b": 16, "out": [1, -oversized]}]}
+        for doc, field in ((cases, "cases[0].runs[0].out"),
+                           (receipt(*means(), matmul=matmul), "matmul.runs[0].out[1]")):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError) as stop:
+                    abp.check(doc)
+                self.assertIn(field, str(stop.exception))
+                self.assertIn("too large", str(stop.exception))
+
+
     def test_a_bad_matmul_is_refused(self):
         good = {"reference": [1, 2], "runs": [{"b": 16, "out": [1, 2]}]}
         abp.check(receipt(*means(), matmul=good, max_error=0))
