@@ -242,6 +242,9 @@ coreglass xray --diff m5.json rx.json --device apple_m5 --device rx9070 --compar
 coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, spills, occupancy per kernel; exit 3 if worse
 ```
 
+A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
+read, the command prints the report and exits `2`.
+
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
 and the effective cluster-cost multiplier against the H100/GB300 references, taken at the same tok/s: it is a
@@ -489,7 +492,7 @@ the MLX build exposes the metal counters. Streaming counters (`coreglass/streami
 tok/s) — p50/p95 over buckets, overall including idle gaps — plus VRAM drift counters against the first memory
 sample. RTF <= 1 keeps up with real time; an `rtf_overall` well above the bucket values names a stall the
 per-minute buckets hide. Unscoreable receipts land in `skipped` with a reason; the score of zero rows is
-`null`, never zero.
+`null`, never zero. When no row was scored and there is no stream, the command prints that receipt and exits `2`.
 
 ## Hawkeye matrix
 

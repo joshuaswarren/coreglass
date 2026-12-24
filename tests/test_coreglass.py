@@ -928,8 +928,10 @@ exec sleep 300
                     head.append(ln)
                     if ln.startswith("@@cell") and " gate " in ln:  # the variant is running: TERM mid-bench
                         end = time.monotonic() + 60  # a busy machine takes longer than any fixed sleep to start the bench
+                        # The whole line: `python -u` writes the text and its newline one after the other.
                         while time.monotonic() < end and not any(
-                                f.stat().st_size for f in (bin.parent / "base").glob("coreglass-cell.*/*/bench.out")):
+                                f.read_bytes().endswith(b"\n")
+                                for f in (bin.parent / "base").glob("coreglass-cell.*/*/bench.out")):
                             time.sleep(0.01)
                         os.killpg(p.pid, signal.SIGTERM)
                         break
