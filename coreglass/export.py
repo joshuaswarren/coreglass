@@ -88,9 +88,22 @@ def _run_svg(spec, palette):
     return _page(palette, h, "".join(parts))
 
 
+def _shown(*names):
+    """The names of receipts for the title of an image. Relative paths stay as they were typed. An absolute path names the
+    user and the folders of the machine, and the image is made to be shared: each receipt is then shown by its file name,
+    and two files of one name also by their folder."""
+    paths = [Path(n) for n in names]
+    if not any(p.is_absolute() for p in paths):
+        return names
+    if len({p.name for p in paths}) < len(paths):
+        return tuple(str(Path(p.parent.name, p.name)) for p in paths)
+    return tuple(p.name for p in paths)
+
+
 def _xray_svg(spec, palette):
     name = spec["name"]
     rep = spec["report"] if "report" in spec else xray.load_report(Path(name))
+    (name,) = _shown(name)
     cols = [("component", 16), ("label", 40), ("value", 12), ("unit", 8),
             ("share", 8), ("prov", 12), ("note", 44)]
     top = spec.get("top") or 15
@@ -101,7 +114,7 @@ def _xray_svg(spec, palette):
     note = " · ".join(rep.get("flags") or []) or None
     if rep.get("skipped"):
         note = (note + " | " if note else "") + "; ".join(
-            f"{s.get('src')}: {s.get('error')}" for s in rep["skipped"])
+            f"{_shown(str(s.get('src')))[0]}: {s.get('error')}" for s in rep["skipped"])
     return _table(palette, f"xray · {name}",
                   " · ".join(rep.get("tools") or ["no recognized receipts"]), cols, rows,
                   note=note)
@@ -114,6 +127,7 @@ def _diff_svg(spec, palette):
     for side, rep in (("before", b_rep), ("after", a_rep)):
         if not rep["attribution"] and rep.get("skipped"):
             raise SystemExit(f"{side}: no attribution rows parsed")
+    b_name, a_name = _shown(b_name, a_name)
     d = xray.diff(b_rep, a_rep, spec.get("top"))
     gate = spec.get("gate")
     if gate is not None:

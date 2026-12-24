@@ -1112,7 +1112,7 @@ def _export_cmd(args):
     elif args.view == "xray":
         if not args.name:
             raise SystemExit("export --view xray needs --name")
-        spec["name"] = args.name
+        spec.update(name=args.name, top=args.top)
     elif args.view == "diff":
         if not (args.before and args.after):
             raise SystemExit("export --view diff needs --before and --after")
@@ -1766,7 +1766,8 @@ def build_parser():
     ex.add_argument("--counter-gate", type=_non_negative_float, metavar="PCT",
                     help="diff view: flag a kernel counter that got worse by more than PCT%%, as "
                          "`xray --diff --counter-gate` does")
-    ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
+    ex.add_argument("--top", type=_positive_int, metavar="N",
+                    help="xray/diff view: the most rows of each list (default 15 for xray, 10 for diff)")
     ex.add_argument("--app", default="http://127.0.0.1:8777",
                     help="running app's URL (live view source, default %(default)s)")
     ex.add_argument("-o", "--out", required=True, metavar="FILE.png|.svg", help="image to write; a .png also leaves the .svg beside it")

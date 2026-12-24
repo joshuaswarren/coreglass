@@ -7,6 +7,7 @@ legible when a feed shrinks the frame to 400 px wide.
 import base64
 import html
 import random
+import re
 import textwrap
 from pathlib import Path
 
@@ -36,8 +37,13 @@ FONT_CSS = "".join(
     for fam, name in (("Inter", "Inter.woff2"), ("JetBrains Mono", "JetBrainsMono.woff2")))
 
 
+# Characters that XML 1.0 forbids, also as `&#27;`: one of them in a frame makes a browser show a parse error and no image.
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
 def esc(s):
-    return html.escape(str(s), quote=True)
+    """Text for an SVG. A character that XML cannot hold, such as the escape of a colored log line, becomes U+FFFD."""
+    return html.escape(_NOT_XML.sub("\ufffd", str(s)), quote=True)
 
 
 def t(x, y, s, size=20, fill=None, w=400, anchor="start", mono=False, extra=""):

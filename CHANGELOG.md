@@ -212,6 +212,17 @@
   `doctor`, and the menu says so.
 - Each button and input of the app outside the Tools forms has a tooltip. It
   names the CLI command that does the same, where there is one.
+- An exported image was no image when a receipt held a character that XML
+  forbids, such as the color escape of a terminal in a span name or a NUL: a
+  browser showed a parse error. This was so for `coreglass export`, the export
+  of the app and every frame. The character is shown as `�`.
+- `export --view xray --top N` did nothing and always drew 15 rows. It draws
+  N. `export --top` refuses 0 and negative numbers, as `xray --top` does.
+- The title of an exported receipt or diff, and the note about a file that
+  could not be read, showed the absolute path of the file. From the app that
+  was the data folder in the home of the user, in an image made to be shared.
+  An absolute path is shown by its file name, and two files of one name by
+  folder and name. A relative path stays as it was typed.
 - The view of a Hawkeye chip no longer has the button `← all chips`. It
   opened the view that it was on.
 - **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
