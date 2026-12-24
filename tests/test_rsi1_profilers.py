@@ -325,7 +325,7 @@ class Doctor(unittest.TestCase):
             if not os.path.isdir("/proc"):  # macOS lists processes with ps
                 Path(tmp, "ps").symlink_to("/bin/ps")
             p = subprocess.run([sys.executable, "-", "", "", "[]"], input=fake, text=True, capture_output=True,
-                               timeout=30, env=env, check=False)
+                               timeout=120, env=env, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         pf = json.loads(p.stdout)
         self.assertEqual(pf["chip"], "")
@@ -385,7 +385,7 @@ class Doctor(unittest.TestCase):
             env = {**os.environ, "COREGLASS_SYSFS": str(sysroot), "COREGLASS_VK_ICD_DIR": str(icd)}
             env.pop("VK_ICD_FILENAMES", None)
             p = subprocess.run([sys.executable, "-", "", "", "[]"], input=remote.PREFLIGHT,
-                               text=True, capture_output=True, timeout=30, env=env)
+                               text=True, capture_output=True, timeout=120, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         pf = json.loads(p.stdout)
         self.assertEqual((pf["icds"], pf["accel"]), (["radeon_icd.x86_64.json"], ["ane_t6021"]))

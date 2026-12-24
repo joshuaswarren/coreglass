@@ -330,6 +330,8 @@ def inspect(path: str | Path) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         raise ProbeError(f"{path}: invalid JSON ({exc})") from exc
     report = probe(telemetry)
+    if all(report[part] is None for part in ("kv", "hadamard", "qsa", "throughput")):
+        raise ProbeError(f"{path}: nothing to check. It has none of model, hadamard, qsa and throughput")
     report["file"] = str(path)
     return report
 

@@ -145,15 +145,23 @@ class Session:
             self.server.daemon_threads = True
             threading.Thread(target=self.server.serve_forever, daemon=True).start()
         threading.Thread(target=self._replay if self.replay else self._pump, daemon=True).start()
-        if not self.hub.has_meta.wait(30):
+        end = time.monotonic() + 30
+        while not self.hub.has_meta.wait(0.1) and not self.stopped.is_set() and time.monotonic() < end:
+            pass
+        if not self.hub.has_meta.is_set():
+            ended = self.stopped.is_set()  # as it does at once on a host that is down
             self.stop()
-            raise SystemExit(f"{self.ssh}: sampler sent no meta line within 30 s")
+            raise SystemExit(f"{self.ssh}: " + ("the sampler ended before its first line. `coreglass hosts` says what is wrong with a host"
+                                                if ended else "sampler sent no meta line within 30 s"))
         return self
 
     def _pump(self):
         self.proc = subprocess.Popen(command(self.ssh, f"python3 -u - --hz {self.hz}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.proc.stdin.write(SAMPLER.read_text())
-        self.proc.stdin.close()
+        try:
+            self.proc.stdin.write(SAMPLER.read_text())
+            self.proc.stdin.close()
+        except BrokenPipeError:  # ssh ended first, and has said why
+            pass
         for line in self.proc.stdout:
             if self.stopped.is_set():
                 break

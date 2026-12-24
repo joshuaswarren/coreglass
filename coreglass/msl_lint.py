@@ -1595,6 +1595,8 @@ def lint_profile(doc, name="<profile>"):
                              "severity": "error" if over else "warning", "kernel": str(row.get("name")), "line": None,
                              "detail": f"{size:,} B of threadgroup memory is over {limit:,} B"
                                        + (f"; the kernel is {share:g}% of GPU time" if isinstance(share, (int, float)) else "")})
+    if not kernels:
+        raise LintError(f"{name}: nothing to check. No kernel has static_tg_bytes, its threadgroup memory")
     return {"schema": SCHEMA, "file": name, "kernels": kernels, "findings": findings,
             "prov": {"threadgroup_bytes": "measured"}, "ok": not any(f["severity"] == "error" for f in findings)}
 

@@ -99,7 +99,7 @@ class HawkeyePath(unittest.TestCase):
     def test_the_path_box_knows_the_home_folder(self):
         with gui.served() as (app, port), mock.patch.dict("os.environ", {"HOME": str(app.tools.folder)}):
             app.tools.folder.mkdir(parents=True, exist_ok=True)
-            (Path(app.tools.folder) / "r.json").write_text(json.dumps({}))
+            (Path(app.tools.folder) / "r.json").write_text(json.dumps({"schema": hawkeye.CHECK_SCHEMA}))
             for name, found in (("r.json", True), ("none.json", False)):
                 url = f"/api/hawkeye/check?chip={hawkeye.chip_ids()[0]}&strategy={hawkeye.strategy_ids()[0]}&path=~/{name}"
                 _, answer = gui.call(port, url, {})
