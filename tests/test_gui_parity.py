@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from coreglass import app as appmod
-from coreglass import app_screens, app_tools, apppage, metal_counters, theme, xray, xray_schema
+from coreglass import app_screens, app_tools, apppage, metal_counters, roofline, theme, xray, xray_schema
 from coreglass.__main__ import build_parser
 
 PACKAGE = Path(appmod.__file__).parent
@@ -355,6 +355,17 @@ class Views(unittest.TestCase):
         for (name, report), page in zip(reports.items(), rendered(list(reports.values()))):
             with self.subTest(receipt=name):
                 self.assertEqual(self.missing(report, page), [])
+
+    def test_model_roofline_view_names_calibration_and_keeps_zero_distinct_from_unknown(self):
+        stats = {"schema": "coreglass/model-stats/v1", "file": "model.gguf", "weight_bytes": 1000,
+                 "per_token_bytes": 1000, "per_token_params": 100}
+        profile = roofline.load_profile("m1-ultra")
+        known = roofline.model_bounds(profile, {**stats, "kv_bytes_per_token": 0}, context=1)
+        unknown = roofline.model_bounds(profile, stats, context=1)
+        known_page, unknown_page = rendered([known, unknown])
+        self.assertIn("fp16 calibration", known_page)
+        self.assertIn("<b>0 KB</b><span>KV cache that a token adds</span>", known_page)
+        self.assertIn("<b>not captured</b><span>KV cache that a token adds</span>", unknown_page)
 
     def test_a_shader_diff_shows_the_counters_and_which_got_worse(self):
         line = "{} shader: {} instrs, 410 alu, {} gprs, 0 scratch, 1024 threads, 0 loops, 0:0 spills:fills\n"

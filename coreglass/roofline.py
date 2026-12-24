@@ -85,11 +85,14 @@ def describe_model(report):
     """The limits of ``model_bounds`` in a few lines for the terminal."""
     model, decode, prefill = report["model"], report["decode"], report["prefill"]
     kv, loop = model.get("kv_bytes_per_token"), model.get("loop")
-    lines = [f"{report['profile']['name']} on {model.get('model') or Path(model['file']).name}: decode {decode['bound']} limit, "
-             f"{decode['tps_ceiling']:.4g} tok/s ceiling; prefill@{report['context']} {prefill['bound']} limit, "
-             f"{prefill['tps_ceiling']:.4g} tok/s",
-             f"{model['weight_bytes'] / 1e9:.3g} GB weights, {model['per_token_bytes'] / 1e9:.3g} GB/token"
-             + (f", KV {kv / 1e3:.4g} KB/token" if kv else "")]
+    profile = report["profile"]
+    precision = profile.get("tensor_gemm_dtype")
+    calibration = f"{precision} calibration" if precision else "calibration precision not specified"
+    headline = (f"{profile['name']} ({calibration}) on {model.get('model') or Path(model['file']).name}: "
+                f"decode {decode['bound']} limit, {decode['tps_ceiling']:.4g} tok/s ceiling; "
+                f"prefill@{report['context']} {prefill['bound']} limit, {prefill['tps_ceiling']:.4g} tok/s")
+    lines = [headline, f"{model['weight_bytes'] / 1e9:.3g} GB weights, {model['per_token_bytes'] / 1e9:.3g} GB/token"
+             + (f", KV {kv / 1e3:.4g} KB/token" if kv is not None else "")]
     if loop:
         lines.append(f"{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token")
     lines += [f"assumption: {line}" for line in model.get("assumptions") or []]
@@ -107,8 +110,8 @@ def model_bounds(profile, stats, context=8192):
     of one row of ``fused-pass model``. Prefill models
     ``context`` prompt tokens amortizing the weight read across the batch.
     KV traffic assumes the F16 cache the stats report declares. Prefill FLOPs
-    use ``2×params×context`` only; attention ``O(context²)`` is disclosed
-    under ``assumptions`` when dims are incomplete.
+    add causal attention over the prompt to ``2×params×context`` where its
+    shape is known, honoring sliding-window and sparse top-k bounds.
     """
     if not isinstance(stats, dict) or stats.get("schema") != model_stats.SCHEMA:
         raise ValueError(f"stats must be a {model_stats.SCHEMA} report")
@@ -125,7 +128,9 @@ def model_bounds(profile, stats, context=8192):
     decode_bytes = pt_bytes + model_stats.kv_read_bytes(stats, context) + 2 * state
     decode_flops = 2 * pt_params + model_stats.attention_flops(stats, context)
     decode = calculate(profile, decode_flops, decode_bytes)  # this also refuses a profile that is no calibration
-    prefill = calculate(profile, 2 * pt_params * context, pt_bytes + kv_term)
+    prefill_attention = model_stats.attention_flops(stats, context, prefill=True)
+    prefill_flops = 2 * pt_params * context + prefill_attention
+    prefill = calculate(profile, prefill_flops, pt_bytes + kv_term)
     model_block = {k: stats[k] for k in
                    ("file", "format", "model", "tensor_count", "elements",
                     "weight_bytes", "per_token_bytes", "per_token_params",
@@ -135,8 +140,9 @@ def model_bounds(profile, stats, context=8192):
     if state:
         assumptions.append("decode reads and writes each recurrent state once; prefill leaves the states out")
     assumptions.append(
-        "prefill FLOPs use 2×per_token_params×context only; self-attention "
-        "O(context²) omitted — compute ceiling optimistic at long context on GQA models")
+        "prefill FLOPs include causal self-attention over growing prefixes, up to each bank's window and top-k"
+        if prefill_attention else "prefill FLOPs use 2×per_token_params×context; self-attention "
+        "O(context²) not counted — compute ceiling optimistic at long context")
     if (trained := stats.get("trained_context")) and context > trained:
         assumptions.append(f"context {context:,} is more than the {trained:,} tokens that the model file names")
     model_block["assumptions"] = assumptions
@@ -155,7 +161,7 @@ def model_bounds(profile, stats, context=8192):
         "decode": {"flops": decode_flops, "bytes": decode_bytes,
                    "bound": decode["bound"], "floor_ms": decode["floor_ms"],
                    "tps_ceiling": 1000.0 / decode["floor_ms"]},
-        "prefill": {"context": context, "flops": 2 * pt_params * context,
+        "prefill": {"context": context, "flops": prefill_flops,
                     "bytes": pt_bytes + kv_term,
                     "bound": prefill["bound"], "floor_ms": prefill["floor_ms"],
                     "tps_ceiling": context * 1000.0 / prefill["floor_ms"]},
