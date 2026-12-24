@@ -69,3 +69,37 @@ class Roofline(unittest.TestCase):
         self.assertEqual(r["prefill"]["bound"], "compute")
         self.assertAlmostEqual(r["prefill"]["floor_ms"], 5000)
         self.assertAlmostEqual(r["prefill"]["tps_ceiling"], 200)
+
+    def test_causal_prefill_counts_dense_and_bounded_attention_on_each_device(self):
+        stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 1000, "per_token_params": 100,
+                 "kv_banks": [
+                     {"bytes_per_token": 4, "reads": 1, "flops_per_token": 120_000},
+                     {"bytes_per_token": 4, "reads": 2, "flops_per_token": 50_000, "window": 4, "topk": 2},
+                     {"bytes_per_token": 2, "reads": 3, "flops_per_token": 10_000, "window": 3},
+                 ]}
+        # Dense: 1+2+3+4+5+6, top-k: 1+2+2+2+2+2, windowed: 1+2+3+3+3+3.
+        flops = 2 * 100 * 6 + 120_000 * 21 + 2 * 50_000 * 11 + 3 * 10_000 * 15
+        for key in ("gb10", "rtx3090", "rx9070", "m1-ultra", "m5-max"):
+            with self.subTest(profile=key):
+                profile = roofline.load_profile(key)
+                report = roofline.model_bounds(profile, stats, context=6)
+                self.assertEqual(report["decode"]["flops"], 2 * 100 + 120_000 * 6 + 2 * 50_000 * 2 + 3 * 10_000 * 3)
+                self.assertEqual(report["prefill"]["flops"], flops)
+                self.assertEqual(report["prefill"]["bytes"], 1046)
+                self.assertEqual(report["prefill"]["bound"], "compute")
+                floor = 1000 * flops / profile["F"]
+                self.assertAlmostEqual(report["prefill"]["floor_ms"], floor, delta=floor * 1e-12)
+
+    def test_prefill_can_use_attention_shape_without_explicit_kv_banks(self):
+        stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 1000, "per_token_params": 100,
+                 "dims": {"heads": 2, "head_dim": 8, "layers": 3}, "recurrent": {"layers": 1}}
+        report = roofline.model_bounds(self.profile, stats, context=4)
+        self.assertEqual(report["prefill"]["flops"], 2 * 100 * 4 + 4 * 2 * 8 * 2 * 10)
+
+    def test_model_summary_names_calibration_precision_and_known_zero_kv(self):
+        stats = {"schema": "coreglass/model-stats/v1", "file": "model.gguf", "weight_bytes": 1000,
+                 "per_token_bytes": 1000, "per_token_params": 100, "kv_bytes_per_token": 0}
+        report = roofline.model_bounds(roofline.load_profile("rtx3090"), stats, context=1)
+        summary = roofline.describe_model(report)
+        self.assertIn("fp32 calibration", summary)
+        self.assertIn("KV 0 KB/token", summary)

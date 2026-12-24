@@ -22,11 +22,11 @@ const short=n=>n===null||n===undefined?'not captured':Math.abs(n)>=1e6||(n&&Math
 const inGib=n=>n>=GIB/100?`${(n/GIB).toFixed(2)} GiB`:n>=2**20/100?`${(n/2**20).toFixed(2)} MiB`:`${n} B`;
 const percent=n=>`${(100*n).toFixed(1)}%`;
 const bigCards=(rows)=>`<div class="results">${rows.map(([value,label,warn])=>`<div class="res ${warn?'warn':''}"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('')}</div>`;
-RENDER['coreglass/model-roofline']=r=>{const m=r.model,d=r.decode,p=r.prefill;
-  return `<div class="sub">${esc(m.model||m.file)} on ${esc(r.profile.name)} · ${esc(r.prov)}, no GPU was used</div>`
+RENDER['coreglass/model-roofline']=r=>{const m=r.model,d=r.decode,p=r.prefill,kv=m.kv_bytes_per_token,precision=r.profile.tensor_gemm_dtype;
+  return `<div class="sub">${esc(m.model||m.file)} on ${esc(r.profile.name)} · ${esc(precision?`${precision} calibration`:'calibration precision not specified')} · ${esc(r.prov)}, no GPU was used</div>`
   +bigCards([[short(d.tps_ceiling),`tok/s at most for decode, ${d.bound} limit`],[short(p.tps_ceiling),`tok/s at most for prefill, ${p.bound} limit`],
     [inGib(m.weight_bytes),'weights'],[inGib(m.per_token_bytes),'weights read for a token'],
-    [m.kv_bytes_per_token?`${short(m.kv_bytes_per_token/1e3)} KB`:'not captured','KV cache that a token adds',!m.kv_bytes_per_token]])
+    [kv==null?'not captured':`${short(kv/1e3)} KB`,'KV cache that a token adds',kv==null]])
   +(m.unmodeled||[]).map(u=>`<div class="why"><b>not modeled</b> · ${esc(u)}</div>`).join('')
   +(m.loop?`<div class="sub">${esc(m.loop.stored_layers)} stored layers, ${esc(m.loop.layer_passes)} layer passes for each token</div>`:'')
   +xTable(`floors at ${r.context} tokens of context`,['','limit','tok/s','ms','FLOP','bytes'],

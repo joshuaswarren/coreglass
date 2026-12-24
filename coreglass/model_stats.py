@@ -402,18 +402,26 @@ def check_context(stats, context):
         raise ValueError(f"context {context:,} is more than the {most:,} tokens the model takes")
 
 
-def attention_flops(stats, context):
-    """FLOP of attention over the context for one row, apart from the projections, or 0 without the shape."""
+def attention_flops(stats, context, *, prefill=False):
+    """Attention FLOP apart from projections, or 0 without the shape. Decode counts one row;
+    causal prefill counts the growing prefixes of all prompt rows."""
+    def positions(cap):
+        if not prefill:
+            return cap
+        # Prefixes 1..cap grow; the remaining rows attend to cap positions each.
+        return cap * (cap + 1) // 2 + (context - cap) * cap
+
     if stats.get("kv_banks"):
-        return sum(b["reads"] * b["flops_per_token"] * min(context, b.get("window", context), b.get("topk", context))
+        return sum(b["reads"] * b["flops_per_token"] * positions(min(context, b.get("window", context),
+                                                                    b.get("topk", context)))
                    for b in stats["kv_banks"])
     if stats.get("attention_flops_per_token") is not None:
-        return stats["attention_flops_per_token"] * context
+        return stats["attention_flops_per_token"] * positions(context)
     dims = stats.get("dims") or {}
     heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
     if not (heads and head_dim and layers):
         return 0
-    return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * context
+    return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * positions(context)
 
 
 def _from_hub(repo):
