@@ -1266,7 +1266,9 @@ of options, for variables and for types come from the source of that build.
 - `cpu-mtp`: `--cpu-moe`, `--n-cpu-moe N` or an `-ot` override keeps tensors of the head on the CPU while the head
   drafts. `--cpu-moe` names no block, so it takes the head's experts too; `--n-cpu-moe N` does when N is past the head
   block. The first override that matches a tensor wins, so `-ot 'blk\.40\.ffn_\w+=CUDA0'` helps only in front of
-  `--cpu-moe`. With `-md FILE` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is flagged.
+  `--cpu-moe`. `--n-cpu-ffn N` does to the dense FFN tensors of a head what `--n-cpu-moe N` does to experts. With
+  `-md FILE` or `--spec-draft-hf REPO` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is
+  flagged.
 - `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named. With `-hf` there is
   a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
 - Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all

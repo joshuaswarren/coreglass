@@ -12,7 +12,8 @@
   tensors.
 - `mtp-audit --server-cmd` checks a llama-server command line against the head
   without running it: no `--spec-type draft-mtp` for a file that has a head, and
-  `--cpu-moe`, `--n-cpu-moe` or `-ot` that keep the head's tensors on the CPU.
+  `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn` or `-ot` that keep the head's
+  tensors on the CPU.
   It reads the overrides in order, since the first that matches a tensor wins,
   and the `LLAMA_ARG_*` variables in front of the command before all options, as
   llama-server does. Each `--spec-type` adds to the ones before it.

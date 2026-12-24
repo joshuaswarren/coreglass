@@ -403,6 +403,23 @@ class ServerCommandTest(Case):
         self.assertEqual(self.lint(self.LAUNCH.format("--n-cpu-moe 99"))[0]["server"]["overrides"][0],
                          {"from": "--n-cpu-moe 99", "pattern": r"blk\.I\.ffn_(up|down|gate|gate_up)_(ch|)exps", "device": "CPU"})
 
+    def test_n_cpu_ffn_reaches_the_dense_tensors_of_a_head(self):
+        """A dense model has no experts, so its head stays on the GPU with --cpu-moe and leaves it with --n-cpu-ffn."""
+        names = [f"blk.40.ffn_{part}.weight" for part in ("down", "gate", "up")]
+        dense = self.local(model((*TRUNK, "blk.40.attn_q.weight", *names, "blk.40.nextn.eh_proj.weight")), "dense.gguf")
+        ahead = r"-ot 'blk\.40\.ffn_\w+=CUDA0'"
+        for command, came_from in (("llama-server {} --n-cpu-ffn 41", "--n-cpu-ffn 41"), ("llama-server {} -ncffn 99", "-ncffn 99"),
+                                   (f"LLAMA_ARG_N_CPU_FFN=41 llama-server {{}} {ahead}", "LLAMA_ARG_N_CPU_FFN 41")):
+            with self.subTest(command):
+                report, kinds = self.lint(command.format("--spec-type draft-mtp"), dense)
+                self.assertEqual(kinds, ["cpu-mtp"])
+                self.assertEqual([(t["name"], t["from"]) for t in report["server"]["head"] if t["device"]], [(name, came_from) for name in names])
+                self.assertEqual(report["server"]["overrides"][0]["pattern"], r"blk\.I\.ffn_(up|down|gate)\.")
+                self.assertNotIn("experts", report["findings"][0]["detail"])
+        for command in ("--n-cpu-ffn 40", "--n-cpu-ffn 0", "--cpu-moe", "--n-cpu-moe 99", f"{ahead} --n-cpu-ffn 99"):
+            self.assertEqual(self.lint(f"llama-server --spec-type draft-mtp {command}", dense)[1], [], command)
+        self.assertEqual(self.lint(self.LAUNCH.format("--n-cpu-ffn 99"))[1], [])  # the head of this one has experts only
+
     def test_a_head_that_the_command_does_not_ask_for(self):
         report, kinds = self.lint("llama-server -m model.gguf -ngl 99")
         self.assertEqual(kinds, ["mtp-skipped"])
@@ -458,6 +475,9 @@ class ServerCommandTest(Case):
         self.assertEqual((kinds, report["server"]["drafts_with"], report["server"]["draft_model"]), ([], "draft-file", "mtp-Q8_0.gguf"))
         self.assertIn("drafts with the file mtp-Q8_0.gguf, so the head in the model file (0.000 GiB) is not what drafts", report["notes"][-1])
         self.assertIn("drafts with the draft file mtp-Q8_0.gguf", mtp_audit.describe(report))
+        for option in ("-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"):
+            report, kinds = self.lint(f"llama-server --cpu-moe --spec-type draft-mtp {option} user/repo")
+            self.assertEqual((kinds, report["server"]["drafts_with"], report["server"]["draft_model"]), ([], "draft-file", "user/repo"), option)
         for option in ("--spec-draft-cpu-moe", "-cmoed", "--cpu-moe-draft"):
             report, kinds = self.lint(f"{base} {option}")
             self.assertEqual(kinds, ["cpu-mtp"])

@@ -63,13 +63,15 @@ _CHUNK = 1 << 16
 # ggml-org/llama.cpp and from discussion #33910 there (build b13024). A build that differs needs other constants here.
 MTP_TYPE = "draft-mtp"  # --spec-type draft-mtp: "Use Multi Token Prediction (MTP) heads from the main model"
 EXPERTS = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"  # what --cpu-moe sends to the CPU; --n-cpu-moe N adds blk\.I in front
+DENSE = r"\.ffn_(up|down|gate)\."  # what --n-cpu-ffn N sends there, with the same in front
 _VALUE_OPTIONS = {
     "spec": ("--spec-type",),
     "model": ("-m", "--model"),
     "repo": ("-hf", "-hfr", "--hf-repo"),
-    "draft": ("-md", "--model-draft", "--spec-draft-model", "-hfd", "-hfrd", "--hf-repo-draft"),
+    "draft": ("-md", "--model-draft", "--spec-draft-model", "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"),
     "override": ("-ot", "--override-tensor"),
     "n-cpu-moe": ("-ncmoe", "--n-cpu-moe"),
+    "n-cpu-ffn": ("-ncffn", "--n-cpu-ffn"),
     "n-cpu-moe-draft": ("-ncmoed", "--n-cpu-moe-draft", "--spec-draft-n-cpu-moe", "--spec-draft-ncmoe"),
     "gpu-layers": ("-ngl", "--gpu-layers", "--n-gpu-layers"),
 }
@@ -82,10 +84,10 @@ _KIND = {name: (kind, takes) for table, takes in ((_VALUE_OPTIONS, True), (_FLAG
          for kind, names in table.items() for name in names}
 # In the order in which llama-server reads them, which is before all options of the command.
 _ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe", "LLAMA_ARG_N_CPU_MOE": "n-cpu-moe",
-        "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_MODEL": "model", "LLAMA_ARG_HF_REPO": "repo",
-        "LLAMA_ARG_SPEC_DRAFT_HF_REPO": "draft", "LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "cpu-moe-draft",
-        "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "n-cpu-moe-draft", "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft",
-        "LLAMA_ARG_SPEC_TYPE": "spec"}
+        "LLAMA_ARG_N_CPU_FFN": "n-cpu-ffn", "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_MODEL": "model",
+        "LLAMA_ARG_HF_REPO": "repo", "LLAMA_ARG_SPEC_DRAFT_HF_REPO": "draft",
+        "LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "cpu-moe-draft", "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "n-cpu-moe-draft",
+        "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft", "LLAMA_ARG_SPEC_TYPE": "spec"}
 _TRUE = {"on", "enabled", "true", "1"}  # what sets a variable of an option that takes no value
 SPEC_DEFAULT = "ngram-mod"  # the type that --spec-default adds
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
@@ -486,15 +488,16 @@ def _overrides(seen):
                 rows.append({"from": option, "pattern": pattern, "device": device, "blocks": None})
         elif kind == "cpu-moe":
             rows.append({"from": option, "pattern": EXPERTS, "device": "CPU", "blocks": None})
-        elif kind == "n-cpu-moe" and _whole(option, value):
-            rows.append({"from": f"{option} {int(value)}", "pattern": r"blk\.I" + EXPERTS, "device": "CPU", "blocks": int(value)})
+        elif kind in ("n-cpu-moe", "n-cpu-ffn") and _whole(option, value):
+            rows.append({"from": f"{option} {int(value)}", "pattern": r"blk\.I" + (EXPERTS if kind == "n-cpu-moe" else DENSE),
+                         "device": "CPU", "blocks": int(value)})
     return rows
 
 
 def _matcher(row, unread):
     """A test of a tensor name against one override, as std::regex_search does it in llama.cpp."""
     if row["blocks"] is not None:
-        numbered = re.compile(r"blk\.(\d+)" + EXPERTS)
+        numbered = re.compile(row["pattern"].replace(r"blk\.I", r"blk\.(\d+)", 1))
         return lambda name: any(int(m[1]) < row["blocks"] for m in numbered.finditer(name))
     try:
         pattern = re.compile(row["pattern"])
