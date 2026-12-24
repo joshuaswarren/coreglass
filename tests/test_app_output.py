@@ -478,7 +478,7 @@ TRACEBACK = 'Traceback (most recent call last):\n  File "x.py", line 1, in <modu
 
 def page(body):
     """What `body` returns. It is the body of an async function that runs in the script of the page, after the page loaded."""
-    script = re.search(r"<script>(.*)</script>", apppage.render(theme.get("synthwave")), re.S)[1]
+    script = apppage.render(theme.get("synthwave")).split("<script>", 1)[1].split("</script>", 1)[0]
     with tempfile.TemporaryFile("w+") as out:
         ran = subprocess.run(["node", "-e", BROWSER], input=json.dumps({"script": script, "menu": MENU, "body": body}),
                              stdout=out, stderr=subprocess.PIPE, text=True, timeout=120)
