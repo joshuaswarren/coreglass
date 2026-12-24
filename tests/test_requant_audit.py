@@ -680,6 +680,21 @@ class Formats(unittest.TestCase):
                          ["a: format 'Q4_K 1024x2' -> 'Q4_K 2048' since the earlier copy",
                           "b: is gone since the earlier copy"])
 
+    def test_before_must_be_an_independent_file_not_a_hard_link(self):
+        raw = bytes(4)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = write_gguf(root / "after.gguf", [("a", [1], F32, raw)])
+            alias = root / "before.gguf"
+            alias.hardlink_to(model)
+            with self.assertRaisesRegex(ValueError, "this is the same file"):
+                ra.inspect(model, before=alias)
+            copy = write_gguf(root / "independent.gguf", [("a", [1], F32, raw)])
+            report = ra.inspect(model, before=copy)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["ledger"]["sealed_units"], 1)
+
+
     def test_before_is_refused_for_a_receipt_another_kind_of_file_and_the_same_file(self):
         values = weights(random.Random(27), "gauss", 256)
         with TemporaryDirectory() as tmp:

@@ -208,6 +208,24 @@ class Traffic(unittest.TestCase):
         self.assertEqual([f["kind"] for f in report["findings"]], ["counter-went-back"])
         self.assertIsNone(report["ane_traffic"]["dram_read"])
 
+    def test_a_reset_discards_only_its_direction_across_all_dies(self):
+        rows = [("ANE0 DCS RD", -1), ("ANE1 DCS RD", 3_000_000),
+                ("ANE0 DCS WR", 5_000_000), ("ANE0 RD", 7_000_000), ("ANE1 WR", 9_000_000)]
+        report = ane_energy.check(receipt(traffic=[{"name": n, "unit": "B", "change": v} for n, v in rows]))
+        traffic = report["ane_traffic"]
+        self.assertEqual([traffic[k] for k in ("dram_read", "dram_written", "fabric_read", "fabric_written")],
+                         [None, 5_000_000, 7_000_000, 9_000_000])
+        self.assertEqual([f["kind"] for f in report["findings"]], ["counter-went-back"])
+        self.assertFalse(report["ok"])
+        self.assertIn("ANE in DRAM: read not captured, written 5 MB", ane_energy.describe(report))
+        self.assertIn("ANE on the fabric: read 7 MB, written 9 MB", ane_energy.describe(report))
+        if shutil.which("node"):
+            page, = gui.rendered([report])
+            cells = tac.cells(page)
+            at = cells.index("fabric") - 3
+            self.assertEqual(cells[at:at + 6], ["DRAM", "not captured", "5 MB", "fabric", "7 MB", "9 MB"])
+
+
     def test_damaged_rows_are_refused(self):
         for bad in ({}, None, [1], [{"name": "ANE DCS RD", "unit": "B"}], [{"name": "ANE DCS RD", "unit": "B", "change": 1.5}]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

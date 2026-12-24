@@ -136,7 +136,7 @@ def check(doc, *, tol=None):
                              "detail": f"{s['id']}: the short run holds {_size(s['short']['peak_bytes'])} and one "
                                        f"score matrix at the long length is {_size(s['score_bytes'])}: overhead of "
                                        "that size can hide a score matrix. Measure a longer length"})
-    copies, repeats = {}, 0
+    copies, unstable, repeats = {}, {}, 0
     for i, row in enumerate(_unique(doc["slices"], "slices")):
         where = f"slices[{i}]"
         _keys(row, where, ("id", "offset", "grads"))
@@ -147,25 +147,29 @@ def check(doc, *, tol=None):
             _keys(grad, f"{where}.grads.{name}", ("copy", "view"), ("again",))
             for key in grad:
                 _values(grad, key, f"{where}.grads.{name}")
-            copies[row["id"], name] = grad["copy"]
+            key = row["id"], name
+            copies[key] = grad["copy"]
+            if "again" in grad:
+                repeats += 1
+                first, *_ = differ(grad["copy"], grad["again"], tol)
+                if first is not None:
+                    unstable[key] = first
     slices = []
     for row in doc["slices"]:
         grads = {}
         for name, grad in row["grads"].items():
             label = f"{row['id']}.{name}"
-            if "again" in grad:
-                repeats += 1
-                first, *_ = differ(grad["copy"], grad["again"], tol)
-                if first is not None:
-                    findings.append({"kind": "copy-unstable", "slice": row["id"], "grad": name,
-                                     "detail": f"{label}: two runs of the copy differ at value {first}; a "
-                                               "difference in the view says nothing about slicing"})
+            control = unstable.get((row["id"], name))
+            if control is not None:
+                findings.append({"kind": "copy-unstable", "slice": row["id"], "grad": name,
+                                 "detail": f"{label}: two runs of the copy differ at value {control}; a "
+                                           "difference in the view says nothing about slicing"})
             first, outside, worst = differ(grad["copy"], grad["view"], tol)
             equals = None
-            if first is not None:
+            if first is not None and control is None:
                 equals = next((other for (other, wrt), copy in copies.items()
-                               if other != row["id"] and wrt == name and len(copy) == len(grad["view"])
-                               and differ(copy, grad["view"], tol)[0] is None), None)
+                               if other != row["id"] and wrt == name and (other, wrt) not in unstable
+                               and len(copy) == len(grad["view"]) and differ(copy, grad["view"], tol)[0] is None), None)
                 findings.append({"kind": "slice-mismatch", "slice": row["id"], "grad": name,
                                  "detail": f"{label}: the view at offset {row['offset']} differs from its copy in "
                                            f"{outside} of {len(grad['copy'])} values, first at value {first}, by up "
@@ -173,6 +177,8 @@ def check(doc, *, tol=None):
                                            + (f"; it is the gradient of the copy of {equals}" if equals else "")})
             grads[name] = {"values": len(grad["copy"]), "outside": outside, "first": first,
                            "max_abs_change": worst, "equals": equals}
+            if control is not None:
+                grads[name]["copy_unstable"] = True
         slices.append({"id": row["id"], "offset": row["offset"], "grads": grads})
     if not any(s["offset"] for s in slices):
         findings.append({"kind": "no-offset", "detail": "every view starts at the first element of its buffer: a "

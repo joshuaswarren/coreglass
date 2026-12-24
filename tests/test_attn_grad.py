@@ -277,6 +277,24 @@ class Slices(unittest.TestCase):
         self.assertTrue(steady["ok"])
         self.assertNotIn("no second run of a copy", ag.describe(steady))
 
+    def test_unstable_copy_controls_cannot_identify_a_slice_offset_fault(self):
+        for unstable in ("b1", "b2"):
+            slices = [
+                {"id": "b1", "offset": 8, "grads": grad([1.0, 2.0], [3.0, 4.0])},
+                {"id": "b2", "offset": 16, "grads": grad([3.0, 4.0], [3.0, 4.0])},
+            ]
+            row = next(s for s in slices if s["id"] == unstable)
+            row["grads"]["q"]["again"] = [5.0, 6.0]
+            report = ag.check(receipt([SWEEP], slices))
+            with self.subTest(unstable=unstable):
+                got = report["slices"][0]["grads"]["q"]
+                self.assertEqual((got["first"], got["outside"], got["equals"]), (0, 2, None))
+                self.assertFalse(report["ok"])
+                self.assertEqual(kinds(report).count("copy-unstable"), 1)
+                self.assertEqual(kinds(report).count("slice-mismatch"), int(unstable == "b2"))
+                self.assertNotIn("it is the gradient of the copy of", ag.describe(report))
+
+
     def test_a_view_is_not_matched_to_a_copy_of_another_input(self):
         slices = [{"id": "b1", "offset": 8, "grads": {"q": {"copy": [1.0, 2.0], "view": [3.0, 4.0]}}},
                   {"id": "b2", "offset": 16, "grads": {"k": {"copy": [3.0, 4.0], "view": [3.0, 4.0]}}}]
