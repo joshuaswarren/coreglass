@@ -67,6 +67,12 @@ def _num(value):
     return value if value == value and -1e308 < value < 1e308 else None
 
 
+def _amount(value):
+    """A price, a rate or a power. Below zero it is no measurement of one, so it counts as not captured."""
+    value = _num(value)
+    return value if value is not None and value >= 0 else None
+
+
 def _slug(text):
     slug = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
     return slug or "device"
@@ -114,9 +120,9 @@ def _device_row(row, src):
     watts, tok_per_usd, j_per_token}. Absent inputs stay None."""
     raw_name = _first(row, _DEVICE_FIELDS)
     key = device_key(raw_name if raw_name is not None else row.get("id") or row.get("sku") or "?")
-    price = _num(_first(row, _PRICE_FIELDS))
-    tok_s = _num(_first(row, _TOKS_FIELDS))
-    watts = _num(_first(row, _WATTS_FIELDS))
+    price = _amount(_first(row, _PRICE_FIELDS))
+    tok_s = _amount(_first(row, _TOKS_FIELDS))
+    watts = _amount(_first(row, _WATTS_FIELDS))
     return {
         "key": key,
         "device": str(raw_name) if raw_name is not None else key,
@@ -136,12 +142,12 @@ def _modeled_row(row, src):
         "key": device_key(row["device"]) + (f"/{label}" if label else ""),
         "device": row["device"] + (f": {label}" if label else ""),
         "price_usd": None,
-        "decode_tok_s": _num(row.get("tok_s")),
+        "decode_tok_s": _amount(row.get("tok_s")),
         "watts": None,
         "tok_per_usd": None,
         "j_per_token": None,
-        "cost_per_hour_usd": _num(row.get("cost_per_hour_usd")),
-        "tokens_per_dollar": _num(row.get("tokens_per_dollar")),
+        "cost_per_hour_usd": _amount(row.get("cost_per_hour_usd")),
+        "tokens_per_dollar": _amount(row.get("tokens_per_dollar")),
         "src": src,
     }
 
@@ -252,7 +258,9 @@ def _f(value, digits=2):
 
 
 def _pct_s(value):
-    return "n/c" if value is None else f"{value:+.1f}%"
+    if value is None:
+        return "n/c"
+    return f"{value:+.1g}%" if 0 < abs(value) < 0.05 else f"{value:+.1f}%"  # -0.01% is a change, -0.0% reads as none
 
 
 def markdown(report):
@@ -269,12 +277,12 @@ def markdown(report):
         flag = {"regressed": "REGRESSED", "improved": "improved", "flat": "flat",
                 "new": "new", "removed": "removed", "unmeasured": "unmeasured"}[row["status"]]
         out.append("| {dev} | {bt} | {ct} | {dt} | {btp} | {ctp} | {dtp} | {bj} | {cj} | {st} |".format(
-            dev=row["device"], bt=_f(b.get("decode_tok_s")), ct=_f(c.get("decode_tok_s")),
+            dev=row["device"].replace("|", "\\|"), bt=_f(b.get("decode_tok_s")), ct=_f(c.get("decode_tok_s")),
             dt=_pct_s(d.get("decode_tok_s_pct")), btp=_f(b.get(metric), digits),
             ctp=_f(c.get(metric), digits), dtp=_pct_s(d.get(f"{metric}_pct")),
             bj=_f(b.get("j_per_token")), cj=_f(c.get("j_per_token")), st=flag))
     w = report["worst_regression_pct"]
-    out += ["", (f"worst regression: {f'{w:.1f}%' if w is not None else 'none'} "
+    out += ["", (f"worst regression: {_pct_s(w) if w is not None else 'none'} "
                  f"({len(report['rows'])} devices, {report['compared']} compared, metric {report['metric']})")]
     out += [f"note: {n}" for n in report["notes"]]
     return "\n".join(out)

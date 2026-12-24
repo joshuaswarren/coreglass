@@ -409,6 +409,8 @@ reads. Its first cycle keeps the whole KV cache. A later cycle reads that cache 
 path to a `config.json` works too, and `roofline --model` and `fused-pass model` take the same names. Other model types
 are refused: their shapes are not known from the config.
 
+For a GGUF model that `gguf-split` wrote in parts, name any one of them. All parts are read, and a missing one is an error.
+
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
 `limitations`: raw receipt facts, modeled rows, things the parser saw but cannot interpret (unmodeled GPU/ANE

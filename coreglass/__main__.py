@@ -389,8 +389,10 @@ def _preflight_cmd(args):
     status = 0
     try:
         if args.command == "roofline":
+            context_given = args.context != args.parser.get_default("context")
             if args.list:
-                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages, args.emit)):
+                if context_given or any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages,
+                                                                args.emit, args.model)):
                     args.parser.error("--list takes only --json")
                 devices = {k: roofline.load_profile(k) for k in roofline.profiles()}
                 print(json.dumps(devices, indent=1) if args.json else
@@ -418,11 +420,13 @@ def _preflight_cmd(args):
                               gb, ptb, kv_s))
                 if loop := stats.get("loop"):
                     message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
-                for line in stats.get("assumptions", []):
+                for line in report["model"].get("assumptions", []):
                     message += "\nassumption: " + line
-                for line in stats.get("unmodeled", []):
+                for line in report["model"].get("unmodeled", []):
                     message += "\nunmodeled: " + line
             else:
+                if context_given:
+                    args.parser.error("--context only applies to --model")
                 report = roofline.calculate(profile, args.flops, args.bytes, stages=args.stages,
                                             measured_ms=args.measured_ms)
                 chip = report["profile"]["name"]
@@ -459,7 +463,12 @@ def _preflight_cmd(args):
             lines = [f"{f.get('rule')}: {f['detail']}" for f in report["findings"]]
             canary = report["rmsnorm_canary"]
             lines.insert(0, canary["detail"])
-            message = "\n".join(lines) or "inspect-gguf: clean"
+            if header := report["header"]:
+                part, parts = header.get("part", (1, 1))
+                lines.append(f"{Path(header['file']).name}: {header['tensors']} tensors, {header['metadata_keys']} metadata "
+                             f"keys, {len(report['findings']) or 'no'} finding{'' if len(report['findings']) == 1 else 's'}"
+                             + (f"; part {part} of {parts}, the other parts were not read" if parts > 1 else ""))
+            message = "\n".join(lines)
             status = 0 if report["ok"] else 1
         elif args.command == "kv-cert-probe":
             report = kv_cert_probe.inspect(args.path)
@@ -566,7 +575,7 @@ def _preflight_cmd(args):
                 message = payload
         print(message)
     except (OSError, ValueError, OverflowError, model_stats.StatsError, gguf_inspect.InspectError,
-            float_audit.AuditError) as exc:
+            float_audit.AuditError, weights_audit.AuditError) as exc:
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -1121,29 +1130,37 @@ def _export_cmd(args):
     print("\n".join(f"{k} {v}" for k, v in written.items()))
 
 
+def _parsed(kind, text):
+    """argparse would name the Python function that failed, not what it wanted."""
+    try:
+        return kind(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid {kind.__name__} value: {text!r}") from None
+
+
 def _positive_int(text):
-    n = int(text)
+    n = _parsed(int, text)
     if n < 1:
         raise argparse.ArgumentTypeError("must be >= 1")
     return n
 
 
 def _non_negative_int(text):
-    n = int(text)
+    n = _parsed(int, text)
     if n < 0:
         raise argparse.ArgumentTypeError("must be >= 0")
     return n
 
 
 def _positive_float(text):
-    value = float(text)
+    value = _parsed(float, text)
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError("must be a finite number > 0")
     return value
 
 
 def _non_negative_float(text):
-    value = float(text)
+    value = _parsed(float, text)
     if not math.isfinite(value) or value < 0:
         raise argparse.ArgumentTypeError("must be a finite number >= 0")
     return value
@@ -1184,8 +1201,6 @@ def _stream_rows(path, rate, bucket_s):
 
 def _tco_cmd(args):
     """Price one measured tok/s on a device and against the TCO refs."""
-    if args.tok_s <= 0:
-        args.parser.error("--tok-s must be positive")
     kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
     refs = args.ref or list(tco.DEFAULT_REFS)
     receipt = tco.tco_receipt([tco.tco_row(args.tok_s, args.device, refs=refs, **kw)],
@@ -1675,7 +1690,7 @@ def build_parser():
 
     tc = sub.add_parser("tco", help="throughput-per-dollar: tokens/$ and the effective "
                                     "cluster-cost multiplier vs H100/GB300 for a device")
-    tc.add_argument("--tok-s", type=float, required=True,
+    tc.add_argument("--tok-s", type=_positive_float, required=True,
                     help="measured decode rate to price")
     tc.add_argument("--device", required=True, choices=tco.device_names(),
                     help="device the rate was measured on")
@@ -2091,7 +2106,7 @@ def build_parser():
     ags = sub.add_parser("agx-stats", help="registers, scratch and spills of every AGX shader in a compiler log "
                                            "(AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings")
     ags.add_argument("path", type=Path, metavar="LOG", help="stderr of the compile, offline or in a Vulkan app")
-    ags.add_argument("--expect", type=int, metavar="N",
+    ags.add_argument("--expect", type=_positive_int, metavar="N",
                      help="how many shaders must be in the log; a refused shader prints no line")
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")

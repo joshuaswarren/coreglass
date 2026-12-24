@@ -170,6 +170,7 @@ import json
 import math
 import re
 import statistics
+from collections import Counter
 from pathlib import Path
 
 from coreglass import (
@@ -3313,6 +3314,7 @@ def _shaderdb(path, rows):
     spill_total = sum(r["view"]["spill"] for r in dedup.values())
     top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
     gpr_max = top_regs["view"]["regs"] if top_regs else 0
+    named = Counter(r["stage"] for r in dedup.values())
     scratch_max = max((r["fields"].get("scratch", 0) for r in dedup.values()), default=0)
     for r in rows:
         f, v = r["fields"], r["view"]
@@ -3331,6 +3333,8 @@ def _shaderdb(path, rows):
         value, unit = ((v["spill"], v["spill_unit"]) if v["spill"] else (v["regs"], v["regs_unit"]) if v["regs"]
                        else (instrs or 0, "instrs"))
         out["attribution"].append(_att("gpu", label, value, unit, src, share=None, note="; ".join(note_bits) or None))
+        if named[r["stage"]] == 1:  # the label has the instruction count, which changes with the build; a diff pairs by this
+            out["attribution"][-1]["pair_as"] = f"{r['stage']} shader"
         if v["spill"]:
             out["flags"].append(f"{label}: {v['spill_note']}, {scratch} B scratch — register pressure spills "
                                 "to memory")
@@ -5013,6 +5017,9 @@ def _model_roofline_report(d, path):
         tokens = d["context"] if side == "prefill" else 1
         note = f"{name}: {r['bound']} limit, {tokens * 1000 / r['floor_ms']:.4g} tok/s modeled ceiling"
         out["attribution"].append(_att("gpu", f"{side} latency floor", r["floor_ms"], "ms", src, prov="modeled", note=note))
+    if left := d["model"].get("unmodeled"):
+        more = f"; and {len(left) - 1} more" if len(left) > 1 else ""
+        out["flags"].append(f"{name}: the ceiling leaves out a part of the model, so it can be too high: {left[0]}{more}")
     return out
 
 
@@ -5793,11 +5800,24 @@ def _range_direction(before, after, direction):
     return direction if alike or a > b_hi or a_hi < b else "changed"
 
 
-def _diff_key(row):
+def _diff_key(row, label=None):
     # The unit is part of the key: a row can show registers in one run and spills in the
     # next, and the difference of the two is not a number of anything.
-    return (str(row.get("component")), str(row.get("label")),
+    return (str(row.get("component")), str(label or row.get("label")),
             str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")))
+
+
+def _diff_groups(before, after):
+    """The rows of both reports by match key. `pair_as` names a row without the numbers in its label. It counts when each
+    side has it once: two files can hold a shader of one name, and their sum is no shader."""
+    sides = [report.get("attribution", []) for report in (before, after)]
+    once = [Counter(_diff_key(r, r["pair_as"]) for r in rows if r.get("pair_as")) for rows in sides]
+    groups = {}, {}
+    for rows, group in zip(sides, groups, strict=True):
+        for r in rows:
+            key = _diff_key(r, r.get("pair_as"))
+            group.setdefault(key if once[0][key] == once[1][key] == 1 else _diff_key(r), []).append(r)
+    return groups
 
 
 def _diff_row(row, prefix):
@@ -5913,11 +5933,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     def _num(v):
         return v if isinstance(v, (int, float)) else None
 
-    bmap, amap = {}, {}
-    for r in before.get("attribution", []):
-        bmap.setdefault(_diff_key(r), []).append(r)
-    for r in after.get("attribution", []):
-        amap.setdefault(_diff_key(r), []).append(r)
+    bmap, amap = _diff_groups(before, after)
     tco_block = _diff_tco(bmap, amap, devices, tco_kw or {}, top)
     bmap = {k: _diff_fold(v) for k, v in bmap.items()}
     amap = {k: _diff_fold(v) for k, v in amap.items()}

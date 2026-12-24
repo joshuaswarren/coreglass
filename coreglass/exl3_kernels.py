@@ -17,6 +17,7 @@ has one workgroup for each row, so a decode step runs it on one workgroup.
 A GPU profile does not record the length of a slab chain. ``gemv`` counts chains from the order of the dispatches, and
 gives a range when the order leaves it open."""
 
+import json
 import math
 import re
 import statistics
@@ -214,7 +215,9 @@ def slab_bench(doc):
                        "slabs": slabs(size, inputs, doc.get("slab_mb")), "change_pct": 100 * (slab / single - 1)})
     controls, slabbed = ([s for s in shapes if (s["slabs"] > 1) == want] for want in (False, True))
     noise = max((abs(s["change_pct"]) for s in controls), default=None)
-    if not slabbed:
+    if not slabbed and slabs(1 << 40, 1 << 20, doc.get("slab_mb")) == 1:
+        findings.append(f"slab_mb is {json.dumps(doc.get('slab_mb'))}, which leaves K-slabs off, so nothing was compared")
+    elif not slabbed:
         findings.append("no shape is large enough for more than one slab, so nothing was compared")
     elif noise is None:
         findings.append("no control shape, so the noise of this run is not known")
