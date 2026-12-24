@@ -1245,7 +1245,8 @@ These are the published scores of Nested-MoE (arXiv:2612.37744) for Qwen3.5-35B-
 ```
 
 - Scores are percentages. You choose the strata; choose them before you see the candidate's scores. The floor is 90% of
-  the original's score unless you set `--floor`.
+  the original's score unless you set `--floor`. A stratum that keeps exactly the floor passes: the means are worked
+  out on the scores as they are written, not in binary floating point.
 - `samples` gives a 95% interval. It treats the two runs as independent, so it is too wide rather than too narrow.
 - `chance` is what guessing scores. `at-chance` means the candidate does no better, and a score well below it usually
   means missing or cut-off answers. `no-headroom` means the original itself only guesses, so the benchmark cannot show a loss.

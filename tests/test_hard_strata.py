@@ -142,6 +142,48 @@ class InputTest(unittest.TestCase):
                 hard_strata.analyze(good, floor=floor)
 
 
+class AtTheFloorTest(unittest.TestCase):
+    """Scores are written with one or two decimals. Their sums are exact in decimal and not in binary: 20.1 + 22.9 is
+    42.99999999999999 there. A stratum at its floor, and one with the same mean in both arms, were findings."""
+
+    AT_90_PERCENT = ((20.1, 22.9, 33.4, 5.3), (20.1, 36.9, 20.1, 31.2), (20.1, 22.9, 38.3, 0.4), (40.0, 60.0, 45.0, 45.0))
+
+    def test_a_stratum_that_keeps_exactly_the_floor_is_not_below_it(self):
+        for a, b, c, d in self.AT_90_PERCENT:
+            with self.subTest(base=(a, b), small=(c, d)):
+                report = hard_strata.analyze(doc(("easy", 90.0, 89.0), ("hard", a, c), ("hard", b, d)), floor=0.9)
+                hard = row(report, "small", "hard")
+                self.assertEqual((hard["retention"], hard["below_floor"]), (0.9, False))
+                self.assertEqual((kinds(report), report["ok"]), ([], True))
+                self.assertNotIn("BELOW FLOOR", hard_strata.describe(report))
+        hard = row(hard_strata.analyze(doc(("easy", 90.0, 89.0), ("hard", 20.1, 33.4), ("hard", 22.9, 5.3))), "small", "hard")
+        self.assertEqual((hard["base"], hard["candidate"], hard["delta"]), (21.5, 19.35, -2.15))  # not 21.499999999999996
+
+    def test_a_stratum_just_under_the_floor_is_still_below_it(self):
+        report = hard_strata.analyze(doc(("easy", 90.0, 89.0), ("hard", 20.1, 33.4), ("hard", 22.9, 5.2)), floor=0.9)
+        self.assertEqual(kinds(report), [("hidden-loss", "small", "hard")])
+        self.assertTrue(row(report, "small", "hard")["below_floor"])
+        report = hard_strata.analyze(doc(("easy", 90.0, 89.0), ("hard", 20.1, 33.4), ("hard", 22.9, 5.3)), floor=0.9001)
+        self.assertEqual(kinds(report), [("hidden-loss", "small", "hard")])
+
+    def test_whole_scores_at_the_floor_are_not_below_it_either(self):
+        # The control: each stratum keeps exactly 70% and the floor is 70%. Whole numbers were right before as well.
+        report = hard_strata.analyze(doc(("easy", 30.0, 21.0), ("hard", 10.0, 7.0), ("hard", 20.0, 14.0)), floor=0.7)
+        self.assertEqual((kinds(report), [r["below_floor"] for r in report["rows"]]), ([], [False, False, False]))
+
+    def test_a_stratum_with_the_same_mean_in_both_arms_is_not_reversed(self):
+        """Two hard scores that add up to those of the base: 12.7 + 14.0 against 10.1 + 16.6. In binary the first sum is
+        the smaller one, and that was the finding "trails it by 0.0 on hard". The same two scores in the other order
+        are the control."""
+        for a, b, c, d in ((10.1, 16.6, 16.6, 10.1), (10.1, 16.6, 12.7, 14.0), (10.1, 14.0, 17.9, 6.2)):
+            with self.subTest(base=(a, b), small=(c, d)):
+                report = hard_strata.analyze(doc(("easy", 50.0, 60.0), ("hard", a, c), ("hard", b, d)))
+                self.assertEqual((kinds(report), row(report, "small", "hard")["delta"]), ([], 0.0))
+        report = hard_strata.analyze(doc(("easy", 50.0, 60.0), ("hard", 10.1, 12.7), ("hard", 16.6, 13.9)))
+        self.assertEqual(kinds(report), [("reversed", "small", "hard")])
+        self.assertIn("trails it by 0.1 on hard", report["findings"][0]["detail"])
+
+
 class CliTest(unittest.TestCase):
     def run_cli(self, document, *argv):
         with tempfile.TemporaryDirectory() as folder:
@@ -161,6 +203,11 @@ class CliTest(unittest.TestCase):
         self.assertEqual((code, json.loads(out)["schema"]), (0, "coreglass/hard-strata/v1"))
         self.assertEqual(self.run_cli({})[0], 2)
         self.assertEqual(self.run_cli(PAPER, "--floor", "90")[0], 2)
+
+    def test_a_stratum_at_its_floor_ends_with_exit_0(self):
+        code, out = self.run_cli(doc(("easy", 90.0, 89.0), ("hard", 20.1, 33.4), ("hard", 22.9, 5.3)), "--floor", "0.9")
+        self.assertEqual(code, 0, out)  # it was exit 1, with "keeps  90.0%  BELOW FLOOR" under a floor of 90%
+        self.assertIn("hard    2 benchmarks   21.5 ->  19.4  (-2.1)  keeps  90.0%\n", out)
 
 
 if __name__ == "__main__":
