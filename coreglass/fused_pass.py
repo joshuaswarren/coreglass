@@ -280,7 +280,7 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
     passes = (stats.get("loop") or {}).get("cycles", 1)
     assumptions = [*(stats.get("assumptions") or []),
                    "one pass reads the weights once" + (f", and those of the looped layers {passes} times" if passes > 1 else ""),
-                   "each row reads the KV positions its sparse attention picks" if stats.get("kv_banks") else
+                   "each row reads the KV positions its sparse attention picks" if any("topk" in b for b in stats.get("kv_banks") or []) else
                    "one pass reads each request's KV cache once, shared by all its drafts",
                    "2 FLOP for each parameter and row, plus attention over the context"]
     unmodeled = [*(stats.get("unmodeled") or []), "kernel launches, shape cliffs, the draft adapter and the micro-verifier"]

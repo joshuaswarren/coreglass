@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 from .repeatability import _number
-from .xray import parse_shaderdb_text
+from .xray import _SHADER_NAME, parse_shaderdb_text
 
 SHADER_SCHEMA = "coreglass/agx-shader-stats/v1"
 COMM_SCHEMA = "coreglass/comm-latency/v1"
@@ -40,13 +40,18 @@ _SUMMARY = re.compile(r"rank=(\d+) exchanges=(\d+) ")
 def shader_stats(path, expect=None):
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     rows = parse_shaderdb_text(text, str(path))
-    shaders, findings = [], []
+    shaders, findings, taken = [], [], set()
     for row in rows:
         if row["isa"] != "agx":
             continue
-        # a log can name each shader; the name alone is enough while it is the only one
-        named = row["raw"].startswith(("--", "shaderdb ")) and all(s["shader"] != row["stage"] for s in shaders)
-        shader = {"shader": row["stage"] if named else f"{row['stage']} {len(shaders) + 1}", "stage": row["stage"],
+        # a log can name each shader; a number tells apart those that share a name
+        name, number = row["stage"], len(shaders) + 1
+        if name in taken or not _SHADER_NAME.match(row["raw"]):
+            while f"{name} {number}" in taken:
+                number += 1
+            name = f"{name} {number}"
+        taken.add(name)
+        shader = {"shader": name, "stage": row["stage"],
                   **{key: row["fields"].get(field) for key, field in _FIELDS.items()}}
         shaders.append(shader)
         missing = [key for key in _NEEDED if shader[key] is None]

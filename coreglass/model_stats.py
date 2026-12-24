@@ -19,6 +19,7 @@ import json
 import math
 import re
 import struct
+from collections import defaultdict
 from pathlib import Path
 
 from . import config_stats, hf_forensics, weights_audit
@@ -160,7 +161,7 @@ def gguf_header(path):
 _SPLIT_GGUF = re.compile(r"-\d{5}-of-(\d{5})\.gguf$")
 
 
-def _gguf_parts(path):
+def gguf_parts(path):
     """The header of a GGUF file, or of all files when gguf-split wrote it in parts. The first part has the metadata.
 
     One part alone has a share of the weights, and a limit from that share would be too high."""
@@ -183,17 +184,131 @@ def _gguf_parts(path):
     return {**headers[0], "tensors": [t for h in headers for t in h["tensors"]]}
 
 
-def _layer_heads(metadata, prefix, layers):
-    """(attention heads of all layers with a KV cache, KV heads of all layers) of a model whose layers differ, or None.
+# Layers with a sliding window, for files that do not list them: one layer of N keeps every token, the last one of each
+# group or, where True, the first. From load_swa_pattern in llama.cpp's src/models, which has these numbers in its code.
+_FULL_EVERY = {"gemma2": (2, False), "gemma3": (6, False), "gemma3n": (5, False), "gpt-oss": (2, False), "llama4": (4, False),
+               "cohere2": (4, False), "exaone4": (4, False), "exaone-moe": (4, False), "olmo2": (4, False),
+               "smallthinker": (4, True)}
+_BLOCK = re.compile(r"blk\.(\d+)\.(\w+)")
+_RECURRENT = ("ssm_", "shortconv", "time_mix")
 
-    Such a file has a list in place of one number. A layer with 0 KV heads keeps no KV cache."""
-    heads, kv_heads = (metadata.get(f"{prefix}attention.{k}") for k in ("head_count", "head_count_kv"))
-    if not layers or not (isinstance(heads, list) or isinstance(kv_heads, list)):
+
+def _trunk(metadata, prefix):
+    """(layers that a decode step runs, MTP layers after them). A step without drafts does not run the MTP layers."""
+    layers, mtp = (_find((f"{prefix}{key}",), metadata) for key in ("block_count", "nextn_predict_layers"))
+    return (layers - mtp, mtp) if layers and mtp and mtp < layers else (layers, 0)
+
+
+def _per_layer(value, layers):
+    """A list with one number for each layer, from an entry that is one number or a list. None for anything else."""
+    if type(value) is int and value >= 0:
+        return [value] * layers
+    if isinstance(value, list) and len(value) >= layers and all(isinstance(n, int) and n >= 0 for n in value):
+        return [int(n) for n in value[:layers]]
+    return None
+
+
+def _no_window(window):
+    return (f"the sliding window of {window:,} tokens is not modeled: the KV cache counts every token of every layer, so the "
+            "decode ceiling is low")
+
+
+def _windows(arch, get, layers, attention):
+    """(window in tokens, whether each layer has it, a sentence on what is not modeled) of sliding-window attention."""
+    window, listed = get("attention.sliding_window"), get("attention.sliding_window_pattern")
+    if arch == "llama4" and window != 0:
+        window = 8192  # chunks of this size; it is in llama.cpp's code and not in the file
+    if type(window) is not int or window < 1 or arch == "phi3":  # llama.cpp turns the window of Phi off
+        return None, [False] * layers, None
+    if arch == "smallthinker":
+        window = 4096
+    each = _per_layer(listed, layers) if isinstance(listed, list) else None
+    if each is None and arch in _FULL_EVERY:
+        every, first = _FULL_EVERY[arch]
+        every = listed if type(listed) is int and listed > 0 else every
+        each = [i % every != (0 if first else every - 1) for i in range(layers)]
+    if each is None or all(each[i] for i in attention):
+        return None, [False] * layers, _no_window(window)
+    return window, [bool(w) for w in each], None
+
+
+def _gguf_memory(header, arch, hidden):
+    """What the layers of a GGUF model keep between tokens, by the rules of llama.cpp:
+    ``{"cache": KV cache or None, "recurrent": states or None, "assumptions": [...]}``.
+
+    Each layer has a KV cache, a recurrent state, or (Falcon-H1) both. The file lists the recurrent layers, gives them 0 KV
+    heads, or shows them by the names of their tensors."""
+    md = header["metadata"]
+
+    def get(key):
+        return md.get(f"{arch}.{key}")
+
+    found = {"cache": None, "recurrent": None, "assumptions": []}
+    layers, _ = _trunk(md, f"{arch}.")
+    if not layers:
+        return found
+    parts = defaultdict(set)
+    for t in header["tensors"]:
+        if m := _BLOCK.match(t["name"]):
+            parts[int(m[1])].add(m[2])
+    listed = get("attention.recurrent_layers")
+    each = _per_layer(listed, layers) if isinstance(listed, list) else None
+    by_name = {i for i in range(layers) if any(name.startswith(_RECURRENT) for name in parts[i])}
+    every = _find((f"{arch}.full_attention_interval",), md) or (4 if arch == "qwen3next" else None)
+    recurrent = ({i for i, r in enumerate(each) if r} if each else by_name if by_name else
+                 {i for i in range(layers) if (i + 1) % every} if every else set())
+    if recurrent:
+        found["recurrent"] = {"layers": len(recurrent), "state_bytes": _state_bytes(get, hidden, len(recurrent))}
+
+    heads = _per_layer(get("attention.head_count"), layers)
+    kv_heads = get("attention.head_count_kv")
+    kv_heads = heads if kv_heads is None else _per_layer(kv_heads, layers) or (
+        [max(kv_heads)] * layers if isinstance(kv_heads, list) and kv_heads else None)
+    most = max(heads or [0])
+    size = hidden // most if hidden and most else None  # what llama.cpp assumes for a missing length
+    key, value = (get(f"attention.{k}_length") or size for k in ("key", "value"))
+    key, value = key or value, value or key
+    if not (heads and kv_heads and key and value):
+        return found
+    attention = [i for i in range(layers) if kv_heads[i] and (i not in recurrent or "attn_k" in parts[i])]
+    window, windowed, note = _windows(arch, get, layers, attention)
+    if note:
+        found["assumptions"].append(note)
+    swa = [get(f"attention.{k}_length_swa") or full for k, full in (("key", key), ("value", value))]
+    # the last layers of some models read the KV cache of an earlier one and have none
+    shared = get("attention.shared_kv_layers")
+    owners = 20 if arch == "gemma3n" else layers - shared if type(shared) is int and 0 < shared < layers else layers
+    banks = []
+    for name, chosen in (("full attention", False), ("sliding window", True)):
+        users = [i for i in attention if windowed[i] is chosen]
+        stored = [i for i in users if i < owners]
+        if not stored:
+            continue
+        width = sum(swa) if chosen else key + value
+        reads = len(users) / len(stored)
+        banks.append({"bank": name, "layers": len(stored), "bytes_per_token": 2 * width * sum(kv_heads[i] for i in stored),
+                      "flops_per_token": round(2 * width * sum(heads[i] for i in users) / reads),
+                      "reads": int(reads) if reads.is_integer() else reads, **({"window": window} if chosen else {})})
+    if banks:
+        found["cache"] = banks
+        found["assumptions"].append("kv_bytes_per_token assumes an F16 KV cache")
+        if window:
+            found["assumptions"].append(f"{sum(windowed[i] for i in attention)} of {len(attention)} attention layers keep their last {window:,} tokens only, as llama.cpp "
+                                        "does without --swa-full; it allocates one batch more")
+    if get("attention.indexer.top_k"):
+        found["assumptions"].append("sparse attention is not modeled: a token reads every position of the KV cache, so the decode "
+                                    "ceiling is low")
+    return found
+
+
+def _state_bytes(get, hidden, layers):
+    """Bytes of the recurrent states of one sequence, as F32: n_embd_r and n_embd_s of llama.cpp's hparams, or None."""
+    inner, state, kernel, short = (get(k) for k in ("ssm.inner_size", "ssm.state_size", "ssm.conv_kernel", "shortconv.l_cache"))
+    if short and hidden:
+        return 4 * layers * hidden * (short - 1)
+    if not (inner and state):
         return None
-    heads, kv_heads = (v if isinstance(v, list) else [v] * layers for v in (heads, heads if kv_heads is None else kv_heads))
-    if any(len(v) != layers or any(type(n) is not int or n < 0 for n in v) for v in (heads, kv_heads)):
-        return None
-    return sum(h for h, kv in zip(heads, kv_heads, strict=True) if kv), sum(kv_heads)
+    return 4 * layers * (max(0, (kernel or 0) - 1) * (inner + 2 * (get("ssm.group_count") or 0) * state) + state * inner)
 
 
 def _find(keys, *sources):
@@ -281,10 +396,10 @@ def attention_flops(stats, context):
     if stats.get("kv_banks"):
         return sum(b["reads"] * b["flops_per_token"] * min(context, b.get("window", context), b.get("topk", context))
                    for b in stats["kv_banks"])
+    if stats.get("attention_flops_per_token") is not None:
+        return stats["attention_flops_per_token"] * context
     dims = stats.get("dims") or {}
     heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
-    if head_dim and "heads_all_layers" in dims:
-        return 4 * dims["heads_all_layers"] * head_dim * context
     if not (heads and head_dim and layers):
         return 0
     return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * context
@@ -317,7 +432,7 @@ def model_stats(path):
 
 
 def _gguf_stats(path):
-    header = _gguf_parts(path)
+    header = gguf_parts(path)
     md = header["metadata"]
     arch = md.get("general.architecture")
     prefix = f"{arch}." if arch else ""
@@ -325,6 +440,8 @@ def _gguf_stats(path):
     expert_bytes = body_bytes = embed_bytes = 0
     expert_elems = body_elems = embed_elems = 0
     elements = 0
+    idle_bytes, tied = 0, None
+    trunk, mtp = _trunk(md, prefix)
     for t in header["tensors"]:
         elems = math.prod(t["dims"]) if t["dims"] else 1
         spec = GGML_TYPES.get(t["type"])
@@ -335,7 +452,12 @@ def _gguf_stats(path):
         tensors.append({"name": t["name"], "type": spec[0], "elements": elems, "bytes": tb})
         elements += elems
         kind = _classify(t["name"])
-        if kind == "expert":
+        block = _BLOCK.match(t["name"])
+        if t["name"] == "token_embd.weight":
+            tied = (tb, elems)
+        if mtp and block and int(block[1]) >= trunk:
+            idle_bytes += tb
+        elif kind == "expert":
             expert_bytes += tb
             expert_elems += elems
         elif kind == "embed":
@@ -362,18 +484,14 @@ def _gguf_stats(path):
                 if t["name"] == "token_embd.weight"), None)
     if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
         dims["vocab"] = emb["dims"][1]
-    if each := _layer_heads(md, prefix, dims["layers"]):
-        dims["heads_all_layers"], dims["kv_heads_all_layers"] = each
-    # llama.cpp keeps the Gated DeltaNet shape in its ssm.* keys and holds both parts of the state as F32
-    heads, inner = (md.get(f"{prefix}ssm.{k}") for k in ("time_step_rank", "inner_size"))
-    hybrid = {"full_attention_interval": md.get(f"{prefix}full_attention_interval"), "mamba_ssm_dtype": "float32",
-              "linear_num_key_heads": md.get(f"{prefix}ssm.group_count"), "linear_num_value_heads": heads,
-              "linear_key_head_dim": md.get(f"{prefix}ssm.state_size"),
-              "linear_value_head_dim": inner // heads if inner and heads else None,
-              "linear_conv_kernel_dim": md.get(f"{prefix}ssm.conv_kernel")}
+    memory = _gguf_memory(header, arch, hidden)
+    if any(t["name"] == "output.weight" for t in header["tensors"]):
+        tied = None
     report = _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
                      (body_elems, expert_elems, embed_elems), dims,
-                     md.get("general.name") or arch, unmodeled, _gated_delta(hybrid, dims["layers"], 4))
+                     md.get("general.name") or arch, unmodeled, memory["recurrent"], tied, idle_bytes, memory)
+    if mtp:
+        report["assumptions"].append(f"weights read for a token leave out {mtp} MTP layer{'' if mtp == 1 else 's'}")
     report["trained_context"] = _find((f"{prefix}context_length",), md)
     return report
 
@@ -396,6 +514,7 @@ def _safetensors_stats(path):
     elements = 0
     expert_bytes = body_bytes = embed_bytes = 0
     expert_elems = body_elems = embed_elems = 0
+    tied, output = None, False
     for shard in shards:
         index, _hlen, _ds = weights_audit.safetensors_index(shard)
         for name, meta in index.items():
@@ -407,6 +526,9 @@ def _safetensors_stats(path):
             tensors.append({"name": name, "type": meta["dtype"], "elements": elems, "bytes": tb})
             elements += elems
             kind = _classify(name)
+            output = output or bool(_OUTPUT.search(name))
+            if kind == "embed" and (tied is None or tb > tied[0]):
+                tied = (tb, elems)
             if kind == "expert":
                 expert_bytes += tb
                 expert_elems += elems
@@ -425,18 +547,51 @@ def _safetensors_stats(path):
     label = None
     if cfg:
         label = cfg.get("model_type") or cfg.get("_name_or_path")
+    # Transformers ties the two unless the config says no, and then the file has no output matrix
+    if output or not cfg or False in (text.get("tie_word_embeddings"), cfg.get("tie_word_embeddings")):
+        tied = None
     report = _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
                      (body_elems, expert_elems, embed_elems), dims, label, unmodeled,
-                     _gated_delta(text, dims["layers"]))
+                     _gated_delta(text, dims["layers"]), tied, 0, _config_memory(text, dims))
     report["trained_context"] = _find(("max_position_embeddings",), text)
     return report
 
 
-def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recurrent=None):
+_OUTPUT = re.compile(r"^(?!.*layers\.).*\b(lm_head|embed_out|unembedding|output_layer|output)\b")
+
+
+def _config_memory(cfg, dims):
+    """The KV cache of a config.json with sliding-window layers, in the form of ``_gguf_memory``. None without such layers."""
+    window, kinds, layers = cfg.get("sliding_window"), cfg.get("layer_types"), dims["layers"]
+    if type(window) is not int or window < 1 or cfg.get("use_sliding_window") is False or not layers:
+        return None
+    every = cfg.get("sliding_window_pattern")
+    if isinstance(kinds, list) and len(kinds) == layers:
+        windowed = kinds.count("sliding_attention")
+    else:
+        windowed = layers - layers // every if type(every) is int and every > 0 else 0
+    heads, kv_heads, size = dims["heads"], dims["kv_heads"] or dims["heads"], dims["head_dim"]
+    if not (heads and size):
+        return None
+    if not 0 < windowed < layers or isinstance(kinds, list) and set(kinds) - {"sliding_attention", "full_attention"}:
+        # not a mix of the two that the config spells out
+        return {"cache": None, "assumptions": [] if isinstance(kinds, list) and not windowed else [_no_window(window)]}
+    return {"cache": [{"bank": name, "layers": count, "bytes_per_token": 4 * size * kv_heads * count,
+                       "flops_per_token": 4 * size * heads * count, "reads": 1, **more}
+                      for name, count, more in (("full attention", layers - windowed, {}),
+                                                ("sliding window", windowed, {"window": window}))],
+            "assumptions": ["kv_bytes_per_token assumes an F16 KV cache",
+                            f"{windowed} of {layers} layers keep their last {window:,} tokens only"]}
+
+
+def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recurrent=None, tied=None, idle_bytes=0,
+            memory=None):
+    """``tied``: (bytes, elements) of a token embedding that is the output matrix too. ``idle_bytes``: stored, and read by no
+    decode step. ``memory``: what ``_gguf_memory`` or ``_config_memory`` found."""
     body_bytes, expert_bytes, embed_bytes = byt
     body_elems, expert_elems, embed_elems = ele
     assumptions = []
-    total = body_bytes + expert_bytes + embed_bytes
+    total = body_bytes + expert_bytes + embed_bytes + idle_bytes
     # Per decode step: every weight once, except the embedding table (only the
     # looked-up row) and the routed experts (only the active share).
     hidden = dims.get("hidden")
@@ -453,6 +608,9 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recu
                                "decode traffic is an upper bound, tps a lower bound")
     per_token = body_bytes + int(expert_bytes * frac) + int(share_b)
     per_token_params = body_elems + int(expert_elems * frac) + int(share_e)
+    if tied:
+        per_token, per_token_params = per_token + tied[0], per_token_params + tied[1]
+        assumptions.append("the file has no output matrix, so a token reads the whole token embedding as one")
     report = {
         "schema": SCHEMA, "prov": "measured", "file": str(Path(path)),
         "format": fmt, "model": label, "tensor_count": len(tensors),
@@ -469,10 +627,20 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recu
         report["recurrent"] = recurrent
         layers = layers - recurrent["layers"] if layers else None  # a recurrent layer keeps a state, not a KV cache
         if recurrent["state_bytes"] is None:
-            unmodeled.append("recurrent state size: the config names no linear_* dimensions")
-    if layers and head_dim:
+            unmodeled.append("recurrent state size: the config names no linear_* dimensions" if fmt != "gguf" else
+                             "recurrent state size: the header does not name its dimensions")
+    if memory:
+        assumptions += memory["assumptions"]
+    if memory and memory["cache"]:
+        banks = memory["cache"]
+        kv = sum(b["bytes_per_token"] for b in banks if "window" not in b)
+        if len(banks) > 1 or banks[0]["reads"] != 1:
+            report["kv_banks"] = banks
+        else:
+            report["attention_flops_per_token"] = banks[0]["flops_per_token"]
+    elif fmt != "gguf" and layers and head_dim:
         # KV assumes an F16 cache (the common runtime default); 2 bytes per element.
-        kv = 2 * dims.get("kv_heads_all_layers", layers * (kv_heads or dims.get("heads") or 0)) * head_dim * 2
+        kv = 2 * layers * (kv_heads or dims.get("heads") or 0) * head_dim * 2
         if not kv:
             kv = None
         else:

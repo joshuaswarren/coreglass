@@ -69,7 +69,7 @@ def _tensors(path):
     """Yield (name, type_label, effective_bits) per tensor, header-only."""
     path = Path(path)
     if path.suffix.lower() == ".gguf" or path.is_file():
-        for t in model_stats.gguf_header(path)["tensors"]:
+        for t in model_stats.gguf_parts(path)["tensors"]:
             spec = model_stats.GGML_TYPES.get(t["type"])
             yield t["name"], (spec[0] if spec else f"ggml:{t['type']}"), _bits(t["type"])
         return

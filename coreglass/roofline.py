@@ -74,6 +74,21 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
 MODEL_SCHEMA = "coreglass/model-roofline/v1"
 
 
+def describe_model(report):
+    """The limits of ``model_bounds`` in a few lines for the terminal."""
+    model, decode, prefill = report["model"], report["decode"], report["prefill"]
+    kv, loop = model.get("kv_bytes_per_token"), model.get("loop")
+    lines = [f"{report['profile']['name']} on {model.get('model') or Path(model['file']).name}: decode {decode['bound']} limit, "
+             f"{decode['tps_ceiling']:.4g} tok/s ceiling; prefill@{report['context']} {prefill['bound']} limit, "
+             f"{prefill['tps_ceiling']:.4g} tok/s",
+             f"{model['weight_bytes'] / 1e9:.3g} GB weights, {model['per_token_bytes'] / 1e9:.3g} GB/token"
+             + (f", KV {kv / 1e3:.4g} KB/token" if kv else "")]
+    if loop:
+        lines.append(f"{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token")
+    lines += [f"assumption: {line}" for line in model.get("assumptions") or []]
+    return "\n".join(lines + [f"unmodeled: {line}" for line in model.get("unmodeled") or []])
+
+
 def model_bounds(profile, stats, context=8192):
     """Roofline bounds derived from a model header, without a GPU.
 
@@ -121,7 +136,8 @@ def model_bounds(profile, stats, context=8192):
     if not stats.get("kv_banks") and stats.get("kv_bytes_per_token") is None:
         dims = stats.get("dims") or {}
         absent = [name for key, name in (("layers", "layers"), ("heads", "heads"), ("head_dim", "head size")) if not dims.get(key)]
-        if absent:
+        states = (stats.get("recurrent") or {}).get("layers")
+        if absent and not (states and states == dims.get("layers")):  # Mamba keeps states and has no KV cache
             model_block["unmodeled"] = [*(model_block.get("unmodeled") or []),
                                         f"KV cache: the header gives no {' or '.join(absent)}, so decode counts no KV traffic"]
     result = {

@@ -148,9 +148,10 @@ class Screens(unittest.TestCase):
             cls.screens = {s["id"]: s["cards"] for s in gui.call(port, "/api/tools")[1]["screens"]}
 
     def test_the_limits_and_the_memory_of_a_model_have_a_screen(self):
-        cards = {c["command"]: c["fields"] for c in self.screens.get("model", [])}
-        self.assertEqual(cards, {"roofline": ["--model", "--gpu", "--context"],
-                                 "xray": ["--context-meter", "--context", "--memory-gb"]})
+        cards = [(c["command"], c["fields"]) for c in self.screens.get("model", [])]
+        self.assertEqual(cards, [("roofline", ["--model", "--gpu", "--context"]),
+                                 ("roofline", ["--gpu", "--flops", "--bytes", "--stages", "--measured-ms"]),
+                                 ("xray", ["--context-meter", "--context", "--memory-gb"])])
 
     def test_the_k_slab_screen_is_there_when_xray_reads_a_k_slab_result(self):
         with tempfile.TemporaryDirectory() as tmp:
