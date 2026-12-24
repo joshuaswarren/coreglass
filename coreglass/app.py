@@ -318,8 +318,7 @@ class App:
                 raise SystemExit(f"no such capture: {p['name']}")
             spec = {"view": view, "capture": str(cap)}
         elif view == "compare":
-            spec = {"view": "compare",
-                    "names": [str(DATA / "captures" / Path(n).name) for n in p["names"].split(",")]}
+            spec = {"view": "compare", "names": p["names"].split(","), "capture_dir": DATA / "captures"}
         elif view == "xray":
             spec = {"view": "xray", "name": str(self._xray_path(p["name"])), "top": _rows(p.get("top"))}
         elif view == "diff":

@@ -468,7 +468,9 @@ class Runs(unittest.TestCase):
                  ("view=diff&before=before.json&after=after.json&gate=5&top=3",
                   "--view diff --before DATA/xray/before.json --after DATA/xray/after.json --gate 5 --top 3"),
                  ("view=run&name=run.jsonl", "--view run --name DATA/captures/run.jsonl"),
-                 ("view=compare&names=run.jsonl,again.jsonl", "--view compare --names DATA/captures/run.jsonl,DATA/captures/again.jsonl"))
+                 ("view=compare&names=run.jsonl,again.jsonl", "--view compare --names DATA/captures/run.jsonl,DATA/captures/again.jsonl"),
+                 ("view=compare&names=elsewhere/run.jsonl%23LLM=before/main,again.jsonl=after/Q4=K",
+                  "--view compare --names DATA/captures/run.jsonl#LLM=before/main,DATA/captures/again.jsonl=after/Q4=K"))
         with stand_ins(), gui.served() as (_, port):
             for folder, names in (("xray", ("before.json", "after.json")), ("captures", [n for n in self.before if n.startswith(("run.", "again."))])):
                 (appmod.DATA / folder).mkdir(exist_ok=True)

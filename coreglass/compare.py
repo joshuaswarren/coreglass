@@ -19,12 +19,14 @@ METRICS = [("decode_tok_s", "Decode", "tok/s", max), ("ttft_ms", "Time to first 
 CHIP = re.compile(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b")
 
 
-def variants(specs, anonymize=False):
+def variants(specs, anonymize=False, *, capture_dir=None):
     """`capture.jsonl[#step][=label]` per spec. Without #step a capture adds every LLM result it has."""
     out, numbers = [], {}
     for spec in specs:
         spec, _, label = spec.partition("=")
         path, _, step = spec.partition("#")
+        if capture_dir is not None:
+            path = str(capture_dir / Path(path).name)
         run = remote.phases(path)
         meta = json.loads(Path(path).read_text().split("\n", 1)[0])["meta"]
         results = [x for x in run["results"] if not step or x["label"] == step]
