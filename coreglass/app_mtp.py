@@ -22,7 +22,9 @@ SCREENS = [
          {"command": "mtp-audit", "title": "Is the head the published one?",
           "about": "Reads the published .gguf file with Range requests: its header and the first bytes of some head "
                    "tensors, never the file. With a local file, a head that differs is a finding. Without one, the "
-                   "address is the model, and its fingerprint can be kept for --expect.",
+                   "address is the model, and its fingerprint can be kept for --expect. The form allows 30 s: the header "
+                   "of a model with a large vocabulary can take longer than the 1 s that the command allows by itself.",
+          "values": {"--budget-s": "30"},
           "fields": ["path", "--url", "--expect", "--block", "--fingerprint", "--samples", "--sample-kib", "--budget-s",
                      "--json"]},
          {"command": "mtp-audit", "title": "Does llama-server draft with it?",
