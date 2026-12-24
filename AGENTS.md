@@ -49,6 +49,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
 | matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |
+| Which `ANEBinaryPoint` settings give a matmul its exact sum, and does the engine apply the setting? | `coreglass ane-binary-point receipt.json` (`--use B` is the setting of your program; exit 1 on findings) |
 | Does a kernel's isolated win show in the whole decode? | `coreglass race-diverge kernel.json decode.json --share F` (two `abab` receipts) |
 | Cost of one GPU stage from runs that repeat it 5 times | `coreglass stage-repeat stages.json` |
 | Buffer placement against L2/SLC sets; L2 eviction policies in ncu output or PTX | `coreglass cache-place FILE` (`.json`, `.csv`, `.ptx`) |
