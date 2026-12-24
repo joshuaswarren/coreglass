@@ -38,6 +38,7 @@
 - The app has an **MTP head** screen for `mtp-audit`, with every option and every
   value of a report: the fingerprints, each head tensor against the published
   one, what the server sent, and where the command places each head tensor.
+  The export-drop card also exposes `--block` for local files without named head tensors.
 - `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
   the Neural Engine's accumulator, and names the settings that give a matmul its
   exact sum. It finds an engine that ignores the setting, a loss at the setting
@@ -233,7 +234,8 @@
   reopened. The eval form shows the at-cap percentage with its classified-run
   denominator and the stop-at-success cost in tokens.
 - X-Ray validates its own AttuneKV, handoff, MoE, Coda and KV checkpoint reports
-  without treating GPU identifiers as numeric counters.
+  without treating GPU identifiers as numeric counters. An edited report that
+  cannot render now shows a diagnostic instead of leaving a different report on screen.
 - The **Receipt types** screen of the app named `guard recompiles --json`,
   `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
   makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses

@@ -335,10 +335,10 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   if(f.kind==='choice'&&!f.many)return `<select ${n}><option value="">${hint}</option>${f.choices.map(c=>`<option ${v===c?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
   // A multiple select sorts by option order and cannot repeat a choice. An append action needs the typed sequence.
-  if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>${f.choices?`<small>Choices (one per line): ${esc(f.choices.join(', '))}</small>`:''}`;
+  if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>${f.choices?`<small class="choices">Choices (one per line): ${esc(f.choices.join(', '))}</small>`:''}`;
   if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${esc(v??'')}</textarea>`;
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
-function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${f.aliases.length?`Also ${esc(f.aliases.join(', '))}. `:''}${esc(f.help)}</small></label>`}
+function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small>${f.aliases.length?`<small class="aliases">Also ${esc(f.aliases.join(', '))}.</small>`:''}</label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
   if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));

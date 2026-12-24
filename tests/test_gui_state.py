@@ -29,9 +29,9 @@ class Rows(HTMLParser):
     def handle_starttag(self, tag, attrs):
         has = dict(attrs)
         if tag == "label":
-            self.row = {"b": "", "small": "", "option": [], "textarea": "", "hint": None, "filled": []}
+            self.row = {"b": "", "small": "", "aliases": "", "choices": "", "option": [], "textarea": "", "hint": None, "filled": []}
         if tag in ("b", "small", "option", "textarea") and self.row is not None:
-            self.at = tag
+            self.at = has.get("class", tag) if tag == "small" else tag
         if tag == "option" and self.row is not None and self.row["option"] is not None:
             self.row["option"].append(["", "selected" in has, has.get("value")])
         if "data-f" in has:
@@ -43,7 +43,7 @@ class Rows(HTMLParser):
         self.typing = "stdin" if has.get("class") == "stdin" else None
 
     def handle_endtag(self, tag):
-        self.at = None if tag == self.at else self.at
+        self.at = None if tag == self.at or tag == "small" and self.at in ("aliases", "choices") else self.at
 
     def handle_data(self, data):
         if self.typing == "stdin" and self.at == "textarea":
@@ -87,9 +87,13 @@ class Shown(unittest.TestCase):
                 name = app_tools.name_of(action)
                 row = shown[command].rows[name]
                 hint = " ".join([row["hint"] or "", *(text for text, _, value in row["option"] if value == "")])
+                choices = (row["choices"].removeprefix("Choices (one per line): ").split(", ") if row["choices"]
+                           else [text for text, _, value in row["option"] if value != ""])
+                aliases = [spelling for spelling in action.option_strings if spelling != name]
                 told = {"is needed": row["b"].endswith(" *") == (bool(action.required) and action.nargs != "*") or " * or " in row["b"],
                         "help": row["small"] == (action.help or "") % {**vars(action), "prog": "coreglass"},
-                        "choices": [text for text, _, value in row["option"] if value != ""] == [str(c) for c in action.choices or ()],
+                        "choices": choices == [str(c) for c in action.choices or ()],
+                        "aliases": row["aliases"] == (f"Also {', '.join(aliases)}." if aliases else ""),
                         "default": action.default in (None, False, []) or callable(action.default) or f"default {action.default}" in hint}
                 wrong += [f"{command} {name}: {what}" for what, right in told.items() if not right]
         self.assertEqual(wrong, [])
