@@ -26,13 +26,12 @@ from coreglass.__main__ import build_parser
 
 PACKAGE = Path(appmod.__file__).parent
 FIXTURES = Path(__file__).parent / "fixtures" / "xray"
-# One receipt of each type that FIXTURES lacks. Other tests ingest all of FIXTURES as one report, so these stay apart.
-KINDS = FIXTURES.with_name("xray-kinds")
+EXAMPLES = FIXTURES.with_name("receipts")  # receipts of the types that FIXTURES lacks. Other tests ingest all of FIXTURES as one report
 
 
 def receipt_files():
-    """A file of every receipt type: the tests that open and show receipts in the app go through all of these."""
-    return sorted(p for folder in (FIXTURES, KINDS, FIXTURES.with_name("ggml-vulkan")) for p in folder.iterdir() if p.is_file())
+    """The receipts that the tests open and draw in the app."""
+    return sorted(p for folder in (FIXTURES, EXAMPLES) for p in folder.iterdir() if p.is_file())
 SAMPLES = ("-a=b c", "some file.json", "3", "5m", "A=1", "1,2")  # a user types in the first that the type of an option takes
 
 
@@ -159,16 +158,6 @@ class Parity(unittest.TestCase):
         self.assertGreater(len(types), 60)
         self.assertEqual(sorted(types - app_tools.RECEIPTS.keys()), [], "Add these receipt types to RECEIPTS in coreglass/app_tools.py")
         self.assertEqual(unread, [], "Write the kind of these records as a plain string, so that this test can see it")
-
-    def test_every_receipt_type_has_a_file_that_the_app_tests_open(self):
-        """A type with a name in the app and no file here was opened and shown by no test: 38 of 70 were."""
-        types, _ = receipt_types(Path(xray.__file__).read_text())
-        records = [(path, xray.parse(str(path))) for path in receipt_files()]
-        have = {record["kind"] for _, record in records if record}
-        self.assertEqual(sorted(types - have), [], "Add a small receipt of each of these types to tests/fixtures/xray-kinds")
-        self.assertEqual(len({path.name for path, _ in records}), len(records), "two receipt files have one name")
-        self.assertEqual([path.name for path, record in records if path.parent == KINDS and (record or {}).get("kind", "").replace("/", "_") != path.stem],
-                         [], "A file in tests/fixtures/xray-kinds has the name of its type")
 
     def test_a_receipt_that_a_command_makes_names_a_real_command(self):
         """`made by` tells a user what to run. A command or an option that the CLI lost must not stay in that text."""

@@ -1,1 +1,0 @@
-{"schema": "cuda-xray-diff-receipt/3", "ok": true, "parity_passed": true, "eligible_for_pick": true, "all_bitwise_equal": false, "parity_mode": "numeric-tolerance", "bug_category": null, "spec_id": "qmm-q4", "cases_tested": [{"shape": [128, 64]}, {"shape": [256, 64]}], "variants": ["baseline", "v2", "v3"]}

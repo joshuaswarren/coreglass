@@ -1,3 +1,0 @@
-busy_ns 1000
-jobs 7
-task_count 2

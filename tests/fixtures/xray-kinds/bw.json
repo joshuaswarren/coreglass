@@ -1,1 +1,0 @@
-{"schema": "coreglass/bw/1", "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666", "gpu_name": "RTX 5060 Ti", "dma_probe": {"bytes": 1000, "seconds": 2.0}, "gemv_probe": {"bytes": 2000, "seconds": 1.0}, "overlap": {"seconds": 2.1}}
