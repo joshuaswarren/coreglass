@@ -449,7 +449,18 @@ class EvalReceiptAndSummary(unittest.TestCase):
             {"finish_reason": "stop", "prompt_tokens": 450, "gen_tokens": 60},
         ])["output_cap"]
         self.assertEqual(block["stop_runs"], 2)
+        self.assertEqual(block["stop_cost_runs"], 1)
         self.assertAlmostEqual(block["stop_success_tokens_mean"], 510)
+
+    def test_unmeasured_stop_cost_is_not_a_measured_zero(self):
+        runs = [{"finish_reason": "stop", "gen_tokens": 5}]
+        unknown = self.output_cap(runs)
+        self.assertEqual(unknown["output_cap"]["stop_cost_runs"], 0)
+        self.assertIn("cost not measured (0 of 1 stop runs measured)", "\n".join(evaluator.summary_lines(unknown)))
+        out = self.output_cap([*runs, {"finish_reason": "stop", "prompt_tokens": 0, "gen_tokens": 0}])
+        block = out["output_cap"]
+        self.assertEqual(block["stop_cost_runs"], 1)
+        self.assertEqual(block["stop_success_tokens_mean"], 0)
 
     def test_a_cap_decided_from_max_tokens_when_the_step_records_no_finish_reason(self):
         block = self.output_cap([
@@ -484,7 +495,7 @@ class EvalReceiptAndSummary(unittest.TestCase):
                                {"finish_reason": "stop", "prompt_tokens": 18, "gen_tokens": 120}])
         text = "\n".join(evaluator.summary_lines(out))
         self.assertIn("output cap: at-cap 1 of 2 (50.0%)", text)
-        self.assertIn("stop-at-success cost 138 tok mean over 1 stop runs", text)
+        self.assertIn("stop-at-success cost 138 tok mean (1 of 1 stop runs measured)", text)
 
     def test_summary_mentions_context_integrity(self):
         scored = evaluator.score_receipts([])
