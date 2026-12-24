@@ -64,6 +64,8 @@ It opens in its own window and drives everything from the keyboard.
 **Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
 tables. **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
 the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+**Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
+frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
 
 Captures and frames live in `~/.local/share/coreglass/`.
 `coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after

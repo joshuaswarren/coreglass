@@ -122,6 +122,13 @@
 
 ### Fixed
 
+- **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
+  it ended the command with SIGTERM, so the command did none of the work that it
+  does after Ctrl-C: `live` did not print what it recorded, and `ledger run`
+  did not run `quiet_clear`, so the Mac that it reserved stayed reserved. A
+  command that is still running after 150 s is killed. The button reads
+  **Kill** while the command finishes, and ends it at once. When the app closes,
+  each running command gets 10 s.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
