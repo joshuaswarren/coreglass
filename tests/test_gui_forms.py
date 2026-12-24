@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import test_app_dead_ends as dead
 import test_gui_parity as gui
 from coreglass import app_screens, app_tools, apppage, theme
 from coreglass.__main__ import build_parser
@@ -199,6 +200,55 @@ class TheTestItself(unittest.TestCase):
         with mock.patch.object(apppage, "JS", apppage.JS.replace("${rest.length?`<details", "${0?`<details")):
             page = on_the_page(build_parser(), [])
         self.assertIn(["--diff", "--counter-gate", "--top"], [shown for cards in page["screens"] for shown in cards])
+
+
+class Targets(unittest.TestCase):
+    """An option that takes a target offers the targets of the page. In a shell, `coreglass hosts` lists them."""
+
+    BAD = "<img src=x onerror=alert(1)>"
+
+    def fields(self):
+        return {(c["command"], f["name"]): f for g in app_tools.catalog(build_parser()) for c in g["commands"] for f in c["fields"]}
+
+    def test_each_option_that_takes_one_target_is_marked_and_no_other(self):
+        """There is no list of options here: the help of an option says that it takes a name of hosts.toml."""
+        fields = self.fields()
+        said = {key for key, f in fields.items() if re.search(r"hosts\.toml (name|target)", f["help"]) and not f["many"]}
+        marked = {key for key, f in fields.items() if f["target"]}
+        self.assertEqual(marked, said)
+        self.assertLessEqual({("ane-energy", "--host"), ("run", "host"), ("live", "host"), ("doctor", "target"), ("eval", "--host")}, marked)
+        self.assertEqual({f["kind"] for f in fields.values() if f["target"]}, {"text"})
+
+    def test_an_option_that_is_no_target_is_not_marked_for_its_name(self):
+        fields = self.fields()
+        for key in (("ingest-lab", "--ane-host"), ("ingest-lab", "--host-profile"), ("ledger run", "--only")):
+            with self.subTest(key):
+                self.assertFalse(fields[key]["target"])  # a name of a record, a folder, and a list that has one name on each line
+
+    @needs_node
+    def test_the_control_of_a_target_offers_the_targets_of_the_page(self):
+        fields = self.fields()
+        energy = [f for (command, _), f in fields.items() if command == "ane-energy"]
+        rows = [{"name": "desk", "ssh": "desk", "blockers": [], "cautions": [], "turn": False, "ane": False,
+                 "preflight": {"reachable": True, "model": "Apple M1 Max", "arch": "aarch64", "load1": 0.1, "stats": [], "mlx_python": "", "accel": []}},
+                {"name": self.BAD, "ssh": "spare", "blockers": [], "cautions": [], "turn": False, "ane": False, "preflight": {"reachable": False}},
+                {"name": "local", "ssh": "local", "blockers": [], "cautions": [], "turn": False, "ane": False,  # a machine that names no model
+                 "preflight": {"reachable": True, "model": "", "arch": "x86_64", "load1": 0.1, "stats": [], "mlx_python": "", "accel": []}}]
+        menu = {"groups": [{"group": "g", "commands": [{"command": "ane-energy", "help": "", "stdin": False, "fields": energy}]}],
+                "screens": [], "receipts": [], "files": []}
+        (before, offered, form), = dead.page(
+            f"menu={json.dumps(menu)};const before=part('#targets').innerHTML;hosts={json.dumps(rows)};renderHosts();showTool(0,0);"
+            "return [before,part('#targets').innerHTML,part('#stage').innerHTML]")
+        self.assertEqual(before, "")
+        self.assertEqual(re.findall(r'<option value="([^"]*)"(?: label="([^"]*)")?>', offered),
+                         [("desk", "M1 Max"), (self.BAD.replace("<", "&lt;").replace(">", "&gt;"), "offline"), ("local", "")])
+        self.assertNotIn('label=""', offered)
+        self.assertNotIn("<img", offered)
+        lists = {name: found for found, name in re.findall(r'<input (?:inputmode="decimal"|list="(\w+)"|) data-f="([^"]*)"', form)}
+        self.assertEqual(lists["--host"], "targets")
+        self.assertEqual((lists["path"], lists["--save"]), ("files", "files"))  # a file keeps the list of files
+        self.assertEqual(lists["--seconds"], "")  # a number has none
+        self.assertNotIn("--run", lists)  # a command line is a box of several lines
 
 
 if __name__ == "__main__":

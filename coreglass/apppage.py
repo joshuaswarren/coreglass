@@ -114,7 +114,7 @@ BODY = """
 <div class="sec"><h3>Captures</h3><span class="hint">↑ ↓</span></div><div id="caps"></div>
 <div class="sec"><h3>X-Ray</h3><button class="mini" title="list the receipt types that X-Ray reads" onclick="showReceipts()">types</button><button class="mini" title="read the receipt folder again" onclick="loadXray()">refresh<kbd>x</kbd></button></div><div id="xrays"></div>
 <div class="sec"><h3>Hawkeye</h3><button class="mini" title="read the kernel matrix again" onclick="loadHawkeye()">refresh<kbd>k</kbd></button></div><div id="hawkeyes"></div>
-</aside><section id="stage"></section></div><datalist id="files"></datalist>
+</aside><section id="stage"></section></div><datalist id="files"></datalist><datalist id="targets"></datalist>
 <div id="splash"><div><div class="sun"></div><div class="mark">Coreglass</div></div></div>
 <div id="help" hidden onclick="toggleHelp()"><div class="card"><span class="mark">Keys</span><dl>
 <dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>pick a target</dd><dt><kbd>l</kbd></dt><dd>watch the target live</dd>
@@ -149,7 +149,10 @@ function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflig
   <div class="hx">ANE ${p.stats.includes('ane_stats')?'stats ✓':(p.accel||[]).some(d=>d.startsWith('ane'))?'driver, no stats':'–'} · ANE probe ${h.ane?'✓':'–'}</div>`:''}
   ${busy?`<div class="why">${esc(h.blockers[0])}</div>`:h.turn&&p.gpu_lock_held?`<div class="hx">GPU in use; Run waits for its turn</div>`:h.cautions.length?`<div class="hx">${esc(h.cautions[0])}</div>`:''}
   <div class="hb"><button title="watch this target live, as coreglass live does" onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>
-  <button class="primary" title="capture this target while the built-in probe runs, as coreglass run does" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('')}
+  <button class="primary" title="capture this target while the built-in probe runs, as coreglass run does" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('');
+  // a form whose option takes a target offers these names. Another name can be typed: an ssh alias is a target too
+  $('#targets').innerHTML=hosts.map(h=>{const what=h.preflight.reachable?(h.preflight.model||'').replace(/^Apple /,''):'offline';
+    return `<option value="${esc(h.name)}"${what?` label="${esc(what)}"`:''}>`}).join('')}
 async function loadCaps(){const d=await api('/api/captures');caps=d.error?[]:d;renderCaps();if(d.error)$('#caps').innerHTML=whyNot(d.error)}
 function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" title="open this capture: its phases, its results and its frames" role="button" tabindex="0" onclick="pickCap(${i})">
   <div class="cn">${esc(c.name.replace(/\.jsonl$/,''))}</div><div class="cm">${esc(c.when)} · ${esc(c.host)}${c.seconds?` · ${c.seconds}s`:''}</div>
@@ -333,7 +336,7 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
   if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>`;
   if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${esc(v??'')}</textarea>`;
-  return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
+  return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':f.target?'list="targets"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
 function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
   if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
