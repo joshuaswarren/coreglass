@@ -216,7 +216,10 @@ def _matmul(doc, use, max_error, findings):
         overflow = sum(not math.isfinite(v) for v in out)
         # The outputs that are left after an overflow say nothing about the error of the matmul.
         error = None if overflow else math.dist(out, reference) / norm
-        rows[b] = {"b": b, "error": error, "times_floor": error / floor if floor and not overflow else None, "overflow": overflow,
+        if error is not None and not math.isfinite(error):
+            raise ValueError(f"{at}.out: too far from the reference to give an error")
+        times = error / floor if floor and not overflow else math.inf  # a floor near 0 gives no finite ratio either
+        rows[b] = {"b": b, "error": error, "times_floor": times if math.isfinite(times) else None, "overflow": overflow,
                    "lost": sum(v == 0 != r for v, r in zip(out, rounded, strict=True))}
     if max_error is not None:
         run = rows.get(use)

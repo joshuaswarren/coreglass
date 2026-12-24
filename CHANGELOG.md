@@ -156,6 +156,15 @@
 
 ### Fixed
 
+- The receipt checks end the same as text and with `--json`, which the app ticks.
+  `b-sweep` refused to print its finding as JSON when two outputs were too far
+  apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost
+  nothing. `ane-energy` refuses a window that is too short to give a power.
+- JSON that is nested too deep to read is exit 2 with a message. It was a
+  traceback with exit 1, which a gate reads as a finding. The same holds for a
+  number of samples in `hard-strata` that is too large.
+- `hard-strata`, `mtp-audit`, `budget-cdf` and the other commands with `--emit`
+  that share their code refuse to print `Infinity` or `NaN`, which is not JSON.
 - A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
   form was scrolled down could be an empty page in the app. Each view opens at
   its top now.

@@ -18,6 +18,7 @@ or the counter of this chip does not move. Standard library only.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -157,6 +158,8 @@ def _engine(rows, patterns, seconds):
         if unit not in UNITS:
             raise ValueError(f"channel {name}: unknown unit {unit!r}, expected {', '.join(UNITS)}")
     joules = sum(change * UNITS[unit] for _, unit, change in found)
+    if not math.isfinite(joules / seconds):
+        raise ValueError(f"seconds: {seconds:g} is too short to give the power of {found[0][0]}")
     return {"joules": joules, "watts": joules / seconds, "step_joules": max(UNITS[unit] for _, unit, _ in found),
             "channels": [{"name": name, "joules": change * UNITS[unit]} for name, unit, change in found]}
 

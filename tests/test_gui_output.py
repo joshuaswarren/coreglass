@@ -19,6 +19,7 @@ import test_app_checks as tac
 import test_b_sweep as tbs
 import test_budget_cdf as tbc
 import test_gui_forms as forms
+import test_hard_strata as ths
 import test_gui_parity as gui
 from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, b_sweep, batch_parity, budget_cdf, requant_audit, tco, tco_diff
 from coreglass import theme, xray
@@ -66,7 +67,8 @@ def xray_change():
 
 
 def views():
-    """{schema of a view in RENDER: (reports, the function that prints a report)}."""
+    """{schema of a report: (reports, the function that prints a report)}. Each view in RENDER is here. `hard-strata` has
+    none, and the page shows its report as tables."""
     lost_token = tac.tbp.mixed(a={"tokens": tac.moved(tac.tbp.A, 4), "logprobs": [-1.0] * 12})
     return {
         "coreglass/ane-binary-point-report": ([ane_binary_point.check(tab.receipt(*tab.means()), use=use) for use in (6, 31)],
@@ -81,6 +83,8 @@ def views():
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
         "coreglass/tco": ([tco_report()], lambda r: "\n".join(map(tco.summary_line, r["rows"]))),
         "coreglass/tco-diff": ([tco_change()], tco_diff.markdown),
+        "coreglass/hard-strata": ([ths.hard_strata.analyze(doc) for doc in (ths.PAPER, ths.doc(("easy", 90, 88), ("hard", 0, 20)))],
+                                  ths.hard_strata.describe),
         "coreglass/xray-diff": ([xray_change()], xray.diff_markdown),
         "coreglass/xray-report": ([xray.ingest([files[0]]) for files in examples().values()], xray.markdown),
     }
