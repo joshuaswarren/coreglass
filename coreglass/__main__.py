@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -503,6 +503,10 @@ def _preflight_cmd(args):
         elif args.command == "bench-receipt":
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "ane-binary-point":
+            report = ane_binary_point.inspect(args.path, use=args.use)
+            message = ane_binary_point.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "attn-grad":
             report = attn_grad.inspect(args.path, tol=args.tol)
@@ -2136,7 +2140,14 @@ def build_parser():
                           "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
-    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa):
+    abp = sub.add_parser("ane-binary-point", help="which ANEBinaryPoint settings of the Neural Engine's accumulator give a "
+                                                  "matmul its exact sum, and is the setting applied? (Workbook #334); "
+                                                  "exit 1 on findings")
+    abp.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/ane-binary-point/v1 receipt")
+    abp.add_argument("--use", type=int, metavar="B",
+                     help="the fractional bits that your program sets (4 to 31), instead of `use` in the receipt: an "
+                          "output that is not the exact sum there is a finding")
+    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa, abp):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 

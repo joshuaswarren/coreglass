@@ -4,6 +4,12 @@
 
 ### Added
 
+- `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
+  the Neural Engine's accumulator, and names the settings that give a matmul its
+  exact sum. It finds an engine that ignores the setting, a loss at the setting
+  in use, and a K order that changes the sum. The app has it on the **ANE
+  accumulator** screen. The limits are modeled from what ane-native documents
+  for an M4.
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.
