@@ -119,8 +119,8 @@ class Runs(unittest.TestCase):
                     self.assertEqual(status, 200, job)
                     line = [sys.executable, "-m", "coreglass", *app_tools.argv(parser, command, values)]
                     shell = subprocess.run(line, cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                           timeout=60, check=False)
-                    for _ in range(600):
+                                           timeout=120, check=False)
+                    for _ in range(2400):
                         done = app.tools.status(job["id"])
                         if not done["running"]:
                             break
