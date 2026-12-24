@@ -9,7 +9,9 @@
   exact sum. It finds an engine that ignores the setting, a loss at the setting
   in use, and a K order that changes the sum. The app has it on the **ANE
   accumulator** screen. The limits are modeled from what ane-native documents
-  for an M4.
+  for an M4, and an M1 was measured to agree. It knows that products that
+  overflow in both directions give 0, and it compares a whole matmul with
+  double precision (`--max-error`).
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.
@@ -17,8 +19,9 @@
 - `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
   from the IOReport counters of macOS, without root, for a window or for a
   command. An engine without a counter is not captured, never 0. `--expect-ane`
-  makes work that used no ANE energy a finding. The app has an **Energy by
-  engine** screen for it.
+  makes work that used no ANE energy a finding. It also reads how much the
+  Neural Engine read and wrote, in DRAM and on the fabric. The app has an
+  **Energy by engine** screen for it.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
