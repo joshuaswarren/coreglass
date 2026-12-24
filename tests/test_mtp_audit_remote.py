@@ -575,6 +575,8 @@ class ServerCommandTest(Case):
                                  ("llama-server -ot", "-ot has no value"), ("llama-server -ot blk=", "'blk=' is not PATTERN=DEVICE"),
                                  ("llama-server -ot a=CPU,b", "'b' is not PATTERN=DEVICE"),
                                  ("llama-server --n-cpu-moe many", "--n-cpu-moe many is not a whole number"),
+                                 # a digit to str.isdigit: the reason was "invalid literal for int() with base 10"
+                                 ("llama-server --n-cpu-moe ²", "--n-cpu-moe ² is not a whole number"),
                                  ("llama-server --spec-type=draft-mtp", "llama-server does not start with --spec-type=draft-mtp"),
                                  ("llama-server --spec-type draft-mtp -md d.gguf -ncmoed x", "-ncmoed x is not a whole number")):
             with self.subTest(command), self.assertRaisesRegex(ValueError, f"--server-cmd: .*{re.escape(message)}"):

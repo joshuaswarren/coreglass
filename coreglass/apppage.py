@@ -283,7 +283,7 @@ function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(
   ${xTable('compile',['target','label','value','unit','prov','note','tool','source'],
     (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),esc(c.tool||''),srcCell(c.src)]))}
   ${kernelTable(r.kernels)}
-  ${noRows(r,['attribution','headroom','compile','kernels'],'No measurement was read from this file. Receipt types, next to X-Ray, lists the files that can be read.')}
+  ${noRows(r,['flags','attribution','headroom','compile','kernels'],'No measurement was read from this file. Receipt types, next to X-Ray, lists the files that can be read.')}
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));

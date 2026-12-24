@@ -57,7 +57,10 @@ _NUM = (int, float)
 
 def _is_num(v):
     """A finite JSON number; bool is an int subclass and NaN/inf are not JSON."""
-    return isinstance(v, _NUM) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, _NUM) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # JSON has whole numbers of any size. The readers print and compare a number as a float
+        return False
 
 
 def _is_int(v):
@@ -149,6 +152,8 @@ def attribution_row(findings, row, path):
                  f"tool_kind {kind!r} does not start with tool_name {name!r} + ':'")
     _optional(findings, row, "note", path,
               lambda v, p: _field(findings, {"note": v}, "note", path, kinds=_STR_ANY))
+    for key in ("counter", "scope"):  # --diff pairs the rows of a kernel counter by these
+        _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
     modeled = row.get("tco")
     if modeled is not None:
         if not isinstance(modeled, dict):
@@ -195,6 +200,9 @@ def timeline_row(findings, row, path):
         _finding(findings, path, f"expected a timeline object, got {type(row).__name__}")
         return
     _field(findings, row, "track", path, kinds=_STR)
+    for key in ("spans", "busy_ms", "wall_ms", "busy_pct", "median_us", "p99_us"):
+        if key not in row:  # the tables read each of them, and show a null as "not measured"
+            _finding(findings, f"{path}.{key}", f"missing key {key!r} (null when it was not measured)")
     for key in ("spans",):
         _optional(findings, row, key, path,
                   lambda v, p: _field(findings, {key: v}, key, path, kinds=_INT))
@@ -254,6 +262,8 @@ def kernel_row(findings, row, path):
         return
     for key in ("kernel", "src"):
         _field(findings, row, key, path, kinds=_STR)
+    for key in ("tool_kind", "ident"):  # --diff pairs the kernels of two reports by these
+        _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
     counters = _field(findings, row, "counters", path, kinds=_OBJECT)
     for key, value in (counters if isinstance(counters, dict) else {}).items():
         if key not in kernel_counters.COUNTERS:
@@ -349,6 +359,8 @@ def report_findings(report, *, path="$"):
             continue
         for i, row in enumerate(rows):
             _ROWS[key](findings, row, f"{path}.{key}[{i}]")
+            if key in ("timeline", "compile") and isinstance(row, dict):  # build_report names the tool of each row
+                _field(findings, row, "tool", f"{path}.{key}[{i}]", kinds=_STR)
     waterfall = _optional(findings, report, "waterfall", path,
                           lambda v, p: _field(findings, {"waterfall": v}, "waterfall", path, kinds=_LIST))
     for i, row in enumerate(waterfall or []):
@@ -431,11 +443,24 @@ def _tco_block(findings, report, path):
                          f"expected a finite number or null, got {mult!r}")
 
 
+def _rows(holder, key):
+    """The list under `key`. A section of another type has its finding from the check of that section."""
+    rows = holder.get(key) if isinstance(holder, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def _key(*parts):
+    """`parts` as the key of a set or a dict. A part that is no text or number is an error of its own check, and cannot
+    be a key as it is."""
+    return tuple(part if isinstance(part, (str, int, float, type(None))) else repr(part) for part in parts)
+
+
 def _cross_checks(findings, report):
-    """Invariants that span report sections."""
+    """Invariants that span report sections. They read a report that the checks above may have refused, so a section or
+    a field of another type than expected is left out here."""
     rows = [r for key in ("attribution", "headroom", "timeline", "compile")
-            for r in report.get(key) or [] if isinstance(r, dict)]
-    known = set(report.get("sources") or [])
+            for r in _rows(report, key) if isinstance(r, dict)]
+    known = {src for src in _rows(report, "sources") if isinstance(src, str)}
     if known:
         for i, row in enumerate(rows):
             src = row.get("src")
@@ -445,12 +470,12 @@ def _cross_checks(findings, report):
     # build_report lists exactly the prov=modeled rows under evidence.inferences,
     # keyed by the row's `tool` (the tool:kind flavor on attribution and headroom
     # rows, the bare name on timeline and compile rows).
-    modeled = {(r.get("tool"), r.get("label"))
+    modeled = {_key(r.get("tool"), r.get("label"))
                for r in rows if r.get("prov") == "modeled"}
-    for i, inf in enumerate((report.get("evidence") or {}).get("inferences") or []):
+    for i, inf in enumerate(_rows(report.get("evidence"), "inferences")):
         if not isinstance(inf, dict):
             continue
-        key = (inf.get("tool"), inf.get("label"))
+        key = _key(inf.get("tool"), inf.get("label"))
         if key not in modeled:
             _finding(findings, f"$.evidence.inferences[{i}]",
                      f"inference {key!r} is not a prov=modeled row in the report")
@@ -459,11 +484,11 @@ def _cross_checks(findings, report):
     # different files is two receipts agreeing (perf-stat repeat runs do this), so
     # the source is part of the key. Advisory only.
     seen = {}
-    for i, row in enumerate(report.get("attribution") or []):
+    for i, row in enumerate(_rows(report, "attribution")):
         if not isinstance(row, dict):
             continue
-        key = (row.get("component"), row.get("label"), row.get("tool_kind") or row.get("tool"),
-               row.get("src"))
+        key = _key(row.get("component"), row.get("label"), row.get("tool_kind") or row.get("tool"),
+                   row.get("src"))
         if key in seen and row.get("unit") == seen[key][1]:
             _finding(findings, f"$.attribution[{i}]",
                      f"duplicate attribution key {key!r} with the same unit "

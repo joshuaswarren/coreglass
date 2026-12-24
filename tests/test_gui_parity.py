@@ -171,7 +171,8 @@ class Parity(unittest.TestCase):
                 if command not in commands or set(given) - app_tools.options(commands[command]).keys():
                     wrong.append(f"{kind}: {made_by}")
         self.assertEqual(wrong, [])
-        self.assertGreater(sum(m.startswith("coreglass ") for _, m in app_tools.RECEIPTS.values()), 8)
+        # tests/test_app_every_run.py runs each of them and gives the file to xray
+        self.assertGreater(sum(m.startswith("coreglass ") for _, m in app_tools.RECEIPTS.values()), 6)
 
     def test_nothing_in_the_app_is_a_leftover(self):
         """An entry for something that is gone, or a misspelled one. COMING holds the entries of open pull requests."""

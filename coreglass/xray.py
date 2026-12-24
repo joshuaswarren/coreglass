@@ -166,6 +166,7 @@ are `measured`.
 """
 
 import bisect
+import contextlib
 import json
 import math
 import re
@@ -5761,6 +5762,34 @@ def load_report(path):
                              f"(`coreglass xray --validate {p}` checks it)")
         return d
     return ingest([p])
+
+
+@contextlib.contextmanager
+def reading(*paths):
+    """Around the code that reads the reports that `load_report` made of `paths`.
+
+    A reader takes a report as `build_report` makes it. A saved report can be cut or edited, and then the reader fails at
+    the row that is not so, with a KeyError, a TypeError or the like. Such a failure ends here with the reason, when
+    `--validate` finds an error in the saved report. When it finds none, the failure is an error of the reader and stays
+    one, with its traceback."""
+    try:
+        yield
+    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as exc:
+        from coreglass import xray_schema  # it imports this module
+        for path in dict.fromkeys(map(str, paths)):
+            try:
+                saved = json.loads(Path(path).read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(saved, dict) or saved.get("schema") != REPORT_SCHEMA:
+                continue
+            errors = [f for f in xray_schema.report_findings(saved) if f["severity"] == xray_schema.ERROR]
+            if errors:
+                count = "1 error" if len(errors) == 1 else f"{len(errors)} errors"
+                raise SystemExit(f"{path}: this saved xray report could not be read ({type(exc).__name__}: {exc}). "
+                                 f"`coreglass xray --validate {path}` finds {count} in it, the first at "
+                                 f"{errors[0]['path']}: {errors[0]['message']}") from exc
+        raise
 
 # Time-ish units where an increase is a regression; rate units where an
 # increase is an improvement. Anything else gets the neutral "changed".
