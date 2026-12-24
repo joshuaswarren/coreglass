@@ -9,11 +9,14 @@ import json
 import math
 import mimetypes
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import traceback
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -86,6 +89,7 @@ class App:
             except Exception as e:  # surface any failure in the UI instead of a dead thread
                 self.error = f"{type(e).__name__}: {e}"
                 self.say(self.error)
+                traceback.print_exc()  # the page has the reason; where it happened is in the output of the app
             finally:
                 with self.lock:
                     if failed or self.mode not in ("live", "replay"):
@@ -114,6 +118,8 @@ class App:
                                             cancel=cancel, wait=600))
 
     def start_replay(self, capture):
+        if not (DATA / "captures" / Path(capture).name).is_file():  # else it waits 30 s and blames the sampler
+            raise SystemExit(f"no such capture: {Path(capture).name}")
         self._begin("replay", Path(capture).stem)
         self.capture, cancel = Path(capture).name, self.cancel
         path = DATA / "captures" / self.capture
@@ -181,12 +187,19 @@ class App:
 
     def build(self, capture, reference=True, anonymize=False):
         path = DATA / "captures" / Path(capture).name
+        if not path.is_file():
+            raise SystemExit(f"no such capture: {path.name}")
         inputs = (["reference"] if reference else []) + [str(path)]
         return build.build(inputs, DATA / "out" / path.stem, anonymize=anonymize, theme_name=self.theme_name)
 
     def compare(self, names, anonymize=False):
         """One capture: its engines side by side. Several: the same step from each (prefer `LLM`)."""
         paths = [DATA / "captures" / Path(n).name for n in names]
+        for p in paths:
+            if not p.is_file():
+                raise SystemExit(f"no such capture: {p.name}")
+        if len(set(paths)) < len(paths):
+            raise SystemExit("a capture is in the comparison twice")
         specs = [str(p) for p in paths]
         if len(paths) > 1:
             steps = [{r["label"] for r in remote.phases(p)["results"]} for p in paths]
@@ -194,13 +207,14 @@ class App:
             if not common:
                 raise SystemExit("the marked captures share no LLM step")
             step = "LLM" if "LLM" in common else sorted(common)[0]
-            stamps = [p.stem.rsplit("-", 1)[-1] for p in paths]
-            specs = [f"{p}#{step}={s[9:11]}:{s[11:13]}Z run" for p, s in zip(paths, stamps)]
+            specs = [f"{p}#{step}={label}" for p, label in zip(paths, run_labels(paths, anonymize))]
         out = DATA / "out" / ("compare-" + "-".join(p.stem.rsplit("-", 1)[-1] for p in paths))
         r = compare.compare(specs, out, png=build.browser() is not None, anonymize=anonymize,
                             theme_name=self.theme_name)
         rel = out.relative_to(DATA)
-        return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None}
+        # `coreglass compare` leaves the numbers next to the image; the page links them
+        return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None,
+                "json": f"/{rel}/compare.json", "md": f"/{rel}/compare.md"}
 
     # -- tools -------------------------------------------------------------------------------
     def tools_menu(self):
@@ -209,7 +223,9 @@ class App:
         files = [p for d in ("xray", "captures", "tools") for p in (DATA / d).glob("*") if p.is_file()]
         return {"groups": menu, "screens": app_screens.screens({c["command"] for g in menu for c in g["commands"]}),
                 "receipts": app_tools.receipts(Path(xray.__file__).read_text()),
-                "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder)}
+                "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder),
+                # a command that a signal ended has the number of the signal as its exit code, below zero
+                "signals": {str(int(s)): s.name for s in signal.Signals}}
 
     # -- x-ray receipts ----------------------------------------------------------------------
     def _xray_path(self, name):
@@ -291,21 +307,53 @@ class App:
             spec = {"view": "compare",
                     "names": [str(DATA / "captures" / Path(n).name) for n in p["names"].split(",")]}
         elif view == "xray":
-            spec = {"view": "xray", "name": str(self._xray_path(p["name"]))}
+            spec = {"view": "xray", "name": str(self._xray_path(p["name"])), "top": _rows(p.get("top"))}
         elif view == "diff":
             spec = {"view": "diff",
                     "before": str(self._xray_path(p["before"])),
                     "after": str(self._xray_path(p["after"])),
                     "gate": float(p["gate"]) if p.get("gate") else None,
-                    "counter_gate": float(p["counter_gate"]) if p.get("counter_gate") else None}
+                    "counter_gate": float(p["counter_gate"]) if p.get("counter_gate") else None,
+                    "top": _rows(p.get("top"))}
         else:
             raise SystemExit(f"export: unknown view {view!r}")
         fmt = p.get("fmt", "svg")
-        if fmt not in ("svg", "png"):  # fmt lands in the output path: only real formats
+        if fmt not in ("svg", "png", "json", "md"):  # fmt lands in the output path: only real formats
             raise SystemExit(f"export: unknown fmt {fmt!r}")
         out = DATA / "out" / f"{view}-{datetime.now():%Y%m%d-%H%M%S}.{fmt}"
+        if fmt in ("json", "md"):
+            out.write_text(self.receipt_text(view, p, fmt), encoding="utf-8")
+            return {fmt: "/out/" + out.name, "file": str(out)}
         return {k: "/out/" + Path(v).name for k, v in
                 export.export(spec, out, theme_name=self.theme_name).items()}
+
+    def receipt_text(self, view, p, fmt):
+        """An X-Ray report or diff as the text that the CLI writes: `xray RECEIPT --json` or its Markdown, and
+        `xray --diff BEFORE AFTER` or its `--compare` table. A gate that the page judged is in the JSON as on the page,
+        and under the table in the words of the CLI."""
+        if view == "xray":
+            report = self.xray_report(p["name"])
+            text = json.dumps(_jsonable(report), indent=1, allow_nan=False) if fmt == "json" else xray.markdown(report)
+            return text if text.endswith("\n") else text + "\n"
+        if view != "diff":
+            raise SystemExit(f"export: the {view} view has no {fmt} file. The views of a receipt and of a diff have one")
+        d = self.xray_diff(p["before"], p["after"], _rows(p.get("top")),
+                           float(p["gate"]) if p.get("gate") else None,
+                           float(p["counter_gate"]) if p.get("counter_gate") else None)
+        if fmt == "json":
+            return json.dumps(_jsonable(d), indent=1, allow_nan=False) + "\n"
+        gate, counter = d.pop("gate", None), d.pop("counter_gate", None)
+        said = []
+        if gate:
+            worst = gate["worst"]
+            said.append(f"ci-gate: '{worst['row'].get('label')}' regressed {worst['pct']:.1f}% of its "
+                        f"{worst['row'].get('unit')} baseline (threshold {gate['threshold']}%)" if gate["tripped"]
+                        else f"ci-gate: clear at {gate['threshold']}%")
+        if counter:
+            said.append(f"counter-gate: {counter['why']}" if counter["tripped"]
+                        else f"counter-gate: clear at {counter['threshold']}%")
+        text = xray.diff_markdown(d)
+        return text + ("" if text.endswith("\n") else "\n") + "".join(f"\n{line}\n" for line in said)
 
     # -- hawkeye matrix ---------------------------------------------------------------------
     def hawkeye_matrix(self):
@@ -341,6 +389,68 @@ class App:
         return hawkeye.check_cell(chip, strategy, p)
 
 
+STAMPED = re.compile(r"(.+)-(\d{8})T(\d\d)(\d\d)(\d\d)Z")
+
+
+def run_labels(paths, anonymize=False):
+    """The name of each capture in a comparison of runs: the time of the run. Two runs of one minute, or of two targets
+    at one time, get as much more as tells them apart. An anonymized frame gets no name of a target or of a file."""
+    stamps = [STAMPED.fullmatch(p.stem) for p in paths]
+
+    def label(i, detail):
+        if not stamps[i]:
+            return f"run {i + 1}" if anonymize else paths[i].stem
+        host, day, hh, mm, ss = stamps[i].groups()
+        return [f"{hh}:{mm}Z run", f"{hh}:{mm}:{ss}Z run", f"{day[4:6]}-{day[6:]} {hh}:{mm}:{ss}Z run",
+                f"run {i + 1}" if anonymize else f"{host} {day[4:6]}-{day[6:]} {hh}:{mm}:{ss}Z"][detail]
+    for detail in range(4):
+        labels = [label(i, detail) for i in range(len(paths))]
+        if len(set(labels)) == len(labels):
+            break
+    return labels
+
+
+def _rows(text):
+    """--top of `xray --diff` and of `export`: a whole number of 1 or more, or nothing for the default."""
+    if not text:
+        return None
+    if not text.strip().isdecimal() or int(text) < 1:
+        raise ValueError(f"the number of rows must be a whole number of 1 or more, not {text!r}")
+    return int(text)
+
+
+class _Query(dict):
+    """The values of a request. A value that the request lacks is named as such. A KeyError from deeper code is a
+    failure of the app, and is not reported as a missing value."""
+    def __missing__(self, name):
+        raise _Missing(name)
+
+
+class _Missing(KeyError):
+    pass
+
+
+def _answers(serve):
+    """`serve` with an answer for every failure. Without one the page waits, or says that the app does not answer, and the
+    reason is nowhere. The page gets the reason, and the output of the app gets the place."""
+    def answered(self, *args):
+        try:
+            return serve(self, *args)
+        except ConnectionError:  # the page went away
+            raise
+        except _Missing as e:
+            self.json({"error": f"missing value: {e}"}, 400)
+        except SystemExit as e:  # the reason that a command of the CLI gives; in a request it would end the thread in silence
+            self.json({"error": str(e)}, 400)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                self.json({"error": f"the app failed: {type(e).__name__}: {e}", "crash": True}, 500)
+            except OSError:  # a part of an answer was sent already
+                pass
+    return answered
+
+
 def _jsonable(o):
     """Strict-JSON copy: non-finite floats (a gate trip on a zero baseline is
     an infinite percent) become None so the body parses in a real browser."""
@@ -367,7 +477,7 @@ def handler(app):
 
         def do_GET(self):
             url = urlparse(self.path)
-            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            q = _Query({k: v[0] for k, v in parse_qs(url.query).items()})
             path = url.path
             if path == "/":
                 return self.send_body(apppage.render(app.palette()), "text/html; charset=utf-8")
@@ -416,7 +526,7 @@ def handler(app):
                 if q.get("before") is None or q.get("after") is None:
                     return self.json({"error": "missing query params: before, after"}, 400)
                 try:
-                    top = int(q["top"]) if q.get("top") else None
+                    top = _rows(q.get("top"))
                     gate = float(q["gate"]) if q.get("gate") else None
                     counter_gate = float(q["counter_gate"]) if q.get("counter_gate") else None
                     return self.json(app.xray_diff(q["before"], q["after"], top, gate, counter_gate))
@@ -427,14 +537,16 @@ def handler(app):
                     return self.send_error(403)
                 try:
                     return self.json(app.export(q["view"], q))
-                except KeyError as e:
+                except _Missing as e:
                     return self.json({"error": f"missing query param: {e}"}, 400)
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
             if path.startswith("/out/"):
                 f = (DATA / unquote(path)[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
-                    return self.send_body(f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+                    kind = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+                    # the files are UTF-8; a text without a charset shows "·" and "→" as two wrong letters
+                    return self.send_body(f.read_bytes(), kind + "; charset=utf-8" if kind.startswith("text/") else kind)
             self.send_error(404)
 
         def _loopback_only(self):
@@ -459,17 +571,20 @@ def handler(app):
             data = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("expected a JSON object")
-            return data
+            return _Query(data)
 
         def run_tool(self):
             form = self.body()
-            self.json(app.tools.start(form["command"], form.get("values") or {}, form.get("stdin") or ""))
+            values, stdin = form.get("values") or {}, form.get("stdin") or ""
+            if not isinstance(form["command"], str) or not isinstance(values, dict) or not isinstance(stdin, str):
+                raise ValueError("expected a command and an input of text, and the values as a JSON object")
+            self.json(app.tools.start(form["command"], values, stdin))
 
         def do_POST(self):
             if self._loopback_only():
                 return self.send_error(403)
             url = urlparse(self.path)
-            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            q = _Query({k: v[0] for k, v in parse_qs(url.query).items()})
             actions = {
                 "/mark": lambda: self.post_mark(),
                 "/api/live": lambda: (app.start_live(q["host"]), self.json(app.state())),
@@ -483,6 +598,7 @@ def handler(app):
                 "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
                 "/api/tools/run": self.run_tool,
                 "/api/tools/stop": lambda: self.json(app.tools.stop(q["id"])),
+                "/api/tools/save": lambda: self.json(app.tools.save(q["id"], q.get("name", ""), q.get("stream", "out"))),
                 "/api/hawkeye/check": lambda: self.json(app.hawkeye_check(
                     q["chip"], q["strategy"], q["path"])),
             }
@@ -492,11 +608,13 @@ def handler(app):
                 return self.json({"error": NO_KEY}, 403)
             try:
                 actions[url.path]()
+            except _Missing as e:
+                self.json({"error": f"missing value: {e}"}, 400)
             except (SystemExit, ValueError) as e:
                 self.json({"error": str(e)}, 400)
-            except KeyError as e:
-                self.json({"error": f"missing value: {e}"}, 400)
 
+    # set here, not at each `def`: every route has an answer, also one that is added later
+    Handler.do_GET, Handler.do_POST = _answers(Handler.do_GET), _answers(Handler.do_POST)
     return Handler
 
 

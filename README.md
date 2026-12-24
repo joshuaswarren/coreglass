@@ -58,6 +58,7 @@ It opens in its own window and drives everything from the keyboard.
 | `↑` `↓` then `enter` | pick a capture and replay it |
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
+| `e` / `j` / `d` | export the open view as an image / as JSON / as Markdown |
 | `t` | switch between the synthwave look and your current Omarchy theme |
 | `/` | find a command or option under **Tools** |
 
@@ -70,6 +71,12 @@ frees the machine that it reserved. The button then reads **Kill**, which ends t
 Captures and frames live in `~/.local/share/coreglass/`.
 `coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
 the `#` allows that window to run commands. Other users of the machine do not have the key.
+
+**Save output** under the result of a command writes what the command printed to a file, as `> FILE` does in a shell. The
+next form offers that file, so the JSON of `tco` goes into `tco-diff`. **JSON** and **Markdown** in the header write the
+open receipt or diff as `xray` prints it, and open the files of a comparison or of a capture with frames. When a command
+ends badly the page names the signal or the traceback, and a probe, live view or replay that fails keeps its reason and
+its log on the page.
 
 ## Quick start
 

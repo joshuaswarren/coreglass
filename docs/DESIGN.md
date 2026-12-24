@@ -204,6 +204,10 @@ it and all that it started after 150 s or a second Stop. The dedicated screens a
 fails when a command, an option or a receipt type is missing in the app, and CI runs it on every pull request.
 The `coreglass install` command writes a `.desktop` entry and the icon, so the app shows in the
 launcher.
+What a shell does for the CLI is in `app_output.py`: a result as a file (`Tools.save`, the `> FILE` of a shell) and words
+for the way a command ended. Its script is put around functions of the page. The server
+answers every request, also one that fails inside the app: the page gets the reason, and the output of the app gets the
+traceback.
 
 | Route | Purpose |
 |---|---|

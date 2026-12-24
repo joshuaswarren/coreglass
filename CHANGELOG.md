@@ -136,6 +136,24 @@
 - `abab` runs two commands alternately on the same load and reports whether the
   difference is larger than the noise and the machine's drift.
 - `race-audit` checks that a win from `abab` holds across four or more loads.
+- The app writes a result to a file, as `> FILE` does in a shell. 40 of the 93
+  commands print their receipt and have no option that writes it, and others
+  read those receipts: `tco-diff` the JSON of `tco`, `xray` that of `guard iso`
+  and `guard quant-manifest`. The form of every command now has **Save output**,
+  and **Save errors** when the command wrote any. A relative name is in the
+  folder of the commands, and the forms offer the file to the next command.
+- The app has **JSON** (`j`) and **Markdown** (`d`) next to **export**. They
+  write the open X-Ray receipt as `xray --json` and `xray` print it, the open
+  diff as `xray --diff` and `--compare` print it, and open `compare.json` and
+  `compare.md` of a comparison and `summary.json` and `summary.md` of a capture
+  with frames. A gate that the page judged is in the JSON, and under the
+  Markdown table in the sentence of the CLI.
+- The app's X-Ray diff has a box for the rows of each list, as `--top` of
+  `xray --diff`. Its exported image has that many rows too.
+- The app says how a command ended when it did not end well. A command that a
+  signal ended has the name of the signal and the exit code that a shell shows
+  (`SIGSEGV`, 139), and a crash in native code is told from a kill. A Python
+  traceback is named as a failure of Coreglass, with its last line.
 
 ### Fixed
 
@@ -253,6 +271,29 @@
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
+- A request to the app that failed inside the app got no answer. The page
+  waited, or kept its last state, and the reason was nowhere. It happened for
+  a receipt of bytes that are no text, a saved report without rows, a capture
+  without samples or one that is gone, a command log that was removed, and a
+  form with a number where a text belongs. Every request now has an answer:
+  the reason on the page, and the place in the output of the app. A `KeyError`
+  from the code is no longer reported as "missing value".
+- A probe, live view or replay that failed showed its reason for six seconds,
+  and not at all when it failed the same way twice. The reason and the log of
+  the session now stay on the page until the next session starts or until they
+  are dismissed. The traceback of a crash is in the output of the app.
+- A replay of a capture that is gone says so. It waited 30 s and then said that
+  the sampler sent no meta line.
+- A comparison of runs from the app named each run by its hour and minute. Two
+  runs of one minute, or of two targets at one time, had the same name, and a
+  capture without a time in its name was `:Z run`. Each run now has a name of
+  its own. An anonymized frame gets no name of a target or of a file.
+- When the app closed, one command whose log was gone kept it from stopping
+  the others.
+- `xray --diff` and `export --view xray` on a file of bytes that are no text
+  ended with a traceback, where `xray` on the same file names it as skipped.
+  A saved report without its attribution rows ended `xray --diff` with a
+  `KeyError`. Both now give the reason.
 
 ### Added
 

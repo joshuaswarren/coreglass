@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -288,6 +289,40 @@ class Tools:
             raise ValueError(f"no such job: {job}")
         return self.jobs[job]
 
+    def save(self, job, name="", stream="out"):
+        """Write all that a command printed to a file, as `coreglass ... > FILE` does in a shell (`2> FILE` for the
+        errors). Many commands print their receipt and have no option that writes it, and other commands read those
+        receipts: `tco-diff` the JSON of `tco`, `xray` that of `guard iso` and `guard quant-manifest`. A relative name
+        is in the folder of the commands. Without a name the file is named after the command and is a new one. A name
+        that exists is replaced."""
+        if stream not in ("out", "err"):
+            raise ValueError(f"no such output: {stream}")
+        j = self._job(job)
+        log = j[stream]
+        if not log.is_file():
+            raise ValueError(f"the output of this command is gone: {log}")
+        if not log.stat().st_size:
+            raise ValueError("the command printed nothing" if stream == "out" else "the command printed no errors")
+        if name.strip():
+            dest = self.folder / Path(name.strip()).expanduser()
+            if dest.is_dir():
+                raise ValueError(f"{dest} is a folder. Give the name of a file")
+            if dest.resolve().parent == log.resolve().parent:
+                raise ValueError(f"{dest.parent} holds the outputs of the commands of the app. Give another folder")
+            replaced = dest.exists()
+        else:
+            stem, kind, n = j["command"].replace(" ", "-"), "log" if stream == "err" else _kind(log), 1
+            dest, replaced = self.folder / f"{stem}-{job}.{kind}", False
+            while dest.exists():  # the numbers of the commands start again with the app
+                n += 1
+                dest = self.folder / f"{stem}-{job}-{n}.{kind}"
+        try:
+            shutil.copyfile(log, dest)
+        except OSError as e:
+            raise ValueError(f"cannot write {dest}: {e.strerror or e}") from e
+        return {"id": job, "file": str(dest), "bytes": dest.stat().st_size, "replaced": replaced,
+                "running": j["proc"].poll() is None}
+
     def status(self, job):
         """The state and output of a job. Output that is one JSON value comes as `json`, any other as `text`."""
         j = self._job(job)
@@ -375,9 +410,26 @@ def _family(pid):
     return found
 
 
+def _kind(log):
+    """The ending for the name of a saved output: json for one JSON value, md for Markdown, else txt."""
+    with log.open("rb") as f:
+        start = f.read(64).lstrip()[:1]
+    if start in (b"{", b"[") and log.stat().st_size <= 16 * MAX_OUTPUT:
+        try:
+            json.loads(log.read_bytes())
+            return "json"
+        except ValueError:
+            return "txt"
+    return "md" if start in (b"#", b"|") else "txt"
+
+
 def _tail(path):
-    """The text of a log, or its last MAX_OUTPUT bytes with a note about the rest."""
-    size = path.stat().st_size
+    """The text of a log, or its last MAX_OUTPUT bytes with a note about the rest. A log that was removed while the app
+    ran is a note too: without one the page gets no answer, and the app cannot stop its other commands when it closes."""
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return f"[the output of this command is gone: {path}]\n"
     with path.open("rb") as f:
         f.seek(max(0, size - MAX_OUTPUT))
         text = f.read().decode(errors="replace")
