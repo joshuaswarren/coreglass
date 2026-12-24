@@ -346,7 +346,7 @@ def _xray_cmd(args, parser):
                               devices=(args.device[0], args.device[-1]) if args.device else None)
             except ValueError as exc:
                 parser.error(str(exc))
-            out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
+            out = xray.diff_markdown(d) if args.compare else json.dumps(parity.strict(d), indent=1, allow_nan=False)
             failed = []
             worst = xray.diff_gate(d) if args.ci_gate is not None else None
             if worst and worst[0] > args.ci_gate:
