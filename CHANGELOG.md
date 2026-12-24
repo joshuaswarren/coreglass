@@ -216,6 +216,13 @@
 
 ### Fixed
 
+- `xray --audit-gguf`, `--weight-axes`, `--superblock-lint` and `requant-audit`
+  read every part of a split GGUF. They judged the part that was named, so
+  `--audit-gguf` said "OK" for a model with findings in another part, and
+  ranked split models by the bits of one part. `requant-audit --resident-bytes`
+  compared the engine with the bytes of one part.
+- `mtp-audit --server-cmd` knows `-dev none`, `--device none` and
+  `LLAMA_ARG_DEVICE=none`. Nothing is on a GPU then, so `--cpu-moe` is no finding.
 - A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
   `cuda-barrier` and `nan` said it for folders without a source file, and
   `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without

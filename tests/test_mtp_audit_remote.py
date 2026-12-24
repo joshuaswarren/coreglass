@@ -552,6 +552,14 @@ class ServerCommandTest(Case):
             report, kinds = self.lint(f"llama-server -m model.gguf {option} 0 --cpu-moe --spec-type draft-mtp")
             self.assertEqual(kinds, [])
             self.assertIn(f"{option} 0 keeps every tensor on the CPU", report["notes"][0])
+        for command, said in (("llama-server -m model.gguf -dev none {}", "-dev none"), ("llama-server --device none {}", "--device none"),
+                              ("LLAMA_ARG_DEVICE=none llama-server -m model.gguf {}", "LLAMA_ARG_DEVICE none")):
+            report, kinds = self.lint(command.format("--cpu-moe --spec-type draft-mtp"))
+            self.assertEqual(kinds, [], command)
+            self.assertIn(f"{said} keeps every tensor on the CPU", report["notes"][0])
+        for device in ("-dev CUDA0", "-dev none -dev CUDA0", "--device CUDA0,CUDA1"):  # the last one counts
+            self.assertEqual(self.lint(f"LLAMA_ARG_DEVICE=none llama-server -m model.gguf {device} --cpu-moe --spec-type draft-mtp")[1],
+                             ["cpu-mtp"], device)
         self.assertEqual(self.lint("llama-server -m model.gguf -ngl auto --cpu-moe --spec-type draft-mtp")[1], ["cpu-mtp"])
 
     def test_a_backslash_that_a_shell_would_take(self):

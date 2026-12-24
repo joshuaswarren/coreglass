@@ -69,7 +69,7 @@ def _header_tensors(header):
 
 def _gguf_tensors(path):
     """(name, type_label, bytes) for each tensor of a GGUF file."""
-    yield from _header_tensors(model_stats.gguf_header(path))
+    yield from _header_tensors(model_stats.gguf_parts(path))
 
 
 def _st_tensors(path):
@@ -131,11 +131,10 @@ def superblock_lint(path):
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != ".gguf":
         raise ValueError(f"--superblock-lint needs a GGUF file: {p}")
-    header = model_stats.gguf_header(p)
-    data_start = header["data_start"]
+    parts = [(file, model_stats.gguf_header(file)) for file in model_stats.gguf_files(p, model_stats.gguf_header(p)["metadata"])]
     findings, tensors = [], []
-    with p.open("rb") as fh:
-        for t in header["tensors"]:
+    for file, data_start, t in [(file, header["data_start"], t) for file, header in parts for t in header["tensors"]]:
+        with file.open("rb") as fh:
             blk = _LINT_TYPES.get(t["type"])
             if blk is None:
                 continue
