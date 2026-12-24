@@ -139,6 +139,19 @@
 
 ### Fixed
 
+- 59 options had no help text, in `--help` and under their control in the
+  Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
+  and `parity logprob`, and 28 options and arguments of `app`, `build`,
+  `compare`, `export`, `ingest-lab`, `live`, `run`, `tco`, `tco-diff`,
+  `fused-pass run`, `ledger mark`, `hawkeye show`, `hawkeye check` and
+  `gpu-rpc`. Each has one now. `hawkeye show` and `hawkeye check` list the
+  chips and the strategies, which `hawkeye list` cuts to 12 letters.
+- `probe` had an empty line in the menu of the app. It is another name of
+  `doctor`, and the menu says so.
+- Each button and input of the app outside the Tools forms has a tooltip. It
+  names the CLI command that does the same, where there is one.
+- The view of a Hawkeye chip no longer has the button `← all chips`. It
+  opened the view that it was on.
 - **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
   it ended the command with SIGTERM, so the command did none of the work that it
   does after Ctrl-C: `live` did not print what it recorded, and `ledger run`

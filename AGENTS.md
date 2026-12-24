@@ -92,6 +92,8 @@ still missing.
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
 - The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
   `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
+- Give each new option a `help=`. The Tools form shows it under the control. Give each new button and input outside the
+  forms a `title`. `tests/test_gui_help.py` fails without either.
 
 ## Review and merge rule (2026-10-10)
 
