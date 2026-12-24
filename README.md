@@ -84,6 +84,8 @@ its log on the page.
 
 ## Quick start
 
+Every command and option is listed in [docs/CLI.md](docs/CLI.md), generated from the same catalog the app's screens render.
+
 ```sh
 coreglass hosts                      # reachable? arch, model, load, GPU lock, MLX per target
 coreglass doctor m2max               # which profilers are live there (AGX, ANE, RADV, Xe, CUDA, Metal, CPU) and how to capture
