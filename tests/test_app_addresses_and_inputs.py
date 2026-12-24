@@ -130,7 +130,8 @@ class BadFiles(unittest.TestCase):
 
     def test_json_of_the_wrong_shape_is_bad_input_and_no_finding(self):
         parser = build_parser()
-        for argv in (("guard", "vulkan-ts", "list.json"), ("guard", "spec-cliff", "number.json"), ("eval", "--stream", "list.json")):
+        for argv in (("guard", "vulkan-ts", "list.json"), ("guard", "spec-cliff", "number.json"), ("eval", "--stream", "list.json"),
+                     ("guard", "lora-fusion-break", "number.json"), ("guard", "anec-quant", "number.json")):  # these two said "clean"
             with self.subTest(argv=argv):
                 code, out, why = run(parser, *argv)
                 self.assertEqual((code, out), (2, ""))

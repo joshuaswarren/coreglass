@@ -302,6 +302,9 @@
   `eval --stream`, `xray --diff` and `xray --attest-verify`, and nine guards. The
   guards and `eval` exit 2, as for other bad input. A traceback exits 1, which
   for a guard means findings.
+- A guard that reads one file exits 2 when the JSON in it is a bare number, text,
+  `true`, `false` or `null`. `dequant-roofline`, `lora-fusion-break` and
+  `anec-quant` passed such a file as clean.
 - `xray --audit-weights` without `--json` ended with a traceback for a model whose
   embedding rows are all zero.
 - `export --view live` says that no app answers, and names `--app`.
