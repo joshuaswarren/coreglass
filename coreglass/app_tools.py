@@ -243,7 +243,7 @@ def argv(parser, command, values):
             given.append(name)
             continue
         items = [str(v) for v in value] if isinstance(value, list) else [str(value)]
-        if (action.metavar or "") != "CMD":  # a command goes to a shell, on another machine perhaps, and that one knows its home
+        if action.metavar not in COMMAND_LINES:  # a command goes to a shell, on another machine perhaps, and that one knows its home
             items = [home(v) for v in items]
         if not action.option_strings:
             positional += items
