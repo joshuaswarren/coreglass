@@ -54,11 +54,12 @@ def run_tests(modules, folder, trace):
         return [line for lines in pool.map(run, filter(None, (modules[i::WORKERS] for i in range(WORKERS)))) for line in lines]
 
 
-def is_set(action, words, values):
+def is_set(action, words, values, names):
     """Does a command line set this option? A positional that may be left out counts when it has another value than without."""
     if not action.option_strings:
         return values.get(action.dest) not in (None, "None", "[]", str(action.default))
-    return any(word == name or word.startswith(f"{name}=" if name.startswith("--") else name)
+    # `-DNAME=1` sets -D, but not when the command also has an option of that whole name.
+    return any(word == name or word not in names and word.startswith(f"{name}=" if name.startswith("--") else name)
                for word in words for name in action.option_strings)
 
 
@@ -73,8 +74,9 @@ def unset(lines):
     for words, values in lines:
         name = next((" ".join(words[:n]) for n in (2, 1) if " ".join(words[:n]) in commands), None)
         if name:
+            names = {option for action in commands[name].values() for option in action.option_strings}
             seen.setdefault(name, set()).update(field for field, action in commands[name].items()
-                                                if is_set(action, words[len(name.split()):], values))
+                                                if is_set(action, words[len(name.split()):], values, names))
     left = {name: sorted(fields.keys() - seen[name]) if name in seen else None for name, fields in commands.items()}
     return {name: options for name, options in left.items() if options or options is None}, sum(map(len, commands.values()))
 
