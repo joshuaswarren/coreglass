@@ -23,7 +23,8 @@ prove equal files.
 - without ``--spec-type draft-mtp`` the server does not draft with the head that the file carries;
 - ``--cpu-moe`` and ``--n-cpu-moe N`` keep expert weights on the CPU by a pattern that names no block, or the first N
   blocks. The head is the last block and has experts too, so its drafts then run from system memory. An ``-ot`` override
-  for the head helps only when it comes first: the first override that matches a tensor wins.
+  for the head helps only when it comes first: the first override that matches a tensor wins. The server reads its
+  environment before its options, so ``LLAMA_ARG_CPU_MOE=1`` comes ahead of every ``-ot``.
 """
 
 import hashlib
@@ -58,13 +59,14 @@ SHARDS_MAX = 64  # parts of a split file that are read from a server
 _FETCHERS = 8  # requests at a time
 _CHUNK = 1 << 16
 
-# What llama-server does with these options, from common/arg.cpp and docs/speculative.md of ggml-org/llama.cpp and from
-# discussion #33910 there (build b13024). A build that differs needs other constants here.
+# What llama-server does with these options, from common/arg.cpp, common/speculative.cpp and docs/speculative.md of
+# ggml-org/llama.cpp and from discussion #33910 there (build b13024). A build that differs needs other constants here.
 MTP_TYPE = "draft-mtp"  # --spec-type draft-mtp: "Use Multi Token Prediction (MTP) heads from the main model"
 EXPERTS = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"  # what --cpu-moe sends to the CPU; --n-cpu-moe N adds blk\.I in front
 _VALUE_OPTIONS = {
     "spec": ("--spec-type",),
     "model": ("-m", "--model"),
+    "repo": ("-hf", "-hfr", "--hf-repo"),
     "draft": ("-md", "--model-draft", "--spec-draft-model", "-hfd", "-hfrd", "--hf-repo-draft"),
     "override": ("-ot", "--override-tensor"),
     "n-cpu-moe": ("-ncmoe", "--n-cpu-moe"),
@@ -78,7 +80,14 @@ _FLAG_OPTIONS = {
 }
 _KIND = {name: (kind, takes) for table, takes in ((_VALUE_OPTIONS, True), (_FLAG_OPTIONS, False))
          for kind, names in table.items() for name in names}
-_ENV = {"LLAMA_ARG_CPU_MOE": "--cpu-moe", "LLAMA_ARG_N_CPU_MOE": "--n-cpu-moe"}
+# In the order in which llama-server reads them, which is before all options of the command.
+_ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe", "LLAMA_ARG_N_CPU_MOE": "n-cpu-moe",
+        "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_MODEL": "model", "LLAMA_ARG_HF_REPO": "repo",
+        "LLAMA_ARG_SPEC_DRAFT_HF_REPO": "draft", "LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "cpu-moe-draft",
+        "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "n-cpu-moe-draft", "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft",
+        "LLAMA_ARG_SPEC_TYPE": "spec"}
+_TRUE = {"on", "enabled", "true", "1"}  # what sets a variable of an option that takes no value
+SPEC_DEFAULT = "ngram-mod"  # the type that --spec-default adds
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
 _HEX = re.compile(r"[0-9a-fA-F]{8,64}")
 
@@ -413,7 +422,7 @@ def _stale(fresh, mine, theirs):
 # -- a llama-server command line ----------------------------------------------------------------------------------------
 
 def _options(command):
-    """(program, environment, [(kind, option as written, value or None)] in the order of the command)."""
+    """(program, [(kind, option or variable as written, value or None)] in the order in which llama-server reads them)."""
     try:
         words = shlex.split(command)
     except ValueError as exc:
@@ -426,19 +435,37 @@ def _options(command):
         raise ValueError("--server-cmd: no command in it")
     escapes = command.count("\\") - sum(word.count("\\") for word in [*words, *env.values()])
     seen, i = [("escapes", "", escapes)] if escapes else [], 1
+    for name, kind in _ENV.items():
+        if name in env and (kind not in _FLAG_OPTIONS or env[name] in _TRUE):
+            seen.append((kind, name, env[name]))
     while i < len(words):
         word = words[i]
         i += 1
-        name, equals, attached = word.partition("=")
-        if equals and name.startswith("--") and _KIND.get(name, (None, False))[1]:
-            seen.append((_KIND[name][0], name, attached))
-        elif word in _KIND:
-            kind, takes = _KIND[word]
+        option = word.replace("_", "-") if word.startswith("--") else word
+        name = option.partition("=")[0]
+        if name != option and name.startswith("--") and name in _KIND:
+            raise ValueError(f"--server-cmd: llama-server does not start with {word}: an option and its value are two "
+                             "words, without =")
+        if option in _KIND:
+            kind, takes = _KIND[option]
             if takes and i >= len(words):
                 raise ValueError(f"--server-cmd: {word} has no value")
             seen.append((kind, word, words[i] if takes else None))
             i += takes
-    return PurePosixPath(words[0].replace("\\", "/")).name, env, seen
+    return PurePosixPath(words[0].replace("\\", "/")).name, seen
+
+
+def _spec_types(seen):
+    """The types of speculative decoding that the command turns on. Each option adds its types to those before it, and
+    "none" empties only the list that it stands in."""
+    types = []
+    for kind, _, value in seen:
+        if kind == "spec-default":
+            types.append(SPEC_DEFAULT)
+        elif kind == "spec":
+            named = [t for t in value.split(",") if t]
+            types += [] if "none" in named else named
+    return list(dict.fromkeys(types))
 
 
 def _whole(option, text):
@@ -489,10 +516,9 @@ def _gib(size):
 
 def _lint(command, model, head):
     """(coreglass's reading of the command, findings, notes). Modeled from the command: nothing ran."""
-    program, env, seen = _options(command)
+    program, seen = _options(command)
     last = {kind: (option, value) for kind, option, value in seen}
-    types = last["spec"][1] if "spec" in last else env.get("LLAMA_ARG_SPEC_TYPE", "")
-    types = [t.strip() for t in types.split(",") if t.strip() and t.strip() != "none"]
+    types = _spec_types(seen)
     draft = last["draft"][1] if "draft" in last else None
     rows, unread = _overrides(seen), []
     tests = [_matcher(row, unread) for row in rows]
@@ -505,41 +531,52 @@ def _lint(command, model, head):
                                       if row["device"].upper() != "CPU"), None)})
     on_cpu = [row for row in placed if (row["device"] or "").upper() == "CPU"]
     asks, has_head = MTP_TYPE in types, bool(head)
-    drafts_with = "draft-file" if asks and draft else "head" if asks and has_head else "none"
+    # Without any type, llama-server looks in the draft file for one.
+    by_file = bool(draft) and not {"spec", "spec-default"} & last.keys()
+    drafts_with = "unknown" if by_file else "draft-file" if asks and draft else "head" if asks and has_head else "none"
     blocks = ", ".join(model["mtp_blocks"]) or "none"
     size = sum(t["bytes"] or 0 for t in head)
     findings, notes = [], []
 
-    if has_head and not asks:
+    if by_file:
+        notes.append(f"the command names the draft file {draft} and no --spec-type, so llama-server takes the type from that "
+                     "file. It was not read here, so whether it drafts, and how, is not known")
+    elif has_head and not asks:
         instead = f"it drafts with {', '.join(types)}" if types else "it does not draft at all"
-        if "spec-default" in last:
-            notes.append(f"the command has --spec-default and no {MTP_TYPE}: whether that default drafts with the MTP head "
-                         "is not modeled")
-        else:
-            findings.append({"kind": "mtp-skipped", "detail":
-                             f"the file has an MTP head ({len(head)} tensors in block {blocks}, {_gib(size)}) and the command "
-                             f"does not ask for it: without --spec-type {MTP_TYPE} llama-server does not draft with the "
-                             f"head, and {instead}"})
+        findings.append({"kind": "mtp-skipped", "detail":
+                         f"the file has an MTP head ({len(head)} tensors in block {blocks}, {_gib(size)}) and the command "
+                         f"does not ask for it: without --spec-type {MTP_TYPE} llama-server does not draft with the "
+                         f"head, and {instead}"})
     if asks and not draft and not has_head:
-        findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has no "
-                         "MTP head and the command names no draft file (-md)"})
+        if "repo" in last:
+            notes.append(f"the file has no MTP head. With {last['repo'][0]} and {MTP_TYPE}, llama-server also looks in "
+                         f"{last['repo'][1]} for a head in a file of its own, which was not read here")
+        else:
+            findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has "
+                             "no MTP head and the command names no draft file (-md)"})
     no_gpu = "gpu-layers" in last and last["gpu-layers"][1].strip() == "0"
     if drafts_with == "head" and on_cpu and no_gpu:
         notes.append(f"{last['gpu-layers'][0]} 0 keeps every tensor on the CPU, so the overrides move nothing: the head "
                      "drafts from system memory like the rest")
     elif drafts_with == "head" and on_cpu:
         by = list(dict.fromkeys(row["from"] for row in on_cpu))
-        moe = [option for option in by if "moe" in option]
+        moe = [option for option in by if "moe" in option.lower()]
         beside = f", beside the trunk's experts that {moe[0]} keeps there" if moe else ""
         later = next((row["later"] for row in on_cpu if row["later"]), None)
-        fix = " or ".join(rf"-ot 'blk\.{block}\.ffn_\w+=DEVICE'" for block in model["mtp_blocks"]) or "an -ot override for them"
+        pairs = [rf"'blk\.{block}\.ffn_\w+=DEVICE'" for block in model["mtp_blocks"]]
+        variable = next((option.split()[0] for option in by if option.split()[0] in _ENV), None)
+        if variable:
+            fix = (f"llama-server reads {variable} before every option, so no -ot comes ahead of it: unset it, or put "
+                   f"{' or '.join(pairs) or 'an override for them'} first in LLAMA_ARG_OVERRIDE_TENSOR")
+        else:
+            fix = f"put {' or '.join(f'-ot {pair}' for pair in pairs) or 'an -ot override for them'} before {by[0].split()[0]}"
         findings.append({"kind": "cpu-mtp", "detail":
                          f"{' and '.join(by)} keeps {len(on_cpu)} of the head's {len(head)} tensors on the CPU "
                          f"({_gib(sum(row['bytes'] or 0 for row in on_cpu))}: {_first([row['name'] for row in on_cpu])}), so "
                          f"each draft reads them from system memory{beside}. The first override that matches a tensor "
-                         f"wins: put {fix} before {by[0].split()[0]}, with DEVICE as --list-devices names the GPU"
+                         f"wins: {fix}, with DEVICE as --list-devices names the GPU"
                          + (f". The later {later} changes nothing for them" if later else "")})
-    if drafts_with == "draft-file":
+    if drafts_with in ("draft-file", "unknown"):
         if "cpu-moe-draft" in last:
             findings.append({"kind": "cpu-mtp", "detail": f"{last['cpu-moe-draft'][0]} keeps all expert weights of the draft "
                              f"file {draft} on the CPU, so each draft reads them from system memory"})
@@ -547,17 +584,13 @@ def _lint(command, model, head):
             option, count = last["n-cpu-moe-draft"]
             notes.append(f"{option} {count} keeps the experts of the first {count} blocks of the draft file on the CPU. The "
                          "draft file was not read, so whether its MTP block is among them is not known")
-        if has_head:
+        if has_head and not by_file:
             notes.append(f"the command drafts with the file {draft}, so the head in the model file ({_gib(size)}) is not "
                          "what drafts")
     if "escapes" in last:
         notes.append(f"{last['escapes'][1]} backslashes of the command stand outside single quotes. They were read as a "
                      "POSIX shell reads them, so they are not part of a pattern or a path. If llama-server gets them, as "
                      "from cmd.exe, put those values in single quotes here")
-    for name, option in _ENV.items():
-        if name in env:
-            notes.append(f"{name} is set in front of the command. It acts as {option}, and its place among the overrides "
-                         "is not modeled")
     notes += [f"the pattern {pattern!r} of an override could not be read, and is taken to match nothing" for pattern in unread]
     loads = last["model"][1] if "model" in last else None
     if loads and _whole_file(loads) != _whole_file(model["path"]):
@@ -692,9 +725,10 @@ def describe(report):
                      f"{100 * report['size']['ratio_without_mtp']:.1f}% with MTP left out on both sides")
     if server:
         drafts = {"head": "the head in the model file", "draft-file": f"the draft file {server['draft_model']}",
+                  "unknown": f"what the draft file {server['draft_model']} asks for, which was not read",
                   "none": "no MTP head"}[server["drafts_with"]]
         cpu = server["head_on_cpu"]
-        lines.append(f"{server['program']} (modeled from the command): drafts with {drafts}; --spec-type "
+        lines.append(f"{server['program']} (modeled from the command): drafts with {drafts}; types "
                      f"{','.join(server['spec_types']) or 'none'}; {cpu['tensors']} of {len(server['head'])} head tensors on "
                      f"the CPU ({_gib(cpu['bytes'])})")
         lines += [f"  override {i}: {row['from']}  {row['pattern']} -> {row['device']}"
