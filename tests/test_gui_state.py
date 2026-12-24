@@ -174,11 +174,11 @@ class Shell(unittest.TestCase):
         self.assertEqual(code, 200, listed)
         self.assertIn(receipt.name, [f["name"] for f in listed["files"]])
 
-    def test_an_option_that_picks_the_output_wins_over_the_box_for_json(self):
-        for option, value in (("--term", True), ("--diff", ["a", "b"])):
-            with self.subTest(option):
-                self.assertNotIn("--json", self.argv("xray", **{option: value, "--json": True}))
-        self.assertIn("--json", self.argv("xray", paths=["a"], **{"--json": True, "--term": False}))
+    def test_xray_diff_overrides_default_json_but_terminal_preserves_explicit_json(self):
+        self.assertNotIn("--json", self.argv("xray", **{"--diff": ["a", "b"], "--json": True}))
+        for terminal in (False, True):
+            with self.subTest(terminal=terminal):
+                self.assertIn("--json", self.argv("xray", paths=["a"], **{"--json": True, "--term": terminal}))
 
 
 if __name__ == "__main__":

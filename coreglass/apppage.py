@@ -346,11 +346,15 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
   if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));
   if(opt.fields)main.sort((a,b)=>first.indexOf(a.name)-first.indexOf(b.name));
-  return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
+  return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"${c.command==='xray'?` onchange="xrayOutput(${i},event)"`:''}><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name])).join('')}</div>
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
   ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${esc(opt.stdin||'')}</textarea></label>`:''}
   <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
+// Selecting the terminal view switches off the default JSON format; rechecking JSON asks for the CLI's JSON override.
+function xrayOutput(i,event){if(event.target.dataset.f!=='--term'||!event.target.checked)return;
+  const json=[...$('#card'+i).querySelectorAll('[data-f]')].find(e=>e.dataset.f==='--json');
+  if(json)json.checked=false}
 // Spaces at either end can be part of a quoted CLI argument, including a filename.
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;

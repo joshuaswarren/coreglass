@@ -16,11 +16,13 @@ from importlib.util import find_spec
 from pathlib import Path
 
 import test_gui_parity as gui
+from test_app_output import page, printed
 from test_token_ab import run_log
 from test_xray_tco import LLMPROBE
 
 from coreglass import app as appmod
 from coreglass import app_screens, app_tools, tco, xray
+from coreglass.__main__ import build_parser
 
 needs_node = unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
 KEY = "X-Coreglass-Key"
@@ -118,6 +120,41 @@ class ShaderNames(Forms):
         self.assertEqual(done["json"]["kernel_counters"]["gate_worst"]["kernel"], "lse_base")
         done = self.run_form("xray", {**values, "--counter-gate": "50"}, SHADER_LOGS)
         self.assertEqual((done["code"], done["errors"]), (0, ""))
+
+    def test_terminal_with_explicit_json_matches_the_typed_cli(self):
+        receipt = str(gui.FIXTURES / "cuda-profile.json")
+        code, stdout, stderr = printed("xray", "--term", "--json", receipt)
+        self.assertEqual((code, stderr), (0, ""))
+        values = {"paths": [receipt], "--term": True}
+        result = self.run_form("xray", {**values, "--json": True})
+        self.assertEqual((result["code"], result["errors"]), (code, stderr))
+        self.assertEqual(result.get("json"), json.loads(stdout))
+        self.assertIn("--json", result["line"])
+        terminal = self.run_form("xray", {**values, "--json": False})
+        self.assertNotIn("json", terminal)
+        self.assertIn("coreglass x-ray:", terminal["text"])
+
+    @needs_node
+    def test_selecting_terminal_unchecks_json_but_json_can_be_selected_again(self):
+        parser = build_parser()
+        command = next(c for g in app_tools.catalog(parser) for c in g["commands"] if c["command"] == "xray")
+        selected, explicit = page(f"""
+            const c={json.dumps(command)};
+            openStage('tool',()=>card(c));
+            const controls=c.fields.map(f=>({{dataset:{{f:f.name}},value:'',checked:f.name==='--json'}}));
+            find('#card0').querySelectorAll=()=>controls;
+            const term=controls.find(e=>e.dataset.f==='--term'), json=controls.find(e=>e.dataset.f==='--json');
+            const change=/<form[^>]* onchange="([^"]+)"/.exec(find('#stage').innerHTML);
+            const choose=(e)=>new Function('event',change[1])({{target:e}});
+            term.checked=true;
+            choose(term);
+            const selected=values(0);
+            json.checked=true;
+            choose(json);
+            return [selected, values(0)];
+        """)
+        self.assertEqual((selected["--term"], selected["--json"]), (True, False))
+        self.assertEqual((explicit["--term"], explicit["--json"]), (True, True))
 
     def test_the_shader_screen_has_the_counter_gate(self):
         self.assertEqual(self.screens().get("shaders"), ["xray", "agx-stats"])
