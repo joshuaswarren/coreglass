@@ -434,8 +434,9 @@ class View(unittest.TestCase):
         self.assertEqual([(r[0], r[1], r[4]) for r in rows], [("kv", "YES", ""), ("said", "yes, declared", "promoted from the 4-bit tier"),
                                                              ("t0", "no", "")])
         lattice = report["tensors"][1]["lattice"]
-        self.assertEqual(rows[0][5:13], ["8", f"{report['tensors'][1]['elements']:,}", str(lattice["groups"]), str(lattice["coarse_groups"]),
-                                         str(lattice["codes_used_max"]), f"1e{round(lattice['log10_p'])}", str(lattice["gap"]),
+        self.assertEqual(rows[0][5:13], ["8", f"{report['tensors'][1]['elements']:,}", str(lattice["groups"]),
+                                         str(lattice["coarse_groups"]), str(lattice["codes_used_max"]),
+                                         requant_audit._chance(lattice["log10_p"]), str(lattice["gap"]),
                                          str(lattice["source_bits"])])
 
     def test_a_report_with_declared_findings_only_passes_and_is_not_marked(self):
