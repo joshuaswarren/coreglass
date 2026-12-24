@@ -216,6 +216,14 @@
 
 ### Fixed
 
+- `build --anonymize` left a host name in the frames when it has a letter outside
+  ASCII or a quote, or stood there in other upper or lower case, and ended in a
+  `KeyError` for a host called `gpu` or `lab`. `compare --anonymize` left it in
+  step labels, in the path of a model and in the file name of the capture. Look
+  at files that you posted before.
+- `xray --audit-range` says how many tensors it did not read, or only in part.
+  `--range-max-mib` is spent on the whole file, and what came after that was left
+  out without a word. The help called it a limit for each tensor.
 - `xray --audit-gguf`, `--weight-axes`, `--superblock-lint` and `requant-audit`
   read every part of a split GGUF. They judged the part that was named, so
   `--audit-gguf` said "OK" for a model with findings in another part, and
@@ -232,6 +240,16 @@
   malformed trace. They now report it, and byte counts or timers that cannot be.
 - `eval` names each malformed or unusable headroom row instead of stopping or
   leaving it out.
+- `hawkeye check` printed FAIL and ended with 0, and so did `hawkeye validate`
+  and `hawkeye list` with a problem. That is exit 1 now. A cell that does not
+  exist, or a file that is no hawkeye-check receipt, is exit 2 with the reason.
+  The reason was cut to its first letter.
+- `kvqsa-probe` and `msl-lint` called a file fine that has nothing they check.
+  That is exit 2.
+- `build --anonymize` ended with a traceback for a host named `mac`, `gpu` or
+  `cpu`, since it also cut the name out of the names of fields.
+- `live`, also in the app, says at once that a host is down. It waited 30 s and
+  printed a traceback.
 - A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
   `cuda-barrier` and `nan` said it for folders without a source file, and
   `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without

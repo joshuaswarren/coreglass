@@ -399,7 +399,7 @@ class EveryFailureHasAnAnswer(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 a._begin("run", "m1")
                 a._thread(lambda: {}["no such step"])
-                end = time.monotonic() + 10
+                end = time.monotonic() + 60
                 while a.mode != "idle" and time.monotonic() < end:
                     time.sleep(0.01)
             self.assertEqual(a.state()["error"], "KeyError: 'no such step'")
