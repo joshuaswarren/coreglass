@@ -181,7 +181,7 @@ def render_svg(spec, palette=None):
     if v in ("run", "replay"):
         return _run_svg(spec, palette)
     if v == "compare":
-        vs = compare.variants(spec["names"])
+        vs = compare.variants(spec["names"], capture_dir=spec.get("capture_dir"))
         return compare.render(vs, palette=palette)
     if v == "xray":
         with xray.reading(spec["name"]):  # a saved report that was cut or edited fails in here
