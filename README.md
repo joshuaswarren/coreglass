@@ -696,8 +696,9 @@ pooled over very different rounds, and a band where drafting loses can hide unde
 Each round names the drafts it offered, the tokens the target kept, and the verify time; `samples` lets one row stand
 for repeated identical rounds. `spec-tau` splits rounds into fixed acceptance bands (rejected/weak/good/near-perfect),
 reports committed tokens per ms of each band against `plain_tokens/plain_ms` of the no-draft arm, and exits `1` when
-a band loses to plain decode — doubly so when the pooled figure still claims a win (`mean-hides-loss`). Without the
-plain arm the report notes that payment cannot be checked.
+a band loses to plain decode — doubly so when the pooled figure still claims a win (`mean-hides-loss`). A band
+without rounds is listed as `no rounds` and is not a finding. Without the plain arm the report notes that payment
+cannot be checked.
 
 ## Register pressure across GPU architectures
 
@@ -712,9 +713,11 @@ coreglass reg-pressure compile.log
 
 The checks are the hardware's own limits, not tunables: Intel's 128-GRF small/large-register line (grf > 128 halves
 the Vector Engine's 8 resident threads), RADV's 768 wave64-VGPRs per SIMD under its 16-wave cap, NVIDIA's 64 Ki
-registers per SM under its 64-warp cap. Any spill or scratch the compiler reports is a finding; registers that cost
-resident warps are named with the count they leave. On AGX there is no public occupancy table, so the command reports
-registers and flags only what the compiler itself spilled rather than inventing a threshold.
+registers per SM under the warp cap of the `sm_` in the log: 48 on `sm_86`, `sm_87`, `sm_89`, `sm_110`, `sm_120` and
+`sm_121`, 32 on `sm_75` and `sm_107`, and 64 on the others in NVIDIA's table. An `sm_` that is not in it is reported
+as `incomplete`. Any spill or scratch the compiler reports is a finding; registers that cost resident warps are named
+with the count they leave. On AGX there is no public occupancy table, so the command reports registers and flags only
+what the compiler itself spilled rather than inventing a threshold.
 
 ## Training and eval health
 

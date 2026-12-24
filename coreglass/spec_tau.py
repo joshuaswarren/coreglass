@@ -9,8 +9,9 @@ good band can hide the band where every draft is wasted.
 This report stratifies each round by its realized per-token acceptance ``tau = accepted / offered`` and,
 when the plain arm's speed is in the receipt, checks each band against plain decode instead of trusting
 the pooled figure. A band whose committed tokens per millisecond falls below plain decode is a finding:
-more drafting there is slower than not drafting at all. So is a band that is never entered because the
-acceptance it needs was never produced — the receipt then cannot support the claim that deep drafts pay.
+more drafting there is slower than not drafting at all. A band without rounds is listed as "no rounds" and
+is not a finding: a drafter that always lands in the top band has nothing to fix. The receipt then says
+nothing about drafting at that acceptance, good or bad.
 
 The strata are fixed bands, not chosen from the data: tau in [0, .5), [.5, .8), [.8, .95), [.95, 1].
 ``samples`` on a receipt row lets one row stand for many identical rounds (a bench report compressed to

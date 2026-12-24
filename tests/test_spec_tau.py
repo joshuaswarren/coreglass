@@ -112,6 +112,14 @@ class StrataTest(unittest.TestCase):
             report = spec_tau.inspect(path)
         self.assertTrue(report["ok"], report["findings"])
 
+    def test_a_band_without_rounds_is_listed_and_is_not_a_finding(self):
+        # A drafter that always lands in the top band leaves three bands empty. That is no loss.
+        code, out = run_cli(doc([{"offered": 4, "accepted": 4, "verify_ms": 10, "samples": 10}],
+                                plain_tokens=2, plain_ms=10))
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("no rounds"), 3)
+        self.assertNotIn("FINDING", out)
+
     def test_without_a_baseline_the_report_says_it_cannot_check_payment(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "r.json"

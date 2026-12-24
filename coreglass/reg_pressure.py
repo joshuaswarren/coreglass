@@ -11,26 +11,43 @@ One command over every shader-statistics format coreglass already reads, instead
 * **AMD RADV GFX10.3+** (`RADV_DEBUG=shaderstats`) — 768 wave64-VGPRs per SIMD (1536 wave32), at most 16
   resident waves. Registers a shader allocates are waves the machine cannot run: the report computes the
   resident waves it leaves, and flags below the cap; spills or scratch are errors.
-* **NVIDIA** (`ptxas -v` / `cuobjdump -res-usage`) — 65536 registers per SM, at most 64 warps, 8-register
-  allocation granularity. `>= 128` registers per thread halves occupancy and is a finding; spill
-  stores/loads are errors, local memory is a warning.
+* **NVIDIA** (`ptxas -v` / `cuobjdump -res-usage`) — 65536 registers per SM, allocated 8 per thread at a
+  time, and 32, 48 or 64 resident warps depending on the compute capability in the log. A kernel keeps
+  every warp up to 32 registers under a 64-warp cap, 40 under 48 and 64 under 32; above that it is
+  flagged with the warps it leaves, as on RADV. An `sm_` without a known cap gets no occupancy, and a
+  finding that says so. Spill stores/loads are errors, local memory is a warning.
 
 Thresholds are the hardware's own, not tunables: a shader under its arch's full-occupancy budget is not
 flagged, whatever the count is.
 """
 
+import re
+
 from . import agx_mesh, vulkan_stats, xray
 
 SCHEMA = "coreglass/reg-pressure/v1"
 
-_NV_REGFILE = 65536   # registers per SM (compute capability 7.0+)
-_NV_MAX_WARPS = 64    # resident warps per SM
+_NV_REGFILE = 65536   # 32-bit registers per SM, on every compute capability below
 _NV_GRAIN = 8         # register allocation granularity per thread
+# Resident warps per SM: CUDA Programming Guide, "Device and Streaming Multiprocessor (SM) Information per
+# Compute Capability". 5.0 to 7.2 are from the 12.4 edition, the later ones no longer list them.
+_NV_MAX_WARPS = {
+    **dict.fromkeys(("50", "52", "53", "60", "61", "62", "70", "72", "80", "90", "100", "103"), 64),
+    **dict.fromkeys(("86", "87", "89", "110", "120", "121"), 48),
+    **dict.fromkeys(("75", "107"), 32),
+}
 
 
-def _nv_warps(registers):
-    """Resident warps an R-register kernel leaves on one SM."""
-    return min(_NV_MAX_WARPS, _NV_REGFILE // (((registers + _NV_GRAIN - 1) // _NV_GRAIN * _NV_GRAIN) * 32))
+def _nv_occupancy(arch, registers):
+    """Resident warps an R-register kernel leaves on one SM of ``arch`` (sm_120, sm_107f), or None for an
+    arch whose cap is not known."""
+    capability = re.match(r"sm_(\d+)", arch or "")
+    cap = _NV_MAX_WARPS.get(capability[1]) if capability else None
+    if cap is None:
+        return None
+    allocated = -(-max(registers, 1) // _NV_GRAIN) * _NV_GRAIN
+    warps = min(cap, _NV_REGFILE // (allocated * 32))
+    return {"warps": warps, "cap": cap, "pct": round(100.0 * warps / cap, 1)}
 
 
 def inspect(path):
@@ -89,18 +106,21 @@ def inspect(path):
         spills = stats.get("spill_stores", 0) + stats.get("spill_loads", 0)
         lmem = stats.get("lmem", 0)
         label = f"{name} [{arch}]" if arch else name
-        warps = _nv_warps(registers) if registers else None
+        occupancy = None if registers is None else _nv_occupancy(arch, registers)
         shaders.append({"shader": label, "arch": "nvidia", "registers": registers, "spills": spills,
-                        "lmem_bytes": lmem,
-                        "occupancy": {"warps": warps, "cap": _NV_MAX_WARPS,
-                                      "pct": round(100.0 * warps / _NV_MAX_WARPS, 1)} if warps else None})
+                        "lmem_bytes": lmem, "occupancy": occupancy})
         if spills:
             findings.append({"kind": "spill", "arch": "nvidia", "shader": label,
                              "detail": f"{label}: ptxas reports {spills} B of spill stores and loads"})
-        if registers is not None and registers >= 128:
+        if registers is not None and occupancy is None:
+            findings.append({"kind": "incomplete", "arch": "nvidia", "shader": label,
+                             "detail": f"{label}: {registers} registers, but the resident-warp cap of "
+                                       f"{arch or 'an arch the log does not name'} is not known, so occupancy "
+                                       f"is not checked"})
+        elif occupancy and occupancy["warps"] < occupancy["cap"]:
             findings.append({"kind": "occupancy", "arch": "nvidia", "shader": label,
-                             "detail": f"{label}: {registers} registers leaves {warps} of "
-                                       f"{_NV_MAX_WARPS} resident warps"})
+                             "detail": f"{label}: {registers} registers leaves {occupancy['warps']} of "
+                                       f"{occupancy['cap']} resident warps ({occupancy['pct']}% occupancy)"})
         if lmem:
             findings.append({"kind": "lmem", "arch": "nvidia", "shader": label,
                              "detail": f"{label}: {lmem} B of local memory; not necessarily spills"})
