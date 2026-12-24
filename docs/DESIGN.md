@@ -199,7 +199,8 @@ token. Workload CPU time was 14.4 ms per token.
 page of plain JavaScript (`apppage.py`), with no build step. The window opens through
 `omarchy-launch-webapp`, then `chromium --app`, then the default browser.
 The Tools view is made from the argparse parser of the CLI (`app_tools.py`), so a new option has a control at once. It starts
-each command as a process of its own. The dedicated screens are plain data (`app_screens.py`). `tests/test_gui_parity.py`
+each command as a process of its own. Stop sends that process and its group SIGINT, as Ctrl-C in a terminal does, and kills
+it and all that it started after 150 s or a second Stop. The dedicated screens are plain data (`app_screens.py`). `tests/test_gui_parity.py`
 fails when a command, an option or a receipt type is missing in the app, and CI runs it on every pull request.
 The `coreglass install` command writes a `.desktop` entry and the icon, so the app shows in the
 launcher.
