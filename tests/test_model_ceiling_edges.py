@@ -94,6 +94,18 @@ class SplitGguf(Files):
         first, _ = self.parts("two", TENSORS[:2], TENSORS[2:])
         self.assertEqual(context_meter.meter(first, 1024, 1)["weight_bytes"], 2 * (512 * 1000 + 512 * 512 + 512 * 2048))
 
+    def test_a_memory_size_that_is_no_limit_is_refused(self):
+        """`--memory-gb 0.0000000001` is less than a byte, and the share of a limit of 0 was a ZeroDivisionError. 1e308 GiB
+        is more than a float holds. Both tracebacks ended with exit 1, which is "it does not fit" for a gate."""
+        model = self.gguf("whole.gguf", SHAPE | HEADS)
+        for size in ("0.0000000001", "1e-320", "1e308"):
+            with self.subTest(size=size):
+                self.assertIn(f"--memory-gb {float(size):g}: expected a size from one byte up",
+                              self.refused("xray", "--context-meter", model, "--memory-gb", size, "--json"))
+        self.assertEqual(self.cli("xray", "--context-meter", model, "--memory-gb", "1e-9", "--json")[0], 1)  # one byte: it is over
+        code, out, _ = self.cli("xray", "--context-meter", model, "--memory-gb", "1e200", "--json")
+        self.assertEqual((code, json.loads(out)["used_pct"]), (0, 0.0))
+
     def test_a_missing_part_is_named(self):
         first, second = self.parts("two", TENSORS[:2], TENSORS[2:])
         second.unlink()

@@ -10,6 +10,7 @@ HOME is an empty folder: `ledger` ends there before it writes to docs/, and `ins
 """
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -45,8 +46,9 @@ import test_verify_ptx as tvp
 from test_app_xray_cost import KEY
 from test_export_receipts import trace
 
+from coreglass import __main__ as cli
 from coreglass import app as appmod
-from coreglass import app_tools, build, kernel_attest
+from coreglass import app_tools, build, kernel_attest, xray
 from coreglass.__main__ import build_parser
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -310,6 +312,69 @@ def written(folder, before):
     """{name: content} of the files that a run made or changed."""
     found = {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file() and p.relative_to(folder).parts[0] != "logs"}
     return {name: steady(content.decode(errors="replace"), folder) for name, content in found.items() if before.get(name) != content}
+
+
+class MadeBy(unittest.TestCase):
+    """The Receipt types screen names the command line that makes a receipt. X-Ray must read what that command line makes."""
+
+    def made(self, folder, command, values, given):
+        """The file that a run of the command makes with the options `given`: that of --emit, or what it prints."""
+        values = {k: v for k, v in values.items() if k not in ("--emit", "--json", "--out")}
+        if set(given) - {"--emit", "--json"} - values.keys():
+            return None  # this run is another use of the command: `roofline --model` needs a run with a model
+        path = folder / "made.json"
+        path.unlink(missing_ok=True)
+        values |= {"--emit": path.name} if "--emit" in given else {"--json": True}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(SystemExit):
+            cli.main(app_tools.argv(self.parser, command, values))
+        if "--emit" not in given:
+            path.write_text(out.getvalue())
+        return path if path.is_file() else None
+
+    def test_xray_reads_what_the_named_command_line_makes(self):
+        """Four guards were named with --json. That prints the verdict of the guard, which xray refuses as "unrecognized
+        receipt format": it reads the receipt of --emit, or the file that the guard checks."""
+        self.parser = build_parser()
+        runs = [(command, values) for command, values, code in (*tcr.RUNS, *RUNS) if code != 2]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli, "build_parser", return_value=self.parser):
+            folder = Path(tmp)
+            files(folder)
+            tcr.put(folder)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(folder)
+            checked = 0
+            for kind, (_, made_by) in app_tools.RECEIPTS.items():
+                if not made_by.startswith("coreglass "):
+                    continue
+                words = made_by.split()[1:]
+                command, given = " ".join(w for w in words if not w.startswith("-")), [w for w in words if w.startswith("-")]
+                kinds = set()
+                for values in (values for name, values in runs if name == command):
+                    # also without the switches of the run: `gate --null-calibration` prints another receipt than `gate`
+                    for typed in (values, {k: v for k, v in values.items() if v is not True}):
+                        path = self.made(folder, command, typed, given)
+                        record = path and xray.parse(str(path))
+                        kinds.add(record["kind"] if record else None)
+                checked += 1
+                with self.subTest(receipt=kind, made_by=made_by):
+                    self.assertIn(kind, kinds, f"xray does not read a file of `{made_by}` as {kind}")
+            self.assertGreater(checked, 6)
+
+    def test_xray_reads_the_file_that_a_guard_checks(self):
+        """Two receipts are the input of a guard and not its output. xray knows them by their "schema"."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for kind, guard in (("iso-claim", "iso"), ("quant-manifest", "quant-manifest")):
+                clean, _, _ = tge.GUARDS[guard]
+                path = Path(tmp) / f"{guard}.json"
+                path.write_text(json.dumps({"schema": f"coreglass/{kind}/v1", **clean}))
+                with self.subTest(receipt=kind):
+                    self.assertIn(f"\"schema\": \"coreglass/{kind}/v1\"", app_tools.RECEIPTS[kind][1])
+                    self.assertIn(f"coreglass guard {guard} ", app_tools.RECEIPTS[kind][1])
+                    self.assertEqual(xray.parse(str(path))["kind"], kind)
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+                        cli.main(["guard", guard, str(path)])
+                    self.assertEqual(end.exception.code, 0)  # the guard takes the file with its schema
 
 
 class StandIns(unittest.TestCase):

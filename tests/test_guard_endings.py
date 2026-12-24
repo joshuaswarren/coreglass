@@ -210,6 +210,12 @@ class LogprobParity(InAFolder):
         ends = [run("parity", "logprob", "a.json", "b.json", f"--tol-nats={tol}", *form)[0] for tol in ("0.4", "0.6") for form in ((), ("--json",))]
         self.assertEqual(ends, [1, 1, 0, 0])
         self.assertEqual(run("parity", "logprob", "null.json", "b.json")[:2], (2, ""))
+        # No delta is above NaN, so the gate passed every pair of files: "logprob: parity" and exit 0 for steps 0.5 nats apart.
+        for tol in ("nan", "inf", "-1"):
+            with self.subTest(tol=tol):
+                code, text, why = run("parity", "logprob", "a.json", "b.json", f"--tol-nats={tol}")
+                self.assertEqual((code, text), (2, ""))
+                self.assertIn("--tol-nats: must be a finite number >= 0", why)
         self.assertEqual(parity.strict({"a": [float("nan"), 1.5, "x", True]}), {"a": [None, 1.5, "x", True]})
 
 

@@ -338,23 +338,24 @@ def _xray_cmd(args, parser):
             if not report_d["attribution"] and report_d.get("skipped"):
                 reasons = "; ".join(s.get("error", "?") for s in report_d["skipped"])
                 parser.error(f"--diff {side}: no attribution rows parsed ({reasons})")
-        try:
-            d = xray.diff(before, after, args.top, tco_kw=tco_kw,
-                          devices=(args.device[0], args.device[-1]) if args.device else None)
-        except ValueError as exc:
-            parser.error(str(exc))
-        out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
-        failed = []
-        worst = xray.diff_gate(d) if args.ci_gate is not None else None
-        if worst and worst[0] > args.ci_gate:
-            pct, row = worst
-            failed.append(f"ci-gate: '{row.get('label')}' regressed "
-                          f"{pct:.1f}% of its {row.get('unit')} baseline "
-                          f"(threshold {args.ci_gate}%)\n")
-        if args.counter_gate is not None:
-            why = xray.counter_gate_failure(d, args.counter_gate)
-            if why:
-                failed.append(f"counter-gate: {why}\n")
+        with xray.reading(*args.diff):  # a saved report that was cut or edited fails in here
+            try:
+                d = xray.diff(before, after, args.top, tco_kw=tco_kw,
+                              devices=(args.device[0], args.device[-1]) if args.device else None)
+            except ValueError as exc:
+                parser.error(str(exc))
+            out = xray.diff_markdown(d) if args.compare else json.dumps(d, indent=1)
+            failed = []
+            worst = xray.diff_gate(d) if args.ci_gate is not None else None
+            if worst and worst[0] > args.ci_gate:
+                pct, row = worst
+                failed.append(f"ci-gate: '{row.get('label')}' regressed "
+                              f"{pct:.1f}% of its {row.get('unit')} baseline "
+                              f"(threshold {args.ci_gate}%)\n")
+            if args.counter_gate is not None:
+                why = xray.counter_gate_failure(d, args.counter_gate)
+                if why:
+                    failed.append(f"counter-gate: {why}\n")
         if failed:
             if args.out:
                 Path(args.out).write_text(out)
@@ -2082,7 +2083,7 @@ def build_parser():
                                        "(Inductor RoPE / fused GDN gate drift)")
     pl.add_argument("generator", help="generator logprobs JSON list or JSONL")
     pl.add_argument("trainer", help="trainer logprobs JSON list or JSONL")
-    pl.add_argument("--tol-nats", type=float, default=5.0,
+    pl.add_argument("--tol-nats", type=_non_negative_float, default=5.0,
                     help="|delta_logp| fail threshold in nats (default 5)")
     pl.add_argument("--json", action="store_true", help="print the report as JSON")
     pl.set_defaults(fn=lambda a: _parity_cmd(a, pl))

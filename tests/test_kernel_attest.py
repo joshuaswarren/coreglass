@@ -108,6 +108,16 @@ class AttestTests(unittest.TestCase):
         not_a_list["kernels"] = {"kernel": "flash_attn_fwd_kernel"}
         self.assertFalse(kernel_attest.check(not_a_list))
         self.assertFalse(kernel_attest.check({"schema": kernel_attest.SCHEMA, "kernels": "nope"}))
+        # a name that is no text was an AttributeError, and a row that is no object a TypeError: both a traceback
+        for key in ("kernel", "isa"):
+            for value in (None, 7, ["flash_attn_fwd_kernel"], {}):
+                edited = json.loads(json.dumps(doc))
+                edited["kernels"][0][key] = value
+                self.assertFalse(kernel_attest.check(edited), (key, value))
+        for rows in ([None], [7], ["flash_attn_fwd_kernel"], [[]]):
+            self.assertFalse(kernel_attest.check({**doc, "kernels": rows}), rows)
+            with self.assertRaisesRegex(kernel_attest.AttestError, "kernel profile must be an object"):
+                kernel_attest.attest({**_PROFILE, "kernels": rows}, seed)
 
     def test_rejects_nan_percent_and_unknown_kernel(self):
         seed = bytes(32)

@@ -96,7 +96,7 @@ def kernels_from_document(doc: dict, only: str | None = None) -> list[dict]:
     isa = doc.get("isa") or doc.get("arch") or doc.get("chip") or ""
     rows = doc.get("kernels")
     if isinstance(rows, list):
-        found = [_one({**row, "isa": row.get("isa") or isa}, str(isa)) for row in rows]
+        found = [_one({**row, "isa": row.get("isa") or isa} if isinstance(row, dict) else row, str(isa)) for row in rows]
     elif "kernel" in doc or "name" in doc:
         found = [_one(doc, str(isa))]
     else:
@@ -109,6 +109,8 @@ def kernels_from_document(doc: dict, only: str | None = None) -> list[dict]:
 
 
 def _prefixed(text: str) -> bytes:
+    if not isinstance(text, str):  # in an attestation that was edited; a profile has its names checked before
+        raise AttestError("kernel or isa name must be a string")
     blob = text.encode("utf-8")
     if len(blob) > 0xFFFF:
         raise AttestError("kernel or isa name is longer than 65535 bytes")

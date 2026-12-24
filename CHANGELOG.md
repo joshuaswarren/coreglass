@@ -216,6 +216,43 @@
 
 ### Fixed
 
+- The **Receipt types** screen of the app named `guard recompiles --json`,
+  `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
+  makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses
+  that as "unrecognized receipt format". The screen now names `--emit` for the
+  first two. For the other two, and for `hawkeye check`, it names the file that
+  the command checks, with its `schema`.
+- X-Ray in the app takes in a receipt that has a caveat and no row of numbers,
+  such as a `cuobjdump -res-usage` listing with local memory. `coreglass xray`
+  reports on such a file. The app refused it as "not a parseable xray receipt",
+  and the page said "No measurement was read" next to the caveat.
+- A saved xray report that was cut or edited ended `xray --diff`,
+  `export --view xray`, `export --view diff` and the same views of the app with
+  a traceback, or with "the app failed". They now give the reason, and the first
+  error that `xray --validate` finds in the file. `xray --validate` itself ended
+  with a traceback when a section of the report was no list. It names the
+  section, and it checks the fields that `--diff` and the tables read: `counter`
+  and `scope` of an attribution row, `tool_kind` and `ident` of a kernel, the
+  tool of a timeline or compile row, and the keys of a timeline row.
+- The app gives the reason when the system refuses a file, as the CLI does. A
+  path that is too long was "the app failed: OSError". That happens when the
+  text of a receipt is pasted where its path belongs.
+- `parity logprob --tol-nats nan` passed every pair of files, since no delta is
+  above NaN. `--tol-nats` takes a finite number of 0 or more, as that of
+  `batch-parity` does.
+- `abba-stats --advantage nan` ended with 0, called the win real and printed
+  `NaN`, which is no JSON. A gap or a sigma that is not finite is refused.
+- `xray --context-meter --memory-gb` ended with a traceback for a size below one
+  byte, or above what a float holds. That is exit 1, which a gate reads as "it
+  does not fit". It is exit 2 with the reason now.
+- `xray --attest` and `xray --attest-verify` ended with a traceback for a
+  profile whose kernel is no object, and for an attestation whose kernel name is
+  no text. The first is refused with the reason, and the second fails the check.
+- `guard quant-manifest` took the `schema` of a flat `name: dtype` manifest for a
+  tensor. A manifest with its schema and no tensor passed, and `xray` counted one
+  tensor too many.
+- `mtp-audit --server-cmd` gave "invalid literal for int()" as the reason for
+  `--n-cpu-moe ²`. It says that the value is not a whole number.
 - `build --anonymize` left a host name in the frames when it has a letter outside
   ASCII or a quote, or stood there in other upper or lower case, and ended in a
   `KeyError` for a host called `gpu` or `lab`. `compare --anonymize` left it in

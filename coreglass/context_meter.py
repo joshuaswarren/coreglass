@@ -7,6 +7,7 @@ to it: a running server may already hold this very model.
 """
 
 import ctypes
+import math
 import os
 import subprocess
 
@@ -66,6 +67,9 @@ def _largest_context(spare, per_token, windows):
 
 
 def meter(path, context, memory_gb=None):
+    # The bar is a share of the limit. Less than a byte is a limit of 0, and more than a float holds is no number.
+    if memory_gb and not 1 <= memory_gb * GIB < math.inf:
+        raise ValueError(f"--memory-gb {memory_gb:g}: expected a size from one byte up")
     stats = model_stats.model_stats(path)
     limit, limit_src = (int(memory_gb * GIB), "--memory-gb") if memory_gb else local_memory()
     weights, per_token = stats["weight_bytes"], stats["kv_bytes_per_token"]

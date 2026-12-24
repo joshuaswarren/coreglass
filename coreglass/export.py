@@ -184,9 +184,11 @@ def render_svg(spec, palette=None):
         vs = compare.variants(spec["names"])
         return compare.render(vs, palette=palette)
     if v == "xray":
-        return _xray_svg(spec, palette)
+        with xray.reading(spec["name"]):  # a saved report that was cut or edited fails in here
+            return _xray_svg(spec, palette)
     if v == "diff":
-        return _diff_svg(spec, palette)
+        with xray.reading(spec["before"], spec["after"]):
+            return _diff_svg(spec, palette)
     raise SystemExit(f"export: unknown view {v!r} (one of {', '.join(VIEWS)})")
 
 

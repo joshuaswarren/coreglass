@@ -304,8 +304,12 @@ def quant_manifest_entries(manifest: dict) -> list[tuple[str, str | None]]:
                 out.append((r["name"], r.get("dtype") or r.get("quant")
                             or r.get("precision")))
         return out
-    if isinstance(manifest, dict) and all(isinstance(v, str) for v in manifest.values()):
-        return [(k, v) for k, v in manifest.items()]
+    if isinstance(manifest, dict):
+        # `xray` knows a manifest by its "schema". That key names the format and is no tensor: counted as one, it made
+        # a manifest without any tensor pass.
+        flat = {k: v for k, v in manifest.items() if k != "schema"}
+        if all(isinstance(v, str) for v in flat.values()):
+            return list(flat.items())
     return []
 
 

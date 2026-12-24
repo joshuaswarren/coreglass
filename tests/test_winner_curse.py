@@ -44,6 +44,20 @@ class AbbaStats(unittest.TestCase):
             with self.assertRaises(ValueError):
                 abba_stats.stats(**bad)
 
+    def test_a_gap_or_a_noise_that_is_no_number_is_refused(self):
+        """No number is below the bar when it is NaN: `--advantage nan` ended with exit 0 and "ok", and printed NaN, which
+        is no JSON. An infinite sigma gave an infinite bar."""
+        for given in ({"sigma": 1.0, "advantage": math.nan}, {"sigma": 1.0, "advantage": math.inf},
+                      {"sigma": math.inf, "advantage": 0.5}, {"sigma": math.nan}, {"sigma": 1.0, "advantage": "0.5"}):
+            with self.subTest(given=given), self.assertRaisesRegex(ValueError, "--(sigma|advantage) must be"):
+                abba_stats.stats(10, **given)
+        for argv in (["--advantage", "nan"], ["--advantage", "-inf"], ["--sigma", "inf", "--advantage", "0.5"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as end, patch("sys.stderr"), patch("sys.stdout") as out:
+                cli.main(["abba-stats", "--trials", "10", "--sigma", "1", *argv, "--json"])
+            self.assertEqual((end.exception.code, out.write.called), (2, False))
+        self.assertTrue(abba_stats.stats(10, sigma=1.0, advantage=1e9)["ok"])
+        self.assertFalse(abba_stats.stats(10, sigma=1.0, advantage=-1.0)["ok"])  # a run that lost is below the bar
+
     def test_cli(self):
         with self.assertRaises(SystemExit) as ctx:
             cli.main(["abba-stats", "--trials", "32", "--sigma", "0.02",

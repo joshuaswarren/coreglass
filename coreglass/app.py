@@ -252,7 +252,9 @@ class App:
         """Copy an existing receipt file into the xray drop dir and relist.
         Only files that parse to at least one row are accepted - the endpoint
         must not become an arbitrary file-copy primitive. An ANE package or a
-        dispatch plan has compile and headroom rows and no attribution."""
+        dispatch plan has compile and headroom rows and no attribution. A
+        `cuobjdump -res-usage` listing with local memory has a caveat and no
+        row of numbers, and `coreglass xray` reports on it all the same."""
         p = Path(src)
         if not p.is_file():
             raise SystemExit(f"no such file: {src}")
@@ -262,7 +264,7 @@ class App:
             raise
         except (ValueError, KeyError, OSError) as e:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
-        if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile")):
+        if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile", "kernels", "timeline", "flags")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
         dest, n = DATA / "xray" / p.name, 1
         # The receipts of two runs often have one name. The first one stays, or there is no before to compare with.
@@ -289,18 +291,19 @@ class App:
             if not rep["attribution"] and rep.get("skipped"):
                 reasons = "; ".join(s.get("error", "?") for s in rep["skipped"])
                 raise SystemExit(f"{side}: no attribution rows parsed ({reasons})")
-        d = xray.diff(sides["before"], sides["after"], top)
-        if gate is not None:
-            if not (gate == gate and 0 <= gate < float("inf")):
-                raise SystemExit("--gate must be a finite non-negative percent")
-            worst = xray.diff_gate(d)
-            d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
-                         "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
-        if counter_gate is not None:
-            if not (counter_gate == counter_gate and 0 <= counter_gate < float("inf")):
-                raise SystemExit("--counter-gate must be a finite non-negative percent")
-            why = xray.counter_gate_failure(d, counter_gate)
-            d["counter_gate"] = {"threshold": counter_gate, "tripped": why is not None, "why": why}
+        with xray.reading(b_path, a_path):  # a saved report that was cut or edited fails in here
+            d = xray.diff(sides["before"], sides["after"], top)
+            if gate is not None:
+                if not (gate == gate and 0 <= gate < float("inf")):
+                    raise SystemExit("--gate must be a finite non-negative percent")
+                worst = xray.diff_gate(d)
+                d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
+                             "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
+            if counter_gate is not None:
+                if not (counter_gate == counter_gate and 0 <= counter_gate < float("inf")):
+                    raise SystemExit("--counter-gate must be a finite non-negative percent")
+                why = xray.counter_gate_failure(d, counter_gate)
+                d["counter_gate"] = {"threshold": counter_gate, "tripped": why is not None, "why": why}
         return d
 
     def export(self, view, p):
@@ -344,7 +347,8 @@ class App:
         and under the table in the words of the CLI."""
         if view == "xray":
             report = self.xray_report(p["name"])
-            text = json.dumps(_jsonable(report), indent=1, allow_nan=False) if fmt == "json" else xray.markdown(report)
+            with xray.reading(self._xray_path(p["name"])):
+                text = json.dumps(_jsonable(report), indent=1, allow_nan=False) if fmt == "json" else xray.markdown(report)
             return text if text.endswith("\n") else text + "\n"
         if view != "diff":
             raise SystemExit(f"export: the {view} view has no {fmt} file. The views of a receipt and of a diff have one")
@@ -363,7 +367,8 @@ class App:
         if counter:
             said.append(f"counter-gate: {counter['why']}" if counter["tripped"]
                         else f"counter-gate: clear at {counter['threshold']}%")
-        text = xray.diff_markdown(d)
+        with xray.reading(self._xray_path(p["before"]), self._xray_path(p["after"])):
+            text = xray.diff_markdown(d)
         return text + ("" if text.endswith("\n") else "\n") + "".join(f"\n{line}\n" for line in said)
 
     # -- hawkeye matrix ---------------------------------------------------------------------
@@ -455,6 +460,10 @@ def _answers(serve):
         except SystemExit as e:  # the reason that a command of the CLI gives; in a request it would end the thread in silence
             self.json({"error": str(e)}, 400)
         except Exception as e:
+            # A file is at fault and no code of the app, as in `main` of the CLI: a path that is too long to be one, as
+            # when the text of a receipt is pasted where its path belongs, or a folder that cannot be read.
+            if isinstance(e, OSError) and e.filename is not None:
+                return self.json({"error": str(e)}, 400)
             traceback.print_exc()
             try:
                 self.json({"error": f"the app failed: {type(e).__name__}: {e}", "crash": True}, 500)

@@ -25,6 +25,7 @@ from coreglass import app as appmod
 from coreglass import apppage, remote, theme, xray
 
 FIXTURES = Path(__file__).with_name("fixtures") / "xray"
+RECEIPTS = FIXTURES.with_name("receipts")  # one receipt of each type that FIXTURES lacks
 
 PAGE = r"""
 const parts={},missing=new Set(),toasts=[],sent=[],opened=[],routes={},timers=[];
@@ -185,6 +186,13 @@ class Said(unittest.TestCase):
             self.assertNotIn("Nothing to compare", html)
             self.assertNotIn("No value moved", html)
 
+    def test_a_receipt_with_a_caveat_and_no_numbers_is_no_file_that_cannot_be_read(self):
+        local = xray.ingest([RECEIPTS / "cuobjdump-resource.txt"])  # local memory in one function: a caveat, no row
+        self.assertEqual([local[rows] for rows in ("attribution", "headroom", "compile", "skipped")], [[], [], [], []])
+        (html,) = page(f"return resultView({json.dumps(local)})")
+        self.assertIn("cuobjdump LOCAL != 0 on 1 function(s)", html)
+        self.assertNotIn("No measurement was read", html)  # it sent the reader to the list of files that can be read
+
 
 @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
 class RunsOnThePage(unittest.TestCase):
@@ -287,11 +295,14 @@ class Server(unittest.TestCase):
                 cli.main(["phases", str(capture)])
 
     def test_every_receipt_that_xray_reads_can_be_taken_in(self):
-        reports = {p: xray.load_report(p) for p in sorted(FIXTURES.iterdir()) if p.is_file()}
+        """`coreglass xray FILE` reports on a file unless it names it as skipped. The app takes in the same files: the
+        listing of `cuobjdump -res-usage` was refused as "not a parseable xray receipt", since it has a caveat and no row."""
+        reports = {p: xray.load_report(p) for folder in (FIXTURES, RECEIPTS) for p in sorted(folder.iterdir()) if p.is_file()}
+        self.assertEqual([p.name for p, report in reports.items() if report["skipped"]], ["unrecognized.txt"])
         with served() as (app, _, _):
             for path, report in reports.items():
                 with self.subTest(receipt=path.name):
-                    if any(report[rows] for rows in ("attribution", "headroom", "compile")):
+                    if not report["skipped"]:
                         found = app.xray_ingest(str(path))
                         self.assertEqual(found["name"], path.name)
                         self.assertIn(path.name, [f["name"] for f in found["files"]])

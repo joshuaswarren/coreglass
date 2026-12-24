@@ -370,6 +370,31 @@ class EveryFailureHasAnAnswer(unittest.TestCase):
             self.assertEqual(call(port, "/api/replay", "POST"), (400, {"error": "missing value: 'name'"}))
             self.assertEqual(call(port, "/api/state")[0], 200)  # and the app goes on
 
+    def test_a_file_that_the_system_refuses_is_a_reason_and_no_failure_of_the_app(self):
+        """The CLI ends such a command with the reason and exit 2. The app said "the app failed: OSError", as for an error
+        in its own code. A path is too long when the text of a receipt is pasted into the box for its path."""
+        long = "x" * 300  # no file system takes a name of this length
+        with served() as (a, data, port, said):
+            asked = [("GET", f"/api/xray/report?name={long}"), ("GET", f"/api/xray/diff?before={long}&after={long}"),
+                     ("GET", f"/api/export?view=xray&name={long}"), ("GET", f"/api/export?view=run&name={long}"),
+                     ("POST", f"/api/replay?name={long}"), ("POST", f"/api/build?name={long}"),
+                     ("POST", f"/api/compare?names={long}"),
+                     ("POST", f"/api/xray/ingest?path={long}"), ("POST", f"/api/xray/ingest?path={data / long}"),
+                     ("POST", f"/api/hawkeye/check?chip=nvidia-sm120&strategy=mma-unit&path={long}")]
+            for method, path in asked:
+                with self.subTest(path=path.split("=")[0]):
+                    code, answer = call(port, path, method)
+                    self.assertEqual((code, "crash" in answer), (400, False), answer)
+                    self.assertTrue(answer["error"])
+            refused = OSError(36, "File name too long", "/data/xray/a name")
+            with mock.patch.object(a, "xray_receipts", side_effect=refused):
+                self.assertEqual(call(port, "/api/xray"), (400, {"error": "[Errno 36] File name too long: '/data/xray/a name'"}))
+            self.assertNotIn("Traceback", said.getvalue())
+            with mock.patch.object(a, "xray_receipts", side_effect=OSError("no file is named")):  # this one is ours
+                self.assertEqual(call(port, "/api/xray"),
+                                 (500, {"error": "the app failed: OSError: no file is named", "crash": True}))
+            self.assertIn("Traceback", said.getvalue())
+
     def test_a_form_that_is_no_form_is_refused(self):
         with served() as (a, data, port, _):
             for form in ({"command": "hosts", "stdin": 5}, {"command": "tco", "values": ["x"]}, {"command": 7},
@@ -432,6 +457,170 @@ class TheCli(unittest.TestCase):
                 code, _, _ = printed(*argv)  # a KeyError and a traceback before
                 self.assertIn("a saved xray report without its attribution rows", str(code), argv)
             self.assertEqual(xray.load_report(junk)["skipped"][0]["error"], "unrecognized receipt format")
+
+
+def saved_report():
+    """A report as `coreglass xray RECEIPT ... --json > report.json` saves it, with rows of every kind."""
+    fixtures = Path(__file__).parent / "fixtures" / "xray"
+    names = ("cuda-profile.json", "cuda-ptxas.log", "metal-analyze.json", "perf-stat.csv", "pipeline-stats-llama.log",
+             "shaderdb-agx.log")
+    return json.loads(json.dumps(xray.ingest([fixtures / name for name in names])))
+
+
+def edited(report, section, change):
+    """The report with `change` done to the first row of a section, or to the section when it has no rows."""
+    report = json.loads(json.dumps(report))
+    rows = report.get(section)
+    change(rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else report)
+    return report
+
+
+# (what was done to the file, the place that `--validate` names). Each ended a reader with a KeyError or a TypeError.
+EDITS = (
+    (lambda r: edited(r, "tools", lambda report: report.update(tools=5)), "$.tools"),
+    (lambda r: edited(r, "flags", lambda report: report.update(flags=[None])), "$.flags[0]"),
+    (lambda r: edited(r, "skipped", lambda report: report.update(skipped=[5])), "$.skipped[0]"),
+    (lambda r: edited(r, "kernels", lambda row: row.pop("counters")), "$.kernels[0].counters"),
+    (lambda r: edited(r, "kernels", lambda row: row.update(tool_kind=["cuda-xray:ptxas-sass"])), "$.kernels[0].tool_kind"),
+    (lambda r: edited(r, "attribution", lambda row: row.pop("label")), "$.attribution[0].label"),
+    (lambda r: edited(r, "attribution", lambda row: row.update(counter=["registers"])), "$.attribution[0].counter"),
+    (lambda r: edited(r, "attribution", lambda row: row.update(share="most")), "$.attribution[0].share"),
+    (lambda r: edited(r, "attribution", lambda row: row.update(value=10 ** 400)), "$.attribution[0].value"),
+    (lambda r: edited(r, "headroom", lambda row: row.update(value="most of it")), "$.headroom[0].value"),
+    (lambda r: edited(r, "timeline", lambda row: row.pop("spans")), "$.timeline[0].spans"),
+    (lambda r: edited(r, "timeline", lambda row: row.pop("tool")), "$.timeline[0].tool"),
+    (lambda r: edited(r, "compile", lambda row: row.pop("tool")), "$.compile[0].tool"),
+)
+
+
+class SavedReports(unittest.TestCase):
+    """A saved xray report that was cut or edited: `xray --diff`, `export` and the app read it as a report, and `--validate`
+    is there to say what is wrong with it. None of them may end with a traceback, which a gate reads as a finding."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = saved_report()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.folder = Path(tmp.name)
+        (cls.folder / "good.json").write_text(json.dumps(cls.report))
+        cls.enterClassContext(mock.patch("coreglass.__main__.build_parser", return_value=build_parser()))  # it is slow to build
+
+    def write(self, report):
+        (self.folder / "edited.json").write_text(json.dumps(report))
+        return str(self.folder / "edited.json"), str(self.folder / "good.json")
+
+    def reads(self, bad, good):
+        """Each command line that reads a saved report."""
+        out = str(self.folder / "out.svg")
+        return (("xray", "--diff", bad, good), ("xray", "--diff", good, bad, "--compare", "--ci-gate", "5", "--counter-gate", "5"),
+                ("export", "--view", "xray", "--name", bad, "-o", out),
+                ("export", "--view", "diff", "--before", bad, "--after", good, "--gate", "5", "--counter-gate", "5", "-o", out))
+
+    def test_the_example_has_a_row_of_each_kind_and_is_valid(self):
+        sections = ("attribution", "headroom", "timeline", "compile", "kernels", "flags")
+        self.assertEqual([key for key in sections if not self.report[key]], [])
+        self.assertEqual(printed("xray", "--validate", str(self.folder / "good.json"))[0], 0)
+        for argv in self.reads(str(self.folder / "good.json"), str(self.folder / "good.json")):
+            self.assertEqual(printed(*argv)[0], 0, argv)
+
+    def test_validate_says_what_is_wrong_with_a_section_of_another_type(self):
+        # it ended with "TypeError: 'int' object is not iterable" in the check that compares the sections
+        for section in ("attribution", "headroom", "timeline", "compile", "sources", "evidence", "flags", "tools"):
+            for value in (5, True, "rows", {"a": 1}, [[1]], [{"tool": ["a"], "label": {}, "prov": "modeled", "src": [1]}]):
+                with self.subTest(section=section, value=value):
+                    path, _ = self.write({**self.report, section: value})
+                    code, text, _ = printed("xray", "--validate", path)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"error: $.{section}", text)
+                    code, text, _ = printed("xray", "--validate", path, "--json")
+                    self.assertEqual((code, json.loads(text)["ok"]), (1, False))
+
+    def test_validate_names_each_edit_that_stops_a_reader(self):
+        for edit, place in EDITS:
+            with self.subTest(place=place):
+                path, _ = self.write(edit(self.report))
+                code, text, _ = printed("xray", "--validate", path)
+                self.assertEqual(code, 1)
+                self.assertIn(f"error: {place}: ", text)
+
+    def test_the_command_line_gives_the_reason_and_where_validate_finds_it(self):
+        refused = 0
+        for edit, place in EDITS:
+            path, good = self.write(edit(self.report))
+            for argv in self.reads(path, good):
+                with self.subTest(place=place, argv=argv[:4]):
+                    code, _, _ = printed(*argv)  # any other end than SystemExit is a traceback, and fails the test here
+                    if code not in (0, 3):  # a reader that does not come to the row ends as it does without the edit
+                        refused += 1
+                        self.assertIn(f"{path}: this saved xray report could not be read (", str(code))
+                        self.assertRegex(str(code), rf"`coreglass xray --validate {re.escape(path)}` finds \d+ errors? in it, "
+                                                    rf"the first at {re.escape(place)}: ")
+        self.assertGreaterEqual(refused, len(EDITS))  # each edit stopped a reader
+
+    def test_the_app_gives_the_same_reason(self):
+        with served() as (a, data, port, said):
+            (data / "xray" / "good.json").write_text(json.dumps(self.report))
+            sides = "before=edited.json&after=good.json"
+            asked = (f"/api/xray/diff?{sides}&gate=5&counter_gate=5", "/api/xray/report?name=edited.json",
+                     "/api/export?view=xray&name=edited.json", "/api/export?view=xray&name=edited.json&fmt=md",
+                     "/api/export?view=xray&name=edited.json&fmt=json", "/api/export?view=diff&before=good.json&after=edited.json",
+                     f"/api/export?view=diff&{sides}&fmt=md", f"/api/export?view=diff&{sides}&fmt=json")
+            refused = 0
+            for edit, place in EDITS:
+                (data / "xray" / "edited.json").write_text(json.dumps(edit(self.report)))
+                for path in asked:
+                    with self.subTest(place=place, path=path):
+                        code, answer = call(port, path)
+                        self.assertIn(code, (200, 400), answer)  # 500 is "the app failed"
+                        if code == 400:
+                            refused += 1
+                            self.assertIn("edited.json: this saved xray report could not be read (", answer["error"])
+                            self.assertIn(f" in it, the first at {place}: ", answer["error"])
+            self.assertGreaterEqual(refused, len(EDITS))
+            self.assertNotIn("Traceback", said.getvalue())
+
+    def test_an_error_of_a_reader_on_a_valid_report_stays_one(self):
+        good = str(self.folder / "good.json")
+        with mock.patch.object(xray, "diff", side_effect=KeyError("a row that the reader lost")):
+            with self.assertRaisesRegex(KeyError, "a row that the reader lost"):
+                printed("xray", "--diff", good, good)
+        receipt = str(Path(__file__).parent / "fixtures" / "xray" / "perf-stat.csv")  # no saved report: nothing to blame
+        with mock.patch.object(xray, "diff", side_effect=TypeError("ours")), self.assertRaisesRegex(TypeError, "ours"):
+            printed("xray", "--diff", receipt, receipt)
+
+    def test_the_validator_takes_every_edit_of_a_field(self):
+        """One field at a time gets a value of another type, or is removed. The validator may refuse the report and may
+        not raise: it is what the other commands send the user to."""
+        from coreglass import xray_schema
+        values, seen, raised = (None, True, 5, -1.5, 10 ** 400, "", "x", [], {}, [None], {"a": 1}, [[1]], [{}]), {}, []
+
+        def fields(value, path=()):
+            if path:
+                yield path
+            for key, below in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+                yield from fields(below, (*path, key))
+
+        for path in fields(self.report):
+            name = ".".join("#" if isinstance(key, int) else key for key in path)
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                continue
+            for value in (*values, KeyError):
+                report = json.loads(json.dumps(self.report))
+                holder = report
+                for key in path[:-1]:
+                    holder = holder[key]
+                if value is KeyError:
+                    del holder[path[-1]]
+                else:
+                    holder[path[-1]] = value
+                try:
+                    xray_schema.report_findings(report)
+                except Exception as e:  # noqa: BLE001 - each of them is a traceback of `xray --validate`
+                    raised.append(f"{name} = {value!r}: {type(e).__name__}: {e}")
+        self.assertEqual(raised, [])
+        self.assertGreater(len(seen), 80)
 
 
 # -- the page -----------------------------------------------------------------------------------------------------------

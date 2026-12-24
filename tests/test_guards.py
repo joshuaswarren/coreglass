@@ -238,6 +238,17 @@ class QuantManifestGuard(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("nothing verified" in r for r in reasons))
 
+    def test_the_schema_of_a_flat_manifest_is_no_tensor(self):
+        """xray knows a manifest by its "schema". In the flat form that key was a tensor named "schema": a manifest
+        without any tensor passed, and xray counted one tensor too many."""
+        schema = {"schema": "coreglass/quant-manifest/v1"}
+        ok, reasons = guards.quant_manifest_guard(schema)
+        self.assertEqual((ok, reasons), (False, ["manifest carries no (name, dtype) entries — nothing verified"]))
+        flat = {**schema, "blk0.attn.q": "FP8", "blk0.norm": "BF16"}
+        self.assertEqual(guards.quant_manifest_entries(flat), [("blk0.attn.q", "FP8"), ("blk0.norm", "BF16")])
+        self.assertTrue(guards.quant_manifest_guard(flat)[0])
+        self.assertFalse(guards.quant_manifest_guard({**schema, "blk0.norm": "FP8"})[0])
+
     def test_quant_dtypes_recognized(self):
         for dtype in ("FP8", "INT4", "NF4", "Q4_K", "E4M3", "INT8", "float8"):
             ok, _ = guards.quant_manifest_guard(

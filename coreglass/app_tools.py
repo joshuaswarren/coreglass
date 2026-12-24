@@ -45,7 +45,9 @@ READS_STDIN = {"gpu-rpc"}
 # by itself and refuses --json, and --json would hide what --term prints.
 OWN_OUTPUT = {"xray": ("--diff", "--term")}
 
-# Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse.
+# Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse. An entry that starts with
+# "coreglass" is a command line: tests/test_app_every_run.py runs it and gives the file to xray. A guard prints its
+# verdict with --json, and xray reads no verdict: it reads the receipt of --emit, or the file that the guard checks.
 RECEIPTS = {
     "agx-counters": ("Apple GPU driver counters", "statistics file of the AGX driver"),
     "agx/xe-stats": ("Mesa shader statistics", "AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs or RADV_DEBUG=shaderstats"),
@@ -59,7 +61,7 @@ RECEIPTS = {
     "benchmark": ("Kernel benchmark", "metal-xray benchmark JSON"),
     "bw": ("DMA and GEMV bandwidth", "coreglass/bw/1 probe"),
     "call-timeline": ("Call timeline", "records with a lane and an event for each call"),
-    "check": ("Kernel check", "coreglass hawkeye check"),
+    "check": ("Kernel check", "the coreglass/hawkeye-check/v1 receipt that coreglass hawkeye check scores"),
     "coda-dma": ("CODA DMA", "coreglass/coda-dma receipt"),
     "coda-smcopy": ("CODA SM copy", "coreglass/coda-smcopy receipt"),
     "compile": ("ANE compile log", "mil-hwxc compile lines"),
@@ -83,7 +85,7 @@ RECEIPTS = {
     "gate-report": ("Gate report", "coreglass gate --json"),
     "gpu-counters": ("Metal GPU counters", "xctrace, Xcode or gpudebug export"),
     "gpu-profile": ("omarchy-mlx GPU profile", "MLX_OMARCHY_GPU_PROFILE stream"),
-    "iso-claim": ("Same-work claim", "coreglass guard iso --json"),
+    "iso-claim": ("Same-work claim", "the claim that coreglass guard iso checks, with \"schema\": \"coreglass/iso-claim/v1\""),
     "live-receipt": ("CPU live receipt", "cpu-xray live receipt"),
     "llmprobe": ("LLM probe", "cuda-xray llmprobe --out"),
     "locate-error": ("Error location", "coreglass locate-error --json"),
@@ -98,9 +100,10 @@ RECEIPTS = {
     "plan": ("ANE dispatch plan", "mil-hwxc plan"),
     "pprof-text": ("CPU profile", "cpu-xray pprof report"),
     "profile": ("CUDA kernel profile", "cuda-xray profile"),
-    "ptx-gate-report": ("PTX gate", "coreglass guard ptx --json"),
+    "ptx-gate-report": ("PTX gate", "coreglass guard ptx --emit"),
     "ptxas-sass": ("PTX assembler and SASS", "ptxas -v or cuobjdump -sass"),
-    "quant-manifest": ("Quantization manifest", "coreglass guard quant-manifest --json"),
+    "quant-manifest": ("Quantization manifest",
+                       "the manifest that coreglass guard quant-manifest checks, with \"schema\": \"coreglass/quant-manifest/v1\""),
     "ring-timeline": ("ANE ring timeline", "omarchy-ane ane_timeline"),
     "roofline": ("Roofline", "coreglass roofline --json"),
     "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
@@ -112,7 +115,7 @@ RECEIPTS = {
     "stream-xray": ("Metal stream report", "metal-xray stream-xray"),
     "tile-ir": ("CUDA tile IR", "cuda-xray tile-ir --out"),
     "timeline": ("GPU timeline", "Vulkan timestamps or a metal-xray capture"),
-    "torch-compile-report": ("torch.compile report", "coreglass guard recompiles --json"),
+    "torch-compile-report": ("torch.compile report", "coreglass guard recompiles --emit"),
     "trace-analysis": ("CUDA trace analysis", "cuda-xray analyze-trace"),
     "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
     "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
@@ -352,9 +355,9 @@ class Tools:
     def save(self, job, name="", stream="out"):
         """Write all that a command printed to a file, as `coreglass ... > FILE` does in a shell (`2> FILE` for the
         errors). Many commands print their receipt and have no option that writes it, and other commands read those
-        receipts: `tco-diff` the JSON of `tco`, `xray` that of `guard iso` and `guard quant-manifest`. A relative name
-        is in the folder of the commands. Without a name the file is named after the command and is a new one. A name
-        that exists is replaced."""
+        receipts: `tco-diff` the JSON of `tco`, of `eval --device` and of `xray --device`. A relative name is in the
+        folder of the commands. Without a name the file is named after the command and is a new one. A name that
+        exists is replaced."""
         if stream not in ("out", "err"):
             raise ValueError(f"no such output: {stream}")
         j = self._job(job)

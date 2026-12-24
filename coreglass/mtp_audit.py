@@ -541,7 +541,7 @@ def _spec_types(seen):
 
 
 def _whole(option, text):
-    if not text.strip().isdigit():
+    if not (text.isascii() and text.strip().isdigit()):  # "²" is a digit to Python and no number to int() or llama-server
         raise ValueError(f"--server-cmd: {option} {text} is not a whole number")
     return int(text)
 
