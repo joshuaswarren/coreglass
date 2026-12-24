@@ -20,15 +20,15 @@ from pathlib import Path
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "agx-stats", "gpu-rpc", "bench-receipt", "forge-profile", "hawkeye list",
-                              "hawkeye show", "hawkeye validate", "hawkeye check"),
+    "Receipts and counters": ("xray", "roofline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+                              "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
                                 "mtp-audit"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
                             "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model"),
     "Kernels": ("verify-ptx", "locate-error", "gate", "dead-scan", "metal-nax", "msl-lint", "race-diverge", "stage-repeat",
-                "cache-place", "jitter-race"),
+                "cache-place", "jitter-race", "b-sweep"),
     "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
     "System": ("cgroup", "comm-trace"),
@@ -248,6 +248,7 @@ def app_key(path):
 class Tools:
     """Runs commands as `python -m coreglass ...` in `folder` and keeps the last results."""
     KEEP, RUNNING = 20, 4
+    GRACE = 150  # seconds that a command has to finish after Stop. `ledger run` takes up to 120 s to free its machine
 
     def __init__(self, folder, parser):
         self.folder, self.parser = Path(folder), parser
@@ -296,7 +297,8 @@ class Tools:
             j["seconds"] = spent
         text = _tail(j["out"])
         found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": code,
-                 "seconds": round(spent, 1), "errors": _tail(j["err"]), "folder": str(self.folder)}
+                 "stopping": code is None and bool(j.get("stopping")), "seconds": round(spent, 1), "errors": _tail(j["err"]),
+                 "folder": str(self.folder)}
         if code is not None and text.lstrip()[:1] in ("{", "["):
             try:
                 return {**found, "json": json.loads(text)}
@@ -304,27 +306,60 @@ class Tools:
                 pass
         return {**found, "text": text}
 
-    def stop(self, job):
-        """End a command and all that it started."""
-        proc = self._job(job)["proc"]
+    def stop(self, job, grace=None):
+        """End a command as Ctrl-C in a terminal does. The commands are written for that: `live` prints what it recorded,
+        `ledger run` frees the machine that it reserved, and `abab` ends its benchmark. A command that does not end in
+        `grace` seconds is killed, and so is one that gets a second Stop. All that it started ends with it."""
+        j = self._job(job)
+        proc = j["proc"]
         if proc.poll() is None:
+            with self.lock:
+                first, j["stopping"] = not j.get("stopping"), True
             family = _family(proc.pid)
-            proc.terminate()
-            try:
-                proc.wait(3)
-            except subprocess.TimeoutExpired:
-                pass
+            if first and _hears_interrupt():
+                try:
+                    os.killpg(proc.pid, signal.SIGINT)  # the command leads its own group, as it does in a terminal
+                except ProcessLookupError:  # it ended just now
+                    pass
+                end = time.monotonic() + (self.GRACE if grace is None else grace)
+                while proc.poll() is None and time.monotonic() < end:
+                    try:
+                        proc.wait(min(1, max(0, end - time.monotonic())))
+                    except subprocess.TimeoutExpired:
+                        now = _family(proc.pid)  # what it started while it finished
+                        if proc.poll() is None:
+                            family = now
+            if proc.poll() is None:
+                family = _family(proc.pid)
+                proc.terminate()
+                try:
+                    proc.wait(3)
+                except subprocess.TimeoutExpired:
+                    pass
             for pid in family:
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    if pid != proc.pid:  # the number of a command that has ended can be another process by now
+                        os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     continue
+            if proc.poll() is None:
+                proc.kill()
             proc.wait()
         return self.status(job)
 
-    def stop_all(self):
-        for job in list(self.jobs):
-            self.stop(job)
+    def stop_all(self, grace=10):
+        """End every command when the app closes. All get the interrupt at once, and `grace` seconds to finish."""
+        ends = [threading.Thread(target=self.stop, args=(job, grace)) for job in list(self.jobs)]
+        for end in ends:
+            end.start()
+        for end in ends:
+            end.join()
+
+
+def _hears_interrupt():
+    """False when the app ignores SIGINT, as one that a script started with `&` does. Its commands then ignore it too, so
+    Stop does not wait for them."""
+    return signal.getsignal(signal.SIGINT) != signal.SIG_IGN
 
 
 def _family(pid):

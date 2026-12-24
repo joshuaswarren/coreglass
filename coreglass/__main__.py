@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import attn_grad, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -505,6 +505,34 @@ def _preflight_cmd(args):
         elif args.command == "attn-grad":
             report = attn_grad.inspect(args.path, tol=args.tol)
             message = attn_grad.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "b-sweep":
+            if (args.path is None) == (args.probe is None):
+                raise ValueError("give either a receipt or --probe K")
+            if args.probe is None and args.dtype:
+                raise ValueError("--dtype goes with --probe; a receipt names the dtype of each case")
+            if args.probe is not None:
+                report = b_sweep.probe(args.probe, args.dtype or "fp32")
+                message = json.dumps(report, indent=1)
+            else:
+                report = b_sweep.inspect(args.path)
+                message = b_sweep.describe(report)
+                status = 0 if report["ok"] else 1
+        elif args.command == "ane-energy":
+            if (args.path is None) == (args.host is None):
+                raise ValueError("give either a receipt or --host")
+            if args.host is None and (args.run or args.save or args.seconds is not None):
+                raise ValueError("--seconds, --run and --save go with --host")
+            if args.host is None:
+                receipt = json.loads(args.path.read_text())
+            else:
+                if args.save and (args.save.is_dir() or not args.save.parent.is_dir()):
+                    raise ValueError(f"--save: {args.save} is not a file path that can be written")
+                receipt = ane_energy.capture(args.host, 5.0 if args.seconds is None else args.seconds, args.run)
+                if args.save:
+                    args.save.write_text(json.dumps(receipt, indent=1) + "\n")
+            report = ane_energy.check(receipt, expect_ane=args.expect_ane)
+            message = ane_energy.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "batch-parity":
             report = batch_parity.inspect(args.path, tol=args.tol_nats)
@@ -2071,6 +2099,24 @@ def build_parser():
     bpy.add_argument("--tol-nats", type=float, metavar="NATS",
                      help="largest logprob change allowed; without it and without tolerance_nats in the receipt, "
                           "logprob changes are reported and only token ids are gated")
+    bsw = sub.add_parser("b-sweep", help="does a matmul give a row the same number at every batch size, and which "
+                                         "summation order over K gave another one? (Workbook #334); exit 1 on findings")
+    bsw.add_argument("path", nargs="?", type=Path, metavar="RECEIPT.json", help="a coreglass/b-sweep/v1 receipt")
+    bsw.add_argument("--probe", type=int, metavar="K",
+                     help="print a receipt without runs instead, with K terms that cancel: run them through the engine "
+                          "and add its outputs")
+    bsw.add_argument("--dtype", choices=tuple(b_sweep.DTYPES), help="with --probe: arithmetic of the sum (default fp32)")
+    ane = sub.add_parser("ane-energy", help="energy of the Neural Engine, CPU, GPU and DRAM of a Mac from IOReport, "
+                                            "read without root (Workbook #334); exit 1 on findings")
+    ane.add_argument("path", nargs="?", type=Path, metavar="RECEIPT.json", help="a coreglass/ane-energy/v1 receipt")
+    ane.add_argument("--host", metavar="HOST",
+                     help="read a Mac instead: a hosts.toml name, an ssh alias or local; it needs python3")
+    ane.add_argument("--seconds", type=float, metavar="S", help="with --host: shortest window to measure (default 5)")
+    ane.add_argument("--run", metavar="CMD",
+                     help="with --host: shell command to run on that Mac during the window, with no time limit")
+    ane.add_argument("--save", type=Path, metavar="OUT.json", help="with --host: write the receipt")
+    ane.add_argument("--expect-ane", action="store_true",
+                     help="the work was meant for the Neural Engine: no ANE energy is a finding")
     rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
                                                "coarse lattice, empty codes, and sealed units that changed between "
                                                "checkpoints (Workbook #332); exit 1 on findings")
@@ -2085,7 +2131,7 @@ def build_parser():
                           "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
-    for parser in (ags, cmt, brc, agr, bpy, rqa):
+    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
