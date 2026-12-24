@@ -4993,8 +4993,7 @@ def _looped_moe(d, path):
 
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
-    r = roofline.calculate(d["profile"], d["flops"], d["bytes"], stages=d.get("stages"),
-                           measured_ms=d.get("measured_ms"))
+    r = roofline.from_receipt(d)
     name = r["profile"]["name"]
     note = f"{name}: {r['bound']} limit, {r['ceiling_tflops']:.6g} TFLOP/s modeled ceiling"
     src = _src(path)

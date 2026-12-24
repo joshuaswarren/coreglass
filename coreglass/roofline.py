@@ -2,6 +2,7 @@
 
 import json
 import math
+import sys
 from pathlib import Path
 
 from . import model_stats
@@ -27,8 +28,8 @@ def load_profile(key):
 
 
 def _positive(value, label, *, allow_zero=False):
-    if (type(value) not in (int, float) or not math.isfinite(value)
-            or value < 0 or (value == 0 and not allow_zero)):
+    if (type(value) not in (int, float) or not 0 <= value <= sys.float_info.max
+            or (value == 0 and not allow_zero)):
         kind = "non-negative" if allow_zero else "positive"
         raise ValueError(f"{label} must be a finite {kind} number")
     return value
@@ -49,7 +50,7 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
     if stages is not None:
         if type(stages) is not int or stages < 1:
             raise ValueError("stages must be a positive integer")
-        limits["launch"] = stages * _positive(profile.get("tau_graph"), "tau_graph (seconds per stage)")
+        limits["launch"] = _positive(stages, "stages") * _positive(profile.get("tau_graph"), "tau_graph (seconds per stage)")
     floor = _positive(max(limits.values()), "latency floor")
     bound = max(limits, key=lambda k: limits[k]) if list(limits.values()).count(floor) == 1 else "balanced"
     # Do not copy unrelated machine metadata from a user-supplied calibration into a shared receipt.
@@ -69,6 +70,12 @@ def calculate(profile, flops, traffic, *, stages=None, measured_ms=None):
     if any(isinstance(v, float) and not math.isfinite(v) for v in result.values()):
         raise ValueError("roofline result exceeds the numeric range")
     return result
+
+
+def from_receipt(report):
+    """Recompute a kernel roofline from the saved inputs, not the saved floor."""
+    return calculate(report.get("profile"), report.get("flops"), report.get("bytes"),
+                     stages=report.get("stages"), measured_ms=report.get("measured_ms"))
 
 
 MODEL_SCHEMA = "coreglass/model-roofline/v1"

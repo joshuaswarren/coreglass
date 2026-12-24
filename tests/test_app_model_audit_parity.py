@@ -79,6 +79,20 @@ class ModelAuditParity(unittest.TestCase):
                     self.assertEqual((report["format"], report["exl3"]["tensors"]), ("safetensors", 5))
                     self.assertEqual({f["kind"] for f in report["findings"]}, {"bits-not-as-labelled"} if code else set())
 
+    def test_eval_from_gui_and_shell_recomputes_a_saved_roofline(self):
+        with gui.served() as (app, port):
+            folder = app.tools.folder
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "old-floor.json").write_text(json.dumps({
+                "schema": "coreglass/roofline/v1",
+                "profile": {"name": "Test GPU", "F": 2e12, "BW": 100e9, "tau_graph": 0.001},
+                "flops": 4e9, "bytes": 1e8, "stages": 3, "measured_ms": 6, "floor_ms": 0.125,
+            }))
+            report = self.matched(app, port, "eval", {"paths": ["old-floor.json"], "--json": True},
+                                  ["old-floor.json", "--json"], 0)
+        self.assertEqual(report["nanoclimb"]["score"], 50)
+        self.assertEqual(report["roofline_distance"][0]["y_star"], 3)
+
     def test_roofline_profile_alias_and_gui_gpu_select_the_same_calibration(self):
         with gui.served() as (app, port):
             app.tools.folder.mkdir(parents=True, exist_ok=True)
