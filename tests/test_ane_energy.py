@@ -52,6 +52,16 @@ class Report(unittest.TestCase):
         report = ane_energy.check(receipt([row for row in ULTRA if row[0] != "GPU Energy"]))
         self.assertAlmostEqual(report["engines"]["gpu"]["joules"], 195.519)
 
+    def test_a_summary_that_is_there_twice_in_mj_and_nj_is_used_once(self):
+        """Select the more precise reading, whichever unit comes first."""
+        rest = [row for row in ULTRA if row[0] != "GPU Energy"]
+        gpu_rows = [("GPU Energy", "mJ", 196_066), ("GPU Energy", "nJ", 196_065_949_580)]
+        for ordered in (gpu_rows, gpu_rows[::-1]):
+            gpu = ane_energy.check(receipt(rest + ordered))["engines"]["gpu"]
+            self.assertAlmostEqual(gpu["joules"], 196.06594958)
+            self.assertEqual(gpu["step_joules"], 1e-9)
+            self.assertEqual(len(gpu["channels"]), 1)
+
     def test_a_chip_with_one_die(self):
         report = ane_energy.check(receipt([("CPU Energy", "mJ", 10), ("GPU Energy", "nJ", 5_000_000), ("ANE", "mJ", 7), ("DRAM", "mJ", 3)]))
         self.assertEqual([round(e["joules"], 6) for e in report["engines"].values()], [0.007, 0.01, 0.005, 0.003])

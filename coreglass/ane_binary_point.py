@@ -180,7 +180,7 @@ def _case(case, where, use, findings):
     def found(kind, b, detail):
         findings.append({"kind": kind, "case": name, "b": b, "detail": f"{name}: {detail}"})
 
-    rows, first = [], {}
+    rows, first, again = [], {}, {}
     for b, order, out in _runs(case, where):
         limit = None if b is None else limits(products, b)
         verdict = _verdict(limit, out, near)
@@ -198,13 +198,14 @@ def _case(case, where, use, findings):
                                     f"that an accumulator with {b} fractional bits can give")
         elif b is not None and b == use and verdict != "exact":
             found("setting", b, f"at B={b}, the setting in use, the output is {out:g}: {_loss(limit, out, exact)}")
-        known, before = first.setdefault(b, (order, out))
-        if out != before and not (math.isnan(out) and math.isnan(before)):
-            if order == known:
-                found("repeat", b, f"with {_bits(b)}, two runs of one order differ ({before:g} and {out:g})")
-            elif limit is None or not (limit["up"] or limit["down"]):
-                found("order", b, f"with {_bits(b)}, the K order {order} gives {out:g} and the K order {known} gives "
-                                  f"{before:g}: a fixed-point sum that does not overflow is the same in every order")
+        seen, first_out = first.setdefault(b, (order, out))
+        if (out != first_out and order != seen and not (math.isnan(out) and math.isnan(first_out))
+                and (limit is None or not (limit["up"] or limit["down"]))):
+            found("order", b, f"with {_bits(b)}, the K order {order} gives {out:g} and the K order {seen} gives "
+                              f"{first_out:g}: a fixed-point sum that does not overflow is the same in every order")
+        again_out = again.setdefault((b, order), out)
+        if out != again_out and not (math.isnan(out) and math.isnan(again_out)):
+            found("repeat", b, f"with {_bits(b)}, two runs of the K order {order} differ ({again_out:g} and {out:g})")
     if use is not None and use not in first:
         found("setting-not-run", use, f"no run at B={use}, the setting in use")
     return {"id": name, "k": len(products), "exact": exact, "runs": rows}

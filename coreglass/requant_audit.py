@@ -551,11 +551,18 @@ def _exl3(root, index):
               for name, t in index.items() if name.endswith(".trellis") and _exl3_bits(t)}
     if not stored:
         return None, []
-    label = _label(root, "quantization_config.json")
+    source = "quantization_config.json"
+    label = _label(root, source)
+    if not label:
+        source = "config.json"
+        label = _label(root, source).get("quantization_config")
+        if label is None:
+            label = {}
+    if not isinstance(label, dict):
+        raise ValueError(f"{root / source}: quantization_config: expected an object")
     storage = label.get("tensor_storage")
-    label = label or _label(root, "config.json").get("quantization_config") or {}
-    if not isinstance(label, dict) or not isinstance(storage, dict | None):
-        raise ValueError(f"{root}: quantization_config: expected an object, and an object under tensor_storage")
+    if not isinstance(storage, dict | None):
+        raise ValueError(f"{root / source}: quantization_config: expected an object under tensor_storage")
     found = []
 
     def note(key, detail):
@@ -564,15 +571,14 @@ def _exl3(root, index):
 
     for key, row in (storage or {}).items():
         if not isinstance(row, dict):
-            raise ValueError(f"{root / 'quantization_config.json'}: tensor_storage.{key}: expected an object")
+            raise ValueError(f"{root / source}: tensor_storage.{key}: expected an object")
         said = _number(row.get("bits_per_weight"))
         if row.get("quant_format") != "exl3" or said is None:
             continue
         if key not in stored:
-            note(key, f"quantization_config.json says EXL3 at {said:g} bits, and the file has no trellis for it")
+            note(key, f"{source} says EXL3 at {said:g} bits, and the file has no trellis for it")
         elif stored[key][0] != said:
-            note(key, f"the trellis holds {stored[key][0]:g} bits per weight, and quantization_config.json says "
-                      f"{said:g}")
+            note(key, f"the trellis holds {stored[key][0]:g} bits per weight, and {source} says {said:g}")
     head = [bits for key, (bits, _count) in stored.items() if key in EXL3_HEADS]
     body = [row for key, row in stored.items()
             if key not in EXL3_HEADS and (storage is None or isinstance(storage.get(key), dict))]
@@ -580,7 +586,7 @@ def _exl3(root, index):
     rates = [_number(label.get(key)) for key in ("bits", "mtp_bits", "vision_bits")]
     said = rates[0] if storage is not None else min((r for r in rates if r is not None), default=None)
     said_head = _number(label.get("head_bits"))
-    if None not in (mean, rates[0]) and round(mean, 2) < said:
+    if None not in (mean, said) and round(mean, 2) < said:
         note(None, f"the trellises hold {mean:.2f} bits per weight without the output layer, and the label says "
                    f"{said:g}")
     if head and said_head is not None and min(head) < said_head:
