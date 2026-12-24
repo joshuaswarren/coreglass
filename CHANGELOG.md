@@ -4,6 +4,15 @@
 
 ### Added
 
+- `b-sweep` checks that a matmul gives one row the same number at every batch
+  size, and names the summation order over K that gave another one. It refuses
+  terms that hide a change of order, and `--probe K` makes terms that cancel.
+  In the app it is on the **Receipt checks** screen.
+- `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
+  from the IOReport counters of macOS, without root, for a window or for a
+  command. An engine without a counter is not captured, never 0. `--expect-ane`
+  makes work that used no ANE energy a finding. The app has an **Energy by
+  engine** screen for it.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.

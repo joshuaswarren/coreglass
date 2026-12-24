@@ -16,7 +16,8 @@ import re
 from . import remote
 
 # Read-only, unprivileged probes only (AGENTS.md: the sampler needs no root —
-# powermetrics/IOReport are deliberately absent and read as "not captured").
+# powermetrics is deliberately absent and reads as "not captured"; the IOReport
+# energy counters need no root and have their own command, `ane-energy`).
 PROBE = r"""echo CGT_BEGIN
 sysctl -n kern.thermalPressureLevel 2>/dev/null | sed 's/^/thermal_pressure=/'
 pmset -g therm 2>/dev/null | grep -oE '(CPU_Scheduler_Limit|CPU_Available_CPUs|CPU_Speed_Limit)[ =]+[0-9]+' | sed -E 's/[ =]+/=/'
