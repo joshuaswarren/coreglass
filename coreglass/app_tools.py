@@ -11,6 +11,7 @@ import os
 import secrets
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -234,6 +235,26 @@ def argv(parser, command, values):
                 raise ValueError(f"{name}: a value cannot start with '-': {bad[0]}")
             given += [name, *items]
     return [*command.split(), *given, *(["--", *positional] if positional else [])]
+
+
+def in_app(command, values, port):
+    """The values of a form, with the addresses that are other ones in the app than in a shell. `port` is that of the app.
+    The dashboard of `live` and `run` has the default port of the app, and `export --view live` asks the app at that port.
+    An address that the user typed stays. The command line on the page shows what was filled in."""
+    if command in ("live", "run") and not values.get("--port") and not values.get("--headless"):
+        return {**values, "--port": str(_free_port(8777))}
+    if command == "export" and values.get("--view") == "live" and not values.get("--app"):
+        return {**values, "--app": f"http://127.0.0.1:{port}"}
+    return values
+
+
+def _free_port(wanted):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", wanted))
+        except OSError:
+            s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def receipts(source):

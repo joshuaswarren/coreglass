@@ -426,7 +426,9 @@ def audit_text(report):
         lines.append(f"  {label}: {e['tensor']} {e['shape']} {e['dtype']} "
                      f"({e['file']}); {len(e['norm_outliers'])} row-norm outlier(s)")
     sc = b.get("sibling_cosine") or {}
-    if "median" in sc:
+    if "median" in sc and sc["median"] is None:
+        lines.append("  sibling cosine: not measured, no row has a norm above zero in both matrices")
+    elif "median" in sc:
         lines.append(f"  sibling cosine: median {sc['median']:.4f}, "
                      f"{len(sc['outliers'])} z-outlier(s), "
                      f"{len(sc['abs_flagged'])} |cos|>={sc['abs_flag']} row(s)")

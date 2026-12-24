@@ -5535,7 +5535,7 @@ def load_report(path):
     p = Path(path)
     try:
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: no JSON, or bytes that are no text. `ingest` names such a file as skipped
         d = None
     if isinstance(d, dict) and d.get("schema") == REPORT_SCHEMA:
         return d

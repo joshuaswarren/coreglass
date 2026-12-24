@@ -102,7 +102,7 @@ def _xray_cmd(args, parser):
                 kernel_attest.load_seed(Path(args.attest_key)),
                 only=args.attest_kernel,
             )
-        except (kernel_attest.AttestError, OSError, json.JSONDecodeError) as exc:
+        except (kernel_attest.AttestError, OSError, ValueError) as exc:  # ValueError: no JSON, or bytes that are no text
             parser.error(f"attest: {exc}")
         out = json.dumps(doc, indent=1) if args.json else kernel_attest.attest_text(doc)
         if args.out:
@@ -785,6 +785,7 @@ def _race_parsers(sub):
 
 
 _GUARD_JSON = "print the verdict and the findings as JSON"
+OBJECT_GUARDS = {"vulkan-ts", "gdn-split", "spark-sync", "affine-scale"}  # they read one JSON object. The others also take a list
 _HAWKEYE_CHIP = f"chip of the cell: {', '.join(hawkeye.chip_ids())}"
 _HAWKEYE_STRATEGY = f"strategy of the cell: {', '.join(hawkeye.strategy_ids())}"
 
@@ -937,6 +938,9 @@ def _guard_cmd(args, parser):
             d = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
             parser.error(f"{args.path}: not readable JSON ({e})")
+        if not isinstance(d, dict) and (not isinstance(d, list) or args.guard_cmd in OBJECT_GUARDS):
+            parser.error(f"{args.path}: expected a JSON object{'' if args.guard_cmd in OBJECT_GUARDS else ' or list'}, "
+                         f"got {type(d).__name__}")
         if args.guard_cmd == "iso":
             _ok, reasons = guards.iso_token_guard(d)
         elif args.guard_cmd == "spec-cliff":
@@ -1168,6 +1172,8 @@ def setting(text):
 def _stream_rows(path, rate, bucket_s):
     """One streaming row from a saved step receipt (the llmstep/servestep stdout line)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"expected a JSON object, got {type(data).__name__}")
     tokens, mem = data.get("token_unix") or [], data.get("mem_gb") or []
     skipped = [] if tokens else [f"{path}: no token stamps; RTF counters stay None"]
     row = {"label": data.get("label") or Path(path).stem,

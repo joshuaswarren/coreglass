@@ -307,6 +307,24 @@
 - The app screen for `roofline --model` and `xray --context-meter` is named
   **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
   GGUF file or safetensors directory.
+- The forms of `live` and `run` in the app failed with "Address already in use"
+  unless you typed a `--port`: the default is the port of the app. They now get a
+  free one. The form of `export --view live` asked port 8777 also when the app
+  was at another one.
+- The app keeps both receipts when you ingest two with one file name, such as
+  `before/shader.log` and `after/shader.log`. The second one replaced the first,
+  so they could not be compared. It is now `shader-2.log`.
+- A file that a command cannot read gives a reason and no Python traceback:
+  `phases` and `compare` on a missing file or on one that is no capture,
+  `eval --stream`, `xray --diff` and `xray --attest-verify`, and nine guards. The
+  guards and `eval` exit 2, as for other bad input. A traceback exits 1, which
+  for a guard means findings.
+- A guard that reads one file exits 2 when the JSON in it is a bare number, text,
+  `true`, `false` or `null`. `dequant-roofline`, `lora-fusion-break` and
+  `anec-quant` passed such a file as clean.
+- `xray --audit-weights` without `--json` ended with a traceback for a model whose
+  embedding rows are all zero.
+- `export --view live` says that no app answers, and names `--app`.
 
 ### Added
 
