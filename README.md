@@ -382,6 +382,28 @@ fits. On macOS the limit is `iogpu.wired_limit_mb` when it is set, otherwise the
 lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another machine. Exit code 1 means it does not
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
 
+For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
+
+```sh
+coreglass xray --context-meter hf:zai-org/GLM-5.4 --context 1048576 --memory-gb 1024
+```
+
+```text
+  █ weights    726.64 GiB
+  loop       78 stored layers, 106 layer passes for each token: layers 26-53 run 2 times on one copy of their weights
+  ▒ KV cache    93.00 GiB  (93.0 KiB/token, modeled)
+         56.25 GiB  prelude and coda, 50 layers
+         31.50 GiB  loop cycle 1, 28 layers
+          3.94 MiB  loop cycle 2, 28 layers, last 128 tokens only
+          5.25 GiB  index keys, 21 layers
+        124.50 GiB  in total if the runtime keeps every token of every cycle
+```
+
+GLM-5.4 is a Loop Transformer. A looped layer counts once in memory and once for each cycle in the weights that a token
+reads. Its first cycle keeps the whole KV cache. A later cycle reads that cache again and adds a window of its own. A
+path to a `config.json` works too, and `roofline --model` and `fused-pass model` take the same names. Other model types
+are refused: their shapes are not known from the config.
+
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
 `limitations`: raw receipt facts, modeled rows, things the parser saw but cannot interpret (unmodeled GPU/ANE
@@ -1060,7 +1082,9 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
 - **Hybrid models** (Gated DeltaNet, such as Qwen3.5 and Qwen3.8) keep a recurrent state for each draft, while all drafts
   share one KV cache. In Figure 9 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
   state and the request count from which it alone makes the first extra draft paid.
-- `fused-pass model` gives floors from peak rates, not predictions. It does not model kernel launches or the shapes a
+- For GLM-5.4 a pass reads the looped layers' weights once for each cycle, and each row reads only the KV positions its
+  sparse attention picks.
+- `fused-pass model` gives floors from peak rates, not predictions. It does not check that the model fits. It does not model kernel launches or the shapes a
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
 - The command exits `1` when the sweep has holes or failed cells.
 

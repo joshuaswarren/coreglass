@@ -67,6 +67,14 @@
   (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
   requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
   floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `xray --context-meter`, `roofline --model` and `fused-pass model` size GLM-5 to
+  GLM-5.4 from their config.json, without the weights (`hf:zai-org/GLM-5.4`). For the
+  Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
+  cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
+  same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
+- `xray` reads the receipt that `roofline --model --emit` writes
+  (`coreglass/model-roofline/v1`). It gives the decode and prefill floors,
+  computed again from the saved rates.
 - `budget-cdf` compares the attempts that two models solve within a token budget, and
   reports when a task subset changes which model leads.
 - `hard-strata` compares a compressed model with its original on each stratum of
@@ -171,6 +179,18 @@
 - `xray` skipped a whole llama.cpp perf log when one matmul in it took 0 us.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
+- `roofline --model` stopped with a traceback on a calibration file that holds
+  no JSON object. It is refused now.
+- `roofline --model` left attention over the context out of the decode FLOP of a
+  model without KV banks, and the recurrent states of a hybrid out of the decode
+  bytes. `fused-pass model` counted both. One decode row now costs the same in
+  both: a hybrid reads two times its state size more for each token.
+- `roofline --model` and `fused-pass model` gave floors for more context than the
+  model takes. They refuse it now (1,048,576 tokens for GLM-5.4).
+- A GLM `config.json` with a malformed field stopped with a traceback, and one
+  that names 10 million layers or loop cycles ran for minutes. Each is refused
+  now: text for `quantization_config` or `max_position_embeddings`, a number for
+  `indexer_types`, more experts for a token than there are.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
   so it showed up as the top bottleneck and cut every kernel's share. Only the
   pass time outside dispatches counts now, in metal-xray timelines and in its
