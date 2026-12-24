@@ -233,7 +233,7 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f)return;if(st.mod
   if(r.error){toast(r.error);return loadXray()}
   if(xrays[xi]?.name!==f.name||st.mode!=='idle')return;  // another one was picked while it loaded
   screenKey='xray|'+f.name;
-  s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
+  s.innerHTML=`<h2>${esc(f.name)}</h2>${toolTags(r)}
   <div class="actions"><button title="use this receipt as the before side of a diff" onclick="xSet('b',xi)">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button title="use this receipt as the after side of a diff" onclick="xSet('a',xi)">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
   ${xb&&xa?`<button class="primary" title="compare the two receipts, as coreglass xray --diff does" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" title="as --ci-gate: flag the diff when the worst regression row grew more than this percent of its before value" placeholder="ci-gate %" style="width:7em"><input id="xcgate" title="as --counter-gate: flag a kernel counter that got worse by more than this percent of its before value" placeholder="counter-gate %" style="width:9em">`:''}</div>
   ${reportTables(r)}`}
@@ -266,18 +266,21 @@ const noRows=(r,parts,why)=>parts.some(p=>(r[p]||[]).length)?'':`<div class="hx"
 function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
   ${xTable('attribution',['component','label','value','unit','share','prov','note','source'],
     (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||''),srcCell(a.src)]))}
-  ${xTable('headroom',['label','value','ceiling','unit','prov','note','source'],
-    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
-  ${xTable('compile',['target','label','value','unit','prov','note','source'],
-    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),srcCell(c.src)]))}
+  ${xTable('headroom',['label','value','ceiling','unit','factor','headroom','prov','note','source'],
+    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),withUnit(h.factor,'x'),withUnit(h.headroom_pct,'%'),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
+  ${xTable('compile',['target','label','value','unit','prov','note','tool','source'],
+    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),esc(c.tool||''),srcCell(c.src)]))}
   ${kernelTable(r.kernels)}
   ${noRows(r,['attribution','headroom','compile','kernels'],'No measurement was read from this file. Receipt types, next to X-Ray, lists the files that can be read.')}
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));
   return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))}
+const toolTags=r=>`<div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>`;
+const withUnit=(v,unit)=>v===null||v===undefined?'–':esc(v+unit);
 const srcCell=s=>s?`<span title="${esc(s)}">${esc(String(s).split('/').pop())}</span>`:'';
 const dirTag=v=>v==='regression'||v==='worse'?`<span class="tag hot">${esc(v)}</span>`:v==='improvement'||v==='better'?`<span class="tag">${esc(v)}</span>`:esc(v||'');
+const sharePoints=v=>typeof v==='number'?esc((v>0?'+':'')+(100*v).toFixed(2)):'–';
 const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%');
 const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
 // a counter that is a percentage moves by points, and has no percent of its own
@@ -290,14 +293,14 @@ function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
   return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
   ${cg?`<div class="why">${cg.tripped?'⛔ COUNTER GATE TRIPPED — '+esc(d.counter_gate.why):'✓ counter gate clear at '+esc(cg.threshold)+'%'}</div>`:''}
   ${xCounters(d.kernel_counters)}
-  ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
-    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),hot(6))}
-  ${xTable('new in after',['component','label','value','unit'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||'')]))}
-  ${xTable('removed in after',['component','label','value','unit'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||'')]))}
+  ${xTable('deltas',['component','label','before','after','delta','unit','delta %','share of the total, in points','direction','prov','note'],
+    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),esc(r.unit||''),pct(r),sharePoints(r.share_delta),dirTag(r.direction),esc(r.prov||''),esc(r.note||'')]),hot(8))}
+  ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
+  ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${noRows({...d,counters:(kc||{}).rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
   ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','rows'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
-RENDER['coreglass/xray-report']=reportTables;RENDER['coreglass/xray-diff']=diffTables;
+RENDER['coreglass/xray-report']=r=>toolTags(r)+reportTables(r);RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------
 let menu=null, cards=[];
 const key=(()=>{const m=location.hash.match(/key=([\w-]+)/);if(m){sessionStorage.cgKey=m[1];history.replaceState(null,'',location.pathname)}return sessionStorage.cgKey||''})();
@@ -319,13 +322,13 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
 function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
-  if(c.fields.some(f=>f.name==='--json'))vals['--json']=true;
+  if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));
   if(opt.fields)main.sort((a,b)=>first.indexOf(a.name)-first.indexOf(b.name));
   return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name])).join('')}</div>
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
-  ${c.stdin?'<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command"></textarea></label>':''}
+  ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${esc(opt.stdin||'')}</textarea></label>`:''}
   <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;
@@ -355,7 +358,7 @@ function renderRuns(){const now=st.runs||[];if(JSON.stringify(now)===JSON.string
 async function openRun(i){const r=runs[i];if(!r||!menu)return;if(st.mode!=='idle')return toast(inTheWay());
   const open=$('#card'+cards.findIndex(c=>c.job===r.id));if(open)return open.scrollIntoView();  // its form has what was typed
   const j=await keyed('/api/tools/job?id='+encodeURIComponent(r.id));if(j.error)return;
-  openStage('tool',()=>card(commandOf(j.command)));if(cards[0]){cards[0].job=j.id;showJob(0,j)}}
+  openStage('tool',()=>card(commandOf(j.command),{typed:true,values:j.values,stdin:j.stdin}));if(cards[0]){cards[0].job=j.id;showJob(0,j)}}
 function openStage(k,html){if(st.mode!=='idle')return toast(inTheWay());screenKey=k;cards=[];$('#stage').innerHTML=html();$('#stage').scrollTop=0}
 const commandOf=n=>menu.groups.flatMap(g=>g.commands).find(c=>c.command===n);
 function showTool(g,c){openStage('tool',()=>card(menu.groups[g].commands[c]))}

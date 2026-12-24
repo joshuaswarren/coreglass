@@ -1,0 +1,60 @@
+{
+ "schema": "coreglass/model-roofline/v1",
+ "prov": "modeled",
+ "profile": {
+  "F": 127000000000000.0,
+  "BW": 246000000000.0,
+  "tensor_gemm_dtype": "bf16",
+  "calibration": "Dense BF16 m16n8k16 issue rate; sustained CUDA streaming read on the 48-SM GB10.",
+  "sources": [
+   "https://github.com/kevindowling/spark-nvfp4-bench/tree/93580643f7fdfcf0c97615a9a7ec07a799531d7e",
+   "https://github.com/baristahaus/ninfer-gb10/blob/993bc68110589c1f8dd38c6cbe3eb1fba143443f/docs/gb10-field-report.md"
+  ],
+  "prov": "replay",
+  "name": "NVIDIA DGX Spark GB10"
+ },
+ "model": {
+  "file": "hybrid.gguf",
+  "format": "gguf",
+  "model": "qwen35",
+  "tensor_count": 3,
+  "elements": 577536,
+  "weight_bytes": 1060864,
+  "per_token_bytes": 548864,
+  "per_token_params": 321536,
+  "kv_bytes_per_token": 32768,
+  "dims": {
+   "layers": 32,
+   "heads": 16,
+   "kv_heads": 4,
+   "head_dim": 256
+  },
+  "assumptions": [
+   "kv_bytes_per_token assumes an F16 KV cache",
+   "decode reads and writes each recurrent state once; prefill leaves the states out",
+   "prefill FLOPs use 2\u00d7per_token_params\u00d7context only; self-attention O(context\u00b2) omitted \u2014 compute ceiling optimistic at long context on GQA models"
+  ],
+  "unmodeled": []
+ },
+ "context": 32768,
+ "decode": {
+  "flops": 4295610368.0,
+  "bytes": 1179672576.0,
+  "bound": "memory",
+  "floor_ms": 4.795416975609756,
+  "tps_ceiling": 208.53243942834524
+ },
+ "prefill": {
+  "context": 32768,
+  "flops": 21072183296.0,
+  "bytes": 1074290688.0,
+  "bound": "memory",
+  "floor_ms": 4.367035317073171,
+  "tps_ceiling": 7503488.664699288
+ },
+ "kv_bytes_at": {
+  "1024": 33554432.0,
+  "8192": 268435456.0,
+  "32768": 1073741824.0
+ }
+}

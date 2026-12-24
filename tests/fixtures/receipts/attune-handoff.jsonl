@@ -1,0 +1,9 @@
+{"case": 1, "layout": "question_last", "message": 100, "arm": "full_prefill", "kl": 0.0, "top1": 1.0, "gold": true, "same": true}
+{"case": 2, "layout": "question_last", "message": 100, "arm": "full_prefill", "kl": 0.0, "top1": 1.0, "gold": false, "same": true}
+{"case": 3, "layout": "question_last", "message": 100, "arm": "full_prefill", "kl": 0.0, "top1": 1.0, "gold": false, "same": true}
+{"case": 1, "layout": "question_last", "message": 100, "arm": "default", "kl": 0.01, "top1": 0.85, "gold": true, "same": true}
+{"case": 2, "layout": "question_last", "message": 100, "arm": "default", "kl": 0.03, "top1": 1.0, "gold": true, "same": false}
+{"case": 3, "layout": "question_last", "message": 100, "arm": "default", "kl": 0.02, "top1": 1.0, "gold": false, "same": true}
+{"case": 1, "layout": "question_last", "message": 100, "arm": "random_recompute", "kl": 0.05, "top1": 1.0, "gold": true, "same": true}
+{"case": 2, "layout": "question_last", "message": 100, "arm": "random_recompute", "kl": 0.05, "top1": 1.0, "gold": true, "same": true}
+{"case": 3, "layout": "question_last", "message": 100, "arm": "random_recompute", "kl": 0.05, "top1": 1.0, "gold": true, "same": true}

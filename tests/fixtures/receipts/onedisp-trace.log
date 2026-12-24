@@ -1,0 +1,4 @@
+mlx: some earlier log line
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=512 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=513 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=kv_offsets4 inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=8 kv=2 hd=128/128 k_len=4096 sinks=0 lse=0 nonneg=1 s3=1 kv4=1

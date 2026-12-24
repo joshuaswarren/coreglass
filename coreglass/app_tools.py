@@ -39,7 +39,9 @@ GROUPS = {
         "anec-quant", "macos-thermal")),
 }
 READS_STDIN = {"gpu-rpc"}
-PRINTS_JSON = {"xray": "--diff"}  # with this option the command prints JSON by itself and refuses --json
+# The form ticks --json. These options choose another output, so with one of them the box does not count: --diff prints JSON
+# by itself and refuses --json, and --json would hide what --term prints.
+OWN_OUTPUT = {"xray": ("--diff", "--term")}
 
 # Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse.
 RECEIPTS = {
@@ -196,6 +198,11 @@ def _help_texts(parser, path=()):
     return texts
 
 
+def home(text):
+    """`text` with the home folder in the place of a `~/` at its start, as a shell gives it to a command."""
+    return os.path.expanduser(text) if text == "~" or text.startswith("~/") else text
+
+
 def argv(parser, command, values):
     """The argument vector for the values of a form. argparse checks their types when the command runs."""
     sub = dict(leaves(parser)).get(command)
@@ -204,7 +211,7 @@ def argv(parser, command, values):
     fields = options(sub)
     if unknown := set(values) - set(fields):
         raise ValueError(f"{command} has no option {', '.join(sorted(unknown))}")
-    if values.get(PRINTS_JSON.get(command)):
+    if any(values.get(name) for name in OWN_OUTPUT.get(command, ())):
         values = {**values, "--json": False}
     given, positional = [], []
     for name, action in fields.items():
@@ -215,6 +222,8 @@ def argv(parser, command, values):
             given.append(name)
             continue
         items = [str(v) for v in value] if isinstance(value, list) else [str(value)]
+        if (action.metavar or "") != "CMD":  # a command goes to a shell, on another machine perhaps, and that one knows its home
+            items = [home(v) for v in items]
         if not action.option_strings:
             positional += items
         elif isinstance(action, argparse._AppendAction) or action.nargs in (None, "?"):
@@ -270,7 +279,7 @@ class Tools:
                                         cwd=self.folder, start_new_session=True,
                                         env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(path)})
             self.jobs[job] = {"proc": proc, "command": command, "line": shlex.join(["coreglass", *args]), "out": out, "err": err,
-                              "begun": time.monotonic(), "seconds": None}
+                              "begun": time.monotonic(), "seconds": None, "values": values, "stdin": stdin}
             for old in list(self.jobs)[:-self.KEEP]:
                 if self.jobs[old]["proc"].poll() is not None:
                     gone = self.jobs.pop(old)
@@ -300,7 +309,8 @@ class Tools:
         return self.jobs[job]
 
     def status(self, job):
-        """The state and output of a job. Output that is one JSON value comes as `json`, any other as `text`."""
+        """The state and output of a job, and what was typed into its form. Output that is one JSON value comes as `json`,
+        any other as `text`."""
         j = self._job(job)
         code = j["proc"].poll()
         spent = time.monotonic() - j["begun"] if j["seconds"] is None else j["seconds"]
@@ -309,7 +319,7 @@ class Tools:
         text = _tail(j["out"])
         found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": code,
                  "stopping": code is None and bool(j.get("stopping")), "seconds": round(spent, 1), "errors": _tail(j["err"]),
-                 "folder": str(self.folder)}
+                 "folder": str(self.folder), "values": j["values"], "stdin": j["stdin"]}
         if code is not None and text.lstrip()[:1] in ("{", "["):
             try:
                 return {**found, "json": json.loads(text)}
