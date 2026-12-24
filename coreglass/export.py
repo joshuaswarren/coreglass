@@ -84,7 +84,8 @@ def _run_svg(spec, palette):
     parts = []
     for i, (_, svg) in enumerate(frames):
         inner = svg[svg.index(">") + 1:svg.rindex("</svg>")]
-        parts.append(f'<svg y="{i * views.H}" viewBox="0 0 {views.W} {views.H}">{inner}</svg>')
+        # without a size of its own a frame is as tall as the whole image, and is drawn in the middle of that
+        parts.append(f'<svg y="{i * views.H}" width="{views.W}" height="{views.H}" viewBox="0 0 {views.W} {views.H}">{inner}</svg>')
     return _page(palette, h, "".join(parts))
 
 
