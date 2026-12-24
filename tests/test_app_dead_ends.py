@@ -276,7 +276,7 @@ class Server(unittest.TestCase):
             (data / "captures" / "early.jsonl").write_text(META)
             code, body = get("/api/phases?name=early.jsonl")
             self.assertEqual((code, body["error"]), (500, "early.jsonl: no samples, the recording ended before the first one"))
-            self.assertIn("FileNotFoundError", get("/api/phases?name=none.jsonl")[1]["error"])
+            self.assertEqual(get("/api/phases?name=none.jsonl"), (500, {"error": "none.jsonl: No such file or directory"}))
             self.assertEqual(get("/api/phases")[0], 400)
 
     def test_the_command_line_gives_the_same_reason(self):

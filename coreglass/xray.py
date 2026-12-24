@@ -68,7 +68,11 @@ Timeline traces (one span model: track, name, start, duration):
   omarchy-mlx profile  NDJSON written with MLX_OMARCHY_GPU_PROFILE=<path>
                        (first record {"k":"meta","period_ns":...}): one GPU span
                        per Vulkan compute dispatch, host cost of record, submit
-                       and join
+                       and join; FLOP/s of the prefill matmuls, weight GB/s of
+                       the decode ones, dispatches without a measured time,
+                       EXL3 GEMV read rate, small grids
+  omarchy-mlx A/B      scripts/exl3_kslab_ab_bench.py ({"slab_mb", "rows"}) and
+                       scripts/rms_norm_sandwich_ab_bench.py ({"chain", "rows"})
   metal-xray timeline  `sushi.timeline.v1` JSONL ({"lane","event","ts_ns",
                        "dur_ns"}): GPU dispatches by kernel, CPU, SSD, memory
   Chrome trace         {"traceEvents": [...]} or a bare event list (metal-xray
@@ -171,12 +175,14 @@ from pathlib import Path
 from coreglass import (
     attunekv,
     bench_gates,
+    exl3_kernels,
     gate,
     ggml_timings,
     guards,
     kernel_counters,
     locate_error,
     looped_moe,
+    matmul_rate,
     metal_counters,
     pipeline_stats,
     roofline,
@@ -225,7 +231,7 @@ def _us_to_ms(us):
 
 
 def _att(component, label, value, unit, src, prov="measured", share=None, note=None,
-         monotonic=None):
+         monotonic=None, at_most=None):
     row = {"component": component, "label": label, "value": value, "unit": unit,
            "prov": prov, "src": src}
     if monotonic:
@@ -234,6 +240,8 @@ def _att(component, label, value, unit, src, prov="measured", share=None, note=N
         # The delta itself stays meaningful - jobs/s over the capture interval is
         # the useful number once the wall time between captures is known.
         row["monotonic"] = True
+    if at_most is not None:
+        row["at_most"] = at_most  # the value is the low end of a range
     if share is not None:
         row["share"] = share
     if note:
@@ -255,6 +263,11 @@ def _head(label, value, ceiling, unit, src, prov="measured", note=None):
 def _dicts(value):
     """The dict entries of a receipt's list field; a null field or a stray non-dict entry never sinks the receipt."""
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _positive(v):
+    """A measured rate, size or duration only counts as a finite number above zero."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
 
 
 def _share01(v):
@@ -509,7 +522,8 @@ def _unwrap(ticks, bits):
 
 
 def _mlx_gpu_spans(records, meta, names, period):
-    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, plus each submission's last tick in ns.
+    """GPU spans by the rule of omarchy-mlx's own scripts/profile_analyze.py, their records in the same order, and each
+    submission's last tick in ns.
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
@@ -531,7 +545,133 @@ def _mlx_gpu_spans(records, meta, names, period):
             else f"kernel {e}"
         spans.append(("gpu", name, start * period, (t1 - start) * period))
         prev = (r.get("s", 0), t1)
-    return spans, ends
+    return spans, ordered, ends
+
+
+def _mlx_dispatches(spans, records, names=(), tickless=()):
+    """The dispatches of a GPU profile for matmul_rate, with the gap before each submission's first one. A record
+    without its two ticks (the producer writes them only while the query pool and the counter allow) kept its
+    kernel, size and bindings: it is a dispatch with no measured time, not no dispatch."""
+    found, last, end = [], None, None
+    for (_, kernel, start, dur), r in zip(spans, records):
+        if r.get("k") != "d":
+            continue
+        gap = None if r.get("s", 0) == last else start - end if end is not None else 0
+        last, end = r.get("s", 0), start + dur
+        binds = [b for b in r.get("b") or [] if isinstance(b, list) and len(b) == 3]
+        found.append(matmul_rate.Dispatch(kernel, r.get("n") or 0, tuple(r.get(g) or 0 for g in ("gx", "gy", "gz")),
+                                          binds, dur, gap))
+    for r in tickless:
+        e = r.get("e")
+        kernel = names[e] if isinstance(e, int) and 0 <= e < len(names) else f"kernel {e}"
+        binds = [b for b in r.get("b") or [] if isinstance(b, list) and len(b) == 3]
+        found.append(matmul_rate.Dispatch(kernel, r.get("n") or 0, tuple(r.get(g) or 0 for g in ("gx", "gy", "gz")),
+                                          binds, 0, None))
+    return found
+
+
+def _at_least(lo, hi, unit):
+    """The value, the high end and the start of the note of a rate row: a rate from buffer sizes is a range."""
+    lo, hi = (float(f"{x:.4g}") for x in (lo, hi))
+    return lo, hi, "exact for these buffer sizes" if lo == hi else f"at least; at most {hi:g} {unit}"
+
+
+def _mlx_matmul_rates(out, src, dispatches, top=5):
+    """FLOP rate of the prefill matmuls and weight bandwidth of the one-row matmuls. matmul_rate states the rules."""
+    for name, (rows, left), size, unit in (
+            ("prefill matmul", matmul_rate.prefill(dispatches), "flop", "GFLOP/s"),
+            ("decode weight reads", matmul_rate.decode(dispatches), "bytes", "GB/s")):  # per ns
+        ns, missing = sum(r["ns"] for r in rows), sum(left.values())
+        if rows:
+            total = {"label": f"all {'shapes' if size == 'flop' else 'kernels'}", "calls": sum(r["calls"] for r in rows),
+                     "ns": ns, size: [sum(r[size][i] for r in rows) for i in (0, 1)]}
+            for r in [total, *rows[:top]] if len(rows) > 1 else rows:
+                value, most, note = _at_least(*(x / r["ns"] for x in r[size]), unit)
+                kernels = ", ".join(k for k, _ in r["kernels"].most_common(2)) if r.get("kernels") else ""
+                out["attribution"].append(_att(
+                    "gpu", f"{name}, {r['label']}", value, unit, src, prov="modeled", at_most=most,
+                    note=f"{note}; {r['calls']} calls, {r['ns'] / 1e6:.3f} ms" + (f"; {kernels}" if kernels else "")))
+        if missing:
+            out["flags"].append(f"{name}: no rate for {missing / 1e6:.3f} of {(ns + missing) / 1e6:.3f} ms, because the "
+                                f"record does not bound the shape: {', '.join(k for k, _ in left.most_common(3))}")
+
+
+def _plural(count, noun, many=None):
+    return f"{count} {noun if count == 1 else many or noun + 's'}"
+
+
+def _grid_note(workgroups, device):
+    count = exl3_kernels.cores(device)
+    return _plural(workgroups, "workgroup") + (
+        f" on {count} compute units" if count else "; the number of compute units of this GPU is not known")
+
+
+def _mlx_exl3(out, src, dispatches, device, top=5):
+    """EXL3 GEMVs by the trellis that they read, and the fused sandwich RMSNorm. exl3_kernels states the rules."""
+    rows, left = exl3_kernels.gemv(dispatches)
+    names = ["EXL3 GEMV, " + (_plural(r["rows"], "row") + ", " if r["rows"] else "")
+             + f"{r['outputs']} out, {r['bytes'][1] / 2 ** 20:.4g} MiB" for r in rows]
+    for name, r in zip(names[:top], rows, strict=False):
+        if names.count(name) > 1:  # one profile holds two ways to read this trellis
+            name += f", {r['way']}"
+        value, most, note = _at_least(*(calls * size / r["ns"] for calls, size in zip(r["calls"], r["bytes"])), "GB/s")
+        calls = _plural(r["calls"][0], "call") if r["calls"][0] == r["calls"][1] else f"{r['calls'][0]} to {r['calls'][1]} calls"
+        note += f"; {r['way']}, {calls}, {_plural(r['dispatches'], 'dispatch', 'dispatches')}, {r['ns'] / 1e6:.3f} ms"
+        if r["way"] == "K-slabs" and r["calls"][0] == r["calls"][1]:
+            each = r["dispatches"] // r["calls"][0]
+            note += f"; {each} slabs of at most {math.ceil(r['bytes'][1] / each / 2 ** 20)} MiB"
+        note += f"; {_grid_note(r['workgroups'], device)}"
+        step = exl3_kernels.STEP
+        if r["way"] == "single pass" and r["bytes"][1] > step["at"]:
+            note += (f"; the loss above {step['at'] >> 20} MiB that K-slabs avoid was measured at {step['above']} to "
+                     f"{step['below']} GB/s ({step['source']})")
+        out["attribution"].append(_att("gpu", name, value, "GB/s", src, prov="modeled", at_most=most, note=note))
+        peak = exl3_kernels.bandwidth(device) if r["bytes"][0] > exl3_kernels.UNCACHED else None
+        if peak:
+            out["headroom"].append(_head(f"{name}: trellis read rate", value, peak[0], "GB/s", src, prov="modeled",
+                                         note=f"ceiling: read bandwidth measured on an {peak[1]}"))
+    if left:
+        out["flags"].append(f"EXL3 GEMV: no rate for {left / 1e6:.3f} ms, because a dispatch of the call has no measured "
+                            "time or the record is incomplete")
+    for r in exl3_kernels.sandwich(dispatches)[:top]:
+        out["attribution"].append(_att(
+            "gpu", f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}", round(r["ns"] / r["calls"] / 1e3, 3),
+            "us/boundary", src, note=f"{_plural(r['calls'], 'boundary', 'boundaries')}, {r['ns'] / 1e6:.3f} ms; "
+                                     f"{_grid_note(r['rows'], device)}"))
+
+
+def _mlx_grids(out, src, dispatches, device, top=3):
+    """The GPU time of dispatches that are too small to give every compute unit a workgroup."""
+    count = exl3_kernels.cores(device)
+    if not count or not dispatches:
+        return
+    share, few = exl3_kernels.starved(dispatches, count)
+    longest = ", ".join(f"{kernel} ({size})" for (kernel, size), _ in few.most_common(top))
+    out["attribution"].append(_att(
+        "gpu", "GPU time with fewer workgroups than compute units", round(100 * share, 1), "%", src, prov="modeled",
+        note=f"{count} compute units" + (f"; the most time: {longest}" if few else "")))
+
+
+def _mlx_untimed(out, src, dispatches, top=5):
+    """Dispatches whose two stamps are the same tick. Their work ran, so the gap before them is not all idle time."""
+    rows = matmul_rate.untimed(dispatches)
+    if not rows:
+        return
+    count, first = sum(r["calls"] for r in rows), sum(d.ns <= 0 and d.gap_ns is not None for d in dispatches)
+    out["flags"].append(f"{count} of {len(dispatches)} dispatches have no measured time, {first} of them the "
+                        "first of a submission: their time is missing from the kernel totals and the busy share")
+    for r in rows[:top]:
+        notes = []
+        if r["bytes"]:
+            notes.append(f"each reads at least {r['bytes'] / 1e6:.1f} MB of weights")
+        if r["timed"]:
+            notes.append(f"{len(r['timed'])} timed calls of the same size took "
+                         f"{statistics.median(r['timed']) / 1e6:.3f} ms (median)")
+        if any(r["gaps"]):
+            notes.append(f"the GPU looks idle for {statistics.median(r['gaps']) / 1e6:.3f} ms (median) before each, "
+                         f"{sum(r['gaps']) / 1e6:.3f} ms in all")
+        out["attribution"].append(_att("gpu", f"no measured time: {r['kernel']}", r["calls"], "dispatches", src,
+                                       note="; ".join(notes) or "start tick = end tick"))
 
 
 def _period(meta):
@@ -539,7 +679,7 @@ def _period(meta):
     differs per driver (RADV derives it from the kernel's GPU counter frequency, ANV from the timestamp
     frequency), so a missing one is never guessed."""
     p = meta.get("period_ns")
-    ok = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and p > 0
+    ok = _positive(p) is not None
     return float(p) if ok else None
 
 
@@ -612,7 +752,7 @@ def _mlx_gpu_profile(records, bad, path):
     meta = next((r for r in records if r.get("k") == "meta"), {})
     names = next((r.get("names") for r in records if r.get("k") == "kn"), None) or []
     period = _period(meta)
-    spans, ends = _mlx_gpu_spans(records, meta, names, period) if period else ([], {})
+    spans, timed, ends = _mlx_gpu_spans(records, meta, names, period) if period else ([], [], {})
     host, record, end, floor = {}, [], {}, None
     for r in records:
         k = r.get("k")
@@ -647,6 +787,12 @@ def _mlx_gpu_profile(records, bad, path):
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
         out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
                                        "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
+    tickless = [r for r in records if r.get("k") == "d" and ("t0" not in r or "t1" not in r)]
+    dispatches = _mlx_dispatches(spans, timed, names, tickless)
+    _mlx_matmul_rates(out, src, dispatches)
+    _mlx_untimed(out, src, dispatches)
+    _mlx_exl3(out, src, dispatches, meta.get("device"))
+    _mlx_grids(out, src, dispatches, meta.get("device"))
     out["meta"] = {"device": meta.get("device"), "wheel": meta.get("wheel"), "label": meta.get("label") or None,
                    "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
                    "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
@@ -2763,7 +2909,10 @@ def _cpu_xray(d, path):
     probe = raw_probe if isinstance(raw_probe, dict) else {}
     if raw_probe is not None and not isinstance(raw_probe, dict):
         out["flags"].append(f"memory probe {raw_probe!r} is not an object; the probe is not reported")
-    gbs = probe.get("stream_read_gbs")
+    gbs = _positive(probe.get("stream_read_gbs"))
+    if probe.get("stream_read_gbs") is not None and gbs is None:
+        out["flags"].append(f"memory probe stream_read_gbs {probe['stream_read_gbs']!r} is not a bandwidth above 0; "
+                            "the probe is not reported")
     if gbs:
         out["headroom"].append(_head("stream read bandwidth", gbs, None, "GB/s", src,
                                      note="no DRAM ceiling in the receipt; compare to the "
@@ -4534,30 +4683,33 @@ def _bw_profile(d, path):
            "flags": [], "compile": [],
            "meta": {"gpu_uuid": d.get("gpu_uuid") or "unknown",
                     "gpu_name": d.get("gpu_name")}}
-    dp, gp, ov = d.get("dma_probe") or {}, d.get("gemv_probe") or {}, d.get("overlap") or {}
-    dp_s = _dump_num(dp.get("seconds")) or None
-    gp_s = _dump_num(gp.get("seconds")) or None
-    b_p = _dump_num(dp.get("bytes")) / dp_s / 1e9 if dp_s else None
-    b_h = _dump_num(gp.get("bytes")) / gp_s / 1e9 if gp_s else None
-    if b_p is not None:
-        out["attribution"].append(_att("gpu", "PCIe DMA rate", round(b_p, 6),
-                                       "GB/s", src, note=f"B_P from {dp.get('bytes')} B"))
-    if b_h is not None:
-        out["attribution"].append(_att("gpu", "host GEMV rate", round(b_h, 6),
-                                       "GB/s", src, note=f"B_H from {gp.get('bytes')} B"))
-    if ov.get("seconds"):
-        out["attribution"].append(_att("gpu", "overlap wall", ov["seconds"], "s", src))
+    dp, gp, ov = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ("dma_probe", "gemv_probe", "overlap"))
+    dp_s, gp_s, ov_s = (_positive(p.get("seconds")) for p in (dp, gp, ov))
+    rates = {}
+    for key, name, label, probe, seconds in (("dma_probe", "B_P", "PCIe DMA rate", dp, dp_s),
+                                             ("gemv_probe", "B_H", "host GEMV rate", gp, gp_s)):
+        size = _positive(probe.get("bytes"))
+        if size and seconds:
+            rates[name] = size / seconds / 1e9
+            out["attribution"].append(_att("gpu", label, round(rates[name], 6), "GB/s", src,
+                                           note=f"{name} from {size} B"))
+        elif d.get(key) is not None:
+            # a rate of 0 or below is no measurement: it must not print as one, nor feed the crossover
+            out["flags"].append(f"{key}: bytes and seconds must be numbers above 0; {name} is not reported")
+    b_p, b_h = rates.get("B_P"), rates.get("B_H")
+    if ov_s:
+        out["attribution"].append(_att("gpu", "overlap wall", ov_s, "s", src))
         # Contention: the overlapped run should cost about as much as the
         # longer probe alone (perfect overlap). Past 1.25x the two probes
         # are fighting for the same bus (<80% of perfect-overlap
         # efficiency) — flag it. The old sum-of-parts rule missed every
         # genuinely contended run whose overlap still beat the serial sum
         # (e.g. 0.9 s overlapped against 0.5 + 0.5 s parts).
-        t_max = max(_dump_num(dp.get("seconds")), _dump_num(gp.get("seconds")))
-        if t_max and ov["seconds"] > 1.25 * t_max:
+        t_max = max(dp_s or 0, gp_s or 0)
+        if t_max and ov_s > 1.25 * t_max:
             out["flags"].append(
-                f"overlapped run ({ov['seconds']} s) is "
-                f"{ov['seconds'] / t_max:.2f}x the longer probe ({t_max} s) — the two "
+                f"overlapped run ({ov_s} s) is "
+                f"{ov_s / t_max:.2f}x the longer probe ({t_max} s) — the two "
                 "probes contend instead of overlapping")
     if b_p and b_h:
         out["compile"].append(_comp("gpu", "PCIe DMA vs GEMV rate ratio",
@@ -4565,7 +4717,8 @@ def _bw_profile(d, path):
         # Crossover cache size: the miss pool size m at which fetching via
         # PCIe (rate B_P) breaks even with computing via GEMV (rate B_H) is
         # m * B_P / B_H — dimensionless ratio times the pool size in GB.
-        m_bytes = d.get("miss_bytes") or d.get("model_bytes") or gp.get("cache_bytes")
+        pools = (d.get("miss_bytes"), d.get("model_bytes"), gp.get("cache_bytes"))
+        m_bytes = next(filter(None, map(_positive, pools)), None)
         if m_bytes:
             m_gb = m_bytes / 1e9
             out["compile"].append(_comp("gpu", "crossover cache size",
@@ -4574,11 +4727,12 @@ def _bw_profile(d, path):
         # q* is the fraction of the miss pool served via PCIe; an explicit 0
         # miss ratio must survive (or-mask made miss_ratio_m=0 fall back to
         # 1.0 and report q*=2.0).
-        m = d.get("miss_ratio_m")
-        m = 1.0 if m is None else m
-        q = m * b_p / b_h
-        out["compile"].append(_comp("gpu", "optimal miss split q*", round(q, 6),
-                                    "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
+        m = 1.0 if d.get("miss_ratio_m") is None else _share01(d["miss_ratio_m"])
+        if m is None:
+            out["flags"].append(f"miss_ratio_m {d['miss_ratio_m']!r} is not a share from 0 to 1; q* is not reported")
+        else:
+            out["compile"].append(_comp("gpu", "optimal miss split q*", round(m * b_p / b_h, 6),
+                                        "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
     return out
 
 
@@ -4945,6 +5099,57 @@ def _gate_report(d, path):
     return out
 
 
+def _exl3_kslab_bench(d, path):
+    """omarchy-mlx scripts/exl3_kslab_ab_bench.py --out: the EXL3 GEMV in a single pass and in K-slabs."""
+    src, device = _src(path), str(d.get("device") or "")
+    found = exl3_kernels.slab_bench(d)
+    noise, peak = found["noise_pct"], exl3_kernels.bandwidth(device)
+    out = {"tool": "omarchy-mlx", "kind": "exl3-kslab-bench", "attribution": [], "headroom": [], "flags": found["findings"],
+           "meta": {"provenance": d.get("provenance")}}
+    around = "noise not known" if noise is None else f"the controls move by up to {noise:.2f}%"
+    for s in found["shapes"]:
+        name = f"EXL3 GEMV, {s['inputs']} in, {s['outputs']} out, {s['bits']} bits"
+        size = f"{s['bytes'] / 2 ** 20:.1f} MiB"
+        single, slab = (float(f"{s['bytes'] / s[key] / 1e3:.4g}") for key in ("single_us", "slab_us"))
+        control = "" if s["slabs"] > 1 else f"; control: one pass in both arms, {s['change_pct']:+.2f}%"
+        out["attribution"].append(_att("gpu", f"{name}, single pass", single, "GB/s", src,
+                                       note=f"{size}, {s['single_us']:.1f} us{control}"))
+        if s["slabs"] > 1:
+            out["attribution"].append(_att("gpu", f"{name}, K-slabs", slab, "GB/s", src, note=(
+                f"{s['slabs']} slabs, {s['slab_us']:.1f} us, {s['change_pct']:+.2f}% time: {s['verdict']} ({around})")))
+        if peak and s["bytes"] > exl3_kernels.UNCACHED:
+            out["headroom"].append(_head(f"{name}: read rate of the faster arm", max(single, slab), peak[0], "GB/s", src,
+                                         prov="modeled", note=f"ceiling: read bandwidth measured on an {peak[1]}"))
+    if found["step"]:
+        below, above = found["step"]
+        rates = [s["bytes"] / s["single_us"] / 1e3 for s in (below, above)]
+        change, step = 100 * (rates[1] / rates[0] - 1), exl3_kernels.STEP
+        lost = noise is not None and change < -noise
+        out["attribution"].append(_att(
+            "gpu", "EXL3 GEMV, single pass: change of the read rate above the slab limit", round(change, 2), "%", src, prov="modeled",
+            note=f"{rates[0]:.1f} GB/s at {below['bytes'] / 2 ** 20:.1f} MiB, {rates[1]:.1f} GB/s at "
+                 f"{above['bytes'] / 2 ** 20:.1f} MiB; {around}. K-slabs can only win back a loss. {step['source']}: "
+                 f"{100 * (step['above'] / step['below'] - 1):.1f}%"))
+        if noise is not None and not lost:
+            out["flags"].append("the single pass loses no read rate above the slab limit, so K-slabs have nothing to win back here")
+    return out
+
+
+def _sandwich_norm_bench(d, path):
+    """omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out: separate norms and residual add against one dispatch."""
+    src, device = _src(path), str(d.get("device") or "")
+    rows, findings = exl3_kernels.norm_bench(d)
+    out = {"tool": "omarchy-mlx", "kind": "sandwich-norm-bench", "attribution": [], "headroom": [], "flags": findings,
+           "meta": {"provenance": d.get("provenance")}}
+    for r in rows:
+        name = f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}"
+        out["attribution"] += [
+            _att("gpu", f"{name}, separate ops", round(r["separate_us"], 2), "us/boundary", src),
+            _att("gpu", f"{name}, fused", round(r["fused_us"], 2), "us/boundary", src,
+                 note=f"{r['change_pct']:+.2f}% time; {_grid_note(r['rows'], device)}")]
+    return out
+
+
 def _locate_report(d, path):
     if not isinstance(d.get("ok"), bool) or d["ok"] != (d["first_index"] is None):
         raise ValueError("inconsistent locate-error verdict")
@@ -5088,6 +5293,10 @@ def _detect_json(d):
         return "anec-package"
     if schema == "mil-hwxc.h18g-anep-package.v1":
         return "anep-package"
+    if "slab_mb" in d and "rows" in d:
+        return "exl3-kslab-bench"
+    if "chain" in d and isinstance(d.get("rows"), list) and any(isinstance(r, dict) and "fused_us" in r for r in d["rows"]):
+        return "sandwich-norm-bench"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
     if schema == "vulkan-compile-stats/1":
@@ -5248,6 +5457,8 @@ def _parse(path):
                       "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
                       "cp-kv": _cp_kv, "bw": _bw_profile,
+                      "exl3-kslab-bench": _exl3_kslab_bench,
+                      "sandwich-norm-bench": _sandwich_norm_bench,
                       "twincore-parity": _twincore_parity,
                       "cuverflo-scan": _cuverflo_scan,
                       "coda-dma": _coda_dma, "coda-smcopy": _coda_smcopy,
@@ -5575,6 +5786,16 @@ def _diff_direction(unit, delta, monotonic=False, counter=None):
     return "changed"
 
 
+def _range_direction(before, after, direction):
+    """`direction` of two rows, unless one is a range that explains the change: its low end also moves when a receipt
+    tells more or less about the shape. Ranges of one relative width know the same, so their low ends compare."""
+    if "at_most" not in before and "at_most" not in after:
+        return direction
+    (b, b_hi), (a, a_hi) = ((r["value"], r.get("at_most", r["value"])) for r in (before, after))
+    alike = abs(b_hi * a - a_hi * b) <= 0.002 * abs(b * a)
+    return direction if alike or a > b_hi or a_hi < b else "changed"
+
+
 def _diff_key(row):
     # The unit is part of the key: a row can show registers in one run and spills in the
     # next, and the difference of the two is not a number of anything.
@@ -5600,6 +5821,8 @@ def _diff_fold(rows):
     row = dict(rows[0])
     vals = [r.get("value") for r in rows]
     row["value"] = sum(vals) if all(isinstance(v, (int, float)) for v in vals) else None
+    if any("at_most" in r for r in rows):
+        row["at_most"] = sum(r.get("at_most", r.get("value")) or 0 for r in rows)
     shares = [r.get("share") for r in rows]
     row["share"] = sum(shares) if all(isinstance(s, (int, float)) for s in shares) else None
     note = row.get("note")
@@ -5718,9 +5941,9 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
                "unit": a.get("unit") or b.get("unit"),
                "before": bv, "after": av, "delta": round(av - bv, 6),
                "delta_pct": round(100.0 * (av - bv) / bv, 2) if bv else None,
-               "direction": _diff_direction(a.get("unit") or b.get("unit"), av - bv,
-                                           bool(a.get("monotonic")),
-                                           a.get("counter") or b.get("counter")),
+               "direction": _range_direction(b, a, _diff_direction(a.get("unit") or b.get("unit"), av - bv,
+                                                                  bool(a.get("monotonic")),
+                                                                  a.get("counter") or b.get("counter"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
         if a.get("counter") or b.get("counter"):
@@ -5738,7 +5961,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
     b_rows, a_rows = ([r for r in side.get("attribution", []) if not r.get("counter")] for side in (before, after))
-    for unit in {r.get("unit") for r in b_rows} | {r.get("unit") for r in a_rows}:
+    for unit in {r.get("unit") for r in [*b_rows, *a_rows] if not _is_rate_unit(r.get("unit"))}:  # nor of rates
         bt = sum(_num(r.get("value")) or 0 for r in b_rows if r.get("unit") == unit)
         at = sum(_num(r.get("value")) or 0 for r in a_rows if r.get("unit") == unit)
         totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),

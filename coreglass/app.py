@@ -264,8 +264,12 @@ class App:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
         if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
-        dest = DATA / "xray" / p.name
-        if p.resolve() != dest.resolve():
+        dest, n = DATA / "xray" / p.name, 1
+        # The receipts of two runs often have one name. The first one stays, or there is no before to compare with.
+        while dest.exists() and p.resolve() != dest.resolve() and p.read_bytes() != dest.read_bytes():
+            n += 1
+            dest = DATA / "xray" / f"{p.stem}-{n}{p.suffix}"
+        if not dest.exists():
             shutil.copy2(p, dest)
         return {**self.xray_receipts(), "name": dest.name}
 
@@ -390,7 +394,7 @@ class App:
     def hawkeye_check(self, chip, strategy, receipt):
         """Score a hawkeye-check receipt file against a cell."""
         chip, strategy = self._hawkeye_cell_args(chip, strategy)
-        p = Path(receipt)
+        p = Path(receipt).expanduser()  # typed into the page, where no shell knows what ~ is
         if not p.is_file():
             raise SystemExit(f"no such file: {receipt}")
         return hawkeye.check_cell(chip, strategy, p)
@@ -599,6 +603,7 @@ def handler(app):
             values, stdin = form.get("values") or {}, form.get("stdin") or ""
             if not isinstance(form["command"], str) or not isinstance(values, dict) or not isinstance(stdin, str):
                 raise ValueError("expected a command and an input of text, and the values as a JSON object")
+            values = app_tools.in_app(form["command"], values, self.server.server_address[1])
             self.json(app.tools.start(form["command"], values, stdin))
 
         def do_POST(self):

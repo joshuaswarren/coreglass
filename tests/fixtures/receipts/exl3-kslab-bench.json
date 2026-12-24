@@ -1,0 +1,4 @@
+{"provenance": "example numbers, not a measurement", "device": "{'device_name': 'AMD Radeon RX 9070 (RADV GFX1201)'}", "slab_mb": "auto", "rows": [
+  {"shape": "2560x245760x8", "bit_diffs": 0, "single_us": 1200.0, "slab_us": 1201.0, "samples_us": {"A": [1195.0, 1200.0, 1209.0], "B": [1200.5, 1201.0, 1202.0]}},
+  {"shape": "2560x248320x8", "bit_diffs": 0, "single_us": 1390.0, "slab_us": 1212.0, "samples_us": {"A": [1385.0, 1390.0, 1399.0], "B": [1210.0, 1212.0, 1216.0]}},
+  {"shape": "2560x261120x8", "bit_diffs": 3, "single_us": 1440.0, "slab_us": 1512.0, "samples_us": {"A": [1430.0, 1440.0, 1450.0], "B": [1507.0, 1512.0, 1522.0]}}]}
