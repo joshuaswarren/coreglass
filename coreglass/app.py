@@ -566,8 +566,9 @@ def handler(app):
                     return self.json({"error": f"missing query param: {e}"}, 400)
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
-            if path.startswith("/out/") and ".." not in Path(unquote(path)).parts:  # the folder above holds the key of the app
-                f = (DATA / unquote(path)[1:]).resolve()
+            raw = os.path.normpath(unquote(path))  # resolve ".." before the prefix check sees the name
+            if raw.startswith("/out/"):  # the folder above holds the key of the app
+                f = (DATA / raw[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
                     kind = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
                     # the files are UTF-8; a text without a charset shows "·" and "→" as two wrong letters
