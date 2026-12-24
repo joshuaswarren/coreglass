@@ -265,6 +265,11 @@ def _dicts(value):
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+def _positive(v):
+    """A measured rate, size or duration only counts as a finite number above zero."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+
+
 def _share01(v):
     """A share only counts as a finite number in [0, 1]; a producer bug must not skew rankings."""
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else None
@@ -674,7 +679,7 @@ def _period(meta):
     differs per driver (RADV derives it from the kernel's GPU counter frequency, ANV from the timestamp
     frequency), so a missing one is never guessed."""
     p = meta.get("period_ns")
-    ok = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and p > 0
+    ok = _positive(p) is not None
     return float(p) if ok else None
 
 
@@ -2904,7 +2909,10 @@ def _cpu_xray(d, path):
     probe = raw_probe if isinstance(raw_probe, dict) else {}
     if raw_probe is not None and not isinstance(raw_probe, dict):
         out["flags"].append(f"memory probe {raw_probe!r} is not an object; the probe is not reported")
-    gbs = probe.get("stream_read_gbs")
+    gbs = _positive(probe.get("stream_read_gbs"))
+    if probe.get("stream_read_gbs") is not None and gbs is None:
+        out["flags"].append(f"memory probe stream_read_gbs {probe['stream_read_gbs']!r} is not a bandwidth above 0; "
+                            "the probe is not reported")
     if gbs:
         out["headroom"].append(_head("stream read bandwidth", gbs, None, "GB/s", src,
                                      note="no DRAM ceiling in the receipt; compare to the "
@@ -4675,30 +4683,33 @@ def _bw_profile(d, path):
            "flags": [], "compile": [],
            "meta": {"gpu_uuid": d.get("gpu_uuid") or "unknown",
                     "gpu_name": d.get("gpu_name")}}
-    dp, gp, ov = d.get("dma_probe") or {}, d.get("gemv_probe") or {}, d.get("overlap") or {}
-    dp_s = _dump_num(dp.get("seconds")) or None
-    gp_s = _dump_num(gp.get("seconds")) or None
-    b_p = _dump_num(dp.get("bytes")) / dp_s / 1e9 if dp_s else None
-    b_h = _dump_num(gp.get("bytes")) / gp_s / 1e9 if gp_s else None
-    if b_p is not None:
-        out["attribution"].append(_att("gpu", "PCIe DMA rate", round(b_p, 6),
-                                       "GB/s", src, note=f"B_P from {dp.get('bytes')} B"))
-    if b_h is not None:
-        out["attribution"].append(_att("gpu", "host GEMV rate", round(b_h, 6),
-                                       "GB/s", src, note=f"B_H from {gp.get('bytes')} B"))
-    if ov.get("seconds"):
-        out["attribution"].append(_att("gpu", "overlap wall", ov["seconds"], "s", src))
+    dp, gp, ov = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ("dma_probe", "gemv_probe", "overlap"))
+    dp_s, gp_s, ov_s = (_positive(p.get("seconds")) for p in (dp, gp, ov))
+    rates = {}
+    for key, name, label, probe, seconds in (("dma_probe", "B_P", "PCIe DMA rate", dp, dp_s),
+                                             ("gemv_probe", "B_H", "host GEMV rate", gp, gp_s)):
+        size = _positive(probe.get("bytes"))
+        if size and seconds:
+            rates[name] = size / seconds / 1e9
+            out["attribution"].append(_att("gpu", label, round(rates[name], 6), "GB/s", src,
+                                           note=f"{name} from {size} B"))
+        elif d.get(key) is not None:
+            # a rate of 0 or below is no measurement: it must not print as one, nor feed the crossover
+            out["flags"].append(f"{key}: bytes and seconds must be numbers above 0; {name} is not reported")
+    b_p, b_h = rates.get("B_P"), rates.get("B_H")
+    if ov_s:
+        out["attribution"].append(_att("gpu", "overlap wall", ov_s, "s", src))
         # Contention: the overlapped run should cost about as much as the
         # longer probe alone (perfect overlap). Past 1.25x the two probes
         # are fighting for the same bus (<80% of perfect-overlap
         # efficiency) — flag it. The old sum-of-parts rule missed every
         # genuinely contended run whose overlap still beat the serial sum
         # (e.g. 0.9 s overlapped against 0.5 + 0.5 s parts).
-        t_max = max(_dump_num(dp.get("seconds")), _dump_num(gp.get("seconds")))
-        if t_max and ov["seconds"] > 1.25 * t_max:
+        t_max = max(dp_s or 0, gp_s or 0)
+        if t_max and ov_s > 1.25 * t_max:
             out["flags"].append(
-                f"overlapped run ({ov['seconds']} s) is "
-                f"{ov['seconds'] / t_max:.2f}x the longer probe ({t_max} s) — the two "
+                f"overlapped run ({ov_s} s) is "
+                f"{ov_s / t_max:.2f}x the longer probe ({t_max} s) — the two "
                 "probes contend instead of overlapping")
     if b_p and b_h:
         out["compile"].append(_comp("gpu", "PCIe DMA vs GEMV rate ratio",
@@ -4706,7 +4717,8 @@ def _bw_profile(d, path):
         # Crossover cache size: the miss pool size m at which fetching via
         # PCIe (rate B_P) breaks even with computing via GEMV (rate B_H) is
         # m * B_P / B_H — dimensionless ratio times the pool size in GB.
-        m_bytes = d.get("miss_bytes") or d.get("model_bytes") or gp.get("cache_bytes")
+        pools = (d.get("miss_bytes"), d.get("model_bytes"), gp.get("cache_bytes"))
+        m_bytes = next(filter(None, map(_positive, pools)), None)
         if m_bytes:
             m_gb = m_bytes / 1e9
             out["compile"].append(_comp("gpu", "crossover cache size",
@@ -4715,11 +4727,12 @@ def _bw_profile(d, path):
         # q* is the fraction of the miss pool served via PCIe; an explicit 0
         # miss ratio must survive (or-mask made miss_ratio_m=0 fall back to
         # 1.0 and report q*=2.0).
-        m = d.get("miss_ratio_m")
-        m = 1.0 if m is None else m
-        q = m * b_p / b_h
-        out["compile"].append(_comp("gpu", "optimal miss split q*", round(q, 6),
-                                    "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
+        m = 1.0 if d.get("miss_ratio_m") is None else _share01(d["miss_ratio_m"])
+        if m is None:
+            out["flags"].append(f"miss_ratio_m {d['miss_ratio_m']!r} is not a share from 0 to 1; q* is not reported")
+        else:
+            out["compile"].append(_comp("gpu", "optimal miss split q*", round(m * b_p / b_h, 6),
+                                        "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
     return out
 
 

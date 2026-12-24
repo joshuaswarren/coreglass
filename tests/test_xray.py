@@ -3095,6 +3095,56 @@ class V03Diagnostics(unittest.TestCase):
             rec = xray.parse(p)
         comp = {c["label"]: c["value"] for c in rec["compile"]}
         self.assertEqual(comp["optimal miss split q*"], 0.0)
+    def test_bw_gives_no_rate_for_a_probe_without_usable_numbers(self):
+        # text bytes printed a measured 0 GB/s, and negative ones a negative rate, crossover and split
+        for label, probe in (("bytes as text", {"bytes": "2147483648", "seconds": 2.0}),
+                             ("negative bytes", {"bytes": -2147483648, "seconds": 2.0}),
+                             ("negative seconds", {"bytes": 2147483648, "seconds": -2.0}),
+                             ("no bytes", {"seconds": 2.0}), ("probe as text", "2.0 s")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, dma_probe=probe)))
+                self.assertEqual([a["label"] for a in rec["attribution"]], ["host GEMV rate", "overlap wall"])
+                self.assertEqual(rec["compile"], [])
+                self.assertIn("dma_probe", " ".join(rec["flags"]))
+
+    def test_bw_other_malformed_fields_do_not_sink_the_receipt(self):
+        for label, change, overlap in (("overlap seconds as text", {"overlap": {"seconds": "5.0"}}, False),
+                                       ("overlap as a list", {"overlap": [5.0]}, False),
+                                       ("overlap seconds as a flag", {"overlap": {"seconds": True}}, False),
+                                       ("negative overlap", {"overlap": {"seconds": -5.0}}, False),
+                                       ("miss bytes as text", {"miss_bytes": "4096"}, True),
+                                       ("negative miss bytes", {"miss_bytes": -4096}, True)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, **change)))
+                rows = {a["label"]: a["value"] for a in rec["attribution"]}
+                self.assertAlmostEqual(rows["PCIe DMA rate"], 1.073742, places=5)
+                self.assertEqual("overlap wall" in rows, overlap)
+                comp = {c["label"]: c["value"] for c in rec["compile"]}
+                # without a usable miss_bytes the pool size comes from the GEMV probe's cache_bytes, as before
+                self.assertAlmostEqual(comp["crossover cache size"], 9.53674e-07, places=9)
+
+    def test_bw_miss_ratio_outside_a_share_gives_no_split(self):
+        for m in (-1, 5, "0.5", True):
+            with self.subTest(m=m), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, miss_ratio_m=m)))
+                self.assertNotIn("optimal miss split q*", [c["label"] for c in rec["compile"]])
+                self.assertIn("miss_ratio_m", " ".join(rec["flags"]))
+
+    def test_cpu_xray_stream_bandwidth_must_be_a_number_above_zero(self):
+        # most of these printed as a measured bandwidth ("True GB/s", "-3 GB/s", "nan GB/s"), and 0 was dropped silently
+        for bad in ("120.5", -3, True, [120.5], 0, 0.0, False, "", []):
+            doc = dict(CPU_XRAY, memory_probe=dict(CPU_XRAY["memory_probe"], stream_read_gbs=bad))
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", doc))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertIn("stream_read_gbs", " ".join(rec["flags"]))
+
+    def test_cpu_xray_without_a_stream_bandwidth_has_no_flag_for_it(self):
+        for probe in ({}, {"stream_read_gbs": None}, None):
+            with self.subTest(probe=probe), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", dict(CPU_XRAY, memory_probe=probe)))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertNotIn("stream_read_gbs", " ".join(rec["flags"]))
 
     def test_v03_schemas_reach_report_and_markdown(self):
         with tempfile.TemporaryDirectory() as tmp:

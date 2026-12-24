@@ -306,6 +306,11 @@
   spills with 90 real local loads/stores, and reading only the null keys lost
   the spill entirely.
 
+- `xray` printed a bandwidth that was no number as a measured one: `True GB/s`,
+  `nan GB/s` or `-3 GB/s` for the stream read of a cpu-xray receipt, and
+  `0 GB/s` or a negative rate, crossover and split for a `coreglass/bw/1`
+  probe. Such a value is now named in a flag and not reported. A `bw` receipt
+  with text in one field is no longer skipped as a whole.
 - `xray --vulkan-stats` two edge cases from the #98 review. The validation
   message quote cap is now per severity: >=10 early WARNINGs can no longer
   crowd out a later ERROR, and `audit()` cross-checks `counts.error` so an
