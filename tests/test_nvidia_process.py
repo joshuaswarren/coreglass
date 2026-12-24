@@ -24,7 +24,7 @@ class ProcessRetention(unittest.TestCase):
             script.write_text(
                 "import os,time\nos.write(1,b'partial\\xff\\r\\n')\nos.write(2,b'diagnostic\\xfe\\r')\ntime.sleep(30)\n"
             )
-            result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+            result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 2.0)  # the budget must cover interpreter startup and the fork on a busy machine; the child never exits on its own
             self.assertEqual(result["rc"], 124)
             self.assertTrue(result["retired"])
             self.assertEqual((out / "stdout.json").read_bytes(), b"partial\xff\r\n")
@@ -45,7 +45,7 @@ class ProcessRetention(unittest.TestCase):
                 "while True: time.sleep(.02)\n"
             )
             try:
-                result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+                result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 5.0)  # the budget must cover interpreter startup and the fork on a busy machine; the child never exits on its own
                 self.assertEqual(result["rc"], 124)
                 self.assertTrue(result["retired"])
                 pid = int((out / "descendant.pid").read_text())

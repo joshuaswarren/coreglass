@@ -635,10 +635,11 @@ class CellArtifacts(unittest.TestCase):
         (base / "model/config.json").write_text("{}")
         (base / "prompt.txt").write_text("fixture prompt for the cell\n")
         (base / "bench.py").write_text(f"""#!/usr/bin/env python3
+import os
 import sys
 from pathlib import Path
 base = Path(__file__).resolve().parent
-print("bench fixture noise: raw stdout before any result")
+os.write(1, b"bench fixture noise: raw stdout before any result\\n")  # one write: a mid-run flush cannot split the line
 if "--help" in sys.argv:
     raise SystemExit(0)
 if (base / "bench-dies").exists():
@@ -928,8 +929,17 @@ exec sleep 300
                     head.append(ln)
                     if ln.startswith("@@cell") and " gate " in ln:  # the variant is running: TERM mid-bench
                         end = time.monotonic() + 60  # a busy machine takes longer than any fixed sleep to start the bench
-                        while time.monotonic() < end and not any(
-                                f.stat().st_size for f in (bin.parent / "base").glob("coreglass-cell.*/*/bench.out")):
+
+                        def landed():  # the whole line, not its first half: a non-zero size is not a landed line
+                            for f in (bin.parent / "base").glob("coreglass-cell.*/*/bench.out"):
+                                try:
+                                    if f.read_bytes().endswith(b"\n"):
+                                        return True
+                                except OSError:
+                                    pass
+                            return False
+
+                        while time.monotonic() < end and not landed():
                             time.sleep(0.01)
                         os.killpg(p.pid, signal.SIGTERM)
                         break
