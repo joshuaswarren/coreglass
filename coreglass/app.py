@@ -248,8 +248,12 @@ class App:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
         if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
-        dest = DATA / "xray" / p.name
-        if p.resolve() != dest.resolve():
+        dest, n = DATA / "xray" / p.name, 1
+        # The receipts of two runs often have one name. The first one stays, or there is no before to compare with.
+        while dest.exists() and p.resolve() != dest.resolve() and p.read_bytes() != dest.read_bytes():
+            n += 1
+            dest = DATA / "xray" / f"{p.stem}-{n}{p.suffix}"
+        if not dest.exists():
             shutil.copy2(p, dest)
         return {**self.xray_receipts(), "name": dest.name}
 
@@ -483,7 +487,8 @@ def handler(app):
 
         def run_tool(self):
             form = self.body()
-            self.json(app.tools.start(form["command"], form.get("values") or {}, form.get("stdin") or ""))
+            values = app_tools.in_app(form["command"], form.get("values") or {}, self.server.server_address[1])
+            self.json(app.tools.start(form["command"], values, form.get("stdin") or ""))
 
         def do_POST(self):
             if self._loopback_only():
