@@ -547,13 +547,13 @@ def _lint(command, model, head):
                          f"the file has an MTP head ({len(head)} tensors in block {blocks}, {_gib(size)}) and the command "
                          f"does not ask for it: without --spec-type {MTP_TYPE} llama-server does not draft with the "
                          f"head, and {instead}"})
-    if asks and not draft and not has_head:
-        if "repo" in last:
-            notes.append(f"the file has no MTP head. With {last['repo'][0]} and {MTP_TYPE}, llama-server also looks in "
-                         f"{last['repo'][1]} for a head in a file of its own, which was not read here")
-        else:
-            findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has "
-                             "no MTP head and the command names no draft file (-md)"})
+    if asks and not draft and "repo" in last:
+        notes.append(f"with {last['repo'][0]} and {MTP_TYPE}, llama-server also looks in {last['repo'][1]} for a head in a "
+                     "file of its own. If there is one, it drafts with that and not with this file. The repository was not "
+                     "read here")
+    elif asks and not draft and not has_head:
+        findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has no "
+                         "MTP head and the command names no draft file (-md)"})
     no_gpu = "gpu-layers" in last and last["gpu-layers"][1].strip() == "0"
     if drafts_with == "head" and on_cpu and no_gpu:
         notes.append(f"{last['gpu-layers'][0]} 0 keeps every tensor on the CPU, so the overrides move nothing: the head "

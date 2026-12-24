@@ -1249,8 +1249,8 @@ of options, for variables and for types come from the source of that build.
   drafts. `--cpu-moe` names no block, so it takes the head's experts too; `--n-cpu-moe N` does when N is past the head
   block. The first override that matches a tensor wins, so `-ot 'blk\.40\.ffn_\w+=CUDA0'` helps only in front of
   `--cpu-moe`. With `-md FILE` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is flagged.
-- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named. With `-hf` it is a
-  note, because llama-server also looks for a head in the repository.
+- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named. With `-hf` there is
+  a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
 - Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all
   options: no `-ot` comes ahead of `LLAMA_ARG_CPU_MOE`. Variables that are set elsewhere are not seen.
 - Each `--spec-type` adds to the ones before it, and `--spec-default` adds `ngram-mod`, which is not the MTP head. With
