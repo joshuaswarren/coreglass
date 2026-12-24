@@ -500,7 +500,7 @@ def handler(app):
                 "/api/build": lambda: self.json(app.build(q["name"], q.get("reference", "1") == "1",
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
-                "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
+                "/api/xray/ingest": lambda: self.json(app.xray_ingest(app_tools.home(q["path"]))),
                 "/api/tools/run": self.run_tool,
                 "/api/tools/stop": lambda: self.json(app.tools.stop(q["id"])),
                 "/api/hawkeye/check": lambda: self.json(app.hawkeye_check(

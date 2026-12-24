@@ -145,6 +145,17 @@
 
 ### Fixed
 
+- The X-Ray views of the app show all that the command prints. The table of a
+  diff has the unit, the change of the share, the provenance and the note of
+  each value, the headroom table has the factor and the headroom in percent,
+  and a report from the Tools form names the tools and which one wrote each
+  compile row.
+- The Tools form and the X-Ray path box take a path that starts with `~/`, as a
+  shell does. The app looked for a folder named `~`.
+- `--term` of `xray` works in the app. The box for `--json`, which is ticked
+  from the start, hid its output.
+- A run that is opened again from the list has what was typed into its form. The
+  form was empty.
 - 59 options had no help text, in `--help` and under their control in the
   Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
   and `parity logprob`, and 28 options and arguments of `app`, `build`,
