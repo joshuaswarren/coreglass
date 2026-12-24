@@ -28,7 +28,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Which imported KV rows a receiver should recompute and keep (AttuneKV), and what the eviction costs | `coreglass attunekv event.json` or `--demo SEED` (`--recompute B`, `--retention RHO`, `--sweep`; exit 1 on findings) |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, Vulkan pipeline statistics from llama.cpp or Fossilize, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
-| Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine) |
+| Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine; `hf:zai-org/GLM-5.4` needs only the config) |
 | Swarm-scaling eval + stream quality | `coreglass eval <receipt> [...]` (`--host NAME` isolated probe, `--stream FILE` RTF/VRAM counters; see README "Eval receipts") |
 | Hawkeye kernel matrix | `coreglass hawkeye list/show/validate/check` — 10 strategies x 5 chips under `coreglass/hawkeye/matrix/`; see README "Hawkeye matrix" |
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
@@ -92,6 +92,8 @@ still missing.
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
 - The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
   `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
+- Give each new option a `help=`. The Tools form shows it under the control. Give each new button and input outside the
+  forms a `title`. `tests/test_gui_help.py` fails without either.
 
 ## Review and merge rule (2026-10-10)
 

@@ -24,7 +24,8 @@ from coreglass.__main__ import build_parser
 ROOT = Path(__file__).resolve().parent.parent
 GGUF = make_gguf(QWEN_MD, [("token_embd.weight", (16, 8), 0), ("blk.0.attn_q.weight", (16, 16), 0), ("output.weight", (16, 8), 0)])
 FILES = {"m.gguf": GGUF, "event.json": json.dumps(attention_event(ATTENTION, VALUES, MESSAGES)).encode(),
-         "agx.log": shader_log(100).encode()}
+         "agx.log": shader_log(100).encode(),
+         "glm.json": (Path(__file__).parent / "fixtures" / "hf-configs" / "GLM-5.4.json").read_bytes()}
 WORK = {"--gpu": "gb10", "--flops": "1e12", "--bytes": "1e10"}
 MODEL = {"--gpu": "gb10", "--model": "m.gguf"}
 # (command, what is typed into its form, exit code)
@@ -33,6 +34,7 @@ RUNS = (
     ("roofline", {**WORK, "--measured-ms": "50", "--emit": "out.json"}, 0),
     ("roofline", {**WORK, "--stages": "2"}, 2),  # the profile has no time per stage
     ("roofline", {**MODEL, "--context": "4096", "--json": True, "--emit": "out.json"}, 0),
+    ("roofline", {**MODEL, "--model": "glm.json", "--json": True}, 0),
     ("roofline", {**MODEL, "--flops": "1"}, 2),
     ("inspect-gguf", {"path": "m.gguf", "--json": True, "--emit": "out.json"}, 0),
     ("inspect-gguf", {"path": "missing.gguf"}, 2),
@@ -42,6 +44,7 @@ RUNS = (
     ("agx-stats", {"path": "agx.log", "--expect": "3", "--json": True}, 0),
     ("agx-stats", {"path": "agx.log", "--expect": "4"}, 1),
     ("xray", {"--context-meter": "m.gguf", "--context": "4096", "--memory-gb": "16", "--json": True}, 0),
+    ("xray", {"--context-meter": "glm.json", "--memory-gb": "16", "--json": True}, 1),  # it does not fit
 )
 
 

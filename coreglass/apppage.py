@@ -100,16 +100,16 @@ button.tool:hover{color:var(--text)}
 
 BODY = """
 <header class="bar"><img src="/icon.svg" alt=""><span class="mark">Coreglass</span><span id="status" class="pill">idle</span>
-<span class="sp"></span><button onclick="exportView()">export<kbd>e</kbd></button>
-<button id="themeBtn" onclick="toggleTheme()">theme<kbd>t</kbd></button>
-<button onclick="toggleHelp()">Keys<kbd>?</kbd></button></header>
+<span class="sp"></span><button title="open the view on the screen as a PNG, as coreglass export does" onclick="exportView()">export<kbd>e</kbd></button>
+<button id="themeBtn" title="switch between the synthwave look and your Omarchy theme" onclick="toggleTheme()">theme<kbd>t</kbd></button>
+<button title="show the keys" onclick="toggleHelp()">Keys<kbd>?</kbd></button></header>
 <div id="app"><aside>
-<div class="sec"><h3>Targets</h3><button class="mini" onclick="loadHosts()">refresh<kbd>h</kbd></button></div><div id="hosts"><div class="hx">checking targets…</div></div>
+<div class="sec"><h3>Targets</h3><button class="mini" title="check every target again, as coreglass hosts does" onclick="loadHosts()">refresh<kbd>h</kbd></button></div><div id="hosts"><div class="hx">checking targets…</div></div>
 <div class="sec"><h3>Screens</h3></div><div id="screens"></div>
-<div class="sec"><h3>Tools</h3><span class="hint">every command</span></div><input id="toolq" placeholder="find a command or option  /" oninput="renderTools()"><div id="tools"></div>
+<div class="sec"><h3>Tools</h3><span class="hint">every command</span></div><input id="toolq" title="type a part of a command, of its description or of an option" placeholder="find a command or option  /" oninput="renderTools()"><div id="tools"></div>
 <div class="sec"><h3>Captures</h3><span class="hint">↑ ↓</span></div><div id="caps"></div>
-<div class="sec"><h3>X-Ray</h3><button class="mini" onclick="showReceipts()">types</button><button class="mini" onclick="loadXray()">refresh<kbd>x</kbd></button></div><div id="xrays"></div>
-<div class="sec"><h3>Hawkeye</h3><button class="mini" onclick="loadHawkeye()">refresh<kbd>k</kbd></button></div><div id="hawkeyes"></div>
+<div class="sec"><h3>X-Ray</h3><button class="mini" title="list the receipt types that X-Ray reads" onclick="showReceipts()">types</button><button class="mini" title="read the receipt folder again" onclick="loadXray()">refresh<kbd>x</kbd></button></div><div id="xrays"></div>
+<div class="sec"><h3>Hawkeye</h3><button class="mini" title="read the kernel matrix again" onclick="loadHawkeye()">refresh<kbd>k</kbd></button></div><div id="hawkeyes"></div>
 </aside><section id="stage"></section></div><datalist id="files"></datalist>
 <div id="splash"><div><div class="sun"></div><div class="mark">Coreglass</div></div></div>
 <div id="help" hidden onclick="toggleHelp()"><div class="card"><span class="mark">Keys</span><dl>
@@ -140,8 +140,8 @@ function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflig
   ${p.reachable?`<div class="hx">${esc(p.arch)} · load ${p.load1.toFixed(2)} · GPU ${p.stats.some(s=>s==='agx_stats'||s.startsWith('drm:'))?'stats':'irq'}${p.stats.includes('vulkan:honeykrisp')?' · Honeykrisp':''} · MLX ${p.mlx_python?'✓':'–'}</div>
   <div class="hx">ANE ${p.stats.includes('ane_stats')?'stats ✓':(p.accel||[]).some(d=>d.startsWith('ane'))?'driver, no stats':'–'} · ANE probe ${h.ane?'✓':'–'}</div>`:''}
   ${busy?`<div class="why">${esc(h.blockers[0])}</div>`:h.turn&&p.gpu_lock_held?`<div class="hx">GPU in use; Run waits for its turn</div>`:h.cautions.length?`<div class="hx">${esc(h.cautions[0])}</div>`:''}
-  <div class="hb"><button onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>
-  <button class="primary" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('')}
+  <div class="hb"><button title="watch this target live, as coreglass live does" onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>
+  <button class="primary" title="capture this target while the built-in probe runs, as coreglass run does" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('')}
 async function loadCaps(){caps=await api('/api/captures');renderCaps()}
 function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" onclick="pickCap(${i})">
   <div class="cn">${esc(c.name.replace(/\.jsonl$/,''))}</div><div class="cm">${esc(c.when)} · ${esc(c.host)}${c.seconds?` · ${c.seconds}s`:''}</div>
@@ -179,11 +179,11 @@ async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)retur
   const keys=ph?Object.keys(ph.phases[0]).filter(k=>!['phase','n'].includes(k)&&ph.phases.some(p=>p[k]!==null)):[];
   const stem=c.name.replace(/\.jsonl$/,''),r=built[c.name]||(c.built?{frames:['hero','time','bandwidth','util','flow','gaps','capture']}:null);
   s.innerHTML=`<h2>${esc(stem)}</h2><div class="sub">${esc(c.model||c.host)} · ${c.seconds||'?'} s · ${c.kind}</div>
-  <div class="actions"><button class="primary" onclick="replay()">Replay<kbd>enter</kbd></button><button onclick="buildFrames()">Build frames<kbd>b</kbd></button>
-  <button onclick="compareNow()">Share comparison<kbd>c</kbd></button>
-  <button onclick="exportView()">Export<kbd>e</kbd></button>
-  <label><input type="checkbox" id="ref" checked>add reference measurements</label><label><input type="checkbox" id="anon">anonymize for posting</label>
-  ${r?`<button onclick="openReport()">Open report</button>`:''}</div>
+  <div class="actions"><button class="primary" title="play this capture in the dashboard, as coreglass live --replay does" onclick="replay()">Replay<kbd>enter</kbd></button><button title="render the frames and the summary of this capture, as coreglass build does" onclick="buildFrames()">Build frames<kbd>b</kbd></button>
+  <button title="one frame that compares the marked captures, or the engines of this one, as coreglass compare does" onclick="compareNow()">Share comparison<kbd>c</kbd></button>
+  <button title="open the view on the screen as a PNG, as coreglass export does" onclick="exportView()">Export<kbd>e</kbd></button>
+  <label><input type="checkbox" id="ref" title="put the bundled measurements into the frames, as coreglass build reference CAPTURE does" checked>add reference measurements</label><label><input type="checkbox" id="anon" title="drop host names, kernel strings and capture file names, as --anonymize does">anonymize for posting</label>
+  ${r?`<button title="open index.html with all frames of this capture" onclick="openReport()">Open report</button>`:''}</div>
   ${ph?`<div class="tw"><table><tr><th>phase</th><th>n</th>${keys.map(k=>`<th>${esc(k)}</th>`).join('')}</tr>${ph.phases.map(p=>`<tr><td>${esc(p.phase)}</td><td>${p.n}</td>${keys.map(k=>{const v=p[k];
     const hot=(k.endsWith('busy')&&v>=0.9)||(k==='gpu_fw_irq_s'&&v>=3*(ph.phases[0][k]||1));return `<td class="${hot?'hot':''}">${v===null?'–':v}</td>`}).join('')}</tr>`).join('')}</table></div>`:''}
   ${ph?(ph.results.length>1?compareTable(ph.results):ph.results.map(resultCards).join('')):''}
@@ -208,7 +208,7 @@ function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div
   <div class="cn">${esc(f.name)}</div><div class="cm">${esc(f.when)} · ${(f.bytes/1024).toFixed(1)} KiB</div>
   <div>${xb===f.name?'<span class="tag hot">BEFORE</span>':''}${xa===f.name?'<span class="tag hot">AFTER</span>':''}</div></div>`).join('')
   :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>`;
-  $('#xrays').innerHTML+=`<input id="xpath" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" onclick="xIngest()">ingest</button>`}
+  $('#xrays').innerHTML+=`<input id="xpath" title="path of a receipt on this machine" placeholder="/abs/path/to/receipt" style="width:100%;margin-top:8px"><button class="mini" style="margin-top:6px" title="copy the receipt into the X-Ray folder, when X-Ray can read it" onclick="xIngest()">ingest</button>`}
 async function xIngest(){const p=$('#xpath')?.value?.trim();if(!p)return;const r=await post('/api/xray/ingest?path='+encodeURIComponent(p));
   if(r.files){xrays=r.files;renderXrays()}}
 const xfmt=v=>v===null||v===undefined?'–':esc(v);
@@ -220,8 +220,8 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle
   if(!r||r.error){toast(r?r.error:'xray parse failed');return loadXray()}
   screenKey='xray|'+f.name;
   s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
-  <div class="actions"><button onclick="xSet('b',${xi})">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button onclick="xSet('a',${xi})">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
-  ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em"><input id="xcgate" placeholder="counter-gate %" style="width:9em">`:''}</div>
+  <div class="actions"><button title="use this receipt as the before side of a diff" onclick="xSet('b',${xi})">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button title="use this receipt as the after side of a diff" onclick="xSet('a',${xi})">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
+  ${xb&&xa?`<button class="primary" title="compare the two receipts, as coreglass xray --diff does" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" title="as --ci-gate: flag the diff when the worst regression row grew more than this percent of its before value" placeholder="ci-gate %" style="width:7em"><input id="xcgate" title="as --counter-gate: flag a kernel counter that got worse by more than this percent of its before value" placeholder="counter-gate %" style="width:9em">`:''}</div>
   ${reportTables(r)}`}
 // The two gates of `xray --diff`: --ci-gate judges times and rates, --counter-gate registers, spills and occupancy per kernel.
 let xgates='';  // the boxes are gone once the diff is on the page, and its export needs the same gates
@@ -307,7 +307,7 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name])).join('')}</div>
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
   ${c.stdin?'<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command"></textarea></label>':''}
-  <div class="actions"><button class="primary" type="submit">Run</button><button type="button" class="halt" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
+  <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;
     else if(f.count){const v=els.map(x=>x.value.trim());if(v.some(Boolean))out[f.name]=v.filter(Boolean)}
@@ -345,7 +345,6 @@ const hShort=s=>(s||'').replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 async function showHawkeye(){const s=$('#stage');if(!hk||st.mode!=='idle')return;screenKey='hawkeye';
   if(!hkc){const c=hk.chips[hki];if(!c)return welcome();
     s.innerHTML=`<h2>${esc(c.name)}</h2><div class="sub">${esc(c.id)} · ${esc(c.vendor)} · ${esc(c.language)} · ${esc(c.backend)} — ${esc(c.notes||'')}</div>
-    <div class="actions"><button class="primary" onclick="hkc=null;showHawkeye()">← all chips</button></div>
     ${xTable('strategies',['strategy','status','verification'],
       hk.strategies.map(st2=>{const cell=(hk.cells[c.id]||{})[st2.id];
         return [esc(st2.title),esc(cell?cell.status:'missing'),esc(cell?cell.verification:'–')]}))}
@@ -356,15 +355,15 @@ async function showHawkeye(){const s=$('#stage');if(!hk||st.mode!=='idle')return
   s.innerHTML=`<h2>${esc(hkc.chip)} / ${esc(hkc.strategy)}</h2>
   <div class="sub">${esc(cfg.workload||'')} · ${esc(cfg.language||'')} · ${esc(cfg.status||'')} · ${esc(cfg.verification||'')}</div>
   ${(d.problems||[]).map(p=>`<div class="why">${esc(p)}</div>`).join('')}
-  <div class="actions"><button onclick="hkc=null;showHawkeye()">← ${esc(hkc.chip)}</button></div>
+  <div class="actions"><button title="back to the strategies of this chip" onclick="hkc=null;showHawkeye()">← ${esc(hkc.chip)}</button></div>
   ${xTable('kernel pair',['side','file','entry'],
     [['naive',cfg.naive],['optimized',cfg.optimized]].map(([side,sp])=>[side,esc((sp||{}).file||'–'),esc((sp||{}).entry||'–')]))}
   ${xTable('check contract',['metric','op','want','backend','note'],
     (check.metrics||[]).map(m=>[esc(m.name),esc(m.op),esc(m.value),esc(m.backend||check.backend||''),esc(m.note||'')]))}
   ${cfg.notes?`<div class="hx">${esc(cfg.notes)}</div>`:''}
   <div class="hx">check tool: ${esc(check.tool||'–')} · expected speedup ≥ ${esc((check.expected_gain||{}).min??'–')}x</div>
-  <div class="actions"><input id="hkpath" placeholder="/abs/path/to/hawkeye-check receipt.json" style="width:26em">
-    <button class="primary" onclick="hawkeyeCheck()">score receipt</button></div>
+  <div class="actions"><input id="hkpath" title="path of a hawkeye-check receipt on this machine" placeholder="/abs/path/to/hawkeye-check receipt.json" style="width:26em">
+    <button class="primary" title="score the receipt against this cell, as coreglass hawkeye check does" onclick="hawkeyeCheck()">score receipt</button></div>
   <div id="hkresult"></div>
   ${d.guide?`<div class="log">${esc(d.guide)}</div>`:''}`}
 function hkMatrixTable(){return `<div class="tw"><table><tr><th>chip \\ strategy</th>${hk.strategies.map(st2=>`<th>${esc(st2.id)}</th>`).join('')}</tr>
@@ -383,8 +382,8 @@ function stage(){const s=$('#stage'),key=st.mode+'|'+st.target;
   if(st.mode==='idle'){if(/^(live|run|replay)\|/.test(screenKey)){screenKey='';loadCaps().then(()=>{ci=caps.findIndex(c=>c.name===st.capture);if(ci<0)ci=0;renderCaps();showCap()})}
     else if(!s.innerHTML)welcome();return}
   if(key!==screenKey){screenKey=key;s.innerHTML=`<div class="stagebar"><span class="t">${esc({live:'Live',run:'Probe',replay:'Replay'}[st.mode])} · ${esc(st.target)}</span>
-    <span class="sp"></span><button onclick="mark()">Mark<kbd>m</kbd></button><button onclick="$('.screen').requestFullscreen()">Full screen<kbd>f</kbd></button>
-    <button class="primary" onclick="stop()">Stop<kbd>esc</kbd></button></div><iframe class="screen" src="/live?embed=1&k=${Date.now()}"></iframe><pre class="log"></pre>`}
+    <span class="sp"></span><button title="put a mark on the timeline of the capture" onclick="mark()">Mark<kbd>m</kbd></button><button title="show the dashboard on the full screen" onclick="$('.screen').requestFullscreen()">Full screen<kbd>f</kbd></button>
+    <button class="primary" title="end the live view, the probe or the replay" onclick="stop()">Stop<kbd>esc</kbd></button></div><iframe class="screen" src="/live?embed=1&k=${Date.now()}"></iframe><pre class="log"></pre>`}
   const lg=s.querySelector('.log');if(lg)lg.textContent=(st.log||[]).join('\n')}
 let lastPal='';
 async function poll(){st=await api('/api/state');const pill=$('#status');

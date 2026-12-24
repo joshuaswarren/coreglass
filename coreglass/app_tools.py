@@ -116,7 +116,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"exl3-kslab-bench", "model-roofline", "sandwich-norm-bench"}
+COMING = {"exl3-kslab-bench", "sandwich-norm-bench"}
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
@@ -187,7 +187,10 @@ def _others(parser, action):
 def _help_texts(parser, path=()):
     texts = {}
     for group in (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)):
-        texts.update({" ".join((*path, row.dest)): row.help or "" for row in group._choices_actions})
+        about = {row.dest: row.help or "" for row in group._choices_actions}
+        for name, sub in group.choices.items():  # a second name of a command has no line of its own in argparse
+            first = next(n for n, s in group.choices.items() if s is sub)
+            texts[" ".join((*path, name))] = about.get(name) or (f"another name of {first}: {about.get(first, '')}" if first != name else "")
         for name, sub in group.choices.items():
             texts.update(_help_texts(sub, (*path, name)))
     return texts

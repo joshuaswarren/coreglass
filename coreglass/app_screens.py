@@ -10,8 +10,7 @@ A card is one command with the options that matter for the question. The form st
      "values": {"--ref": ["rtx-4090"]},   # optional: filled in at the start
      "module": "exl3_kernels"}            # optional: the card needs coreglass/exl3_kernels.py
 
-A card whose command or module is missing is left out, and so is a screen without cards. Name a module only when the command
-cannot answer the question without it: a card that waits for a file that is not needed hides something that the CLI can do.
+A card whose command or module is missing is left out, and so is a screen without cards.
 
 The page shows the JSON of a command as tables. For a better view, a module adds a function to RENDER in its JS, by the
 schema of the JSON without the version: `RENDER['coreglass/tco-diff'] = report => '<html>'`. Text must go through `esc`.
@@ -49,14 +48,14 @@ SCREENS = [
          {"command": "xray", "title": "Price a before and after",
           "about": "Give the device once when both runs are on it, or twice: before, then after.",
           "fields": ["--diff", "--device", "--usd-per-kwh"]}]},
-    {"id": "model", "title": "Speed and memory of a model", "about": "What a device allows for a model, from the header of its files. "
-                                                                     "No GPU is needed.",
+    {"id": "model", "title": "Speed and memory of a model",
+     "about": "What a device allows for a GGUF file, a safetensors directory, or the config.json of GLM-5 to GLM-5.4.",
      "cards": [
          {"command": "roofline", "title": "Speed limits of a model",
           "about": "The most tokens per second that the memory and compute of a device allow.",
           "fields": ["--model", "--gpu", "--context"]},
          {"command": "xray", "title": "Weights and KV cache",
-          "about": "Memory of the weights and of the KV cache at a context length, and the largest context that fits.",
+          "about": "Memory of the weights and of every KV bank at a context length, and the largest context that fits.",
           "fields": ["--context-meter", "--context", "--memory-gb"]}]},
 ]
 JS = r"""
