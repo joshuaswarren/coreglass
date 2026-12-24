@@ -801,9 +801,15 @@ def describe(report):
             + "s" * (remote["files"] > 1)
         lines.append(f"server: {remote['requests']} requests and {remote['bytes_fetched']} bytes {size}, in "
                      f"{remote['seconds']:g} s of {remote['budget_s']:g} s" + "".join(f"; {mark}" for mark in marks))
-    if report["size"] and None not in report["size"].values():
-        lines.append(f"size against the parent: {100 * report['size']['ratio']:.1f}%, and "
-                     f"{100 * report['size']['ratio_without_mtp']:.1f}% with MTP left out on both sides")
+    if report["size"]:
+        # per-value, like the page: a parent of unknown bytes gives one None
+        # ratio while the other is measurable, and the old all-or-nothing guard
+        # dropped the measurable half along with the missing one
+        ratio, without = report["size"]["ratio"], report["size"]["ratio_without_mtp"]
+        lines.append(f"size against the parent: "
+                     f"{'no size' if ratio is None else format(100 * ratio, '.1f') + '%'}, and "
+                     f"{'no size' if without is None else format(100 * without, '.1f') + '%'} "
+                     f"with MTP left out on both sides")
     if server:
         drafts = {"head": "the head in the model file", "draft-file": f"the draft file {server['draft_model']}",
                   "unknown": f"what the draft file {server['draft_model']} asks for, which was not read",
