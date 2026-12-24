@@ -54,6 +54,13 @@
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
+- In the app, an option that takes a command line (`mtp-audit --server-cmd`,
+  `abab --a`, `jitter-race --cmd` and four more) has a field of several lines. A
+  command pasted with a backslash at the end of each line lost its line breaks,
+  and ran with other arguments than in a shell.
+- `mtp-audit --server-cmd` reads such a command as a shell does. It could miss an
+  option at the start of a line. `--url` takes the address of a file's page on
+  Hugging Face, and the form allows 30 s for a real header.
 - The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
   `requant-audit`, with every option of each. A report starts with its findings
   in words. The tables mark the sweep that holds a score matrix, the gradient

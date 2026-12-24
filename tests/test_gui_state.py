@@ -119,7 +119,7 @@ class Reopened(unittest.TestCase):
         typed = everything_typed()
         shown = opened(f"{{typed:true,stdin:'a <b>\\n{{}}',values:{json.dumps(typed)}[c.command]}}")
         lost = [f"{command} {name}" for command, values in typed.items() for name, value in values.items()
-                if shown[command].value(name) != value]
+                if shown[command].value(name) not in (value, [value])]  # a command line has a textarea and is one value
         self.assertEqual(lost, [])
         self.assertEqual(shown["gpu-rpc"].stdin, "a <b>\n{}")
 

@@ -128,6 +128,11 @@ _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "bef
                "record", "replay", "generator", "trainer", "candidate")
 
 
+# Options that hold one command line. People keep those on several lines, with a backslash at the end of each. A field of one
+# line has no line breaks, so the backslash comes before a space, and the command gets " " or " --fast" as an argument.
+COMMAND_LINES = ("CMD", "COMMAND")
+
+
 def leaves(parser, path=()):
     """(command, its parser) for each command that runs something."""
     groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
@@ -174,6 +179,7 @@ def field(name, action, others=()):
     default = None if flag or callable(action.default) or action.default in (None, []) else str(action.default)
     return {"name": name, "kind": kind, "metavar": metavar, "default": default,
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
+            "lines": metavar in COMMAND_LINES,
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
             "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
             "required": needed(action), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
