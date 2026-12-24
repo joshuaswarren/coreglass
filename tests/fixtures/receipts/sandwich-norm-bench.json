@@ -1,0 +1,3 @@
+{"provenance": "example numbers, not a measurement", "device": "{'device_name': 'AMD Radeon RX 9070 (RADV GFX1201)'}", "chain": 16, "rows": [
+  {"rows": 1, "dims": 6656, "bit_diffs": 0, "composed_us": 40.0, "fused_us": 30.0, "samples_us": {"A": [39.0, 40.0, 42.0], "B": [29.0, 30.0, 35.0]}},
+  {"rows": 2048, "dims": 6656, "bit_diffs": 0, "composed_us": 100.0, "fused_us": 110.0, "samples_us": {"A": [99.0, 100.0, 103.0], "B": [109.0, 110.0, 115.0]}}]}
