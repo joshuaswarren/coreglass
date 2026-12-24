@@ -245,10 +245,13 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f)return;if(st.mod
   if(xrays[xi]?.name!==f.name||st.mode!=='idle')return;  // another one was picked while it loaded
   if(screenKey!=='xray|'+f.name)s.scrollTop=0;  // a view opens at its top: a browser may keep the place in the longer one before it
   screenKey='xray|'+f.name;
-  s.innerHTML=`<h2>${esc(f.name)}</h2>${toolTags(r)}
+  let tags,tables;
+  try {tags=toolTags(r);tables=reportTables(r)}
+  catch(e){s.innerHTML=`<h2>${esc(f.name)}</h2><div class="why">Cannot display this X-Ray report: ${esc(e.message)}. Check the report with <code>coreglass xray --validate</code>.</div>`;return}
+  s.innerHTML=`<h2>${esc(f.name)}</h2>${tags}
   <div class="actions"><button title="use this receipt as the before side of a diff" onclick="xSet('b',xi)">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button title="use this receipt as the after side of a diff" onclick="xSet('a',xi)">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
   ${xb&&xa?`<button class="primary" title="compare the two receipts, as coreglass xray --diff does" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" title="as --ci-gate: flag the diff when the worst regression row grew more than this percent of its before value" placeholder="ci-gate %" style="width:7em"><input id="xcgate" title="as --counter-gate: flag a kernel counter that got worse by more than this percent of its before value" placeholder="counter-gate %" style="width:9em">`:''}</div>
-  ${reportTables(r)}`}
+  ${tables}`}
 // The two gates of `xray --diff`: --ci-gate judges times and rates, --counter-gate registers, spills and occupancy per kernel.
 let xgates='';  // the boxes are gone once the diff is on the page, and its export needs the same gates
 function xGates(){if($('#xgate')){const g=$('#xgate').value.trim(),c=$('#xcgate').value.trim();
