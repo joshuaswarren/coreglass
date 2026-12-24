@@ -4,6 +4,19 @@
 
 ### Added
 
+- `mtp-audit --url URL` reads a published GGUF file with HTTP Range requests,
+  the header and the first bytes of some tensors of the head block, and gives
+  the head a fingerprint. With a local file, a head that is not the published one
+  is a finding. All requests share one second unless `--budget-s` gives more.
+  `--expect` pins a fingerprint, and `--block` names a head block without `nextn`
+  tensors.
+- `mtp-audit --server-cmd` checks a llama-server command line against the head
+  without running it: no `--spec-type draft-mtp` for a file that has a head, and
+  `--cpu-moe`, `--n-cpu-moe` or `-ot` that keep the head's tensors on the CPU.
+  It reads the overrides in order, since the first that matches a tensor wins.
+- The app has an **MTP head** screen for `mtp-audit`, with every option and every
+  value of a report: the fingerprints, each head tensor against the published
+  one, what the server sent, and where the command places each head tensor.
 - `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
   the Neural Engine's accumulator, and names the settings that give a matmul its
   exact sum. It finds an engine that ignores the setting, a loss at the setting

@@ -56,9 +56,8 @@ def _axis(name):
     return "trunk"
 
 
-def _gguf_tensors(path):
-    """(name, type_label, bytes) for each tensor, priced from ggml specs."""
-    header = model_stats.gguf_header(path)
+def _header_tensors(header):
+    """(name, type_label, bytes) for each tensor of a parsed GGUF header, priced from ggml specs."""
     for t in header["tensors"]:
         elems = math.prod(t["dims"]) if t["dims"] else 1
         spec = model_stats.GGML_TYPES.get(t["type"])
@@ -66,6 +65,11 @@ def _gguf_tensors(path):
             yield t["name"], f"ggml:{t['type']}", None
             continue
         yield t["name"], spec[0], math.ceil(elems / spec[1]) * spec[2]
+
+
+def _gguf_tensors(path):
+    """(name, type_label, bytes) for each tensor of a GGUF file."""
+    yield from _header_tensors(model_stats.gguf_header(path))
 
 
 def _st_tensors(path):
