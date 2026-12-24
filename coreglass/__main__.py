@@ -93,7 +93,8 @@ def _xray_cmd(args, parser):
             if args.attest_verify:
                 doc = json.loads(Path(args.attest_verify).read_text(encoding="utf-8"))
                 ok = kernel_attest.check(doc)
-                print("attestation ok" if ok else "attestation failed")
+                said = "attestation ok" if ok else "attestation failed"
+                print(json.dumps({"kind": "attest-verify", "ok": ok, "findings": [] if ok else [said]}, indent=1) if args.json else said)
                 raise SystemExit(0 if ok else 1)
             if not args.attest_key:
                 parser.error("--attest requires --attest-key")
@@ -404,26 +405,7 @@ def _preflight_cmd(args):
                     args.parser.error("--model replaces --flops/--bytes/--measured-ms/--stages")
                 stats = model_stats.model_stats(args.model)
                 report = roofline.model_bounds(profile, stats, context=args.context)
-                chip = report["profile"]["name"]
-                dec, pre = report["decode"], report["prefill"]
-                who = stats.get("model") or args.model.name
-                gb = stats["weight_bytes"] / 1e9
-                ptb = stats["per_token_bytes"] / 1e9
-                kv_s = ""
-                if stats.get("kv_bytes_per_token"):
-                    kv_s = ", KV %.4g KB/token" % (stats["kv_bytes_per_token"] / 1e3)
-                message = ("%s on %s: decode %s limit, %.4g tok/s ceiling; "
-                           "prefill@%d %s limit, %.4g tok/s\n"
-                           "%.3g GB weights, %.3g GB/token%s"
-                           % (chip, who, dec["bound"], dec["tps_ceiling"],
-                              args.context, pre["bound"], pre["tps_ceiling"],
-                              gb, ptb, kv_s))
-                if loop := stats.get("loop"):
-                    message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
-                for line in report["model"].get("assumptions", []):
-                    message += "\nassumption: " + line
-                for line in report["model"].get("unmodeled", []):
-                    message += "\nunmodeled: " + line
+                message = roofline.describe_model(report)
             else:
                 if context_given:
                     args.parser.error("--context only applies to --model")
@@ -712,9 +694,10 @@ def _compression_parsers(sub):
                     help="seconds that all requests to --url get together (default %(default)s). When they are over, the "
                          "command stops with exit 2 and says how far it came")
     ma.add_argument("--server-cmd", metavar="COMMAND",
-                    help="a llama-server command line, in quotes, to check against the head of a .gguf file. It is not "
-                         "run. Findings: no --spec-type draft-mtp for a file that has a head, and --cpu-moe, --n-cpu-moe, "
-                         "--n-cpu-ffn or -ot that keep the head's tensors on the CPU")
+                    help="a llama-server command line, in quotes, to check against the head of a .gguf file, also behind "
+                         "env, sudo, numactl or docker run -e. It is not run. Findings: no --spec-type draft-mtp for a file "
+                         "that has a head, and --cpu-moe, --n-cpu-moe, --n-cpu-ffn or -ot that keep the head's tensors on "
+                         "the CPU")
     for parser in (hs, ma):
         parser.add_argument("--json", action="store_true", help="print the JSON receipt")
         parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")

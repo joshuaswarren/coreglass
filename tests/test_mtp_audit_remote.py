@@ -446,6 +446,42 @@ class ServerCommandTest(Case):
                 self.assertEqual((report["server"]["spec_types"], kinds), (types, [] if "draft-mtp" in types else ["mtp-skipped"]))
         self.assertIn("and it drafts with ngram-mod", report["findings"][0]["detail"])  # --spec-default is no MTP
 
+    def test_a_variable_behind_another_program_still_counts(self):
+        """The check read variables only at the start, so here it said that the head is on the GPU."""
+        serve = "llama-server -m model.gguf --spec-type draft-mtp"
+        for command in (f"env LLAMA_ARG_CPU_MOE=1 {serve}", f"sudo LLAMA_ARG_CPU_MOE=1 {serve}", f"cd /srv && LLAMA_ARG_CPU_MOE=1 {serve}",
+                        f"export A=b LLAMA_ARG_CPU_MOE=1; {serve}", f"docker run --gpus all -e LLAMA_ARG_CPU_MOE=1 my-image {serve}",
+                        f"docker run --env=LLAMA_ARG_CPU_MOE=1 my-image {serve}", f"podman run -eLLAMA_ARG_CPU_MOE=1 my-image {serve}",
+                        "docker run --name llama-server -m 64g -e LLAMA_ARG_CPU_MOE=1 ghcr.io/ggml-org/llama.cpp:server-cuda "
+                        "-m model.gguf --spec-type draft-mtp"):
+            with self.subTest(command):
+                report, kinds = self.lint(command)
+                self.assertEqual((kinds, report["server"]["head_on_cpu"]["tensors"], report["notes"]), (["cpu-mtp"], 3, []))
+                self.assertIn(report["server"]["program"], ("llama-server", "llama.cpp:server-cuda"))
+                self.assertEqual((report["server"]["model"], report["server"]["command"]), ("model.gguf", command))
+
+    def test_only_the_part_that_llama_server_gets_is_read(self):
+        serve = "llama-server -m model.gguf --spec-type draft-mtp"
+        for command in (f"{serve}; echo --cpu-moe", f"{serve} | tee --cpu-moe", f"{serve}&& run --cpu-moe", f"bench --cpu-moe; {serve}",
+                        f"LLAMA_ARG_CPU_MOE=1 bench; {serve}", f"({serve})", f"{serve} >log.txt 2>&1 &", f"pkill -f llama-server; {serve}",
+                        f"numactl -N 0 -m 0 {serve}", f"taskset -c 0-7 /opt/llama.cpp/{serve}", f"LLAMA_ARG_CPU_MOE=1 env LLAMA_ARG_CPU_MOE=0 {serve}"):
+            with self.subTest(command):
+                report, kinds = self.lint(command)
+                self.assertEqual((kinds, report["notes"], report["server"]["overrides"]), ([], [], []))
+                self.assertEqual((report["server"]["program"], report["server"]["model"], report["server"]["spec_types"]),
+                                 ("llama-server", "model.gguf", ["draft-mtp"]))
+        self.assertEqual(self.lint(f"{serve} > --cpu-moe")[1], [])  # that is the name of a file
+        for between in ("2>> log.txt", "--alias ''", "-r '>'", "-r '; '", 'r"&&"'):  # none of these ends the command
+            self.assertEqual(self.lint(f"{serve} {between} --cpu-moe")[1], ["cpu-mtp"], between)
+
+    def test_a_command_of_another_program_is_not_judged(self):
+        for command in ("vllm serve model", "llama-cli -m model.gguf", "python3 -m llama_cpp.server --model model.gguf", "./run.sh --cpu-moe",
+                        "docker run my-image -m model.gguf", "docker run --name llama-server my-image -m model.gguf", "echo --name=llama-server"):
+            with self.subTest(command), self.assertRaisesRegex(ValueError, "--server-cmd: no llama-server in it"):
+                self.lint(command)
+        for program in ("./llama-server", "llama-server.exe", r"'C:\llama\llama-server.exe'", "C:/llama/LLAMA-SERVER.EXE", "ExecStart=/usr/bin/llama-server"):
+            self.assertEqual(self.lint(f"{program} -m model.gguf --spec-type draft-mtp")[1], [], program)
+
     def test_the_environment_comes_before_every_option(self):
         ahead = r"llama-server -m model.gguf -ot 'blk\.40\.ffn_\w+=CUDA0' --spec-type draft-mtp"
         self.assertEqual(self.lint(f"{ahead} --cpu-moe")[1], [])

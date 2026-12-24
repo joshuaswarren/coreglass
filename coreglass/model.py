@@ -23,9 +23,13 @@ def load(parts):
     """
     merged = {"schema": SCHEMA}
     for src in parts:
-        part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
-        if part.get("schema") != SCHEMA:
-            raise ValueError(f"{src if not isinstance(src, dict) else 'bundle'}: schema is {part.get('schema')!r}")
+        name = "bundle" if isinstance(src, dict) else src
+        try:
+            part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
+        except ValueError as exc:
+            raise ValueError(f"{name}: not a bundle: {exc}") from None
+        if not isinstance(part, dict) or part.get("schema") != SCHEMA:
+            raise ValueError(f"{name}: not a bundle: its schema is not {SCHEMA}")
         for key, value in part.items():
             if key in LIST_KEYS:
                 old = merged.setdefault(key, [])

@@ -161,12 +161,18 @@ class ContaminationAudit(unittest.TestCase):
         self.assertEqual(result["near_duplicates"], [])
         self.assertTrue(any("audit incomplete" in f for f in result["findings"]))
 
-    def test_truncation_is_reported(self):
+    def test_more_records_than_the_limit_is_refused_not_truncated(self):
+        # The first 100,000 records passing says nothing about the ones that were left out.
         records = [{"id": f"r{i}", "text": f"unique text number {i}"} for i in range(3)]
-        self.assertFalse(baselines.contamination_audit(records, )["truncated"])
-        big = [{"id": f"r{i}", "text": f"unique text number {i}"} for i in range(2)]
-        result = baselines.contamination_audit(big)
-        self.assertEqual(result["n_records"], 2)
+        with mock.patch.object(baselines, "MAX_RECORDS", 2), self.assertRaises(ValueError) as refused:
+            baselines.contamination_audit(records)
+        self.assertIn("3 records, more than the limit of 2", str(refused.exception))
+
+    def test_an_audit_at_the_record_limit_is_whole(self):
+        records = [{"id": f"r{i}", "text": f"unique text number {i}"} for i in range(2)]
+        with mock.patch.object(baselines, "MAX_RECORDS", 2):
+            result = baselines.contamination_audit(records)
+        self.assertEqual((result["n_records"], result["ok"], result["complete"]), (2, True, True))
 
 
 class BaselineAudit(unittest.TestCase):

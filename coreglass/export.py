@@ -17,7 +17,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-from . import build, compare, model, theme, views, xray
+from . import build, compare, theme, views, xray
 
 VIEWS = ("live", "run", "replay", "compare", "xray", "diff")
 W = views.W
@@ -78,7 +78,7 @@ def _live_svg(spec, palette):
 
 
 def _run_svg(spec, palette):
-    bundle = model.load([build.resolve(spec["capture"])])
+    bundle = build.load([spec["capture"]])
     frames = views.render_all(bundle, palette=palette)
     h = views.H * len(frames)
     parts = []
@@ -101,6 +101,10 @@ def _shown(*names):
     return tuple(p.name for p in paths)
 
 
+def _left_out(count):
+    return f" · {count} more rows are not shown (coreglass export --top N)" if count else ""
+
+
 def _xray_svg(spec, palette):
     name = spec["name"]
     rep = spec["report"] if "report" in spec else xray.load_report(Path(name))
@@ -108,16 +112,17 @@ def _xray_svg(spec, palette):
     cols = [("component", 16), ("label", 40), ("value", 12), ("unit", 8),
             ("share", 8), ("prov", 12), ("note", 44)]
     top = spec.get("top") or 15
+    every = rep.get("attribution", [])
     rows = [[r.get("component") or "", r.get("label"), _fmt(r.get("value")), r.get("unit") or "",
              ("–" if r.get("share") is None else f"{r['share'] * 100:.1f}%"),
              r.get("prov") or "", r.get("note") or ""]
-            for r in rep.get("attribution", [])[:top]]
+            for r in every[:top]]
     note = " · ".join(rep.get("flags") or []) or None
     if rep.get("skipped"):
         note = (note + " | " if note else "") + "; ".join(
             f"{_shown(str(s.get('src')))[0]}: {s.get('error')}" for s in rep["skipped"])
     return _table(palette, f"xray · {name}",
-                  " · ".join(rep.get("tools") or ["no recognized receipts"]), cols, rows,
+                  " · ".join(rep.get("tools") or ["no recognized receipts"]) + _left_out(len(every) - len(rows)), cols, rows,
                   note=note)
 
 
@@ -144,9 +149,9 @@ def _diff_svg(spec, palette):
     rows = [[r.get("label"), _fmt(r.get("before")), _fmt(r.get("after")),
              _fmt(r.get("delta")), pct(r), r.get("direction")] for r in d.get("deltas", [])]
     rows += [[f"+ {r.get('label')} (new)", "–", _fmt(r.get("value")), "–", "–", "new"]
-             for r in d.get("new", [])[:6]]
+             for r in d.get("new", [])]
     rows += [[f"- {r.get('label')} (removed)", _fmt(r.get("value")), "–", "–", "–", "removed"]
-             for r in d.get("removed", [])[:6]]
+             for r in d.get("removed", [])]
     g = d.get("gate")
     verdict = (f"gate {'TRIPPED' if g['tripped'] else 'clear'}: worst "
                f"{g['worst']['pct']:.1f}% on {g['worst']['row']['label']}" if g and g.get("worst")
@@ -161,7 +166,8 @@ def _diff_svg(spec, palette):
     c = d.get("counts", {})
     return _table(palette, f"xray diff · {b_name} → {a_name}",
                   f"{c.get('matched', 0)} matched · {c.get('changed', 0)} changed · "
-                  f"{c.get('new', 0)} new · {c.get('removed', 0)} removed",
+                  f"{c.get('new', 0)} new · {c.get('removed', 0)} removed"
+                  + _left_out(sum(c.get(k, 0) for k in ("changed", "new", "removed")) - len(rows)),
                   cols, rows, hot=lambda r: r[5] == "regression", note=verdict)
 
 

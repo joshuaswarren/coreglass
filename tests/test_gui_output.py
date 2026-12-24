@@ -21,9 +21,10 @@ import test_budget_cdf as tbc
 import test_gui_forms as forms
 import test_hard_strata as ths
 import test_gui_parity as gui
+import test_model_kinds as tmk
 import test_mtp_audit_remote as tmr
-from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, b_sweep, batch_parity, budget_cdf, mtp_audit, requant_audit, tco, tco_diff
-from coreglass import theme, xray
+from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, mtp_audit
+from coreglass import requant_audit, roofline, tco, tco_diff, theme, xray
 from coreglass import app as appmod
 
 RECEIPTS = Path(__file__).parent / "fixtures" / "receipts"  # one for each type that has none in fixtures/xray
@@ -83,6 +84,9 @@ def views():
                                       b_sweep.check(tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}]))], b_sweep.describe),
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
         "coreglass/mtp-audit": (tmr.examples(), mtp_audit.describe),
+        "coreglass/model-roofline": (tmk.bounds(), roofline.describe_model),
+        "coreglass/context-meter": (tmk.meters(), context_meter.text),
+        "coreglass/attunekv": (tmk.handoffs(), attunekv.describe),
         "coreglass/tco": ([tco_report()], lambda r: "\n".join(map(tco.summary_line, r["rows"]))),
         "coreglass/tco-diff": ([tco_change()], tco_diff.markdown),
         "coreglass/hard-strata": ([ths.hard_strata.analyze(doc) for doc in (ths.PAPER, ths.doc(("easy", 90, 88), ("hard", 0, 20)))],

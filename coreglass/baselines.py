@@ -30,9 +30,10 @@ record appears under more than one ID.
 Memory bound: the module holds at most ``MAX_RECORDS`` records, signs each
 record from at most ``MAX_SHINGLES_PER_RECORD`` shingles (a longer record's full
 set is rebuilt from its text only to verify a candidate pair), and keeps at most
-``MAX_CANDIDATE_PAIRS`` candidate pairs. Larger inputs are truncated, and an
-audit that could not check every pair says so (``complete`` false, ``ok``
-false) rather than passing or reporting contamination it did not verify.
+``MAX_CANDIDATE_PAIRS`` candidate pairs. More records than ``MAX_RECORDS`` is a
+``ValueError``: an audit of the first ones says nothing about the rest. An audit
+that could not check every pair says so (``complete`` false, ``ok`` false) rather
+than passing or reporting contamination it did not verify.
 
 Schema: ``coreglass/baseline-audit/v1``. All reported numbers are computed from
 the supplied rows; nothing here is measured on hardware.
@@ -244,10 +245,8 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
     with different IDs are near-duplicates at the Jaccard threshold.
     """
     if len(records) > MAX_RECORDS:
-        records = records[:MAX_RECORDS]
-        truncated = True
-    else:
-        truncated = False
+        raise ValueError(f"{len(records):,} records, more than the limit of {MAX_RECORDS:,}; "
+                         "an audit of the first ones would say nothing about the rest")
     indexed = []
     skipped = 0
     for index, record in enumerate(records):
@@ -258,7 +257,7 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
         indexed.append((_id_of(record, index), str(text)))
     if not indexed:
         return {"schema": BASELINE_SCHEMA, "ok": False, "n_records": 0,
-                "skipped": skipped, "truncated": truncated, "complete": False,
+                "skipped": skipped, "complete": False,
                 "exact_duplicates": [], "near_duplicates": [],
                 "findings": ["no record with text to audit"]}
     findings = []
@@ -311,7 +310,7 @@ def contamination_audit(records, *, near_dup_jaccard=NEAR_DUP_JACCARD):
                 f"near-duplicate across ids: {indexed[i][0]} vs {indexed[j][0]} "
                 f"jaccard {score:.3f}")
     return {"schema": BASELINE_SCHEMA, "ok": not findings, "n_records": len(indexed),
-            "skipped": skipped, "truncated": truncated, "complete": complete,
+            "skipped": skipped, "complete": complete,
             "exact_duplicates": exact, "near_duplicates": near, "findings": findings}
 
 

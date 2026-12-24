@@ -4,6 +4,10 @@
 
 ### Added
 
+- The app has a **KV handoff** screen for `attunekv`, a card for the speed limit
+  of one kernel (`roofline --flops --bytes --measured-ms`), and views of
+  `roofline --model`, `xray --context-meter` and `attunekv` that open with the
+  answer. The page showed them as plain tables, with the tok/s at the end.
 - `mtp-audit --url URL` reads a published GGUF file with HTTP Range requests,
   the header and the first bytes of some tensors of the head block, and gives
   the head a fingerprint. With a local file, a head that is not the published one
@@ -16,7 +20,9 @@
   tensors on the CPU.
   It reads the overrides in order, since the first that matches a tensor wins,
   and the `LLAMA_ARG_*` variables in front of the command before all options, as
-  llama-server does. Each `--spec-type` adds to the ones before it.
+  llama-server does. Each `--spec-type` adds to the ones before it. llama-server
+  may stand behind `env`, `sudo`, `numactl` or `docker run -e`; a command of
+  another program is refused.
 - The app has an **MTP head** screen for `mtp-audit`, with every option and every
   value of a report: the fingerprints, each head tensor against the published
   one, what the server sent, and where the command places each head tensor.
@@ -54,6 +60,13 @@
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
+- In the app, an option that takes a command line (`mtp-audit --server-cmd`,
+  `abab --a`, `jitter-race --cmd` and four more) has a field of several lines. A
+  command pasted with a backslash at the end of each line lost its line breaks,
+  and ran with other arguments than in a shell.
+- `mtp-audit --server-cmd` reads such a command as a shell does. It could miss an
+  option at the start of a line. `--url` takes the address of a file's page on
+  Hugging Face, and the form allows 30 s for a real header.
 - The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
   `requant-audit`, with every option of each. A report starts with its findings
   in words. The tables mark the sweep that holds a score matrix, the gradient
@@ -221,6 +234,27 @@
   are exit 2 with a message, not a traceback with exit 1.
 - `parity logprob --json` printed `NaN` and `Infinity` for a logprob that is not
   finite, which is not JSON. It prints `null`, and a finding names the step.
+- The KV cache of a GGUF model follows what each layer keeps, by the rules of
+  llama.cpp. `roofline --model`, `fused-pass model` and `xray --context-meter`
+  counted every token of every layer. Layers with a sliding window (Gemma 2 to
+  4, gpt-oss, Llama 4 and others) keep the window only, layers that read the
+  cache of another one have none, and values can be narrower than keys. At
+  131,072 tokens, Gemma 4 26B has 2.9 GB and not 56.4. A window that is not
+  known is named in the assumptions.
+- Recurrent layers count as such in every hybrid GGUF, with the size of their
+  state: Qwen3-Next, Granite 4, Falcon-H1, LFM2 and Mamba. A file without a head
+  size has a KV cache too. Phi-4-mini had none.
+- A model without an output matrix reads its token embedding as one for each
+  token. The decode ceiling left that out. MTP layers do not count as read.
+- `inspect-quant` reads every part of a split GGUF. `agx-stats` gives no two
+  shaders of a log the same name.
+- The image of a receipt or a diff, from `export` and from the app, says how many
+  rows it leaves out. A receipt of 72 rows gave an image of 15 that looked
+  complete. `--top` counts for the new and the removed rows of a diff too, which
+  stopped at 6.
+- `xray --attest-verify --json` prints JSON. It printed the text.
+- `build` and `export --view run` say why they cannot read a file. They ended with
+  a traceback on one that is no bundle and no capture.
 - The receipt checks end the same as text and with `--json`, which the app ticks.
   `b-sweep` refused to print its finding as JSON when two outputs were too far
   apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost
@@ -230,6 +264,9 @@
   number of samples in `hard-strata` that is too large.
 - `hard-strata`, `mtp-audit`, `budget-cdf` and the other commands with `--emit`
   that share their code refuse to print `Infinity` or `NaN`, which is not JSON.
+- The contamination audit raises a `ValueError` for more records than its
+  limit of 100,000. It audited the first ones, and a clean result said nothing
+  about the rest.
 - A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
   form was scrolled down could be an empty page in the app. Each view opens at
   its top now.

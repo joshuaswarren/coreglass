@@ -53,6 +53,7 @@ _BLOCK = re.compile(r"mtp(?:_\w+)?\.(?:\w+\.)??(\d+)\.")
 _SPLIT_GGUF = re.compile(r"-\d{5}-of-(\d{5})\.gguf$")
 
 BUDGET_S = 1.0  # seconds that all requests to --url get together
+_HUB = ("huggingface.co", "www.huggingface.co", "hf.co")
 SAMPLES = 8  # head tensors of which bytes are read
 SAMPLE_BYTES = 64 << 10  # bytes read at the start of each
 SHARDS_MAX = 64  # parts of a split file that are read from a server
@@ -90,7 +91,10 @@ _ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe",
         "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft", "LLAMA_ARG_SPEC_TYPE": "spec"}
 _TRUE = {"on", "enabled", "true", "1"}  # what sets a variable of an option that takes no value
 SPEC_DEFAULT = "ngram-mod"  # the type that --spec-default adds
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
+_ASSIGNMENT = re.compile(r"(?:-e|--env=)?([A-Za-z_]\w*)=(.*)", re.DOTALL)  # the two prefixes are those of docker run
+_OPERATOR = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([<>&|;()]+)""", re.DOTALL)  # of a shell, outside quotes
+_SERVER = re.compile(r"(?:llama-server(?:\.exe)?|llama\.cpp:server[\w.-]*)$", re.IGNORECASE)  # the program, or its image
+_NAMES = (["--name"], ["--hostname"], ["-h"])  # options of docker run whose value is often "llama-server"
 _HEX = re.compile(r"[0-9a-fA-F]{8,64}")
 
 _now = time.monotonic
@@ -324,6 +328,9 @@ def _name(url):
 def _remote_urls(url):
     """The address of each part of the file."""
     parts = urllib.parse.urlsplit(url)
+    if parts.hostname in _HUB:  # /blob/ is the page about a file. A browser shows that address, and people copy it
+        parts = parts._replace(path=re.sub(r"^(/[^/]+/[^/]+)/blob/", r"\1/resolve/", parts.path))
+        url = urllib.parse.urlunsplit(parts)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(f"--url {url}: expected an http or https address")
     if not parts.path.lower().endswith(".gguf"):
@@ -423,19 +430,39 @@ def _stale(fresh, mine, theirs):
 
 # -- a llama-server command line ----------------------------------------------------------------------------------------
 
+_PIECE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\\r?\n|.""", re.DOTALL)
+_CONTINUED = re.compile(r"\\(?:(\r?\n)|.)", re.DOTALL)
+
+
+def _one_line(command):
+    """(the command without what a shell takes out before it makes words, how many more commands its lines are).
+
+    A shell takes out a backslash with the line break after it, but not in single quotes, and a comment, which starts
+    with a # at the start of a word. shlex keeps the first and cannot tell the second from the # in `a#b`."""
+    out, at, between, ended, more = [], 0, True, False, 0
+    while at < len(command):
+        if command[at] == "#" and between:
+            at = (command.find("\n", at) + 1 or len(command) + 1) - 1
+            continue
+        piece = _PIECE.match(command, at)[0]
+        if piece == "\\":  # it takes the next character with it
+            piece = command[at:at + 2]
+        at += len(piece)
+        if piece[0] == "\\" and piece.endswith("\n"):
+            continue
+        between = piece.isspace()
+        if not between:
+            more += ended
+            ended = False
+        elif piece == "\n" and "".join(out).strip():
+            ended = True
+        out.append(_CONTINUED.sub(lambda m: "" if m[1] else m[0], piece) if piece[0] == '"' else piece)
+    return "".join(out), more
+
+
 def _options(command):
     """(program, [(kind, option or variable as written, value or None)] in the order in which llama-server reads them)."""
-    try:
-        words = shlex.split(command)
-    except ValueError as exc:
-        raise ValueError(f"--server-cmd: {exc}") from None
-    env = {}
-    while words and _ASSIGNMENT.fullmatch(words[0]):
-        name, _, value = words.pop(0).partition("=")
-        env[name] = value
-    if not words:
-        raise ValueError("--server-cmd: no command in it")
-    escapes = command.count("\\") - sum(word.count("\\") for word in [*words, *env.values()])
+    words, env, escapes = _server_words(command)
     seen, i = [("escapes", "", escapes)] if escapes else [], 1
     for name, kind in _ENV.items():
         if name in env and (kind not in _FLAG_OPTIONS or env[name] in _TRUE):
@@ -455,6 +482,38 @@ def _options(command):
             seen.append((kind, word, words[i] if takes else None))
             i += takes
     return PurePosixPath(words[0].replace("\\", "/")).name, seen
+
+
+def _server_words(command):
+    """(the words from llama-server on, the variables that it gets, the backslashes that a shell takes out) of a command
+    that may start it through another one: env, sudo, numactl, docker run, or `cd DIR &&`."""
+    try:
+        words = shlex.split(_OPERATOR.sub(lambda m: f" \0{m[1]} " if m[1] else m[0], command))
+    except ValueError as exc:
+        raise ValueError(f"--server-cmd: {exc}") from None
+    if all(map(_ASSIGNMENT.fullmatch, words)):
+        raise ValueError("--server-cmd: no command in it")
+    escapes = command.count("\\") - sum(word.count("\\") for word in words)
+    parts, skip = [[]], False
+    for word in words:
+        if skip:  # the file of a redirection
+            skip = False
+        elif not word.startswith("\0"):
+            parts[-1].append(word)
+        elif "<" in word or ">" in word:
+            skip = True
+        else:
+            parts.append([])
+    starts = [(part, i) for part in parts for i, word in enumerate(part)
+              if _SERVER.search(word) and not word.startswith("-") and part[i - 1:i] not in _NAMES]
+    if not starts:
+        raise ValueError("--server-cmd: no llama-server in it. The options are read as llama-server reads them, so a "
+                         "script or another program cannot be checked")
+    # `pkill llama-server; llama-server -m FILE`: the one that gets options is the one that serves
+    part, i = next((s for s in starts if any(word.startswith("-") for word in s[0][s[1]:])), starts[0])
+    before = [word for other in parts[:parts.index(part)] if other[:1] == ["export"] for word in other] + part[:i]
+    env = dict(found.groups() for word in before if (found := _ASSIGNMENT.fullmatch(word)))
+    return part[i:], env, escapes
 
 
 def _spec_types(seen):
@@ -615,6 +674,8 @@ def inspect(path=None, parent=None, *, url=None, block=None, fingerprint=False, 
         raise ValueError("give a model, --url, or both")
     if expect is not None and not _HEX.fullmatch(expect):
         raise ValueError(f"--expect {expect}: expected 8 to 64 hex digits of a fingerprint")
+    if url is None and expect is None and not fingerprint and (samples, sample_bytes) != (SAMPLES, SAMPLE_BYTES):
+        raise ValueError("--samples and --sample-kib go with --url, --fingerprint or --expect")
     model = head = published = remote = None
     if path is not None:
         model, head = _load(path, block, must_have_block=True)
@@ -685,9 +746,13 @@ def inspect(path=None, parent=None, *, url=None, block=None, fingerprint=False, 
             finding("fingerprint", f"the head has the fingerprint {got}, not {expect.lower()}")
     server = None
     if server_cmd is not None:
-        server, found, said = _lint(server_cmd, model, head["tensors"])
+        command, more = _one_line(server_cmd)
+        server, found, said = _lint(command, model, head["tensors"])
         findings += found
         notes += said
+        if more:
+            notes.append(f"a shell ends the command where a line has no backslash at its very end, and would run {more} more "
+                         f"line{'s' if more > 1 else ''} as commands of their own. Here all lines were read as one command")
     return {"schema": SCHEMA, "prov": "measured", "model": model, "parent": original, "published": published,
             "remote": remote, "freshness": freshness, "expect": expected, "server": server, "size": size,
             "findings": findings, "notes": notes, "ok": not findings}
