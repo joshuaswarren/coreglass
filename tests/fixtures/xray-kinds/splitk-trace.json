@@ -1,0 +1,1 @@
+{"schema": "coreglass/splitk-trace/v1", "ranks": [{"rank": 0, "kernels": [{"name": "Memcpy DtoD", "kind": "memcpy"}, {"name": "gemm", "kind": "gemm", "split_k": 1}]}, {"rank": 1, "kernels": [{"name": "Memcpy DtoD", "kind": "memcpy"}]}]}

@@ -1,0 +1,27 @@
+{
+ "schema": "coreglass/roofline/v1",
+ "prov": "modeled",
+ "profile": {
+  "F": 127000000000000.0,
+  "BW": 246000000000.0,
+  "tensor_gemm_dtype": "bf16",
+  "calibration": "Dense BF16 m16n8k16 issue rate; sustained CUDA streaming read on the 48-SM GB10.",
+  "sources": [
+   "https://github.com/kevindowling/spark-nvfp4-bench/tree/93580643f7fdfcf0c97615a9a7ec07a799531d7e",
+   "https://github.com/baristahaus/ninfer-gb10/blob/993bc68110589c1f8dd38c6cbe3eb1fba143443f/docs/gb10-field-report.md"
+  ],
+  "prov": "replay",
+  "name": "NVIDIA DGX Spark GB10"
+ },
+ "flops": 1000000000.0,
+ "bytes": 246000000.0,
+ "arithmetic_intensity": 4.065040650406504,
+ "ridge_flops_per_byte": 516.260162601626,
+ "bound": "memory",
+ "floor_ms": 1.0,
+ "ceiling_tflops": 1.0,
+ "compute_ms": 0.007874015748031496,
+ "memory_ms": 1.0,
+ "measured_ms": 2.0,
+ "speedup_ceiling": 2.0
+}

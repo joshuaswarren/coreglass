@@ -1,0 +1,1 @@
+{"kind": "stream_xray", "metal4_kernels": [{"name": "tiered", "seconds": 0.0012, "samples": 1, "share": 0.6, "fc_values": {"2": true, "0": 2}}, {"name": "tiered", "seconds": 0.0006, "samples": 1, "share": 0.3, "fc_values": {"2": false, "0": 4}}, {"name": "norm", "seconds": 0.0002, "samples": 1, "share": 0.1, "fc_values": {"0": 1}}]}

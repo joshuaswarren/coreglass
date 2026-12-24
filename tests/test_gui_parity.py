@@ -26,6 +26,13 @@ from coreglass.__main__ import build_parser
 
 PACKAGE = Path(appmod.__file__).parent
 FIXTURES = Path(__file__).parent / "fixtures" / "xray"
+# One receipt of each type that FIXTURES lacks. Other tests ingest all of FIXTURES as one report, so these stay apart.
+KINDS = FIXTURES.with_name("xray-kinds")
+
+
+def receipt_files():
+    """A file of every receipt type: the tests that open and show receipts in the app go through all of these."""
+    return sorted(p for folder in (FIXTURES, KINDS, FIXTURES.with_name("ggml-vulkan")) for p in folder.iterdir() if p.is_file())
 SAMPLES = ("-a=b c", "some file.json", "3", "5m", "A=1", "1,2")  # a user types in the first that the type of an option takes
 
 
@@ -125,6 +132,12 @@ def receipt_types(source):
                 found = [node.args[1]]
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update":
                 found = [k.value for k in node.keywords if k.arg == "kind"]
+            elif isinstance(node, ast.Assign):  # out["kind"] = "name", alone or in a tuple as out["tool"], out["kind"] = "t", "name"
+                pairs = [(target, node.value) for target in node.targets]
+                pairs += [pair for target, value in pairs if isinstance(target, ast.Tuple)
+                          for pair in (zip(target.elts, value.elts) if isinstance(value, ast.Tuple) else [(e, value) for e in target.elts])]
+                found = [value for target, value in pairs
+                         if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value == "kind"]
             for value in found:
                 if isinstance(value, ast.Name) and value.id in parameters:
                     continue  # the caller names it, and is read there
@@ -147,6 +160,30 @@ class Parity(unittest.TestCase):
         self.assertEqual(sorted(types - app_tools.RECEIPTS.keys()), [], "Add these receipt types to RECEIPTS in coreglass/app_tools.py")
         self.assertEqual(unread, [], "Write the kind of these records as a plain string, so that this test can see it")
 
+    def test_every_receipt_type_has_a_file_that_the_app_tests_open(self):
+        """A type with a name in the app and no file here was opened and shown by no test: 38 of 70 were."""
+        types, _ = receipt_types(Path(xray.__file__).read_text())
+        records = [(path, xray.parse(str(path))) for path in receipt_files()]
+        have = {record["kind"] for _, record in records if record}
+        self.assertEqual(sorted(types - have), [], "Add a small receipt of each of these types to tests/fixtures/xray-kinds")
+        self.assertEqual(len({path.name for path, _ in records}), len(records), "two receipt files have one name")
+        self.assertEqual([path.name for path, record in records if path.parent == KINDS and (record or {}).get("kind", "").replace("/", "_") != path.stem],
+                         [], "A file in tests/fixtures/xray-kinds has the name of its type")
+
+    def test_a_receipt_that_a_command_makes_names_a_real_command(self):
+        """`made by` tells a user what to run. A command or an option that the CLI lost must not stay in that text."""
+        commands = dict(app_tools.leaves(build_parser()))
+        wrong = []
+        for kind, (_, made_by) in app_tools.RECEIPTS.items():
+            if made_by.startswith("coreglass ") and kind not in app_tools.COMING:
+                words = made_by.split()[1:]
+                command = " ".join(w for w in words if not w.startswith("-"))
+                given = [w for w in words if w.startswith("-")]
+                if command not in commands or set(given) - app_tools.options(commands[command]).keys():
+                    wrong.append(f"{kind}: {made_by}")
+        self.assertEqual(wrong, [])
+        self.assertGreater(sum(m.startswith("coreglass ") for _, m in app_tools.RECEIPTS.values()), 8)
+
     def test_nothing_in_the_app_is_a_leftover(self):
         """An entry for something that is gone, or a misspelled one. COMING holds the entries of open pull requests."""
         commands = {name for name, _ in app_tools.leaves(build_parser())}
@@ -163,7 +200,7 @@ class Parity(unittest.TestCase):
     def test_every_fixture_receipt_opens_in_the_app(self):
         with served() as (app, port):
             opened = 0
-            for path in sorted(p for p in FIXTURES.iterdir() if p.is_file()):
+            for path in receipt_files():
                 record = xray.parse(str(path))
                 if record is None:
                     continue
@@ -223,6 +260,11 @@ class TheTestItself(unittest.TestCase):
         self.assertEqual(receipt_types(new), ({"brand-new"}, []))
         self.assertEqual(receipt_types("def _a(d):\n    return _spans_record('t', 'new-spans', 's', [])\n"), ({"new-spans"}, []))
         self.assertEqual(receipt_types("def _a(d):\n    out.update(tool='t', kind='new-update')\n"), ({"new-update"}, []))
+        # the mil-hwxc compile log got its type this way, and the app did not list it
+        self.assertEqual(receipt_types("def _a(d):\n    out['kind'] = 'new-assigned'\n"), ({"new-assigned"}, []))
+        self.assertEqual(receipt_types("def _a(d):\n    out['tool'], out['kind'] = 't', 'new-pair'\n"), ({"new-pair"}, []))
+        self.assertEqual(receipt_types("def _a(d):\n    out['tool'], out['kind'] = names(d)\n"), (set(), ["_a: names(d)"]))
+        self.assertEqual(receipt_types("def _a(d):\n    out['tool'] = 't'\n    if row['kind'] == 'C':\n        pass\n"), (set(), []))
         hidden = "def _a(d):\n    return {'tool': 't', 'kind': d['x'], 'attribution': []}\n"
         self.assertEqual(receipt_types(hidden), (set(), ["_a: d['x']"]))
 
@@ -307,7 +349,7 @@ class Views(unittest.TestCase):
         return sorted(t for t in texts(rows) if t.split("/")[-1] not in shown and t not in shown)
 
     def test_every_text_of_every_receipt_is_on_the_page(self):
-        reports = {p.name: xray.ingest([p]) for p in sorted(FIXTURES.iterdir()) if p.is_file()}
+        reports = {p.name: xray.ingest([p]) for p in receipt_files()}
         reports = {name: r for name, r in reports.items() if r["attribution"] or r["compile"] or r["headroom"]}
         self.assertGreater(len(reports), 20)
         for (name, report), page in zip(reports.items(), rendered(list(reports.values()))):

@@ -1,0 +1,1 @@
+{"schema": "mil-hwxc.h18g-anep-package.v1", "target": "H18G", "programs": [{"kind": "matvec", "bytes": 400, "taskDescriptors": 2}, {"kind": "matvec", "bytes": 400}, {"kind": "add-bias", "taskDescriptors": 1}, {"kind": "add-bias", "bytes": 100, "taskDescriptors": 1}]}

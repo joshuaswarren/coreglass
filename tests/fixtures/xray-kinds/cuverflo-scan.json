@@ -1,0 +1,1 @@
+{"schema": "coreglass/cuverflo-scan/1", "kernel": "k", "targets": [{"ir": "ptx", "instructions": ["mad.lo.u32"], "unsupported": []}]}

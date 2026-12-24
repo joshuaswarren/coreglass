@@ -145,6 +145,15 @@
 
 ### Fixed
 
+- The **Receipt types** list of the app left out the mil-hwxc compile log,
+  which `xray` reads as the type `compile`. The list said those lines belong
+  to `compile-stats`, which is the Vulkan pipeline statistics only. Both
+  entries are right now. The test that compares the list with `xray` did not
+  see a type that is set by assignment; it does now.
+- 38 of the 70 receipt types had no file that a test opens in the app. 37
+  have one in `tests/fixtures/xray-kinds` now, and the file of the 38th was
+  in a folder that those tests did not read. The app tests open and draw all
+  70, and a new type without a file fails a test.
 - 59 options had no help text, in `--help` and under their control in the
   Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
   and `parity logprob`, and 28 options and arguments of `app`, `build`,

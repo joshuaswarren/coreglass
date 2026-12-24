@@ -1,0 +1,1 @@
+{"schema": "coreglass/cp-kv/1", "gpu_uuid": "GPU-4f2c1a90-1111-2222-3333-444455556666", "windows": [{"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 0, "cache_hit_tokens": 3800}, {"window_s": 5.0, "queued_tokens": 4200, "evicted_tokens": 2600, "cache_hit_tokens": 400}]}

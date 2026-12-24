@@ -1,0 +1,4 @@
+{"case": 1, "layout": "question_last", "message": 100, "arm": "full_prefill", "kl": 0.0, "top1": 1.0, "gold": true, "same": true}
+{"case": 2, "layout": "question_last", "message": 100, "arm": "full_prefill", "kl": 0.0, "top1": 1.0, "gold": true, "same": true}
+{"case": 1, "layout": "question_last", "message": 100, "arm": "reuse", "kl": 0.1, "top1": 1.0, "gold": true, "same": true}
+{"case": 2, "layout": "quest
