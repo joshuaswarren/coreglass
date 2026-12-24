@@ -4,6 +4,10 @@
 
 ### Added
 
+- The app has a **KV handoff** screen for `attunekv`, a card for the speed limit
+  of one kernel (`roofline --flops --bytes --measured-ms`), and views of
+  `roofline --model`, `xray --context-meter` and `attunekv` that open with the
+  answer. The page showed them as plain tables, with the tok/s at the end.
 - `mtp-audit --url URL` reads a published GGUF file with HTTP Range requests,
   the header and the first bytes of some tensors of the head block, and gives
   the head a fingerprint. With a local file, a head that is not the published one
@@ -212,6 +216,20 @@
   are exit 2 with a message, not a traceback with exit 1.
 - `parity logprob --json` printed `NaN` and `Infinity` for a logprob that is not
   finite, which is not JSON. It prints `null`, and a finding names the step.
+- The KV cache of a GGUF model follows what each layer keeps, by the rules of
+  llama.cpp. `roofline --model`, `fused-pass model` and `xray --context-meter`
+  counted every token of every layer. Layers with a sliding window (Gemma 2 to
+  4, gpt-oss, Llama 4 and others) keep the window only, layers that read the
+  cache of another one have none, and values can be narrower than keys. At
+  131,072 tokens, Gemma 4 26B has 2.9 GB and not 56.4. A window that is not
+  known is named in the assumptions.
+- Recurrent layers count as such in every hybrid GGUF, with the size of their
+  state: Qwen3-Next, Granite 4, Falcon-H1, LFM2 and Mamba. A file without a head
+  size has a KV cache too. Phi-4-mini had none.
+- A model without an output matrix reads its token embedding as one for each
+  token. The decode ceiling left that out. MTP layers do not count as read.
+- `inspect-quant` reads every part of a split GGUF. `agx-stats` gives no two
+  shaders of a log the same name.
 - The receipt checks end the same as text and with `--json`, which the app ticks.
   `b-sweep` refused to print its finding as JSON when two outputs were too far
   apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost

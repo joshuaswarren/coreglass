@@ -106,7 +106,8 @@ def _bank_text(r):
         window = f", last {b['window']} tokens only" if "window" in b else ""
         yield f"      {_size(b['bytes'])}  {b['bank']}, {b['layers']} layers{window}"
     if (r["kv_bytes_without_window"] or 0) > r["kv_bytes"]:
-        yield f"      {_size(r['kv_bytes_without_window'])}  in total if the runtime keeps every token of every cycle"
+        yield (f"      {_size(r['kv_bytes_without_window'])}  in total if the runtime keeps every token"
+               + (" of every cycle" if r.get("loop") else ""))
 
 
 def text(r, width=48):

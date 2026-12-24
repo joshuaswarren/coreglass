@@ -404,26 +404,7 @@ def _preflight_cmd(args):
                     args.parser.error("--model replaces --flops/--bytes/--measured-ms/--stages")
                 stats = model_stats.model_stats(args.model)
                 report = roofline.model_bounds(profile, stats, context=args.context)
-                chip = report["profile"]["name"]
-                dec, pre = report["decode"], report["prefill"]
-                who = stats.get("model") or args.model.name
-                gb = stats["weight_bytes"] / 1e9
-                ptb = stats["per_token_bytes"] / 1e9
-                kv_s = ""
-                if stats.get("kv_bytes_per_token"):
-                    kv_s = ", KV %.4g KB/token" % (stats["kv_bytes_per_token"] / 1e3)
-                message = ("%s on %s: decode %s limit, %.4g tok/s ceiling; "
-                           "prefill@%d %s limit, %.4g tok/s\n"
-                           "%.3g GB weights, %.3g GB/token%s"
-                           % (chip, who, dec["bound"], dec["tps_ceiling"],
-                              args.context, pre["bound"], pre["tps_ceiling"],
-                              gb, ptb, kv_s))
-                if loop := stats.get("loop"):
-                    message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
-                for line in report["model"].get("assumptions", []):
-                    message += "\nassumption: " + line
-                for line in report["model"].get("unmodeled", []):
-                    message += "\nunmodeled: " + line
+                message = roofline.describe_model(report)
             else:
                 if context_given:
                     args.parser.error("--context only applies to --model")

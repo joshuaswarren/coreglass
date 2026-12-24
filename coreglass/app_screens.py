@@ -20,7 +20,7 @@ To add screens in a file of their own, write a module with SCREENS and JS and pu
 
 from importlib.util import find_spec
 
-from . import app_binary_point, app_budget, app_checks, app_energy, app_mtp, app_output
+from . import app_binary_point, app_budget, app_checks, app_energy, app_model, app_mtp, app_output
 
 SCREENS = [
     {"id": "shaders", "title": "Shader counters", "about": "What the compiler made of each shader, and what a change did to it.",
@@ -54,6 +54,9 @@ SCREENS = [
          {"command": "roofline", "title": "Speed limits of a model",
           "about": "The most tokens per second that the memory and compute of a device allow.",
           "fields": ["--model", "--gpu", "--context"]},
+         {"command": "roofline", "title": "Speed limit of one kernel",
+          "about": "The least time that its FLOP and bytes take on a device, next to a time that you measured.",
+          "fields": ["--gpu", "--flops", "--bytes", "--stages", "--measured-ms"]},
          {"command": "xray", "title": "Weights and KV cache",
           "about": "Memory of the weights and of every KV bank at a context length, and the largest context that fits.",
           "fields": ["--context-meter", "--context", "--memory-gb"]}]},
@@ -65,7 +68,7 @@ RENDER['coreglass/tco']=r=>{const refs=r.refs||[];
     (x,j)=>j>3?'hot':'')
     +factTable('',Object.entries(r.assumptions||{}).filter(([,v])=>typeof v!=='object'))+restView(r,['rows','refs','schema'])};
 """
-MODULES = (app_budget, app_checks, app_binary_point, app_energy, app_mtp, app_output)
+MODULES = (app_budget, app_checks, app_binary_point, app_energy, app_mtp, app_model, app_output)
 
 
 def screens(have):

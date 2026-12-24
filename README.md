@@ -394,6 +394,10 @@ lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another ma
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
 In the app, the **Speed and memory of a model** screen has this meter, and the speed limits of `roofline --model`.
 
+For a GGUF file the KV cache follows what each layer keeps, by the rules of llama.cpp. A layer with a sliding window
+keeps its last tokens only, and a recurrent layer keeps a state of fixed size and no KV cache. The banks are listed. A
+window that coreglass does not know is named in the assumptions, and every token is counted then.
+
 For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
 
 ```sh
