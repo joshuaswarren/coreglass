@@ -122,6 +122,10 @@
 
 ### Fixed
 
+- The app shows the speed limits of `roofline --model` and the memory bar of
+  `xray --context-meter` on a screen, **Speed and memory of a model**. The
+  screen was hidden, although both commands work: it waited for a module that
+  they do not need.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.

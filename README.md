@@ -379,6 +379,7 @@ an F16 KV cache of `--context` tokens (default 8192) against this machine's memo
 fits. On macOS the limit is `iogpu.wired_limit_mb` when it is set, otherwise the GPU limit Metal reports, which is
 lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another machine. Exit code 1 means it does not
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
+In the app, the **Speed and memory of a model** screen has this meter, and the speed limits of `roofline --model`.
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
