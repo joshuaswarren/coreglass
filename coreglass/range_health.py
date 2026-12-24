@@ -21,7 +21,7 @@ from typing import Any
 
 RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
 
-DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # per-tensor slice budget, bytes
+DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # of all tensor slices of one file, and the longest header
 UMA_BUDGETS_GB = (64, 96, 128)
 SSM_STATE_BYTES_PER_LAYER = (
     256 * 1024 * 1024
@@ -325,10 +325,8 @@ def probe(
             ssm_layers += 1
     fetched = prefix
 
-    budget = max_probe_bytes
+    budget, readable, unread, partly = max_probe_bytes, 0, 0, 0
     for name, entry in tensors.items():
-        if budget <= 0:
-            break
         dtype, shape = entry.get("dtype"), entry.get("shape", [])
         if dtype not in _DTYPE_SIZES or not shape:
             continue
@@ -340,6 +338,7 @@ def probe(
         row_bytes = width * element
         if row_bytes == 0 or row_count == 0:
             continue
+        readable += 1
         lowered = name.lower()
         step = max(1, row_count // MAX_ROW_PROBES_PER_TENSOR)
         sampled = list(range(0, row_count, step))[:MAX_ROW_PROBES_PER_TENSOR]
@@ -353,7 +352,7 @@ def probe(
                 )
             except RangeUnsupported:
                 raise
-            except Exception as exc:  # noqa: BLE001 — a failed row fetch is a probe finding
+            except Exception as exc:  # noqa: BLE001 — a failed row fetch is a probe finding, and ends the probe: ok is False
                 return {
                     "schema": RANGE_HEALTH_SCHEMA,
                     "url": url,
@@ -367,7 +366,9 @@ def probe(
             budget -= len(blob)
             rows_bytes.append(blob)
         if not rows_bytes:
+            unread += 1
             continue
+        partly += len(rows_bytes) < len(sampled)
         row_total = len(rows_bytes)
         flattened = b"".join(rows_bytes)
         try:
@@ -407,6 +408,14 @@ def probe(
                 {"kind": "decode_error", "tensor": name, "detail": str(exc)}
             )
 
+    if unread or partly:
+        findings.append(
+            {
+                "kind": "tensors_not_read",
+                "detail": f"of {readable} tensors, {unread} were not read and {partly} only in part: the budget "
+                f"for this file is {max_probe_bytes / 2**20:g} MiB",
+            }
+        )
     report: dict[str, Any] = {
         "schema": RANGE_HEALTH_SCHEMA,
         "url": url,

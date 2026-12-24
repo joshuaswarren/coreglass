@@ -36,11 +36,12 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -q pytest
           .venv/bin/pip install -q -e .
-      # Not left to test selection: every command, option and receipt type must be in the app.
+      # Not left to test selection: every command, option and receipt type must be in the app, and every option must have a
+      # run. The runs are processes of their own, so selection does not see which code they use.
       - name: app has everything the CLI has
         run: >-
           .venv/bin/python -m pytest -q tests/test_gui_parity.py tests/test_gui_forms.py tests/test_gui_help.py
-          tests/test_gui_output.py tests/test_gui_state.py tests/test_gui_views.py
+          tests/test_gui_output.py tests/test_gui_state.py tests/test_gui_views.py tests/test_app_every_run.py
       - name: unpack pinned squeal
         if: github.event_name == 'pull_request'
         env:

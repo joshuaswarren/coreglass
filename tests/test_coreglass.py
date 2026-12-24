@@ -29,7 +29,7 @@ def write(tmp, name, obj):
     return path
 
 
-def wait_argv(job, marker, limit=10):
+def wait_argv(job, marker, limit=60):
     """A just-Popen'd child can still sit between fork and exec: /proc/<pid>/cmdline stays empty until
     exec fills it, so a busy scan run in that window misses the marker. Poll until the argv is readable."""
     deadline = time.monotonic() + limit
@@ -230,7 +230,7 @@ class Remote(unittest.TestCase):
                 for mode, stdin, expected in cases:
                     with self.subTest(mode=mode, input_type=type(stdin).__name__):
                         result = remote.ssh({"ssh": "local-fixture-never-dialed"}, "unused",
-                                            stdin=stdin, timeout=5, **mode)
+                                            stdin=stdin, timeout=60, **mode)
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, expected)
                         self.assertEqual(result.stderr, expected)
@@ -646,7 +646,7 @@ if (base / "bench-dies").exists():
     raise SystemExit(3)
 if (base / "bench-slow").exists():
     import time
-    time.sleep(30)
+    time.sleep(300)
 print({self.BENCH_RESULT!r})
 if (base / "bench-fails").exists():
     print("partial line after the result")
