@@ -646,7 +646,7 @@ if (base / "bench-dies").exists():
     raise SystemExit(3)
 if (base / "bench-slow").exists():
     import time
-    time.sleep(30)
+    time.sleep(300)
 print({self.BENCH_RESULT!r})
 if (base / "bench-fails").exists():
     print("partial line after the result")
@@ -908,7 +908,11 @@ exec sleep 300
 
     def signal_transport(self, bin, procs, env=None):
         """Kill the cell script's whole session with SIGTERM mid-bench — a real local signal, no ssh binary.
-        The variant is running when the gate marker arrives; `procs` collects the script process."""
+        The variant is running when the gate marker arrives; `procs` collects the script process. The benchmark is a
+        Python process that may take seconds to start on a busy machine, so its first line is waited for."""
+        def bench_has_spoken():
+            return any(out.stat().st_size for out in bin.with_name("base").glob("*/1-off/bench.out"))
+
         def interrupting(local):
             def ssh(host, cmd, stdin="", timeout=120, text=True):
                 if "coreglass-cell" not in stdin:
@@ -927,7 +931,9 @@ exec sleep 300
                         break
                     head.append(ln)
                     if ln.startswith("@@cell") and " gate " in ln:  # the variant is running: TERM mid-bench
-                        time.sleep(0.5)
+                        limit = time.monotonic() + 60
+                        while not bench_has_spoken() and time.monotonic() < limit:
+                            time.sleep(0.02)
                         os.killpg(p.pid, signal.SIGTERM)
                         break
                 try:

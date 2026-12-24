@@ -59,10 +59,20 @@ def anonymize(b):
         chip = re.search(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b", cap.get("model", ""))
         swaps |= {cap["host"]: chip.group(0) if chip else "target", cap["src"]: "capture"}
         swaps |= {cap["kernel"]: ""} if cap.get("kernel") else {}
-    text = json.dumps(b)
-    for old, new in sorted(swaps.items(), key=lambda kv: -len(kv[0])):
-        text = text.replace(old, new)
-    return json.loads(text)
+    # As words: a host called "m" is no reason to change "measured", nor "gpu" the key `gpu_irq`.
+    names = [(re.compile(rf"(?<![^\W_]){re.escape(old)}(?![^\W_])"), new) for old, new in sorted(swaps.items(), key=lambda kv: -len(kv[0]))]
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {key: v if key == "prov" else clean(v) for key, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, str):
+            for name, new in names:
+                value = name.sub(lambda _, new=new: new, value)
+        return value
+
+    return clean(b)
 
 
 def _check_prov(node, where="bundle"):

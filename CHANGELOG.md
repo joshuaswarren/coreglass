@@ -216,6 +216,13 @@
 
 ### Fixed
 
+- `build --anonymize` left a host name with a letter outside ASCII or a quote in
+  the frames, and ended in a `KeyError` for a host called `gpu` or `lab`.
+  `compare --anonymize` kept the file name of the capture, which begins with the
+  host name, in `compare.json`. Look at files that you posted before.
+- `xray --audit-range` says how many tensors it did not read. `--range-max-mib`
+  is spent on the whole file, and what came after that was left out without a
+  word. The help called it a limit for each tensor.
 - A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
   `cuda-barrier` and `nan` said it for folders without a source file, and
   `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without

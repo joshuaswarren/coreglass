@@ -35,7 +35,8 @@ def variants(specs, anonymize=False):
             name = x["label"]
             out.append({**x, "variant": f"{label} · {name}" if label and len(results) > 1 else label or name,
                         "chip": chip_name, "host": chip_name if anonymize else run["host"],
-                        "kernel": "" if anonymize else meta.get("kernel", ""), "capture": Path(path).name})
+                        "kernel": "" if anonymize else meta.get("kernel", ""),
+                        "capture": "" if anonymize else Path(path).name})  # a capture is named after its host
     if not 2 <= len(out) <= 4:
         raise SystemExit(f"compare needs 2 to 4 variants; got {len(out)}")
     return out

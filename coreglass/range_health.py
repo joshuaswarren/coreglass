@@ -21,7 +21,7 @@ from typing import Any
 
 RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
 
-DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # per-tensor slice budget, bytes
+DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # of all tensor slices of one file, and the longest header
 UMA_BUDGETS_GB = (64, 96, 128)
 SSM_STATE_BYTES_PER_LAYER = (
     256 * 1024 * 1024
@@ -325,10 +325,8 @@ def probe(
             ssm_layers += 1
     fetched = prefix
 
-    budget = max_probe_bytes
+    budget, unread = max_probe_bytes, 0
     for name, entry in tensors.items():
-        if budget <= 0:
-            break
         dtype, shape = entry.get("dtype"), entry.get("shape", [])
         if dtype not in _DTYPE_SIZES or not shape:
             continue
@@ -367,6 +365,7 @@ def probe(
             budget -= len(blob)
             rows_bytes.append(blob)
         if not rows_bytes:
+            unread += 1
             continue
         row_total = len(rows_bytes)
         flattened = b"".join(rows_bytes)
@@ -407,6 +406,14 @@ def probe(
                 {"kind": "decode_error", "tensor": name, "detail": str(exc)}
             )
 
+    if unread:
+        findings.append(
+            {
+                "kind": "tensors_not_read",
+                "detail": f"{unread} of {len(tensors)} tensors were not read: the budget of "
+                f"{max_probe_bytes / 2**20:g} MiB for this file was spent before them",
+            }
+        )
     report: dict[str, Any] = {
         "schema": RANGE_HEALTH_SCHEMA,
         "url": url,
