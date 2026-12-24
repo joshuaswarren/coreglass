@@ -180,6 +180,15 @@
 
 ### Fixed
 
+- A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
+  `cuda-barrier` and `nan` said it for folders without a source file, and
+  `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without
+  the fields that they check. That is exit 2 with the reason now, and so is JSON
+  of another shape, which was a traceback with exit 1 in six guards.
+- An output file that cannot be written, and JSON that is nested too deep to read,
+  are exit 2 with a message, not a traceback with exit 1.
+- `parity logprob --json` printed `NaN` and `Infinity` for a logprob that is not
+  finite, which is not JSON. It prints `null`, and a finding names the step.
 - The receipt checks end the same as text and with `--json`, which the app ticks.
   `b-sweep` refused to print its finding as JSON when two outputs were too far
   apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost
