@@ -20,7 +20,7 @@ To add screens in a file of their own, write a module with SCREENS and JS and pu
 
 from importlib.util import find_spec
 
-from . import app_binary_point, app_budget, app_checks, app_energy, app_mtp
+from . import app_binary_point, app_budget, app_checks, app_energy, app_mtp, app_output
 
 SCREENS = [
     {"id": "shaders", "title": "Shader counters", "about": "What the compiler made of each shader, and what a change did to it.",
@@ -65,7 +65,7 @@ RENDER['coreglass/tco']=r=>{const refs=r.refs||[];
     (x,j)=>j>3?'hot':'')
     +factTable('',Object.entries(r.assumptions||{}).filter(([,v])=>typeof v!=='object'))+restView(r,['rows','refs','schema'])};
 """
-MODULES = (app_budget, app_checks, app_binary_point, app_energy, app_mtp)
+MODULES = (app_budget, app_checks, app_binary_point, app_energy, app_mtp, app_output)
 
 
 def screens(have):

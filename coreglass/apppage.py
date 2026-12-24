@@ -458,7 +458,7 @@ document.addEventListener('keydown',e=>{
   else if(k==='l')live();else if(k==='r')run();else if(k==='m')mark();else if(k==='t')toggleTheme();else if(k==='h')loadHosts();
   else if(k==='x')loadXray();else if(k==='k')loadHawkeye().then(hkMatrix);
   else if(k==='f')$('.screen')?.requestFullscreen();else if(k==='b')buildFrames();else if(k==='Enter')replay();
-  else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();
+  else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();else if(k==='j')exportText('json');else if(k==='d')exportText('md');
   else if(k==='ArrowDown'){e.preventDefault();pickCap(ci+1)}else if(k==='ArrowUp'){e.preventDefault();pickCap(ci-1)}});
 if(sessionStorage.cgSplash||matchMedia('(prefers-reduced-motion: reduce)').matches)$('#splash').classList.add('gone');
 else{sessionStorage.cgSplash=1;setTimeout(()=>$('#splash').classList.add('gone'),1700)}
