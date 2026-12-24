@@ -65,6 +65,8 @@ It opens in its own window and drives everything from the keyboard.
 tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
 **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
 the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+**Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
+frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
 
 Captures and frames live in `~/.local/share/coreglass/`.
 `coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
@@ -897,6 +899,70 @@ toy: 1 of 1 length sweeps show a backward pass that holds no score matrix
 ```
 
 It exits `1` on a finding and `2` on bad input.
+
+## One row at every batch size
+
+`b-sweep` checks that a matmul gives a row the same number at every batch size B (Workbook #334). It reads a receipt.
+It runs no model. In the app, it is on the **Receipt checks** screen.
+
+One output of a matmul is a sum of K products, and a floating-point sum depends on the order. An engine that adds in
+another order at another batch size gives the same row another number. Most weights hide this in the last bit. Terms
+that cancel show it.
+
+The receipt has the K terms of one output, and that output in each row of a batch whose rows all hold the same input.
+`coreglass b-sweep --probe 512` prints a receipt with such terms. Put them in the weights, use ones as the input, and
+add the outputs of the engine as `runs`. A second run at B=1 shows that the engine repeats itself.
+
+```json
+{
+  "schema": "coreglass/b-sweep/v1", "engine": "my-engine",
+  "cases": [
+    {"id": "gemv", "dtype": "fp32", "terms": [16777216, 1, 1, 1, -16777216, 1, 1, 1],
+     "runs": [{"b": 1, "out": [3]}, {"b": 1, "out": [3]}, {"b": 2, "out": [3, 3]}, {"b": 4, "out": [6, 6, 6, 6]}]}
+  ]
+}
+```
+
+```console
+$ coreglass b-sweep receipt.json
+my-engine: 2 of 6 rows give the number of B=1 (batch sizes: 2, 4)
+  gemv: K=8 fp32, cancellation 5.59e+06x, 3 different sums in 8 orders; B=1 is 3 (order: first to last, blocks of 4)
+  FINDING batch-size: gemv: at B=4, 4 of 4 rows differ from B=1. Row 0 is 6 (order: last to first, 4 lanes, 4 lanes in pairs); B=1 is 3 (order: first to last, blocks of 4)
+```
+
+The command adds the terms from first to last, from last to first, in pairs, in 2 to 64 lanes and in blocks of 2 to 64.
+It names the orders that give each number. Several orders can give the same one: use more terms to tell them apart. A
+kernel can also add in an order that is not in the list, and the report says so. Terms that give one sum in every order
+are a finding: they cannot show a change of order.
+
+It exits `1` on a finding and `2` on bad input.
+
+## Energy by engine on a Mac
+
+`ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM from the IOReport counters of macOS (Workbook
+#334). It needs no root, and `python3` on the Mac. In the app, it is the **Energy by engine** screen.
+
+```sh
+coreglass ane-energy --host my-mac --seconds 10                      # what the Mac uses now
+coreglass ane-energy --host my-mac --run './my-coreml-test' --expect-ane --save receipt.json
+coreglass ane-energy receipt.json                                    # read it again
+```
+
+```console
+Apple M1 Ultra, macOS 26.6.2: 7.36 s, read without root
+  ANE  2.808 J  0.3815 W
+  CPU  65.78 J  8.936 W
+  GPU  350.6 J  47.63 W
+  DRAM 73.79 J  10.02 W
+```
+
+- The numbers are for the whole Mac, not for one process. W is the mean of the window, with the start of the command.
+- An engine without a counter is `not captured`. One whose counter did not move is `below one step`. Neither is 0.
+- `--expect-ane` makes an ANE that used nothing a finding: the work ran on another engine, or the counter of this chip
+  does not count.
+
+It was tested on an M1 Ultra. Apple does not document these counters, and nobody checked them against a power meter
+here.
 
 ## GPU telemetry for programs
 
