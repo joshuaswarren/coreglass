@@ -50,19 +50,27 @@ def distance_rows(report, src):
     schema = report.get("schema")
     if schema == _ROOFLINE_SCHEMA:
         floor, measured = _num(report.get("floor_ms")), _num(report.get("measured_ms"))
-        label = str((report.get("profile") or {}).get("name") or src)
+        profile = report.get("profile")
+        label = str((profile.get("name") if isinstance(profile, dict) else None) or src)
         if floor and floor > 0 and measured and measured > 0:
             rows.append(_row(label, measured, floor, "ms", src, report.get("prov"), "cost"))
         else:
             skipped.append(f"{src}: roofline receipt without --measured-ms has no y to score")
     elif schema == _XRAY_SCHEMA:
-        for h in report.get("headroom", []):
+        headroom = report.get("headroom")
+        if not isinstance(headroom, list) or not headroom:
+            skipped.append(f"{src}: xray report has no headroom rows")
+            headroom = []
+        for i, h in enumerate(headroom):
+            if not isinstance(h, dict):
+                skipped.append(f"{src}: headroom[{i}] is not an object")
+                continue
             value, ceiling = _num(h.get("value")), _num(h.get("ceiling"))
-            if value and value > 0 and ceiling and ceiling > 0:
+            if value is None or value < 0 or ceiling is None or ceiling <= 0:
+                skipped.append(f"{src}: headroom {h.get('label')!r} lacks a usable value or ceiling")
+            elif value > 0:
                 rows.append(_row(str(h.get("label")), value, ceiling, str(h.get("unit") or ""),
                                  src, h.get("prov"), "share"))
-        if not rows and not report.get("headroom"):
-            skipped.append(f"{src}: xray report has no headroom rows")
     else:
         skipped.append(f"{src}: schema {schema!r} is not scoreable")
     return rows, skipped

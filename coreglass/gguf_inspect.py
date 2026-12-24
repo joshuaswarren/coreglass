@@ -18,32 +18,36 @@ import struct
 from pathlib import Path
 
 from . import gate
+from .model_stats import GGML_TYPES
 
 SCHEMA = "coreglass/gguf-inspect/v1"
 MUSE_KL_FLOOR = 0.0035  # Muse-Glimmer-1.5 documented bf16(w+1) catch (~0.0037 nats)
 MUSE_KL_CEILING = 0.0050
 _CANARY_FIXTURE = Path(__file__).with_name("fixtures") / "muse_glimmer_rmsnorm_canary.json"
 
-GGML_TYPES = {
-    0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 12: ("Q4_K", 256, 144),
-    13: ("Q5_K", 256, 176), 14: ("Q6_K", 256, 210), 30: ("BF16", 1, 2), 39: ("MXFP4", 32, 17),
+# llama.h LLAMA_FTYPE_* -> (label, ggml types llama-quant.cpp gives the weight matrices). F32 is always
+# allowed. None: the label is real, but the mix is the exporter's choice.
+_FTYPES = {
+    0: ("ALL_F32", {0}), 1: ("MOSTLY_F16", {1, 30}), 2: ("MOSTLY_Q4_0", {2, 3, 14}),
+    3: ("MOSTLY_Q4_1", {3, 14}), 7: ("MOSTLY_Q8_0", {8}), 8: ("MOSTLY_Q5_0", {6, 7, 14}),
+    9: ("MOSTLY_Q5_1", {7, 14}), 10: ("MOSTLY_Q2_K", {10, 11, 12, 13, 14}),
+    11: ("MOSTLY_Q3_K_S", {11, 13, 14}), 12: ("MOSTLY_Q3_K_M", {11, 12, 13, 14}),
+    13: ("MOSTLY_Q3_K_L", {11, 12, 13, 14}), 14: ("MOSTLY_Q4_K_S", {12, 13, 14}),
+    15: ("MOSTLY_Q4_K_M", {12, 13, 14}), 16: ("MOSTLY_Q5_K_S", {13, 14}),
+    17: ("MOSTLY_Q5_K_M", {13, 14}), 18: ("MOSTLY_Q6_K", {14}),
+    19: ("MOSTLY_IQ2_XXS", {10, 12, 13, 16}), 20: ("MOSTLY_IQ2_XS", {10, 12, 13, 17}),
+    21: ("MOSTLY_Q2_K_S", {10, 12, 13, 14}), 22: ("MOSTLY_IQ3_XS", {12, 13, 14, 18, 21}),
+    23: ("MOSTLY_IQ3_XXS", {11, 12, 13, 18, 21, 22}), 24: ("MOSTLY_IQ1_S", {10, 12, 13, 16, 19}),
+    25: ("MOSTLY_IQ4_NL", {13, 14, 20}), 26: ("MOSTLY_IQ3_S", {12, 13, 14, 21}),
+    27: ("MOSTLY_IQ3_M", {12, 13, 14, 21}), 28: ("MOSTLY_IQ2_S", {12, 13, 21, 22}),
+    29: ("MOSTLY_IQ2_M", {12, 13, 21, 22}), 30: ("MOSTLY_IQ4_XS", {13, 14, 23}),
+    31: ("MOSTLY_IQ1_M", {10, 12, 13, 16, 29}), 32: ("MOSTLY_BF16", {1, 30}),
+    36: ("MOSTLY_TQ1_0", {12, 14, 34}), 37: ("MOSTLY_TQ2_0", {12, 14, 35}),
+    38: ("MOSTLY_MXFP4_MOE", {8, 39}), 39: ("MOSTLY_NVFP4", None), 40: ("MOSTLY_Q1_0", None),
+    41: ("MOSTLY_Q2_0", None), 42: ("MOSTLY_F8_E4M3", None), 143: ("MOSTLY_PTQ1_0", None),
 }
 
-_FTYPE_LABEL = {
-    0: "ALL_F32", 1: "MOSTLY_F16", 2: "MOSTLY_Q4_0", 3: "MOSTLY_Q4_1", 7: "MOSTLY_Q8_0",
-    8: "MOSTLY_Q5_0", 12: "MOSTLY_Q4_K", 15: "MOSTLY_Q4_K_M", 17: "MOSTLY_Q2_K",
-    18: "MOSTLY_Q3_K", 19: "MOSTLY_Q4_K_S", 20: "MOSTLY_Q6_K",
-}
-_FTYPE_ALLOWED = {
-    0: {0},
-    1: {0, 1, 30},
-    2: {2}, 3: {3}, 7: {7, 8},
-    12: {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
-    15: {0, 12, 13, 14},  # Q4_K_M weights + Q6_K/ffn_down + F32/Q5_K aux
-    17: {10}, 18: {11}, 19: {12}, 20: {14},
-}
-
-_NVFP4_TYPES = {39}
+_NVFP4_TYPES = {39, 40}
 _EMBED_NAMES = ("token_embd.weight",)
 _SCALE_HINTS = ("global_scale", "scale", "nvfp4", "mxfp4")
 
@@ -112,7 +116,7 @@ def gguf_header(path):
                 (type_id,) = struct.unpack("<I", _read_exact(fh, 4, path, size))
                 _read_exact(fh, 8, path, size)  # tensor data offset; payload never read
                 tensors.append({"name": name, "dims": dims, "type": type_id})
-    except struct.error as exc:
+    except (struct.error, RecursionError) as exc:
         raise InspectError(f"{path.name}: malformed GGUF header") from exc
     return {"version": version, "metadata": metadata, "tensors": tensors}
 
@@ -184,24 +188,24 @@ def _qat_metadata(header):
         if t["type"] == 12:
             q4k += 1
             dims = t["dims"]
-            if len(dims) == 2 and dims[0] % 256:
+            if len(dims) in (2, 3) and dims[0] % 256:
                 findings.append({"rule": "qat-grid",
                                  "tensor": t["name"],
                                  "detail": f"Q4_K block axis ne0={dims[0]} not divisible by 256"})
-            elif len(dims) != 2:
+            elif len(dims) not in (2, 3):  # 3 is a stack of experts (ffn_*_exps)
                 findings.append({"rule": "qat-grid", "tensor": t["name"],
-                                 "detail": f"Q4_K tensor rank {len(dims)} != 2 (expected grid)"})
+                                 "detail": f"Q4_K tensor rank {len(dims)}, expected 2 or 3"})
     if isinstance(ftype, int):
-        allowed = _FTYPE_ALLOWED.get(ftype)
-        label = _FTYPE_LABEL.get(ftype, f"ftype:{ftype}")
-        if allowed is None:
+        label, allowed = _FTYPES.get(ftype, (None, None))
+        if label is None:
             findings.append({"rule": "metadata-mismatch", "detail": f"unknown general.file_type {ftype}"})
-        else:
-            off = sum(1 for t in tensors if t["type"] not in allowed)
-            if total and off / total > 0.15:
+        elif allowed is not None:
+            weights = [t for t in tensors if len(t["dims"]) > 1]  # every file_type leaves vectors in F32
+            off = sum(1 for t in weights if t["type"] not in allowed | {0})
+            if weights and off / len(weights) > 0.15:
                 findings.append({"rule": "metadata-mismatch",
                                  "detail": f"general.file_type {ftype} ({label}) but "
-                                           f"{off}/{total} tensors use other ggml types"})
+                                           f"{off}/{len(weights)} tensors use other ggml types"})
     low_name = name.lower()
     dominant = max(labels, key=lambda k: labels[k]) if labels else ""
     if (("bf16" in low_name or "f16" in low_name or "fp32" in low_name)
@@ -215,11 +219,11 @@ def _qat_metadata(header):
     body_q4k = q4k and q4k >= max(1, total // 3)
     qatish = any(k in low_name for k in ("qat", "int4", "glimmer", "muse"))
     qatish = qatish or "muse" in arch.lower() or "glimmer" in arch.lower()
-    if (body_q4k and qatish and labels.get("Q4_K", 0) == q4k
+    if (body_q4k and qatish
             and not md.get("general.quantization_version")
             and not md.get("quantize.imatrix.file")):
         findings.append({"rule": "qat-requant-trap",
-                         "detail": "QAT/muse-style name/arch with only Q4_K tensors and no "
+                         "detail": f"QAT/muse-style name/arch with {q4k}/{total} Q4_K tensors and no "
                                    "quantization_version/imatrix metadata (naive QAT→Q4_K re-quant)"})
     return findings
 

@@ -147,6 +147,23 @@ class EvalScoring(unittest.TestCase):
         self.assertEqual(rows[0]["climb"], 0.95)
         self.assertEqual(skipped, [])
 
+    def test_malformed_receipts_are_named_not_raised(self):
+        roof = dict(roofline_receipt(10.0, 25.0), profile="gpu")
+        rows, skipped = evaluator.distance_rows(roof, "r.json")
+        self.assertEqual((rows[0]["label"], skipped), ("r.json", []))
+        for headroom in (None, "x", {}):
+            with self.subTest(headroom=headroom):
+                rows, skipped = evaluator.distance_rows(
+                    {"schema": "coreglass/xray-report/v2", "headroom": headroom}, "x.json")
+                self.assertEqual((rows, len(skipped)), ([], 1))
+        rows, skipped = evaluator.distance_rows({"schema": "coreglass/xray-report/v2", "headroom": [
+            "junk", {"label": "no value", "value": None, "ceiling": 5},
+            {"label": "no ceiling", "value": 5, "ceiling": 0},
+            {"label": "good", "value": 5, "ceiling": 10}]}, "x.json")
+        self.assertEqual([r["label"] for r in rows], ["good"])
+        self.assertEqual(len(skipped), 3)
+        self.assertIn("no value", skipped[1])
+
     def test_unknown_schema_skips(self):
         rows, skipped = evaluator.distance_rows({"schema": "other/v1"}, "x.json")
         self.assertEqual(rows, [])
