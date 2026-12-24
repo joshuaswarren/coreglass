@@ -185,5 +185,9 @@ def export(spec, out, scale=2.0, theme_name="synthwave"):
 
 def live_state(app_url):
     """GET /api/state from a running coreglass app (the live view's source)."""
-    with urllib.request.urlopen(f"{app_url.rstrip('/')}/api/state", timeout=5) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(f"{app_url.rstrip('/')}/api/state", timeout=5) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError) as e:  # ValueError: no URL, or an answer that is no JSON
+        raise SystemExit(f"no coreglass app answers at {app_url} ({getattr(e, 'reason', e)}). Start `coreglass app`, or give "
+                         "its address with --app") from None
