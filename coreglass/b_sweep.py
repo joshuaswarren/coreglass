@@ -158,8 +158,9 @@ def _case(case, where, findings):
         if b == 1:
             continue
         rows = [i for i, x in enumerate(out) if x != reference]
+        changes = [abs(x - reference) for x in out]  # two finite numbers can be too far apart for a finite change
         size = {"b": b, "differ": len(rows), "first_row": rows[0] if rows else None, "value": None, "orders": [],
-                "max_abs_change": max((abs(x - reference) for x in out if math.isfinite(x)), default=None)}
+                "max_abs_change": max((c for c in changes if math.isfinite(c)), default=None)}
         if rows:
             value = out[rows[0]]
             size["value"], size["orders"] = value if math.isfinite(value) else None, orders(value)
