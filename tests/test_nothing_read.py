@@ -48,6 +48,14 @@ class NothingRead(unittest.TestCase):
                     self.assertIn(f"coreglass {command}: error: nothing to report on. {self.folder / name}: ", err)
                     self.assertEqual(len(json.loads(out)["skipped"]), 1)
 
+    def test_zero_paths_is_the_usage_error_not_the_skip_path(self):
+        """No paths at all is a parser error, so the skipped==paths check never sees an empty list."""
+        for command in ("xray", "eval"):
+            with self.subTest(command=command):
+                code, _, err = shell(command, "--json")
+                self.assertEqual((code, f"coreglass {command}: error: " in err), (2, True), err)
+                self.assertNotIn("nothing to report on", err)
+
     def test_every_form_of_the_report_is_written_before_it_ends(self):
         gone, out = self.folder / "gone.json", self.folder / "out.json"
         for flags in (["--out", out], ["--summary", "--out", out], ["--bundle", out]):
