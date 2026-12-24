@@ -219,7 +219,8 @@ def home(text):
 
 
 def argv(parser, command, values):
-    """The argument vector for the values of a form. argparse checks their types when the command runs."""
+    """The argument vector for the values of a form. argparse checks their types when the command runs. Two options of one
+    mutually exclusive group are refused here, so the form hears the reason instead of a job that dies on it."""
     sub = dict(leaves(parser)).get(command)
     if sub is None:
         raise ValueError(f"no such command: {command}")
@@ -228,6 +229,11 @@ def argv(parser, command, values):
         raise ValueError(f"{command} has no option {', '.join(sorted(unknown))}")
     if any(values.get(name) for name in OWN_OUTPUT.get(command, ())):
         values = {**values, "--json": False}
+    filled = {name for name, value in values.items() if value is not None and value is not False and value not in ("", [])}
+    for group in sub._mutually_exclusive_groups:
+        together = [name_of(a) for a in group._group_actions if name_of(a) in filled]
+        if len(together) > 1:
+            raise ValueError(f"{command}: cannot combine {' and '.join(together)}")
     given, positional = [], []
     for name, action in fields.items():
         value = values.get(name)
