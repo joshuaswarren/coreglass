@@ -33,7 +33,7 @@ def _bins(values, cols):
 
 def capture(path, cols=320):
     """A `coreglass live` capture -> measured per-core rows, marks, and power series."""
-    lines = [json.loads(ln) for ln in Path(path).read_text().splitlines() if ln.strip()]
+    lines = remote._records(path)
     meta = next(m["meta"] for m in lines if "meta" in m)
     samples = [m for m in lines if "cpu" in m]
     if not samples:

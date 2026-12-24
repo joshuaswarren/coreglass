@@ -40,8 +40,16 @@ def resolve(item):
     return ingest.capture(item) if str(item).endswith(".jsonl") else item
 
 
+def load(items):
+    """The bundle of these captures and bundle files. A file that is neither ends with the reason."""
+    try:
+        return model.load([resolve(i) for i in items])
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
 def build(inputs, out, demo=False, png=False, scale=2.0, anonymize=False, theme_name="synthwave"):
-    bundle = model.load([resolve(i) for i in inputs])
+    bundle = load(inputs)
     if anonymize:
         bundle = model.anonymize(bundle)
     summary = model.summary(bundle)

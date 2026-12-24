@@ -93,7 +93,8 @@ def _xray_cmd(args, parser):
             if args.attest_verify:
                 doc = json.loads(Path(args.attest_verify).read_text(encoding="utf-8"))
                 ok = kernel_attest.check(doc)
-                print("attestation ok" if ok else "attestation failed")
+                said = "attestation ok" if ok else "attestation failed"
+                print(json.dumps({"kind": "attest-verify", "ok": ok, "findings": [] if ok else [said]}, indent=1) if args.json else said)
                 raise SystemExit(0 if ok else 1)
             if not args.attest_key:
                 parser.error("--attest requires --attest-key")
