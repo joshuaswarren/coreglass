@@ -1,0 +1,1 @@
+{"schema": "coreglass/twincore-parity/1", "kernel": "rmsnorm_fused", "pairs": [{"tile": "t0", "ref_digest": "aabbccdd", "cand_digest": "aabbccdd", "ref_sum": 1.5, "cand_sum": 1.5, "elements": 4096}, {"tile": "t1", "ref_digest": "11223344", "cand_digest": "ffee0011", "ref_sum": 2.5, "cand_sum": 2.5000001, "elements": 4096}]}

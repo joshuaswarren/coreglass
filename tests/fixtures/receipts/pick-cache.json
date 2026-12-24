@@ -1,0 +1,1 @@
+{"schema": "cuda-xray-pick-cache/3", "by_sm": {"sm_89": {"qmm-q4::abcd1234::efgh5678": {"schema": "cuda-xray-pick/3", "spec_id": "qmm-q4", "winner_label": "v2", "sm_arch": "sm_89"}}, "sm_90": {}}}
