@@ -24,6 +24,7 @@ import test_gui_parity as gui
 import test_model_kinds as tmk
 import test_mtp_audit_remote as tmr
 from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, mtp_audit
+from coreglass import eval as evaluator
 from coreglass import requant_audit, roofline, tco, tco_diff, theme, xray
 from coreglass import app as appmod
 
@@ -72,7 +73,11 @@ def views():
     """{schema of a report: (reports, the function that prints a report)}. Each view in RENDER is here. `hard-strata` has
     none, and the page shows its report as tables."""
     lost_token = tac.tbp.mixed(a={"tokens": tac.moved(tac.tbp.A, 4), "logprobs": [-1.0] * 12})
+    runs = [{"result": {"finish_reason": "length"}},
+            {"result": {"finish_reason": "stop", "prompt_tokens": 145, "gen_tokens": 11}}]
+    eval_report = evaluator.eval_receipt(evaluator.score_receipts([]), (runs, [], [], "test"))
     return {
+        "coreglass/eval": ([eval_report], lambda r: "\n".join(evaluator.summary_lines(r))),
         "coreglass/ane-binary-point-report": ([ane_binary_point.check(tab.receipt(*tab.means()), use=use) for use in (6, 31)],
                                               ane_binary_point.describe),
         "coreglass/attn-grad-report": ([tac.attn(), tac.attn([tac.tag.toy_sweep(fused=False)], tac.tag.toy_slices(double_offset=True))],
@@ -82,6 +87,9 @@ def views():
         "coreglass/budget-cdf": ([budget_cdf.analyze(tbc.FLIP)], budget_cdf.describe),
         "coreglass/b-sweep-report": ([b_sweep.check(tbs.same()),
                                       b_sweep.check(tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}]))], b_sweep.describe),
+        # `b-sweep --probe K` prints the receipt itself, and a receipt that a harness filled in has runs
+        "coreglass/b-sweep": ([b_sweep.probe(8), b_sweep.probe(16, "fp16"), tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}])],
+                              lambda receipt: json.dumps(receipt, indent=1)),
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
         "coreglass/mtp-audit": (tmr.examples(), mtp_audit.describe),
         "coreglass/model-roofline": (tmk.bounds(), roofline.describe_model),

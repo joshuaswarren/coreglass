@@ -12,6 +12,10 @@ import math
 
 RTF_SCHEMA = "coreglass/streaming/v1"
 BUCKET_S = 60.0
+# A step receipt is a file that anyone can write. One whose stamps span a year at a
+# microsecond bucket would ask for 3e13 rows, so the bucket count is capped and the
+# receipt is refused with a reason instead of filling the machine's memory.
+MAX_BUCKETS = 100_000
 
 
 def _quantile(ordered, q):
@@ -24,6 +28,14 @@ def _finite(value, label):
     return float(value)
 
 
+def _series(values, label):
+    """A JSON array. A number, a string or an object where a series belongs is a reason, not a crash:
+    iterating a number raises TypeError, which the callers do not catch."""
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f"{label} must be a list, got {type(values).__name__}")
+    return values
+
+
 def buckets(stamps, bucket_s=BUCKET_S, t0=None):
     """Split token emit stamps (unix s, one per streamed token) into wall-clock buckets.
     Bucket 0 starts at `t0` (default: the first token); each bucket covers
@@ -34,12 +46,16 @@ def buckets(stamps, bucket_s=BUCKET_S, t0=None):
     bucket_s = _finite(bucket_s, "bucket_s")
     if bucket_s <= 0:
         raise ValueError("bucket_s must be positive")
-    vals = sorted(_finite(s, "stamp") for s in stamps)
+    vals = sorted(_finite(s, "stamp") for s in _series(stamps, "stamps"))
     if not vals:
         return []
     start = _finite(t0, "t0") if t0 is not None else vals[0]
+    if vals[-1] - start > MAX_BUCKETS * bucket_s:
+        raise ValueError(f"the stamps span {vals[-1] - start:g} s, more than {MAX_BUCKETS} buckets of {bucket_s:g} s")
     rows, i = [], 0
     while i < len(vals):
+        if len(rows) >= MAX_BUCKETS:
+            raise ValueError(f"more than {MAX_BUCKETS} buckets of {bucket_s:g} s")
         end = start + bucket_s
         j = i
         while j < len(vals) and vals[j] < end:
@@ -57,7 +73,7 @@ def rtf_summary(stamps, realtime_tok_s, bucket_s=BUCKET_S, t0=None):
     realtime_tok_s = _finite(realtime_tok_s, "realtime_tok_s")
     if realtime_tok_s <= 0:
         raise ValueError("realtime_tok_s must be positive")
-    vals = sorted(_finite(s, "stamp") for s in stamps)
+    vals = sorted(_finite(s, "stamp") for s in _series(stamps, "stamps"))
     rows = buckets(vals, bucket_s, t0)
     scored = []
     for row in rows:
@@ -82,7 +98,12 @@ def vram_drift(samples):
     (llmstep.py emits `mem_gb` in this shape). Drift is measured against the first
     sample: up is growth (KV cache, fragmentation), down is release. Fewer than two
     samples cannot establish a baseline, so the counters stay None."""
-    pts = sorted((_finite(t, "sample time"), _finite(v, "sample value")) for t, v in samples)
+    pts = []
+    for sample in _series(samples, "samples"):
+        if not isinstance(sample, (list, tuple)) or len(sample) != 2:
+            raise ValueError(f"each sample must be [unix_s, value], got {sample!r}")
+        pts.append((_finite(sample[0], "sample time"), _finite(sample[1], "sample value")))
+    pts.sort()
     if len(pts) < 2:
         return None
     vals = [v for _, v in pts]

@@ -146,6 +146,16 @@ class ProvenanceAndDomains(unittest.TestCase):
         bad["attribution"][0]["share"] = -0.1
         self.assertIn("outside [0, 1.0]", messages(bad))
 
+    def test_id_attribution_requires_text_but_counters_still_require_numbers(self):
+        report = clean_report()
+        row = report["attribution"][0]
+        row.update(unit="id", value="GPU-example")
+        self.assertEqual(errors(report), [])
+        row["value"] = 123
+        self.assertIn("expected a non-empty string", messages(report))
+        row.update(unit="spill-ops", value="52")
+        self.assertIn("expected a finite number", messages(report))
+
     def test_bool_is_not_a_number(self):
         """`True` is an int in Python; a JSON boolean is never a counter value."""
         bad = clean_report()

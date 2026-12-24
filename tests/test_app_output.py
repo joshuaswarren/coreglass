@@ -692,6 +692,21 @@ def words(html):
 
 
 @needs_node
+class XrayViewErrors(unittest.TestCase):
+    def test_an_edited_saved_report_does_not_leave_the_previous_report_visible(self):
+        text = words(page("""
+            find('#stage').innerHTML='<h2>Previously selected report</h2>';
+            xrays=[{name:'edited.json'}];xi=0;
+            routes['/api/xray/report']={schema:'coreglass/xray-report/v2',attribution:[],flags:{bad:'shape'}};
+            await showXray();
+            return find('#stage').innerHTML;
+        """))
+        self.assertIn("edited.json Cannot display this X-Ray report", text)
+        self.assertIn("coreglass xray --validate", text)
+        self.assertNotIn("Previously selected report", text)
+
+
+@needs_node
 class HowACommandEnded(unittest.TestCase):
     def test_a_signal_has_its_name_and_what_a_shell_shows(self):
         killed, crashed, stopped, unknown = (words(re.search(r'<div class="why jobverdict">(.*?)</div>', part, re.S)[1])

@@ -16,6 +16,17 @@
   real unclosed `<think>` responses: a text with two or more closed think pairs
   behind a trailing open is a periodic segment refresh the sampler cut, not a
   template failure, and the report shows the unclosed rate both ways.
+- The app shows the receipt that `b-sweep --probe K` prints as what it is: the
+  number of terms, that no engine ran, and what to fill in before the same form
+  checks the file. The page showed it as a plain table with an empty line for
+  the engine.
+- A form option that takes one target (`ane-energy --host`, `eval --host`, and
+  the target of `run`, `live`, `doctor`, `probe` and `ledger add`) offers the
+  targets that the app lists. Any other name can be typed.
+- On the **MTP head** screen, the card for a llama-server command shows
+  `--budget-s` with 30 s filled in, as the card for the published head does.
+  With an address in place of a file it had 1 s, which is short for the header
+  of a model with a large vocabulary.
 - The app has a **KV handoff** screen for `attunekv`, a card for the speed limit
   of one kernel (`roofline --flops --bytes --measured-ms`), and views of
   `roofline --model`, `xray --context-meter` and `attunekv` that open with the
@@ -38,6 +49,7 @@
 - The app has an **MTP head** screen for `mtp-audit`, with every option and every
   value of a report: the fingerprints, each head tensor against the published
   one, what the server sent, and where the command places each head tensor.
+  The export-drop card also exposes `--block` for local files without named head tensors.
 - `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
   the Neural Engine's accumulator, and names the settings that give a matmul its
   exact sum. It finds an engine that ignores the setting, a loss at the setting
@@ -228,6 +240,13 @@
 
 ### Fixed
 
+- The Tools search and forms show alternate CLI flag spellings. Repeatable
+  choices keep their entered order and duplicates, including when a run is
+  reopened. The eval form shows the at-cap percentage with its classified-run
+  denominator and the stop-at-success cost in tokens.
+- X-Ray validates its own AttuneKV, handoff, MoE, Coda and KV checkpoint reports
+  without treating GPU identifiers as numeric counters. An edited report that
+  cannot render now shows a diagnostic instead of leaving a different report on screen.
 - The **Receipt types** screen of the app named `guard recompiles --json`,
   `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
   makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses
@@ -605,6 +624,12 @@
 - `xray --audit-weights` without `--json` ended with a traceback for a model whose
   embedding rows are all zero.
 - `export --view live` says that no app answers, and names `--app`.
+- `eval --stream` ended with a traceback, which exits 1 and so reads as a finding,
+  when a step receipt held a `token_unix` or a `mem_gb` that is not a list, or a
+  `mem_gb` sample that is not a `[unix_s, value]` pair. Those are exit 2 with the
+  reason now. A receipt whose stamps ask for more than 100,000 buckets — two
+  stamps a Hubble time apart, or a tiny `--bucket-s` — is refused the same way;
+  before, the process grew to tens of gigabytes instead of answering.
 
 ### Added
 

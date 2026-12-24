@@ -122,6 +122,38 @@ class StreamingVramDrift(unittest.TestCase):
         with self.assertRaises(ValueError):
             streaming.vram_drift([[0.0, "4 GB"], [1.0, 4.1]])
 
+    def test_a_sample_that_is_not_a_pair_is_a_reason(self):
+        # A flat series (a list of numbers) and a scalar both used to raise TypeError, which
+        # `eval --stream` does not catch: the receipt ended in a traceback, not an answer.
+        for samples in ([4.0, 4.2], 4.0, [[1.0, 4.0, 4.2]], "xy", {"a": 1}):
+            with self.subTest(samples=samples), self.assertRaises(ValueError):
+                streaming.vram_drift(samples)
+
+
+class StreamingLimits(unittest.TestCase):
+    """A step receipt is a file anyone can write, so a series that is not a list, or one whose
+    stamps ask for more buckets than the cap, is refused with a reason."""
+
+    def test_a_series_that_is_not_a_list_is_a_reason(self):
+        for stamps in (1.0, "abc", {"a": 1}, None):
+            with self.subTest(stamps=stamps), self.assertRaises(ValueError):
+                streaming.buckets(stamps)
+            with self.subTest(stamps=stamps, summary=True), self.assertRaises(ValueError):
+                streaming.rtf_summary(stamps, 10.0)
+
+    def test_a_span_that_asks_for_too_many_buckets_is_refused(self):
+        for stamps, bucket_s, t0 in (([0.0, 1e308], streaming.BUCKET_S, None),
+                                     ([0.0, 1e9], 1.0, None),
+                                     ([1e9], streaming.BUCKET_S, 0.0)):
+            with self.subTest(stamps=stamps, bucket_s=bucket_s, t0=t0), self.assertRaises(ValueError) as ctx:
+                streaming.buckets(stamps, bucket_s, t0)
+            self.assertIn("buckets", str(ctx.exception))
+
+    def test_a_span_inside_the_cap_still_buckets(self):
+        rows = streaming.buckets([0.0, streaming.MAX_BUCKETS * streaming.BUCKET_S - 1.0])
+        self.assertEqual(len(rows), streaming.MAX_BUCKETS)
+        self.assertEqual(rows[-1]["tokens"], 1)
+
 
 class EvalScoring(unittest.TestCase):
     def test_roofline_distance_is_y_minus_y_star(self):
@@ -532,6 +564,43 @@ class EvalCli(unittest.TestCase):
             self.assertIn("nanoclimb -", out.getvalue())
             self.assertEqual(ended.exception.code, 2)
             self.assertIn(f"nothing to report on. {junk}: ", err.getvalue())
+
+    def test_a_malformed_stream_receipt_is_a_reason_not_a_traceback(self):
+        bad = {
+            "flat mem_gb": {"coreglass_result": {}, "token_unix": [1.0, 1.5], "mem_gb": [4.0, 4.2]},
+            "scalar mem_gb": {"coreglass_result": {}, "token_unix": [1.0, 1.5], "mem_gb": 4.0},
+            "scalar token_unix": {"coreglass_result": {}, "token_unix": 1.0, "mem_gb": [[1.0, 4.0], [1.5, 4.2]]},
+            "object token_unix": {"coreglass_result": {}, "token_unix": {"a": 1.0}, "mem_gb": []},
+            # Two stamps a Hubble time apart: before the cap this asked for 1e306 bucket rows
+            # and the process grew to tens of gigabytes instead of answering.
+            "impossible span": {"coreglass_result": {}, "token_unix": [0.0, 1e308],
+                                "mem_gb": [[0.0, 4.0], [1e308, 4.5]]},
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, doc in bad.items():
+                path = Path(d) / "step.json"
+                path.write_text(json.dumps(doc))
+                out, err = io.StringIO(), io.StringIO()
+                with self.subTest(name), redirect_stdout(out), redirect_stderr(err), \
+                        self.assertRaises(SystemExit) as ended:
+                    main(["eval", "--stream", str(path), "--json"])
+                self.assertEqual(ended.exception.code, 2, err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn(f"--stream {path}", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+
+    def test_the_emitted_receipt_and_the_json_are_the_same_document(self):
+        with tempfile.TemporaryDirectory() as d:
+            receipt = Path(d) / "x.json"
+            receipt.write_text(json.dumps({"schema": "coreglass/xray-report/v2", "headroom": [
+                {"label": "GPU busy", "value": 95.0, "ceiling": 100.0, "unit": "%", "prov": "measured"}]}))
+            step = Path(d) / "step.json"
+            step.write_text(json.dumps({"coreglass_result": {}, "token_unix": [1.0, 1.5, 2.0],
+                                        "mem_gb": [[1.0, 4.0], [1.5, 4.2], [2.0, 4.1]]}))
+            emit = Path(d) / "eval.json"
+            self.eval_main(str(receipt), "--stream", str(step), "--emit", str(emit))
+            printed = self.eval_main(str(receipt), "--stream", str(step), "--json")
+            self.assertEqual(json.loads(emit.read_text()), json.loads(printed))
 
 
 if __name__ == "__main__":

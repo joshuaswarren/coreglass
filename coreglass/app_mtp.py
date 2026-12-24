@@ -16,9 +16,10 @@ SCREENS = [
               "llama-server command draft with it? Each check exits 1 when it finds something.",
      "cards": [
          {"command": "mtp-audit", "title": "Did an export drop the head?",
-          "about": "Reads headers and config.json only. The original shows a head that was removed together with its "
-                   "config entry, and the size against it with MTP left out on both sides.",
-          "fields": ["path", "--parent", "--json"]},
+          "about": "Reads headers and config.json only. --block N names the head block of a .gguf file whose tensors "
+                   "are not called nextn or mtp (blk.40.* in Qwen4-35B-A3B). The original shows a head that was "
+                   "removed together with its config entry, and the size against it with MTP left out on both sides.",
+          "fields": ["path", "--parent", "--block", "--json"]},
          {"command": "mtp-audit", "title": "Is the head the published one?",
           "about": "Reads the published .gguf file with Range requests: its header and the first bytes of some head "
                    "tensors, never the file. With a local file, a head that differs is a finding. Without one, the "
@@ -30,8 +31,10 @@ SCREENS = [
          {"command": "mtp-audit", "title": "Does llama-server draft with it?",
           "about": "Checks a llama-server command line against the head of a .gguf file. Nothing runs. Without "
                    "--spec-type draft-mtp the head is not used, and --cpu-moe or --n-cpu-moe can keep its experts on the "
-                   "CPU.",
-          "fields": ["path", "--url", "--server-cmd", "--block", "--json"]}]},
+                   "CPU. With an address in place of a file, the head is read from the server, and the form allows 30 s "
+                   "for that, as the card above does.",
+          "values": {"--budget-s": "30"},
+          "fields": ["path", "--url", "--server-cmd", "--block", "--budget-s", "--json"]}]},
 ]
 
 JS = r"""

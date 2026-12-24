@@ -207,10 +207,14 @@ class Hub(remote.Case):
 
     def test_the_form_gives_a_real_header_time(self):
         """The header of Qwen4-35B-A3B has more than 8 MiB, and parsing it takes about one second of CPU time alone."""
-        (card,) = [c for c in app_mtp.SCREENS[0]["cards"] if "--budget-s" in c["fields"]]
+        cards = [c for c in app_mtp.SCREENS[0]["cards"] if "--url" in c["fields"]]
+        self.assertEqual(len(cards), 2)  # "is it the published one", and a llama-server command against a published file
         parser = build_parser()
-        args = parser.parse_args(app_tools.argv(parser, "mtp-audit", {**card["values"], "--url": f"{HUB}/resolve/main/m.gguf"}))
-        self.assertEqual(args.budget_s, 30)
+        for card in cards:
+            with self.subTest(card["title"]):
+                self.assertIn("--budget-s", card["fields"])  # in sight, and not among the folded options
+                args = parser.parse_args(app_tools.argv(parser, "mtp-audit", {**card["values"], "--url": f"{HUB}/resolve/main/m.gguf"}))
+                self.assertEqual(args.budget_s, 30)
 
 
 if __name__ == "__main__":

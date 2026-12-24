@@ -2,7 +2,8 @@
 #334 and #335).
 
 Each command gates a receipt and exits 1 on a finding, so each view starts with the verdict and the findings in words.
-The tables follow, with the rows that carry a finding marked.
+The tables follow, with the rows that carry a finding marked. `b-sweep --probe` prints a receipt and no report. It has a
+view of its own, which names what the receipt lacks.
 
 The views decide nothing. A row is marked from the verdict, the count or the difference that the command put in the
 report, and a value that the command could not measure is named as such: the "–" of the other tables means "not
@@ -105,6 +106,24 @@ RENDER['coreglass/b-sweep-report']=r=>{
     r.cases.map(c=>[esc(c.id),c.k,esc(c.dtype),c.reference,esc(sweepOrders(c.reference_orders)),c.sums,c.orders,
       c.cancellation===null?'the terms add up to 0':checkG(c.cancellation)+'x',c.repeats||'none']),(row,j)=>j===5&&row[5]===1?'hot':'')
   +restView(r,['schema','prov','engine','batch_sizes','rows','same','cases','findings','ok'])};
+// What `b-sweep --probe K` prints is a receipt of the command and no report: terms, and no run of an engine. The page says so,
+// and what is still to fill in. It adds no term: the sums of the orders are in the report that the command makes of the file.
+RENDER['coreglass/b-sweep']=r=>{
+  const list=x=>Array.isArray(x)?x:[],cases=list(r.cases).filter(c=>c&&typeof c==='object'),shown=v=>typeof v==='string'?v:v===undefined?'':JSON.stringify(v);
+  const terms=cases.reduce((n,c)=>n+list(c.terms).length,0),runs=cases.reduce((n,c)=>n+list(c.runs).length,0);
+  const dtype=c=>c.dtype===undefined?'fp32, as none is named':shown(c.dtype);  // the command reads a case without a dtype as fp32
+  return checkTiles([[terms,cases.length===1?`terms of one output, in ${dtype(cases[0])}`:`terms, in ${checkN(cases.length,'case')}`,false],
+    [runs,runs===1?'run of an engine in the receipt':'runs of an engine in the receipt',false]])
+  +`<div class="sub">${esc(r.schema)} · engine: ${r.engine?esc(shown(r.engine)):'not named yet'}</div>`
+  +(runs?checkNote(`${checkN(runs,'run')} in the receipt. To check them, give the file to this form as RECEIPT.json and leave --probe empty`)
+    :checkNote('A receipt to fill in, and no result: no engine ran. Save output writes it to a file')
+    +checkNote('Put the terms of a case into the weights of one output, in this order, and give ones as the input of every row. Run that at batch size 1 and at each larger batch size. A second run at batch size 1 shows whether the engine repeats itself')
+    +checkNote('Then write the name of the engine into "engine", and one entry for each run into "runs": {"b": 2, "out": [X, X]} holds the output of each row. Give the file to this form as RECEIPT.json, and leave --probe empty'))
+  +xTable('the terms of each case, in the order of the weights',['case','arithmetic','K','runs','terms'],
+    cases.map(c=>[esc(shown(c.id)),esc(dtype(c)),list(c.terms).length,list(c.runs).length||'none',
+      `<div style="max-height:9.6em;overflow:auto;text-align:left;overflow-wrap:anywhere">${esc(list(c.terms).map(t=>typeof t==='number'?t:JSON.stringify(t)).join(', '))}</div>`]))
+  +cases.map(c=>restView(c,['id','dtype','terms',...(list(c.runs).length?[]:['runs'])])).join('')
+  +restView(r,['schema','engine','cases'])};
 
 const requantChance=l=>l>-2?checkG(10**l):`1e${Math.round(l)}`;
 const requantMarked=t=>t.lattice.caught||(t.comb&&(t.comb.empty||t.comb.uneven))?(t.declared?1:2):0;

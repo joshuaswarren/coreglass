@@ -131,6 +131,10 @@ _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "bef
                "record", "replay", "generator", "trainer", "candidate")
 
 
+# Options that take one target: a name of hosts.toml, an ssh alias or `local`. In a shell, `coreglass hosts` lists the names.
+# The app has that list on the page, so the control of such an option offers the names of it. Any other name can be typed.
+TARGETS = ("host", "target")  # the `dest` of those options
+
 # Options that hold one command line. People keep those on several lines, with a backslash at the end of each. A field of one
 # line has no line breaks, so the backslash comes before a space, and the command gets " " or " --fast" as an argument.
 COMMAND_LINES = ("CMD", "COMMAND")
@@ -180,7 +184,9 @@ def field(name, action, others=()):
     else:
         kind = "file" if action.type is Path or any(w in metavar.lower() for w in _FILE_WORDS) else "text"
     default = None if flag or callable(action.default) or action.default in (None, []) else str(action.default)
-    return {"name": name, "kind": kind, "metavar": metavar, "default": default,
+    return {"name": name, "aliases": [opt for opt in action.option_strings if opt != name],
+            "kind": kind, "metavar": metavar, "default": default,
+            "target": kind == "text" and action.dest in TARGETS and action.nargs in (None, "?"),
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "lines": metavar in COMMAND_LINES,
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
