@@ -127,11 +127,15 @@ class SavedOutput(unittest.TestCase):
             names = [Path(tools.save(job)["file"]).name for _ in range(3)]
             self.assertEqual(names, ["tco-1.json", "tco-1-2.json", "tco-1-3.json"])  # no file of an earlier run is lost
             first = tools.save(job, "base.json")
-            again = tools.save(job, "  base.json ")
-            self.assertEqual((first["replaced"], again["replaced"]), (False, True))  # a given name is replaced, as with >
-            self.assertEqual(first["file"], str(Path(tmp) / "tools" / "base.json"))
+            plain = Path(first["file"])
+            plain.write_text("keep this file")
+            padded = tools.save(job, "  base.json ")
+            self.assertFalse(padded["replaced"])
+            self.assertEqual(padded["file"], str(Path(tmp) / "tools" / "  base.json "))
+            self.assertEqual(plain.read_text(), "keep this file")
+            self.assertTrue(tools.save(job, "  base.json ")["replaced"])  # the exact name replaces, as with >
             elsewhere = tools.save(job, str(Path(tmp) / "abs.json"))
-            self.assertEqual(Path(elsewhere["file"]).read_bytes(), Path(first["file"]).read_bytes())
+            self.assertEqual(Path(elsewhere["file"]).read_bytes(), Path(padded["file"]).read_bytes())
 
     def test_what_cannot_be_saved_gives_its_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -767,15 +771,15 @@ class SaveOnThePage(unittest.TestCase):
     def test_save_sends_the_name_with_the_key_and_says_where_the_file_is(self):
         said, sent, files, quiet = page(
             "showTool(0,0);cards[0].job='3';showJob(0,%s);node('#card0 .savename').value=' base & more.json ';"
-            "routes['/api/tools/save']={id:'3',file:'/data/tools/base & more.json',bytes:412,replaced:true,running:false};"
-            "routes['/api/tools']={...job.menu,files:['/data/tools/base & more.json']};"
+            "routes['/api/tools/save']={id:'3',file:'/data/tools/ base & more.json ',bytes:412,replaced:true,running:false};"
+            "routes['/api/tools']={...job.menu,files:['/data/tools/ base & more.json ']};"
             "await saveJob(0);await rest();const save=calls.filter(([u])=>u.startsWith('/api/tools/save')).pop();"
             "const said=made['#card0 .saved'].textContent;routes['/api/tools/save']={error:'the command printed no errors'};await saveJob(0,'err');"
             "return [said,[save[0],save[1].method,save[1].headers['X-Coreglass-Key']],node('#files').innerHTML,toasts.pop()]"
             % job(text="x"))
-        self.assertEqual(sent, ["/api/tools/save?id=3&stream=out&name=base%20%26%20more.json", "POST", "k3y"])
-        self.assertEqual(said, "replaced /data/tools/base & more.json · 412 bytes")
-        self.assertIn('value="/data/tools/base &amp; more.json"', files)  # the next form offers the file
+        self.assertEqual(sent, ["/api/tools/save?id=3&stream=out&name=%20base%20%26%20more.json%20", "POST", "k3y"])
+        self.assertEqual(said, "replaced /data/tools/ base & more.json  · 412 bytes")
+        self.assertIn('value="/data/tools/ base &amp; more.json "', files)  # the next form offers the exact file
         self.assertEqual(quiet, "the command printed no errors")
 
 

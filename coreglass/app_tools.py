@@ -362,8 +362,8 @@ class Tools:
         """Write all that a command printed to a file, as `coreglass ... > FILE` does in a shell (`2> FILE` for the
         errors). Many commands print their receipt and have no option that writes it, and other commands read those
         receipts: `tco-diff` the JSON of `tco`, of `eval --device` and of `xray --device`. A relative name is in the
-        folder of the commands. Without a name the file is named after the command and is a new one. A name that
-        exists is replaced."""
+        folder of the commands. With an empty name the file is named after the command and is a new one. Spaces
+        in a supplied name are kept. The exact name is replaced if it exists."""
         if stream not in ("out", "err"):
             raise ValueError(f"no such output: {stream}")
         j = self._job(job)
@@ -372,8 +372,8 @@ class Tools:
             raise ValueError(f"the output of this command is gone: {log}")
         if not log.stat().st_size:
             raise ValueError("the command printed nothing" if stream == "out" else "the command printed no errors")
-        if name.strip():
-            dest = self.folder / Path(name.strip()).expanduser()
+        if name:
+            dest = self.folder / Path(name).expanduser()
             if dest.is_dir():
                 raise ValueError(f"{dest} is a folder. Give the name of a file")
             if dest.resolve().parent == log.resolve().parent:
