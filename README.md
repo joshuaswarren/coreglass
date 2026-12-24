@@ -1244,6 +1244,38 @@ longer works, and the export looks smaller than pruning made it. It reads header
 - MODEL is a safetensors directory or a GGUF file. A model with missing shards is refused, because a missing head would
   prove nothing. That the head is present does not show that it works.
 
+Two more questions about the head of a GGUF file (Workbook #338). Both are in the app on the **MTP head** screen.
+
+`coreglass mtp-audit MODEL.gguf --url URL` tells whether the head of a local file is the one that is published at URL now,
+without a download and without hashing the file. It reads the published file with HTTP Range requests: the header, and
+the first 64 KiB of 8 tensors of the head block (`blk.40.*` in Qwen4-35B-A3B). All requests together get 1 second
+(`--budget-s`); when that is over the command stops with exit `2` and says how far it came.
+
+- The fingerprint covers the names, types and shapes of all head tensors and the sampled bytes. `stale`: the local head
+  has another fingerprint, and the finding names the tensors that differ. Bytes outside the samples are not read, so
+  equal fingerprints do not prove equal files.
+- Without MODEL, URL is the model: the checks above run on its header, and the fingerprint is printed. `--expect HEX`
+  makes another fingerprint a finding (`fingerprint`), from a local file or from URL. `--fingerprint` prints it for a
+  local file.
+- `--block N` names the head block when its tensors are not called `nextn` or `mtp`. `--samples` and `--sample-kib`
+  change what is sampled; two fingerprints compare only when both were made with the same values.
+- A file in parts (`-00001-of-00002.gguf`) is read part by part, from the server as from disk. A server that does not
+  answer Range requests with 206 is refused, so the file is never downloaded.
+
+`coreglass mtp-audit MODEL.gguf --server-cmd 'llama-server -m MODEL.gguf --cpu-moe --spec-type draft-mtp'` checks a
+llama-server command line against the head. The command does not run: the result is modeled from the options, by what
+llama.cpp documents in `docs/speculative.md` and what
+[discussion #33910](https://github.com/ggml-org/llama.cpp/discussions/33910) found for build b13024.
+
+- `mtp-skipped`: the file has a head and the command has no `--spec-type draft-mtp`, so the server does not draft with
+  it.
+- `cpu-mtp`: `--cpu-moe`, `--n-cpu-moe N` or an `-ot` override keeps tensors of the head on the CPU while the head
+  drafts. `--cpu-moe` names no block, so it takes the head's experts too; `--n-cpu-moe N` does when N is past the head
+  block. The first override that matches a tensor wins, so `-ot 'blk\.40\.ffn_\w+=CUDA0'` helps only in front of
+  `--cpu-moe`. With `-md FILE` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is flagged.
+- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named.
+- The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes.
+
 ## Output
 
 | File | Reader | Content |
