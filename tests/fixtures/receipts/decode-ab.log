@@ -1,0 +1,33 @@
+== decode 1 arm o load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 18.063 | 1.0000 | True
+decode exit 0
+== decode 2 arm f load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 17.842 | 1.0000 | True
+decode exit 0
+== decode 3 arm f load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 17.881 | 1.0000 | True
+decode exit 0
+== decode 4 arm o load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 18.593 | 1.0000 | True
+decode exit 0
+== decode 5 arm o load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 18.060 | 1.0000 | True
+decode exit 0
+== decode 6 arm f load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 18.350 | 1.0000 | True
+decode exit 0
+== decode 7 arm f load 8.42 1.20 0.90; cool: waited 0 s; before: soc_die 110.9 C, max sensor 110.9 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 21.379 | 1.0000 | True
+decode exit 0
+== decode 8 arm o load 1.5 1.20 0.90; cool: waited 0 s; before: soc_die 78.0 C, max sensor 78.0 C
+after: soc_die 90.1 C, max sensor 90.1 C
+chat | A | 18.015 | 1.0000 | True
+decode exit 0
+== done load 1.0 1.0 1.0

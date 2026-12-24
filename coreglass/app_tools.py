@@ -11,6 +11,7 @@ import os
 import secrets
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -39,7 +40,9 @@ GROUPS = {
         "anec-quant", "macos-thermal")),
 }
 READS_STDIN = {"gpu-rpc"}
-PRINTS_JSON = {"xray": "--diff"}  # with this option the command prints JSON by itself and refuses --json
+# The form ticks --json. These options choose another output, so with one of them the box does not count: --diff prints JSON
+# by itself and refuses --json, and --json would hide what --term prints.
+OWN_OUTPUT = {"xray": ("--diff", "--term")}
 
 # Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse.
 RECEIPTS = {
@@ -58,7 +61,8 @@ RECEIPTS = {
     "check": ("Kernel check", "coreglass hawkeye check"),
     "coda-dma": ("CODA DMA", "coreglass/coda-dma receipt"),
     "coda-smcopy": ("CODA SM copy", "coreglass/coda-smcopy receipt"),
-    "compile-stats": ("Compile statistics", "Vulkan pipeline compiles or mil-hwxc compile lines"),
+    "compile": ("ANE compile log", "mil-hwxc compile lines"),
+    "compile-stats": ("Compile statistics", "Vulkan pipeline compiles (vulkan-compile-stats/1)"),
     "cp-kv": ("KV checkpoints", "coreglass/cp-kv receipt"),
     "cuobjdump-resource": ("CUDA resource usage", "cuobjdump -res-usage"),
     "cuverflo-scan": ("CUDA overflow scan", "coreglass/cuverflo-scan receipt"),
@@ -142,6 +146,11 @@ def options(parser):
     return {name_of(a): a for a in parser._actions if not isinstance(a, argparse._HelpAction)}
 
 
+def needed(action):
+    """False for a list that may be empty. Python 3.11 has `required` on such a positional, but its help shows [NAME ...]."""
+    return bool(action.required) and action.nargs != "*"
+
+
 def field(name, action, others=()):
     """The control of one option. An option that no control can fill in is an error, not a row that is left out.
     `others` are the options of which one is needed when this one is empty."""
@@ -165,7 +174,7 @@ def field(name, action, others=()):
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
             "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
-            "required": bool(action.required), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
+            "required": needed(action), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
 
 
 def catalog(parser):
@@ -196,6 +205,11 @@ def _help_texts(parser, path=()):
     return texts
 
 
+def home(text):
+    """`text` with the home folder in the place of a `~/` at its start, as a shell gives it to a command."""
+    return os.path.expanduser(text) if text == "~" or text.startswith("~/") else text
+
+
 def argv(parser, command, values):
     """The argument vector for the values of a form. argparse checks their types when the command runs."""
     sub = dict(leaves(parser)).get(command)
@@ -204,7 +218,7 @@ def argv(parser, command, values):
     fields = options(sub)
     if unknown := set(values) - set(fields):
         raise ValueError(f"{command} has no option {', '.join(sorted(unknown))}")
-    if values.get(PRINTS_JSON.get(command)):
+    if any(values.get(name) for name in OWN_OUTPUT.get(command, ())):
         values = {**values, "--json": False}
     given, positional = [], []
     for name, action in fields.items():
@@ -215,6 +229,8 @@ def argv(parser, command, values):
             given.append(name)
             continue
         items = [str(v) for v in value] if isinstance(value, list) else [str(value)]
+        if (action.metavar or "") != "CMD":  # a command goes to a shell, on another machine perhaps, and that one knows its home
+            items = [home(v) for v in items]
         if not action.option_strings:
             positional += items
         elif isinstance(action, argparse._AppendAction) or action.nargs in (None, "?"):
@@ -224,6 +240,26 @@ def argv(parser, command, values):
                 raise ValueError(f"{name}: a value cannot start with '-': {bad[0]}")
             given += [name, *items]
     return [*command.split(), *given, *(["--", *positional] if positional else [])]
+
+
+def in_app(command, values, port):
+    """The values of a form, with the addresses that are other ones in the app than in a shell. `port` is that of the app.
+    The dashboard of `live` and `run` has the default port of the app, and `export --view live` asks the app at that port.
+    An address that the user typed stays. The command line on the page shows what was filled in."""
+    if command in ("live", "run") and not values.get("--port") and not values.get("--headless"):
+        return {**values, "--port": str(_free_port(8777))}
+    if command == "export" and values.get("--view") == "live" and not values.get("--app"):
+        return {**values, "--app": f"http://127.0.0.1:{port}"}
+    return values
+
+
+def _free_port(wanted):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", wanted))
+        except OSError:
+            s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def receipts(source):
@@ -270,7 +306,7 @@ class Tools:
                                         cwd=self.folder, start_new_session=True,
                                         env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(path)})
             self.jobs[job] = {"proc": proc, "command": command, "line": shlex.join(["coreglass", *args]), "out": out, "err": err,
-                              "begun": time.monotonic(), "seconds": None}
+                              "begun": time.monotonic(), "seconds": None, "values": values, "stdin": stdin}
             for old in list(self.jobs)[:-self.KEEP]:
                 if self.jobs[old]["proc"].poll() is not None:
                     gone = self.jobs.pop(old)
@@ -300,7 +336,8 @@ class Tools:
         return self.jobs[job]
 
     def status(self, job):
-        """The state and output of a job. Output that is one JSON value comes as `json`, any other as `text`."""
+        """The state and output of a job, and what was typed into its form. Output that is one JSON value comes as `json`,
+        any other as `text`."""
         j = self._job(job)
         code = j["proc"].poll()
         spent = time.monotonic() - j["begun"] if j["seconds"] is None else j["seconds"]
@@ -309,7 +346,7 @@ class Tools:
         text = _tail(j["out"])
         found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": code,
                  "stopping": code is None and bool(j.get("stopping")), "seconds": round(spent, 1), "errors": _tail(j["err"]),
-                 "folder": str(self.folder)}
+                 "folder": str(self.folder), "values": j["values"], "stdin": j["stdin"]}
         if code is not None and text.lstrip()[:1] in ("{", "["):
             try:
                 return {**found, "json": json.loads(text)}

@@ -8,6 +8,8 @@ the same engines and needs root. The probe takes one sample before and one after
   used, so nothing is counted twice. The GPU can be there twice, in mJ and in nJ; one of the two is used.
 * A chip with two dies has one channel for each die (ANE0_0 and ANE0_1). They are added.
 * An engine without a channel is not captured. It is never 0.
+* The group "AMC Stats" counts the bytes that the ANE read and wrote, in DRAM and on the fabric. The counters cover the
+  whole machine, like those of the energy.
 
 An ANE that used no energy is a finding only with `expect_ane`: a model that was meant for the ANE ran somewhere else,
 or the counter of this chip does not move. Standard library only.
@@ -35,6 +37,9 @@ ENGINES = {
     "gpu": (r"GPU Energy", r"GPU\d+(_\d+)?"),
     "dram": (r"DRAM", r"DRAM\d+(_\d+)?"),
 }
+# Memory traffic of the ANE, in bytes: "ANE DCS RD" and "ANE NRT AF WR" on a chip with one die, "ANE0 DCS RD" and
+# "ANE1 WR" on an M1 Ultra. DCS is DRAM. The others count on the fabric, which also reaches the system cache.
+TRAFFIC = re.compile(r"ANE\d* (?:(DCS) |NRT AF )?(RD|WR)")
 LABELS = {"ane": "ANE", "cpu": "CPU", "gpu": "GPU", "dram": "DRAM"}
 
 # Runs on the Mac as `python3 - SECONDS [COMMAND]`.
@@ -66,25 +71,33 @@ value = sig(ior, "IOReportSimpleGetIntegerValue", ctypes.c_int64, P, ctypes.c_in
 def text(ref):
     buf = ctypes.create_string_buffer(256)
     return buf.value.decode("utf-8", "replace").strip() if ref and get(ref, buf, 256, UTF8) else ""
-channels, used = group(new(None, b"Energy Model", UTF8), None, 0, 0, 0), P()
-sub = subscribe(None, channels, ctypes.byref(used), 0, None) if channels else None
-first = sample(sub, used, None) if sub else None
-if not first:
+def watch(of, part=None):
+    channels, used = group(new(None, of, UTF8), new(None, part, UTF8) if part else None, 0, 0, 0), P()
+    sub = subscribe(None, channels, ctypes.byref(used), 0, None) if channels else None
+    first = sample(sub, used, None) if sub else None
+    return first and (sub, used, first)
+def changes(watched):
+    sub, used, first = watched
+    last = sample(sub, used, None)
+    change = delta(first, last, None) if last else None
+    rows = item(change, new(None, b"IOReportChannels", UTF8)) if change else None
+    return [{"name": text(name(r)), "unit": text(unit(r)), "change": value(r, 0)} for r in (at(rows, i) for i in range(count(rows)))] if rows else []
+traffic, energy = watch(b"AMC Stats", b"Perf Counters"), watch(b"Energy Model")
+if not energy:
     sys.exit("IOReport gave no Energy Model channels")
 start, run = time.monotonic(), None
 if len(sys.argv) > 2:
     done = subprocess.run(sys.argv[2], shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     run = {"command": sys.argv[2], "status": done.returncode}
 time.sleep(max(0.0, float(sys.argv[1]) - (time.monotonic() - start)))
-last, end = sample(sub, used, None), time.monotonic()
-change = delta(first, last, None) if last else None
-rows = item(change, new(None, b"IOReportChannels", UTF8)) if change else None
-if not rows:
+channels, end = changes(energy), time.monotonic()
+if not channels:
     sys.exit("IOReport gave no second sample")
+traffic = [r for r in changes(traffic) if r["name"].startswith("ANE")] if traffic else []
 chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
 print(json.dumps({"schema": "coreglass/ane-energy/v1", "chip": chip or "unknown", "macos": platform.mac_ver()[0] or "unknown",
     "euid": os.geteuid(), "seconds": end - start, "run": run,
-    "channels": [{"name": text(name(r)), "unit": text(unit(r)), "change": value(r, 0)} for r in (at(rows, i) for i in range(count(rows)))]}))
+    "channels": channels, "traffic": traffic}))
 '''
 
 
@@ -107,18 +120,30 @@ def capture(name, seconds, run=None):
         raise ValueError(f"{name}: the answer is not a receipt: {done.stdout.strip()[:80]!r}") from None
 
 
-def _channels(doc):
-    if not isinstance(doc["channels"], list) or not doc["channels"]:
-        raise ValueError("channels: expected a non-empty list")
-    rows = []
-    for i, row in enumerate(doc["channels"]):
-        _keys(row, f"channels[{i}]", ("name", "unit", "change"))
+def _channels(rows, where):
+    if not isinstance(rows, list):
+        raise ValueError(f"{where}: expected a list")  # noqa: TRY004 - the CLI reports ValueError as bad input
+    found = []
+    for i, row in enumerate(rows):
+        _keys(row, f"{where}[{i}]", ("name", "unit", "change"))
         if type(row["change"]) is not int:
-            raise ValueError(f"channels[{i}].change: expected a whole number")
+            raise ValueError(f"{where}[{i}].change: expected a whole number")
         if not isinstance(row["unit"], str):
-            raise ValueError(f"channels[{i}].unit: expected a string")  # noqa: TRY004 - the CLI reports ValueError as bad input
-        rows.append((_text(row["name"], f"channels[{i}].name"), row["unit"], row["change"]))
-    return rows
+            raise ValueError(f"{where}[{i}].unit: expected a string")  # noqa: TRY004 - the CLI reports ValueError as bad input
+        found.append((_text(row["name"], f"{where}[{i}].name"), row["unit"], row["change"]))
+    return found
+
+
+def _traffic(rows):
+    """Bytes that the ANE moved, added up over the dies. A direction without a counter is None: not captured."""
+    total, used = dict.fromkeys(("dram_read", "dram_written", "fabric_read", "fabric_written")), []
+    for name, unit, change in rows:
+        match = TRAFFIC.fullmatch(name)
+        if match and unit == "B":
+            key = ("dram" if match[1] else "fabric") + ("_read" if match[2] == "RD" else "_written")
+            total[key] = (total[key] or 0) + change
+            used.append({"name": name, "bytes": change})
+    return {**total, "channels": used}
 
 
 def _engine(rows, patterns, seconds):
@@ -137,7 +162,7 @@ def _engine(rows, patterns, seconds):
 
 
 def check(doc, *, expect_ane=False):
-    _keys(doc, "receipt", ("schema", "chip", "macos", "euid", "seconds", "channels"), ("run",))
+    _keys(doc, "receipt", ("schema", "chip", "macos", "euid", "seconds", "channels"), ("run", "traffic"))
     if doc["schema"] != SCHEMA:
         raise ValueError(f"schema must be {SCHEMA!r}")
     seconds, run, findings = _number(doc["seconds"], "seconds"), doc.get("run"), []
@@ -153,7 +178,9 @@ def check(doc, *, expect_ane=False):
         if run["status"]:
             findings.append({"kind": "run-failed", "detail": f"the command ended with status {run['status']}: the energy "
                                                              "is not that of a finished run"})
-    rows = _channels(doc)
+    if doc["channels"] == []:
+        raise ValueError("channels: expected a non-empty list")
+    rows, traffic = _channels(doc["channels"], "channels"), _traffic(_channels(doc.get("traffic", []), "traffic"))
     engines = {key: _engine(rows, patterns, seconds) for key, patterns in ENGINES.items()}
     for key, engine in engines.items():
         back = [c["name"] for c in engine["channels"] if c["joules"] < 0]
@@ -161,6 +188,11 @@ def check(doc, *, expect_ane=False):
             findings.append({"kind": "counter-went-back", "detail": f"{', '.join(back)} went back during the window: the "
                                                                     f"{LABELS[key]} energy is not known"})
             engine["joules"] = engine["watts"] = None
+    back = [c["name"] for c in traffic["channels"] if c["bytes"] < 0]
+    if back:
+        findings.append({"kind": "counter-went-back", "detail": f"{', '.join(back)} went back during the window: the memory "
+                                                                "traffic of the ANE is not known"})
+        traffic = {**_traffic([]), "channels": traffic["channels"]}
     ane = engines["ane"]
     if not ane["channels"]:
         findings.append({"kind": "ane-not-captured", "detail": "no ANE channel in the Energy Model group: the ANE energy is "
@@ -170,11 +202,15 @@ def check(doc, *, expect_ane=False):
                                                        "another engine, or the counter of this chip does not count"})
     return {"schema": REPORT_SCHEMA, "prov": "measured", "chip": _text(doc["chip"], "chip"),
             "macos": _text(doc["macos"], "macos"), "root": doc["euid"] == 0, "seconds": seconds, "run": run,
-            "expect_ane": expect_ane, "engines": engines, "findings": findings, "ok": not findings}
+            "expect_ane": expect_ane, "engines": engines, "ane_traffic": traffic, "findings": findings, "ok": not findings}
 
 
 def inspect(path, *, expect_ane=False):
     return check(json.loads(Path(path).read_text()), expect_ane=expect_ane)
+
+
+def _bytes(count):
+    return "not captured" if count is None else f"{count / 1e6:,.4g} MB"
 
 
 def describe(report):
@@ -191,4 +227,8 @@ def describe(report):
             lines.append(label + f"below one step of the counter ({engine['step_joules']:g} J)")
         else:
             lines.append(label + f"{engine['joules']:.4g} J  {engine['watts']:.4g} W")
+    traffic = report["ane_traffic"]
+    for place, label in (("dram", "in DRAM"), ("fabric", "on the fabric")):
+        moved = [f"{verb} {_bytes(traffic[f'{place}_{verb}'])}" for verb in ("read", "written")]
+        lines.append(f"  ANE {label}: {', '.join(moved)}")
     return "\n".join(lines + [f"  FINDING {f['kind']}: {f['detail']}" for f in report["findings"]])

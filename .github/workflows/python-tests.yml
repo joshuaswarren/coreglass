@@ -38,7 +38,9 @@ jobs:
           .venv/bin/pip install -q -e .
       # Not left to test selection: every command, option and receipt type must be in the app.
       - name: app has everything the CLI has
-        run: .venv/bin/python -m pytest -q tests/test_gui_parity.py tests/test_gui_forms.py tests/test_gui_help.py
+        run: >-
+          .venv/bin/python -m pytest -q tests/test_gui_parity.py tests/test_gui_forms.py tests/test_gui_help.py
+          tests/test_gui_output.py tests/test_gui_state.py tests/test_gui_views.py
       - name: unpack pinned squeal
         if: github.event_name == 'pull_request'
         env:

@@ -9,7 +9,9 @@
   exact sum. It finds an engine that ignores the setting, a loss at the setting
   in use, and a K order that changes the sum. The app has it on the **ANE
   accumulator** screen. The limits are modeled from what ane-native documents
-  for an M4.
+  for an M4, and an M1 was measured to agree. It knows that products that
+  overflow in both directions give 0, and it compares a whole matmul with
+  double precision (`--max-error`).
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.
@@ -17,8 +19,9 @@
 - `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
   from the IOReport counters of macOS, without root, for a window or for a
   command. An engine without a counter is not captured, never 0. `--expect-ane`
-  makes work that used no ANE energy a finding. The app has an **Energy by
-  engine** screen for it.
+  makes work that used no ANE energy a finding. It also reads how much the
+  Neural Engine read and wrote, in DRAM and on the fabric. The app has an
+  **Energy by engine** screen for it.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
@@ -96,6 +99,14 @@
   and `fossilize-replay --enable-pipeline-stats` print them: registers, spills,
   scratch and cycles per named pipeline, for RADV, Intel, Honeykrisp and NVIDIA.
   A shader whose driver reports no spill counter no longer counts as spill-free.
+- `xray` follows omarchy-mlx's EXL3 GEMV (single pass, K-slabs, K-split) and fused
+  sandwich RMSNorm in GPU profiles and in their A/B benches. It also gives the GPU time
+  of dispatches with fewer workgroups than the GPU has compute units.
+- `xray` gives the FLOP/s of prefill matmuls by shape and the memory bandwidth of
+  decode matmuls from an omarchy-mlx GPU profile. It also names dispatches without a
+  measured time. In recent Honeykrisp profiles that is the first one of every
+  submission, which can hide a model's output head and show the GPU as idle.
+- `xray --diff` no longer adds up rates in its totals per unit.
 - `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
   reads the clock level and CPU boost gauges in `ane_stats`.
 - `xray` reads the decode A/B logs of omarchy-mlx (`decode_steady.py`): ms, dispatches
@@ -154,6 +165,27 @@
   malformed trace. They now report it, and byte counts or timers that cannot be.
 - `eval` names each malformed or unusable headroom row instead of stopping or
   leaving it out.
+- A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
+  form was scrolled down could be an empty page in the app. Each view opens at
+  its top now.
+- Ctrl+Enter, or Cmd+Enter, runs the form that you type in. Enter alone runs
+  nothing in a field of several lines, nor in a file field in WebKit. When the
+  result is out of sight, the app brings it into view.
+- With Python 3.11, the forms of `xray`, `race-audit`, `eval` and `hosts` marked
+  a list as needed that may be empty.
+- The path box of a Hawkeye cell takes a path that starts with `~/`.
+- The buttons at the top and the start page fit into a narrow window.
+- The X-Ray views of the app show all that the command prints. The table of a
+  diff has the unit, the change of the share, the provenance and the note of
+  each value, the headroom table has the factor and the headroom in percent,
+  and a report from the Tools form names the tools and which one wrote each
+  compile row.
+- The Tools form and the X-Ray path box take a path that starts with `~/`, as a
+  shell does. The app looked for a folder named `~`.
+- `--term` of `xray` works in the app. The box for `--json`, which is ticked
+  from the start, hid its output.
+- A run that is opened again from the list has what was typed into its form. The
+  form was empty.
 - 59 options had no help text, in `--help` and under their control in the
   Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
   and `parity logprob`, and 28 options and arguments of `app`, `build`,
@@ -161,6 +193,12 @@
   `fused-pass run`, `ledger mark`, `hawkeye show`, `hawkeye check` and
   `gpu-rpc`. Each has one now. `hawkeye show` and `hawkeye check` list the
   chips and the strategies, which `hawkeye list` cuts to 12 letters.
+- The **Receipt types** list of the app left out the mil-hwxc compile log,
+  which `xray` reads as the type `compile`. The list said those lines belong
+  to `compile-stats`, which is the Vulkan pipeline statistics only. Both
+  entries are right now. The test that compares the list with `xray` did not
+  see a type that is set by assignment; it does now, and such a log is among
+  the receipts that the app tests open.
 - `probe` had an empty line in the menu of the app. It is another name of
   `doctor`, and the menu says so.
 - Each button and input of the app outside the Tools forms has a tooltip. It
@@ -182,8 +220,8 @@
   instead of showing stale contents as if they were fresh. Building shareable
   frames no longer leaves "rendering frames…" on screen when the build fails;
   it returns to the capture.
->>>>>>> origin/main
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
+  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
 - `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
   member that is not a name, and for a number too large for a float. The
@@ -277,6 +315,11 @@
   spills with 90 real local loads/stores, and reading only the null keys lost
   the spill entirely.
 
+- `xray` printed a bandwidth that was no number as a measured one: `True GB/s`,
+  `nan GB/s` or `-3 GB/s` for the stream read of a cpu-xray receipt, and
+  `0 GB/s` or a negative rate, crossover and split for a `coreglass/bw/1`
+  probe. Such a value is now named in a flag and not reported. A `bw` receipt
+  with text in one field is no longer skipped as a whole.
 - `xray --vulkan-stats` two edge cases from the #98 review. The validation
   message quote cap is now per severity: >=10 early WARNINGs can no longer
   crowd out a later ERROR, and `audit()` cross-checks `counts.error` so an
@@ -299,6 +342,24 @@
 - The app screen for `roofline --model` and `xray --context-meter` is named
   **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
   GGUF file or safetensors directory.
+- The forms of `live` and `run` in the app failed with "Address already in use"
+  unless you typed a `--port`: the default is the port of the app. They now get a
+  free one. The form of `export --view live` asked port 8777 also when the app
+  was at another one.
+- The app keeps both receipts when you ingest two with one file name, such as
+  `before/shader.log` and `after/shader.log`. The second one replaced the first,
+  so they could not be compared. It is now `shader-2.log`.
+- A file that a command cannot read gives a reason and no Python traceback:
+  `phases` and `compare` on a missing file or on one that is no capture,
+  `eval --stream`, `xray --diff` and `xray --attest-verify`, and nine guards. The
+  guards and `eval` exit 2, as for other bad input. A traceback exits 1, which
+  for a guard means findings.
+- A guard that reads one file exits 2 when the JSON in it is a bare number, text,
+  `true`, `false` or `null`. `dequant-roofline`, `lora-fusion-break` and
+  `anec-quant` passed such a file as clean.
+- `xray --audit-weights` without `--json` ended with a traceback for a model whose
+  embedding rows are all zero.
+- `export --view live` says that no app answers, and names `--app`.
 
 ### Added
 

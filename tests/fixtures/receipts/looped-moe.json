@@ -1,0 +1,1 @@
+{"schema": "coreglass/looped-moe/v1", "model": "GLM-5.4", "k": 2, "num_experts": 4, "layers": [{"layer": 3, "loops": [{"experts": [[0, 1]]}, {"experts": [[1, 2]], "router_probs": [[0.25, 0.25, 0.25, 0.25]]}]}], "prov": "measured"}

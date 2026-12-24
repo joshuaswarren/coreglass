@@ -1,0 +1,23 @@
+----------------
+Vulkan Timings:
+OP00: 2 x 100 us = 200 us
+OP01: 2 x 99 us = 198 us
+OP02: 2 x 98 us = 196 us
+OP03: 2 x 97 us = 194 us
+OP04: 2 x 96 us = 192 us
+OP05: 2 x 95 us = 190 us
+OP06: 2 x 94 us = 188 us
+OP07: 2 x 93 us = 186 us
+OP08: 2 x 92 us = 184 us
+OP09: 2 x 91 us = 182 us
+OP10: 2 x 90 us = 180 us
+OP11: 2 x 89 us = 178 us
+OP12: 2 x 88 us = 176 us
+OP13: 2 x 87 us = 174 us
+OP14: 2 x 86 us = 172 us
+OP15: 2 x 85 us = 170 us
+OP16: 2 x 84 us = 168 us
+OP17: 2 x 83 us = 166 us
+OP18: 2 x 82 us = 164 us
+OP19: 2 x 81 us = 162 us
+Total time: 3620 us.

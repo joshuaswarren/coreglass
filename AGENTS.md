@@ -95,6 +95,9 @@ still missing.
   `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
 - Give each new option a `help=`. The Tools form shows it under the control. Give each new button and input outside the
   forms a `title`. `tests/test_gui_help.py` fails without either.
+- The page shows what the command prints. Give a new receipt type an example in `tests/fixtures/receipts`, and a new view in
+  `RENDER` a report in `views` of `tests/test_gui_output.py`. That test finds each field that the text shows and the view
+  does not.
 
 ## Review and merge rule (2026-10-10)
 

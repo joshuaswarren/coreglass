@@ -5,6 +5,7 @@ from .views import FONT_CSS
 
 CSS = """
 body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
+header.bar{flex-wrap:wrap}
 header.bar img{width:26px;height:26px;filter:drop-shadow(0 0 8px color-mix(in srgb,var(--sun-mid) 60%,transparent))}
 .pill{font:700 12px 'JetBrains Mono',monospace;letter-spacing:.12em;text-transform:uppercase;padding:4px 10px;border-radius:99px;
   border:1px solid var(--edge);color:var(--dim)}
@@ -61,13 +62,13 @@ th{color:var(--dim);font-weight:600}td.hot{color:var(--sun-top);text-shadow:0 0 
 .gallery a:hover{transform:translateY(-2px);box-shadow:0 0 0 1px var(--glow1),0 0 30px color-mix(in srgb,var(--glow1) 30%,transparent)}
 .gallery img{width:100%;display:block}.gallery .wide,.gallery>.hx{grid-column:1/-1}
 .tag.hot{color:var(--sun-top);border-color:var(--sun-top)}
-.welcome{height:100%;display:grid;place-items:center;text-align:center}
+.welcome{height:100%;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;text-align:center}
 .sun{width:240px;height:240px;margin:0 auto 26px;border-radius:50%;
   background:linear-gradient(var(--sun-top),var(--sun-mid) 55%,var(--sun-low));
   -webkit-mask:linear-gradient(#000 52%,transparent 52% 56%,#000 56% 63%,transparent 63% 68%,#000 68% 75%,transparent 75% 82%,#000 82% 87%,transparent 87%);
   mask:linear-gradient(#000 52%,transparent 52% 56%,#000 56% 63%,transparent 63% 68%,#000 68% 75%,transparent 75% 82%,#000 82% 87%,transparent 87%);
   filter:drop-shadow(0 0 40px color-mix(in srgb,var(--sun-mid) 70%,transparent))}
-.welcome .mark{font-size:44px}
+.welcome .mark{font-size:clamp(18px,calc((100vw - 412px)/10.5),44px)}
 .welcome p{color:var(--dim);font-size:17px;max-width:560px;margin:14px auto 0}
 #splash{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:var(--bg);transition:opacity .5s}
 #splash .sun{animation:rise 1.2s cubic-bezier(.2,.7,.2,1) both}
@@ -120,6 +121,7 @@ BODY = """
 <dt><kbd>r</kbd></dt><dd>run the probe: P cores, E cores, GPU matmul, LLM, ANE</dd><dt><kbd>esc</kbd></dt><dd>stop</dd>
 <dt><kbd>m</kbd></dt><dd>drop a mark on the timeline</dd><dt><kbd>f</kbd></dt><dd>full-screen the live screen</dd>
 <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>pick a capture</dd><dt><kbd>enter</kbd></dt><dd>replay it</dd>
+<dt><kbd>ctrl</kbd> <kbd>enter</kbd></dt><dd>run the form that you type in</dd>
 <dt><kbd>b</kbd></dt><dd>build shareable frames</dd><dt><kbd>space</kbd></dt><dd>mark a capture for comparison</dd>
 <dt><kbd>c</kbd></dt><dd>share a comparison: marked captures, or this run's engines</dd><dt><kbd>e</kbd></dt><dd>export the current view as an image</dd><dt><kbd>t</kbd></dt><dd>synthwave ⇄ your Omarchy theme</dd>
 <dt><kbd>h</kbd></dt><dd>re-check targets</dd><dt><kbd>x</kbd></dt><dd>refresh x-ray receipts</dd><dt><kbd>k</kbd></dt><dd>open the Hawkeye kernel matrix</dd><dt><kbd>/</kbd></dt><dd>find a command</dd><dt><kbd>?</kbd></dt><dd>this card</dd></dl></div></div>
@@ -189,6 +191,7 @@ async function compareNow(){const c=await capView();if(!c)return;const names=pic
 async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)return welcome();
   const d=await api('/api/phases?name='+encodeURIComponent(c.name)),ph=d.error?null:d;
   if(caps[ci]?.name!==c.name||screenKey!==''||st.mode!=='idle')return;  // the user went on while it loaded
+  s.scrollTop=0;
   const keys=ph?Object.keys(ph.phases[0]).filter(k=>!['phase','n'].includes(k)&&ph.phases.some(p=>p[k]!==null)):[];
   const stem=c.name.replace(/\.jsonl$/,''),r=built[c.name]||(c.built?{frames:['hero','time','bandwidth','util','flow','gaps','capture']}:null);
   s.innerHTML=`<h2>${esc(stem)}</h2><div class="sub">${esc(c.model||c.host)} · ${c.seconds||'?'} s · ${c.kind}</div>
@@ -235,8 +238,9 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f)return;if(st.mod
   const r=await api('/api/xray/report?name='+encodeURIComponent(f.name));
   if(r.error){toast(r.error);return loadXray()}
   if(xrays[xi]?.name!==f.name||st.mode!=='idle')return;  // another one was picked while it loaded
+  if(screenKey!=='xray|'+f.name)s.scrollTop=0;  // a view opens at its top: a browser may keep the place in the longer one before it
   screenKey='xray|'+f.name;
-  s.innerHTML=`<h2>${esc(f.name)}</h2><div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>
+  s.innerHTML=`<h2>${esc(f.name)}</h2>${toolTags(r)}
   <div class="actions"><button title="use this receipt as the before side of a diff" onclick="xSet('b',xi)">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button title="use this receipt as the after side of a diff" onclick="xSet('a',xi)">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
   ${xb&&xa?`<button class="primary" title="compare the two receipts, as coreglass xray --diff does" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" title="as --ci-gate: flag the diff when the worst regression row grew more than this percent of its before value" placeholder="ci-gate %" style="width:7em"><input id="xcgate" title="as --counter-gate: flag a kernel counter that got worse by more than this percent of its before value" placeholder="counter-gate %" style="width:9em">`:''}</div>
   ${reportTables(r)}`}
@@ -246,7 +250,7 @@ function xGates(){if($('#xgate')){const g=$('#xgate').value.trim(),c=$('#xcgate'
   xgates=(g?'&gate='+encodeURIComponent(g):'')+(c?'&counter_gate='+encodeURIComponent(c):'')}return xgates}
 async function diffXray(){if(!xb||!xa)return;
   const u=`/api/xray/diff?before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+xGates();
-  const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';
+  const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';s.scrollTop=0;
   s.innerHTML=`<h2>${esc(xb)} → ${esc(xa)}</h2><div class="sub">before/after diff · ${esc(d.counts.matched)} matched · ${esc(d.counts.changed)} changed · ${esc(d.counts.new)} new · ${esc(d.counts.removed)} removed</div>${diffTables(d)}`}
 // -- results: every key of a report is shown, a known one as its own table and any other by restView --------------------
 const RENDER={};
@@ -269,18 +273,21 @@ const noRows=(r,parts,why)=>parts.some(p=>(r[p]||[]).length)?'':`<div class="hx"
 function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
   ${xTable('attribution',['component','label','value','unit','share','prov','note','source'],
     (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||''),srcCell(a.src)]))}
-  ${xTable('headroom',['label','value','ceiling','unit','prov','note','source'],
-    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
-  ${xTable('compile',['target','label','value','unit','prov','note','source'],
-    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),srcCell(c.src)]))}
+  ${xTable('headroom',['label','value','ceiling','unit','factor','headroom','prov','note','source'],
+    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),withUnit(h.factor,'x'),withUnit(h.headroom_pct,'%'),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
+  ${xTable('compile',['target','label','value','unit','prov','note','tool','source'],
+    (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),esc(c.tool||''),srcCell(c.src)]))}
   ${kernelTable(r.kernels)}
   ${noRows(r,['attribution','headroom','compile','kernels'],'No measurement was read from this file. Receipt types, next to X-Ray, lists the files that can be read.')}
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));
   return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))}
+const toolTags=r=>`<div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>`;
+const withUnit=(v,unit)=>v===null||v===undefined?'–':esc(v+unit);
 const srcCell=s=>s?`<span title="${esc(s)}">${esc(String(s).split('/').pop())}</span>`:'';
 const dirTag=v=>v==='regression'||v==='worse'?`<span class="tag hot">${esc(v)}</span>`:v==='improvement'||v==='better'?`<span class="tag">${esc(v)}</span>`:esc(v||'');
+const sharePoints=v=>typeof v==='number'?esc((v>0?'+':'')+(100*v).toFixed(2)):'–';
 const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'%');
 const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
 // a counter that is a percentage moves by points, and has no percent of its own
@@ -293,14 +300,14 @@ function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
   return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
   ${cg?`<div class="why">${cg.tripped?'⛔ COUNTER GATE TRIPPED — '+esc(d.counter_gate.why):'✓ counter gate clear at '+esc(cg.threshold)+'%'}</div>`:''}
   ${xCounters(d.kernel_counters)}
-  ${xTable('deltas',['component','label','before','after','delta','delta %','direction'],
-    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),pct(r),dirTag(r.direction)]),hot(6))}
-  ${xTable('new in after',['component','label','value','unit'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||'')]))}
-  ${xTable('removed in after',['component','label','value','unit'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||'')]))}
+  ${xTable('deltas',['component','label','before','after','delta','unit','delta %','share of the total, in points','direction','prov','note'],
+    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),esc(r.unit||''),pct(r),sharePoints(r.share_delta),dirTag(r.direction),esc(r.prov||''),esc(r.note||'')]),hot(8))}
+  ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
+  ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${noRows({...d,counters:(kc||{}).rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
   ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','rows'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
-RENDER['coreglass/xray-report']=reportTables;RENDER['coreglass/xray-diff']=diffTables;
+RENDER['coreglass/xray-report']=r=>toolTags(r)+reportTables(r);RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------
 let menu=null, cards=[];
 const key=(()=>{const m=location.hash.match(/key=([\w-]+)/);if(m){sessionStorage.cgKey=m[1];history.replaceState(null,'',location.pathname)}return sessionStorage.cgKey||''})();
@@ -322,13 +329,13 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
 function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
-  if(c.fields.some(f=>f.name==='--json'))vals['--json']=true;
+  if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));
   if(opt.fields)main.sort((a,b)=>first.indexOf(a.name)-first.indexOf(b.name));
   return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name])).join('')}</div>
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
-  ${c.stdin?'<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command"></textarea></label>':''}
+  ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${esc(opt.stdin||'')}</textarea></label>`:''}
   <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;
@@ -337,7 +344,10 @@ function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields)
     else if(f.many)out[f.name]=e.value.split('\n').map(s=>s.trim()).filter(Boolean);
     else out[f.name]=e.value.trim()}
   return out}
-async function runCard(i){const c=cards[i],j=await keyed('/api/tools/run',{command:c.command,values:values(i),stdin:$(`#card${i} .stdin`)?.value||''});if(!j.error){c.job=j.id;showJob(i,j)}}
+async function runCard(i){const c=cards[i],j=await keyed('/api/tools/run',{command:c.command,values:values(i),stdin:$(`#card${i} .stdin`)?.value||''});if(!j.error){c.job=j.id;showJob(i,j);if(cards[i]===c)showEnd(i)}}
+// A key can run a form whose end is out of sight. The state and the result are below the buttons, so bring those into view.
+// The focus goes along: a browser brings the field that has it back into view.
+function showEnd(i){const a=$('#card'+i+' .actions');if(!a)return;const at=a.getBoundingClientRect();if(at.top<0||at.bottom>innerHeight){a.scrollIntoView();a.querySelector('.primary').focus({preventScroll:true})}}
 async function stopCard(i){const j=await keyed('/api/tools/stop?id='+encodeURIComponent(cards[i].job),{});if(!j.error)showJob(i,j)}
 function errorView(j){const m=j.code===2&&j.errors.match(/\berror: ([^]*)/);  // argparse prints its usage before the reason
   return m?`<div class="why joberror">${esc(m[1].trim())}</div><details class="opts"><summary>usage</summary><pre class="log">${esc(j.errors)}</pre></details>`:j.errors?`<pre class="log">${esc(j.errors)}</pre>`:''}
@@ -358,7 +368,7 @@ function renderRuns(){const now=st.runs||[];if(JSON.stringify(now)===JSON.string
 async function openRun(i){const r=runs[i];if(!r||!menu)return;if(st.mode!=='idle')return toast(inTheWay());
   const open=$('#card'+cards.findIndex(c=>c.job===r.id));if(open)return open.scrollIntoView();  // its form has what was typed
   const j=await keyed('/api/tools/job?id='+encodeURIComponent(r.id));if(j.error)return;
-  openStage('tool',()=>card(commandOf(j.command)));if(cards[0]){cards[0].job=j.id;showJob(0,j)}}
+  openStage('tool',()=>card(commandOf(j.command),{typed:true,values:j.values,stdin:j.stdin}));if(cards[0]){cards[0].job=j.id;showJob(0,j)}}
 function openStage(k,html){if(st.mode!=='idle')return toast(inTheWay());screenKey=k;cards=[];$('#stage').innerHTML=html();$('#stage').scrollTop=0}
 const commandOf=n=>menu.groups.flatMap(g=>g.commands).find(c=>c.command===n);
 function showTool(g,c){openStage('tool',()=>card(menu.groups[g].commands[c]))}
@@ -376,7 +386,7 @@ function renderHawkeyes(){$('#hawkeyes').innerHTML=hk&&hk.chips.length?hk.chips.
   <div><span class="tag">${n} cells</span>${bad?`<span class="tag hot">${bad} problems</span>`:''}</div></div>`}).join('')
   :'<div class="hx">Hawkeye matrix unavailable.</div>'}
 const hShort=s=>(s||'').replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
-async function showHawkeye(){const s=$('#stage');if(!hk)return;if(st.mode!=='idle')return toast(inTheWay());screenKey='hawkeye';
+async function showHawkeye(){const s=$('#stage');if(!hk)return;if(st.mode!=='idle')return toast(inTheWay());screenKey='hawkeye';s.scrollTop=0;
   if(!hkc){const c=hk.chips[hki];
     if(!c){s.innerHTML=`<h2>Hawkeye kernel matrix</h2><div class="sub">A naive and an optimized kernel for each chip and strategy. Click a cell for its kernels and its check.</div>${hkMatrixTable()}`;return}
     s.innerHTML=`<h2>${esc(c.name)}</h2><div class="sub">${esc(c.id)} · ${esc(c.vendor)} · ${esc(c.language)} · ${esc(c.backend)} — ${esc(c.notes||'')}</div>
@@ -411,12 +421,12 @@ async function hawkeyeCheck(){const p=$('#hkpath')?.value?.trim();if(!hkc)return
   el.innerHTML=`<div class="${r.verdict==='pass'?'':'why'}" style="font-size:16px">${esc(r.verdict.toUpperCase())} — speedup ${r.speedup===null||r.speedup===undefined?'–':esc(+(+r.speedup).toFixed(3)+'x')} (expected ≥ ${esc(r.expected_gain_min)}x)</div>
   ${xTable('metrics',['metric','op','want','got','ok'],(r.checks||[]).map(c=>[esc(c.metric),esc(c.op),esc(c.want),c.got===null||c.got===undefined?'–':esc(c.got),c.ok?'ok':'FAIL']))}
   ${(r.problems||[]).map(pr=>`<div class="why">${esc(pr)}</div>`).join('')}`}
-function welcome(){screenKey='';$('#stage').innerHTML=`<div class="welcome"><div><div class="sun"></div><div class="mark">Coreglass</div>
+function welcome(){screenKey='';$('#stage').scrollTop=0;$('#stage').innerHTML=`<div class="welcome"><div><div class="sun"></div><div class="mark">Coreglass</div>
   <p>See where local inference loses speed on Apple Silicon under Linux.<br>Pick a target with <kbd>1</kbd>–<kbd>9</kbd>, then <kbd>l</kbd> to watch it live or <kbd>r</kbd> to run the probe.</p></div></div>`}
 function stage(){const s=$('#stage'),key=st.mode+'|'+st.target;
   if(st.mode==='idle'){if(/^(live|run|replay)\|/.test(screenKey)){screenKey='';loadCaps().then(()=>{ci=caps.findIndex(c=>c.name===st.capture);if(ci<0)ci=0;renderCaps();showCap()})}
     else if(!s.innerHTML)welcome();return}
-  if(key!==screenKey){screenKey=key;s.innerHTML=`<div class="stagebar"><span class="t">${esc({live:'Live',run:'Probe',replay:'Replay'}[st.mode])} · ${esc(st.target)}</span>
+  if(key!==screenKey){screenKey=key;s.scrollTop=0;s.innerHTML=`<div class="stagebar"><span class="t">${esc({live:'Live',run:'Probe',replay:'Replay'}[st.mode])} · ${esc(st.target)}</span>
     <span class="sp"></span><button title="put a mark on the timeline of the capture" onclick="mark()">Mark<kbd>m</kbd></button><button title="show the dashboard on the full screen" onclick="$('.screen').requestFullscreen()">Full screen<kbd>f</kbd></button>
     <button class="primary" title="end the live view, the probe or the replay" onclick="stop()">Stop<kbd>esc</kbd></button></div><iframe class="screen" src="/live?embed=1&k=${Date.now()}"></iframe><pre class="log"></pre>`}
   const lg=s.querySelector('.log');if(lg)lg.textContent=(st.log||[]).join('\n')}
@@ -430,7 +440,10 @@ async function poll(){const now=await api('/api/state'),pill=$('#status');
   if(st.error&&st.error!==poll._err){poll._err=st.error;toast(st.error)}stage()}
 function toggleTheme(){post('/api/theme?name='+(st.theme==='omarchy'?'synthwave':'omarchy')).then(()=>location.reload())}
 function toggleHelp(){$('#help').hidden=!$('#help').hidden}
-document.addEventListener('keydown',e=>{const act=e.target.closest&&e.target.closest('[role="button"]');
+document.addEventListener('keydown',e=>{
+  // Enter alone is a new line in some fields, and picks a file name in others
+  if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){const form=e.target.closest&&e.target.closest('form.card');if(form){e.preventDefault();form.requestSubmit()}return}
+  const act=e.target.closest&&e.target.closest('[role="button"]');
   if(act&&e.target===act&&(e.key==='Enter'||e.key===' ')){e.preventDefault();act.click();return}
   if(e.target.closest('input,textarea,select,summary')||(e.target.closest('button')&&(e.key==='Enter'||e.key===' '))||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;
   if($('#splash')&&!$('#splash').classList.contains('gone'))return $('#splash').classList.add('gone');

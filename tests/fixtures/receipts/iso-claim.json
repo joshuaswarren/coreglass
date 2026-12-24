@@ -1,0 +1,1 @@
+{"schema": "coreglass/iso-claim/v1", "baseline": {"tokens": 64, "wall_s": "1.0"}, "candidate": {"tokens": 64, "wall_s": 0.9}, "speedup": 1.8}
