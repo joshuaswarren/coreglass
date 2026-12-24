@@ -23,6 +23,31 @@ import test_gui_parity as gui
 from coreglass import app_screens, app_tools, apppage, theme
 from coreglass.__main__ import build_parser
 
+class Exclusive(unittest.TestCase):
+    """Two options of one mutually exclusive group are refused when the form is translated, with both names in the reason."""
+
+    def test_a_pair_from_one_group_is_refused_with_both_names(self):
+        parser = build_parser()
+        with self.assertRaises(ValueError) as up:
+            app_tools.argv(parser, "ledger run", {"--stack": "big", "--cells-only": True})
+        self.assertIn("--stack", str(up.exception))
+        self.assertIn("--cells-only", str(up.exception))
+        self.assertIn("ledger run", str(up.exception))
+
+    def test_either_side_of_the_group_alone_still_translates(self):
+        parser = build_parser()
+        args = parser.parse_args(app_tools.argv(parser, "ledger run", {"--stack": "big"}))
+        self.assertEqual(args.stack, ["big"])
+        args = parser.parse_args(app_tools.argv(parser, "ledger run", {"--cells-only": True}))
+        self.assertTrue(args.cells_only)
+
+    def test_an_empty_field_does_not_count_as_a_side(self):
+        parser = build_parser()
+        args = parser.parse_args(app_tools.argv(parser, "ledger run", {"--stack": "", "--cells-only": True}))
+        self.assertTrue(args.cells_only)
+        args = parser.parse_args(app_tools.argv(parser, "ledger run", {"--stack": "big", "--cells-only": False}))
+        self.assertEqual(args.stack, ["big"])
+
 # In CI a missing Node is a failure. A check that skips itself there would guard nothing.
 needs_node = unittest.skipUnless(shutil.which("node") or os.environ.get("CI"), "node runs the script of the page")
 
