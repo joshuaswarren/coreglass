@@ -43,12 +43,19 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
 | Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
+| Does the attention backward pass hold a full score matrix, and does a batch slice get the gradient its copy gets? | `coreglass attn-grad receipt.json` (`--tol X` allows X times the copy's largest gradient; exit 1 on findings, also when the lengths are too short to tell or no view starts past 0) |
+| Does each stream decode the same in a mixed batch as alone, across joins and leaves? | `coreglass batch-parity receipt.json` (`--tol-nats X` gates logprobs; exit 1 on findings, also when no join or no leave was crossed) |
+| Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger), `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors), `coreglass requant-audit exl3-dir` (EXL3 bits against their labels), or either with `--before earlier-copy` (exit 1 on findings) |
 | Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
 | matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |
 | Does a kernel's isolated win show in the whole decode? | `coreglass race-diverge kernel.json decode.json --share F` (two `abab` receipts) |
 | Cost of one GPU stage from runs that repeat it 5 times | `coreglass stage-repeat stages.json` |
 | Buffer placement against L2/SLC sets; L2 eviction policies in ncu output or PTX | `coreglass cache-place FILE` (`.json`, `.csv`, `.ptx`) |
+| How many drafts can one self-speculative verify-and-draft pass carry (M, requests, context)? | `coreglass fused-pass report SWEEP.json` (`run --cmd CMD --out SWEEP.json` measures one, `model MODEL --device GPU` gives floors without a GPU) |
+| Attempts solved within a token budget, and does the task subset change who leads? | `coreglass budget-cdf attempts.json` (`--budget TOKENS`; exit 1 on findings) |
+| Does a compressed model's mean score hide a loss on hard reasoning? | `coreglass hard-strata scores.json` (`--floor F`; exit 1 on findings) |
+| Did an export drop the MTP head? (headers only) | `coreglass mtp-audit <model-dir or file.gguf> --parent <original>` (exit 1 on findings) |
 | Find a missing barrier with random thread delays | `coreglass jitter-race --cmd CMD --control CMD_WITHOUT_BARRIER` |
 | Tests | `python3 -m unittest discover -s tests` |
 
@@ -81,6 +88,8 @@ still missing.
   committed images are built with `--anonymize`.
 - To light up per-engine busy time, a driver exports `agx_stats` or `ane_stats` per the
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
+- The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
+  `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
 
 ## Review and merge rule (2026-10-10)
 

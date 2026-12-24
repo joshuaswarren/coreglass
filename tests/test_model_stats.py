@@ -222,6 +222,60 @@ class SafetensorsStats(unittest.TestCase):
                 model_stats.model_stats(Path(tmp))
 
 
+# shapes of Qwen3.8-27B, whose config.json nests the language model
+GDN = {"model_type": "qwen3_5_text", "num_hidden_layers": 64, "num_attention_heads": 24, "num_key_value_heads": 4,
+       "head_dim": 256, "hidden_size": 5120, "linear_num_key_heads": 16, "linear_num_value_heads": 48,
+       "linear_key_head_dim": 128, "linear_value_head_dim": 128, "linear_conv_kernel_dim": 4, "mamba_ssm_dtype": "float32",
+       "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 16}
+
+
+class HybridStats(unittest.TestCase):
+    """Gated DeltaNet hybrids: a recurrent layer keeps a state of fixed size, not a KV cache."""
+
+    def stats(self, config):
+        with TemporaryDirectory() as tmp:
+            root = SafetensorsStats().make_model(tmp)
+            (root / "config.json").write_text(json.dumps(config))
+            return model_stats.model_stats(root)
+
+    def test_nested_config_counts_kv_for_attention_layers_only(self):
+        stats = self.stats({"model_type": "qwen3_5", "text_config": GDN})
+        self.assertEqual(stats["kv_bytes_per_token"], 2 * 16 * 4 * 256 * 2)
+        # a layer: 48 x 128 x 128 F32 and 3 steps of 2 x 16 x 128 + 48 x 128 inputs in 16 bits
+        self.assertEqual(stats["recurrent"], {"layers": 48, "state_bytes": 48 * (786432 * 4 + 30720 * 2)})
+
+    def test_interval_instead_of_layer_types(self):
+        flat = {**GDN, "num_hidden_layers": 48, "full_attention_interval": 4}
+        del flat["layer_types"], flat["mamba_ssm_dtype"]
+        stats = self.stats(flat)
+        self.assertEqual(stats["recurrent"], {"layers": 36, "state_bytes": 36 * (786432 + 30720) * 2})
+        self.assertEqual(stats["kv_bytes_per_token"], 2 * 12 * 4 * 256 * 2)
+
+    def test_a_state_of_unknown_size_is_unmodeled(self):
+        stats = self.stats({k: v for k, v in GDN.items() if not k.startswith("linear_")})
+        self.assertEqual(stats["recurrent"], {"layers": 48, "state_bytes": None})
+        self.assertTrue(any("recurrent state size" in u for u in stats["unmodeled"]))
+
+    def test_gguf_header(self):
+        # the ssm keys of a published Qwen3.5-9B GGUF
+        md = {"general.architecture": (8, "qwen35"), "qwen35.block_count": (4, 32), "qwen35.attention.head_count": (4, 16),
+              "qwen35.attention.head_count_kv": (4, 4), "qwen35.attention.key_length": (4, 256),
+              "qwen35.full_attention_interval": (4, 4), "qwen35.ssm.conv_kernel": (4, 4), "qwen35.ssm.state_size": (4, 128),
+              "qwen35.ssm.group_count": (4, 16), "qwen35.ssm.time_step_rank": (4, 32), "qwen35.ssm.inner_size": (4, 4096)}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.gguf"
+            path.write_bytes(make_gguf(md, [("blk.0.ffn_down.weight", (8, 8), 1)]))
+            stats = model_stats.model_stats(path)
+        self.assertEqual(stats["kv_bytes_per_token"], 2 * 8 * 4 * 256 * 2)
+        self.assertEqual(stats["recurrent"], {"layers": 24, "state_bytes": 24 * (32 * 128 * 128 + 8192 * 3) * 4})
+
+    def test_other_models_have_no_recurrent_block(self):
+        with TemporaryDirectory() as tmp:
+            stats = model_stats.model_stats(SafetensorsStats().make_model(tmp))
+        self.assertNotIn("recurrent", stats)
+        self.assertEqual(stats["expert_bytes"], 128)
+
+
 class ModelBounds(unittest.TestCase):
     profile = {"name": "Test GPU", "F": 2e12, "BW": 100e9}
 

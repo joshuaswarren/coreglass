@@ -4,12 +4,45 @@
 
 ### Added
 
+- The app has a **Token budget** screen for `budget-cdf`. It draws the solve
+  curves of both models and shows each sign flip above them, also a flip in the
+  token costs, which has no row in the table.
+- The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
+  `requant-audit`, with every option of each. A report starts with its findings
+  in words. The tables mark the sweep that holds a score matrix, the gradient
+  that differs, the stream with its first difference and where it fell, the
+  tensor on a coarse lattice, and the sealed unit that changed. A declared
+  requantization is shown and not marked. It replaces the screen "Attention
+  gradient and batch parity".
+- `attn-grad` reads the peak memory of an attention backward pass at a short and
+  a long length and says whether the pass holds a full score matrix, and how many
+  at least. It compares the gradient of each batch slice with the gradient of a
+  copy of the same values, and names the other slice whose gradient the view
+  got. It refuses a sweep too short to tell and a receipt in which no view
+  starts past the first element of its buffer.
 - `attunekv` works out an AttuneKV handoff (arXiv:2612.37607) on a recorded event
   or a toy cache: which transferred message positions one receiver token says to
   recompute and to keep, how far the eviction moves that token's attention
   output, the bytes kept and the tokens forwarded. It predicts no latency.
   `xray` reads its receipts and events, and the measured handoffs of
   neuralsplice's `tools/attune_hf.py`.
+- `batch-parity` compares each stream of a mixed batch with its solo run, token
+  by token, and says whether the first difference is where a stream joined or
+  left, in a steady batch, or with the stream alone. It refuses a receipt in
+  which no stream decoded across a join and a leave.
+- `requant-audit` finds quantized codes that were written twice with no record:
+  codes on a lattice that fewer bits leave, empty and uneven codes after a
+  rescale, and sealed KV pages or tensors whose format, scale or digest changed
+  between checkpoints. It reads receipts and the Q8_0 tensors of a GGUF file, and
+  `--resident-bytes` compares the weights an engine holds with the file.
+- `requant-audit` reads more model files. In GGUF it reads Q4_K, IQ4_XS and
+  IQ4_NL tensors as well as Q8_0: it finds Q8_0 codes that came from Q4_K or
+  from the IQ4 table, which it names, and Q4_K or IQ4 codes that came from 2 or
+  3 bits. In safetensors it reads the bits of each EXL3 trellis from its shape
+  and compares them with `quantization_config.json` and `config.json`.
+  `--before` compares every tensor with an earlier copy of the file, by type,
+  shape and SHA-256, which also shows a rewrite at the same width. `--blocks`
+  now counts blocks of 32 codes for every type.
 - `msl-lint` finds threadgroup memory that Metal source writes again while other
   threads still read it, and kernels that use more than 16 KiB of it.
 - `metal-nax` lists the operand types of every `matmul2d` module, with int8 to int32
@@ -18,7 +51,21 @@
 - `race-diverge` compares a kernel's isolated gain with the whole decode.
 - `stage-repeat` gives the cost of one GPU stage from runs that repeat it.
 - `cache-place` judges buffer placement searches and reads L2 eviction policies.
+- `xray` reads the op timings of llama.cpp's Vulkan backend (`GGML_VK_PERF_LOGGER=1`):
+  GPU time per op, GFLOP/s and GB/s per matmul shape, and the fixed cost of a dispatch.
 - `jitter-race` looks for a missing barrier with random thread delays.
+- `fused-pass` profiles self-speculative passes that verify and draft at once
+  (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
+  requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
+  floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `budget-cdf` compares the attempts that two models solve within a token budget, and
+  reports when a task subset changes which model leads.
+- `hard-strata` compares a compressed model with its original on each stratum of
+  benchmarks, and reports a loss on hard reasoning that the overall mean hides,
+  scores at chance, and benchmarks left out of the comparison.
+- `mtp-audit` finds a multi-token-prediction head that an export dropped, in
+  safetensors and GGUF. `--parent` also finds one that was removed together with
+  its config entry, and gives the size ratio with MTP left out on both sides.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
@@ -28,6 +75,9 @@
   A shader whose driver reports no spill counter no longer counts as spill-free.
 - `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
   reads the clock level and CPU boost gauges in `ane_stats`.
+- `xray` reads the decode A/B logs of omarchy-mlx (`decode_steady.py`): ms, dispatches
+  and submissions per token of each arm. It flags runs that other work slowed, and
+  says so when they change which arm wins.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
   prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
@@ -56,6 +106,9 @@
   `waterfall` list (40 time slices per kernel), checked by `--validate`.
 - `xray --context-meter MODEL [--context N] [--memory-gb GIB]`: weights plus KV
   cache against memory, and the largest context that fits.
+- The app has a form for every command and option (**Tools**, `/`), screens for shader
+  counters, attention gradients and batch parity, and cost, and a list of the receipt
+  types. A test fails when the CLI has something that the app lacks.
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
@@ -78,10 +131,37 @@
   malformed trace. They now report it, and byte counts or timers that cannot be.
 - `eval` names each malformed or unusable headroom row instead of stopping or
   leaving it out.
+- `budget-cdf` no longer reports a sign flip for two equal token costs that
+  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
+  and 0.4.
+- `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
+  member that is not a name, and for a number too large for a float. The
+  second fix also covers `stage-repeat` and the other commands that share the
+  number check. Exit 1 means a finding.
+- The app's X-Ray diff has the counter gate of `xray --diff --counter-gate`,
+  next to its ci-gate, and a table of the kernel counters that moved. A shader
+  whose registers grew from 49 to 71 is a removed row and a new one, which the
+  ci-gate leaves out: the app said "gate clear" for a diff the CLI fails with
+  exit 3. `coreglass export --view diff` takes `--counter-gate` too. The CLI,
+  the app and the exported image give the reason in the same sentence.
+- The export of an X-Ray diff in the app has the gates of the diff. It read them
+  from boxes that the diff had taken the place of, so the image of a failed gate
+  did not say so.
+- `xray` flags a `memory_probe` that is text, a number or a list instead of
+  crashing the whole parse with an `AttributeError`; its rows are simply
+  absent.
 - `xray` skipped every `ane_timeline` dump of current omarchy-ane drivers as an
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `xray` showed nothing for a real cuda-xray wall receipt, because it looked for field
+  names that cuda-xray does not write.
+- `xray` shows the DRAM roofline gap of each kernel in a cuda-xray profile and the SSD
+  read bandwidth of a metal-xray stream report. It left both out.
+- `xray` reads the H18G ANEP packages of mil-hwx-compiler.
+- `xray` showed a missing time or register count in CUDA and Metal receipts as a
+  measured 0. It is now listed as unknown, and so are NaN and infinite values.
+- `xray` skipped a whole llama.cpp perf log when one matmul in it took 0 us.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
@@ -90,10 +170,18 @@
   Perfetto exports. `gpu.wait*` and `gpu.idle` no longer count as GPU busy.
 - `xray` on a metal-xray stream report names each variant of a Metal 4 kernel by
   its function constants when the kernel appears more than once.
+- In the app, an X-Ray report closed by itself within a second, and a diff left out the
+  kernel counters and the values of new and removed rows. The name of a capture could
+  run as code when its report was opened. A target that is offline no longer starts a
+  live view, and a receipt that is gone gives a message.
 - `xray --context-meter` on macOS used total RAM as the limit unless
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
   (107.5 of 128 GiB on an M1 Ultra).
+- `xray --context-meter` and `roofline --model` counted a KV cache for the
+  recurrent layers of Gated DeltaNet hybrids too, 4 times the real size for
+  Qwen3-Next, and found none in configs that nest the language model (Qwen3.5,
+  Qwen3.8). Only attention layers count now.
 - `xray` three counter/provenance defects the new schema validator found in the
   target parsers. A `cuobjdump --dump-sass`-only receipt no longer emits a
   fabricated `0 registers` row (the register count is now an evidence unknown,
@@ -114,6 +202,13 @@
   instead of being stolen by the Wave32/Wave64 mode test that ran first
   (exact-key match, plural keys fall through to the stat map).
 
+- `xray --audit-gguf` knows NVFP4, Q1_0, Q2_0, F8_E4M3 and PTQ1_0. It gave a file of
+  NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
+  mixed file. A type it does not know is now a warning, and such a file is not
+  ranked against others. `requant-audit --resident-bytes` accepts these types too.
+- `xray` reads shader-db lines with a name in front, such as `-- lse_base: CS shader:`
+  or `shaderdb nt k4s8 CS shader:`, and names the shader by it. It skipped such a log
+  as an unrecognized receipt.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing

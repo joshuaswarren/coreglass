@@ -330,6 +330,40 @@ class Parse(unittest.TestCase):
         self.assertEqual(len(amdahl), 2)
         self.assertEqual(amdahl[0]["prov"], "modeled")
 
+    def test_cpu_xray_memory_probe_that_is_no_object_is_flagged(self):
+        # a probe that crashed into a text, a number or a list used to crash the whole parse
+        # with AttributeError; now it is flagged and its rows are simply absent.
+        for bad in (["not", "a", "dict"], "62.4 GB/s", 62.4):
+            doc = dict(CPU_XRAY, memory_probe=bad)
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", doc))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertTrue(any("memory probe" in f for f in rec["flags"]))
+
+    def test_cpu_xray_memory_probe_absent_stays_silent(self):
+        # a receipt without a memory_probe at all says nothing about one
+        probe = dict(CPU_XRAY["memory_probe"])
+        del probe["stream_read_gbs"]
+        doc = dict(CPU_XRAY, memory_probe=probe)
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "cpu.json", doc))
+        self.assertNotIn("memory probe", " ".join(rec["flags"]))
+
+    def test_shaderdb_lines_with_a_name_in_front(self):
+        """Scripts of omarchy-mlx receipts write these. The name is the shader's, so --diff can match it."""
+        agx = "CS shader: {} instrs, {} alu, 4292 code size, {} gprs, 78 uniforms, 0 scratch, 1024 threads, 9 loops, 0:0 spills:fills"
+        xe = "CS SIMD16 shader: 1234 instructions. 2 loops. 5678 cycles. 0:0 spills:fills, 17 sends. GRF registers: 96."
+        rows = xray.parse_shaderdb_text("\n".join([
+            "-- lse_base: " + agx.format(630, 410, 49), "-- arg2_chunk " + agx.format(479, 363, 77), "shaderdb nt k4s8 " + agx.format(594, 410, 155),
+            "-- xe one: " + xe, agx.format(100, 90, 20), "MESA: info: " + agx.format(1, 1, 1), "-- a note about the CS shader"]), "x.log")
+        self.assertEqual([(r["stage"], r["isa"], r["fields"].get("gprs")) for r in rows],
+                         [("lse_base", "agx", 49), ("arg2_chunk", "agx", 77), ("nt k4s8", "agx", 155), ("xe one", "intel", None), ("CS", "agx", 20)])
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = (xray.ingest([write(tmp, f"{n}.log", f"-- lse_base: {agx.format(i, 410, g)}\n-- lse_comb: {agx.format(174, 72, 17)}\n")])
+                             for n, i, g in (("a", 630, 49), ("b", 600, 71)))
+            text = json.dumps(xray.diff(before, after))
+        self.assertIn("lse_base", text)
+
     def test_shaderdb_spills_and_gprs(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "shaderdb.log", SHADERDB_TEXT)
@@ -1230,7 +1264,7 @@ class Malformed(unittest.TestCase):
         self.assertEqual((rec["kind"], rec["meta"]["chip"], rec["attribution"], rec["timeline"]),
                          ("profile", "rtx_5090", [], []))
         rec = parsed({**CUDA_PROFILE, "timeline": {"top_kernels": [None, {"short_name": "k", "total_us": None}]}})
-        self.assertEqual([(a["label"], a["value"]) for a in rec["attribution"]], [("k", 0.0)])
+        self.assertEqual((rec["attribution"], rec["evidence"]["unknowns"][0]["values"]), ([], ["k"]))
 
     def test_a_null_program_entry_is_ignored(self):
         plan = parsed({**HWXC_PLAN, "programs": [None, HWXC_PLAN["programs"][1]]})
