@@ -823,12 +823,46 @@ def _race_parsers(sub):
 
 _GUARD_JSON = "print the verdict and the findings as JSON"
 OBJECT_GUARDS = {"vulkan-ts", "gdn-split", "spark-sync", "affine-scale"}  # they read one JSON object. The others also take a list
+# Without one of these there is nothing to judge, and these guards said "clean". The others report it as a finding.
+GUARD_READS = {"dflash-copy": {"events"}, "moe-war": {"events"}, "vulkan-ts": {"query_pool_size", "queries", "timestamps"}}
 _HAWKEYE_CHIP = f"chip of the cell: {', '.join(hawkeye.chip_ids())}"
 _HAWKEYE_STRATEGY = f"strategy of the cell: {', '.join(hawkeye.strategy_ids())}"
 
 
+def _sources(paths, suffixes, parser):
+    """The files to scan: each file that is named, and those with one of `suffixes` in each folder."""
+    found = []
+    for p in map(Path, paths):
+        if p.is_dir():
+            found += [f for f in sorted(p.rglob("*")) if f.suffix in suffixes]
+        elif p.is_file():
+            found.append(p)
+        else:
+            parser.error(f"no such file: {p}")
+    if not found:  # "clean" would say that something was checked
+        parser.error(f"nothing to check: no {', '.join(suffixes)} file in {', '.join(map(str, paths))}")
+    return found
+
+
 def _guard_cmd(args, parser):
-    """coreglass guard <check> — Workbook #75/#76 integrity guards."""
+    """coreglass guard <check>: exit 1 is a finding, and exit 2 is a file that the guard cannot judge."""
+    try:
+        findings = _guard_findings(args, parser)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        parser.error(f"{args.path if 'path' in args else ', '.join(args.paths)}: not what guard {args.guard_cmd} reads "
+                     f"({type(exc).__name__}: {exc})")
+    if args.json:
+        print(json.dumps({"kind": args.guard_cmd, "ok": not findings,
+                          "findings": findings}, indent=1))
+    elif findings:
+        for f in findings:
+            print(f"FAIL {f}")
+    else:
+        print(f"{args.guard_cmd}: clean")
+    raise SystemExit(1 if findings else 0)
+
+
+def _guard_findings(args, parser):
     findings = []
     if args.guard_cmd == "recompiles":
         code_objects = []
@@ -859,16 +893,7 @@ def _guard_cmd(args, parser):
                            for r in code_objects]}
             Path(args.emit).write_text(json.dumps(receipt, indent=1))
     elif args.guard_cmd == "ptx":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._PTX_SRC_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._PTX_SRC_EXT, parser)
         records = []
         for f in scanned:
             text = f.read_text(errors="replace")
@@ -906,50 +931,25 @@ def _guard_cmd(args, parser):
             samples = d
         else:
             samples = [mac_thermal.parse_probe(text)]
+        if not any(s.get(key) not in (None, []) for s in samples if isinstance(s, dict) for key in mac_thermal.EVIDENCE):
+            parser.error(f"{args.path}: nothing to check: no sample has {', '.join(mac_thermal.EVIDENCE)}")
         findings += mac_thermal.analyze(samples)
     elif args.guard_cmd == "sycl-prof":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._SYCL_SRC_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._SYCL_SRC_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.sycl_profiling_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
     elif args.guard_cmd == "cuda-barrier":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._CUDA_BARRIER_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._CUDA_BARRIER_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.cuda_barrier_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
     elif args.guard_cmd == "nan":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._NAN_KERNEL_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._NAN_KERNEL_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.nan_static_guard(text, str(f)):
@@ -978,6 +978,8 @@ def _guard_cmd(args, parser):
         if not isinstance(d, dict) and (not isinstance(d, list) or args.guard_cmd in OBJECT_GUARDS):
             parser.error(f"{args.path}: expected a JSON object{'' if args.guard_cmd in OBJECT_GUARDS else ' or list'}, "
                          f"got {type(d).__name__}")
+        if isinstance(d, dict) and (keys := GUARD_READS.get(args.guard_cmd)) and not keys & d.keys():
+            parser.error(f"{args.path}: nothing to check: it has no {' or '.join(sorted(keys))}")
         if args.guard_cmd == "iso":
             _ok, reasons = guards.iso_token_guard(d)
         elif args.guard_cmd == "spec-cliff":
@@ -1028,15 +1030,7 @@ def _guard_cmd(args, parser):
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
-    if args.json:
-        print(json.dumps({"kind": args.guard_cmd, "ok": not findings,
-                          "findings": findings}, indent=1))
-    elif findings:
-        for f in findings:
-            print(f"FAIL {f}")
-    else:
-        print(f"{args.guard_cmd}: clean")
-    raise SystemExit(1 if findings else 0)
+    return findings
 
 
 def _parity_cmd(args, parser):
@@ -1044,10 +1038,10 @@ def _parity_cmd(args, parser):
     try:
         report = parity.logprob_parity(args.generator, args.trainer,
                                        tol_nats=args.tol_nats)
-    except (OSError, KeyError, ValueError) as e:
+    except (OSError, KeyError, TypeError, ValueError) as e:
         parser.error(f"{e}")
     if args.json:
-        print(json.dumps(report, indent=1))
+        print(json.dumps(parity.strict(report), indent=1, allow_nan=False))
     elif report["ok"]:
         print(f"{args.parity_cmd}: parity")
     else:
@@ -2214,7 +2208,19 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    args.fn(args)
+    try:
+        args.fn(args)
+    except RecursionError:
+        why = "the input is nested too deep to read"
+    except OSError as exc:
+        if exc.filename is None:  # no file is at fault
+            raise
+        why = str(exc)
+    else:
+        return
+    # A traceback ends with exit 1, and from a check that means a finding.
+    print(f"coreglass: error: {why}", file=sys.stderr)
+    raise SystemExit(2)
 
 
 if __name__ == "__main__":

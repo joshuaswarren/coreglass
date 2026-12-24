@@ -535,6 +535,9 @@ coreglass guard staging-reset receipt.json   # Workbook #218
 coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
 
+A guard exits 0 when it is clean, 1 on a finding, and 2 when it cannot judge: a file that it cannot read, a receipt without
+the fields that it checks, or folders without a source file.
+
 - `guard recompiles` is the torch.compile integer-attribute recompile-storm detector. On `.py` source it
   flags `self.<attr> <cmp> <int>` inside `torch.compile`'d functions and `nn.Module` methods — dynamo
   specializes on the attribute value, so each distinct int costs a recompile (the `self.layer_idx == 0`

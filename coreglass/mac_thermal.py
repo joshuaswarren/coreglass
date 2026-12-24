@@ -43,6 +43,8 @@ _KEY = {"cpu_scheduler_limit": "cpu_scheduler_limit",
         "ac_watts": "ac_watts",
         "battery_watts": "battery_watts",
         "gpu_util": "gpu_util"}
+# What `analyze` judges. A thermal state alone says nothing about a throttle that hides behind it.
+EVIDENCE = ("cpu_speed_limit", "cpu_scheduler_limit", "thermlog", "power_source", "ac_watts", "gpu_mhz")
 _CLOCK_KEY = re.compile(r'"?([a-z_ ]*(?:clock|mhz|hz)[a-z_ ]*)"?=([0-9.]+)', re.I)
 _THERMLOG_ROW = re.compile(
     r"^(\d{2}/\d{2}/\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})\s+(\d+)\s+(\d+)\s+(\d+)")
