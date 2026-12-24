@@ -247,6 +247,12 @@
 - X-Ray validates its own AttuneKV, handoff, MoE, Coda and KV checkpoint reports
   without treating GPU identifiers as numeric counters. An edited report that
   cannot render now shows a diagnostic instead of leaving a different report on screen.
+- `hard-strata` called a stratum that keeps exactly its floor "BELOW FLOOR", with
+  exit 1: hard scores of 20.1 and 22.9 against 33.4 and 5.3 keep 90%, and under a
+  floor of 90% the line read `keeps  90.0%  BELOW FLOOR`. A stratum with the same
+  mean in both arms (10.1 and 16.6 against 12.7 and 14.0) was `reversed`, "trails
+  it by 0.0". The means were summed in binary floating point, where 20.1 + 22.9 is
+  42.99999999999999. They are worked out on the scores as they are written now.
 - The **Receipt types** screen of the app named `guard recompiles --json`,
   `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
   makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses

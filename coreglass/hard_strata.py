@@ -7,10 +7,15 @@ Qwen3.5-35B-A3B keeps 83% of its teacher's mean over nine benchmarks, but 44% on
 This compares each stratum of benchmarks with the whole set. A stratum's score is the plain mean of its benchmarks, and
 retention is the candidate's mean over the base's, as papers report them. The strata come from the input: a stratum
 chosen by looking at the candidate's scores proves nothing.
+
+The means, their difference and the retention are worked out on the scores as they are written, in exact fractions.
+In binary floating point 20.1 + 22.9 is 42.99999999999999 and not 43, so a stratum that keeps exactly 90% of its base
+had a retention of 0.8999999999999999: it was printed as "keeps 90.0%  BELOW FLOOR" under a floor of 90%, with exit 1.
 """
 
 import json
 import math
+from fractions import Fraction
 from pathlib import Path
 
 from .repeatability import Z95, _number
@@ -79,17 +84,24 @@ def _variance(score, samples):
     return share * (1 - share) / (samples + 2)
 
 
-def _compare(rows, base, arm):
+def _exact(number):
+    """The number as it is written: repr is the shortest decimal that reads back as this float."""
+    return Fraction(repr(float(number)))
+
+
+def _compare(rows, base, arm, floor):
     count = len(rows)
-    before, after = (sum(row["scores"][a] for row in rows) / count for a in (base, arm))
+    before, after = (sum(_exact(row["scores"][a]) for row in rows) / count for a in (base, arm))
+    delta, retention = float(after - before), after / before if before else None
     ci = None
     if all(row["samples"] for row in rows):
         # The arms answered the same questions, so treating them as independent makes this interval too wide, not too narrow.
         half = 100 * Z95 / count * math.sqrt(sum(_variance(row["scores"][a], row["samples"])
                                                  for row in rows for a in (base, arm)))
-        ci = [after - before - half, after - before + half]
-    return {"benchmarks": count, "base": before, "candidate": after, "delta": after - before, "ci95": ci,
-            "retention": after / before if before else None}
+        ci = [delta - half, delta + half]
+    return {"benchmarks": count, "base": float(before), "candidate": float(after), "delta": delta, "ci95": ci,
+            "retention": None if retention is None else float(retention),
+            "below_floor": retention is not None and retention < _exact(floor)}
 
 
 def analyze(doc, floor=None, prov="measured"):
@@ -118,10 +130,9 @@ def analyze(doc, floor=None, prov="measured"):
                     "comparison; a benchmark that is left out can hide a loss")
         scored = [row for row in rows if row not in lost]
         sets = {ALL: scored, **{name: [row for row in scored if row["stratum"] == name] for name in strata}}
-        results = {name: _compare(members, base, arm) for name, members in sets.items() if members}
+        results = {name: _compare(members, base, arm, floor) for name, members in sets.items() if members}
         whole = results.get(ALL)
         for name, r in results.items():
-            r["below_floor"] = r["retention"] is not None and r["retention"] < floor
             out.append({"arm": arm, "set": name, **r})
             unsure = ""
             if r["ci95"] and r["ci95"][1] >= 0:
