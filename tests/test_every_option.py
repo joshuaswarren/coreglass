@@ -389,7 +389,7 @@ class Images(InAFolder):
                     clusters = [{**plain["clusters"][0], "label": f"P {form}"}, *plain["clusters"][1:]]
                     write(f"{name}.jsonl", "\n".join([json.dumps({"meta": {**plain, "host": host, "kernel": kernel, "clusters": clusters,
                                                                            "rails": [f"{form} heatpipe"]}}), *lines[1:]]))
-                    write(f"{name}.run.json", {"steps": [{**s, "label": f"{s['label']} {form}", **({"result": {**s["result"], "model": form}}
+                    write(f"{name}.run.json", {"steps": [{**s, "label": f"{s['label']} {form}", **({"result": {**s["result"], "model": form, "unit": form, "prov": "measured", "at": {"lane": form}}}
                                                                                                 if "result" in s else {})} for s in steps]})
                     spec = f"{name}.jsonl#Q8 · mlx {form}"
                     for command in (("build", f"{name}.jsonl"), ("compare", f"{spec}=before {form}", f"{spec}=after")):
@@ -402,12 +402,13 @@ class Images(InAFolder):
         self.assertIn(name, files("named"))
 
     def test_a_short_host_name_leaves_the_chip_and_the_numbers(self):
-        found = model.scrub({"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "m2 · m2max", "clocks": {"P m2": 1}, "m2": 3}, {"m2": "target"})
+        found = model.scrub({"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "m2 · m2max", "clocks": {"P m2": 1}, "m2": 3},
+                            {"m2": "target"}, model.CODED)
         self.assertEqual(found, {"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "target · m2max", "clocks": {"P target": 1}, "m2": 3})
 
     def test_a_host_name_inside_a_longer_word_leaves_it(self):
         def scrubbed(text, host="arch"):
-            return model.scrub({"x": text, "lane": [host]}, {host: "target", "7.1.12-2-11.38-sep-ARCH": ""})
+            return model.scrub({"x": text, "lane": [host]}, {host: "target", "7.1.12-2-11.38-sep-ARCH": ""}, model.CODED)
 
         for text, left in (("beam search over 4 cores, monarch", "beam search over 4 cores, monarch"), ("on Arch, arch2 and x_arch_y", "on target, target2 and x_target_y"),
                            ("Linux 7.1.12-2-11.38-sep-ARCH x86", "Linux  x86"), ("Linux 6.9.0-1-ARCH", "Linux 6.9.0-1-target")):
