@@ -161,17 +161,15 @@ def gguf_header(path):
 _SPLIT_GGUF = re.compile(r"-\d{5}-of-(\d{5})\.gguf$")
 
 
-def gguf_parts(path):
-    """The header of a GGUF file, or of all files when gguf-split wrote it in parts. The first part has the metadata.
-
-    One part alone has a share of the weights, and a limit from that share would be too high."""
+def gguf_files(path, metadata):
+    """The files of a GGUF model: `path` alone, or every part in its order when gguf-split wrote it in parts.
+    `metadata` is that of `path`."""
     path = Path(path)
-    header, name = gguf_header(path), _SPLIT_GGUF.search(path.name)
-    count = header["metadata"].get("split.count")
+    name, count = _SPLIT_GGUF.search(path.name), metadata.get("split.count")
     if type(count) is not int:
         count = int(name[1]) if name else 1
     if count < 2:
-        return header
+        return [path]
     if not name or int(name[1]) != count:
         raise StatsError(f"{path.name} is one of {count} parts. The others are found by name, and this name does not end "
                          f"in -00001-of-{count:05d}.gguf")
@@ -180,7 +178,16 @@ def gguf_parts(path):
     if missing:
         raise StatsError(f"{len(missing)} of {count} parts are missing ({missing[0]}); every part is needed to count "
                          "the weights")
-    headers = [header if f.name == path.name else gguf_header(f) for f in files]
+    return files
+
+
+def gguf_parts(path):
+    """The header of a GGUF file, or of all files when gguf-split wrote it in parts. The first part has the metadata.
+
+    One part alone has a share of the weights, and a limit from that share would be too high."""
+    path = Path(path)
+    header = gguf_header(path)
+    headers = [header if f.name == path.name else gguf_header(f) for f in gguf_files(path, header["metadata"])]
     return {**headers[0], "tensors": [t for h in headers for t in h["tensors"]]}
 
 
