@@ -91,7 +91,10 @@ _ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe",
         "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft", "LLAMA_ARG_SPEC_TYPE": "spec"}
 _TRUE = {"on", "enabled", "true", "1"}  # what sets a variable of an option that takes no value
 SPEC_DEFAULT = "ngram-mod"  # the type that --spec-default adds
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
+_ASSIGNMENT = re.compile(r"(?:-e|--env=)?([A-Za-z_]\w*)=(.*)", re.DOTALL)  # the two prefixes are those of docker run
+_OPERATOR = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([<>&|;()]+)""", re.DOTALL)  # of a shell, outside quotes
+_SERVER = re.compile(r"(?:llama-server(?:\.exe)?|llama\.cpp:server[\w.-]*)$", re.IGNORECASE)  # the program, or its image
+_NAMES = (["--name"], ["--hostname"], ["-h"])  # options of docker run whose value is often "llama-server"
 _HEX = re.compile(r"[0-9a-fA-F]{8,64}")
 
 _now = time.monotonic
@@ -459,17 +462,7 @@ def _one_line(command):
 
 def _options(command):
     """(program, [(kind, option or variable as written, value or None)] in the order in which llama-server reads them)."""
-    try:
-        words = shlex.split(command)
-    except ValueError as exc:
-        raise ValueError(f"--server-cmd: {exc}") from None
-    env = {}
-    while words and _ASSIGNMENT.fullmatch(words[0]):
-        name, _, value = words.pop(0).partition("=")
-        env[name] = value
-    if not words:
-        raise ValueError("--server-cmd: no command in it")
-    escapes = command.count("\\") - sum(word.count("\\") for word in [*words, *env.values()])
+    words, env, escapes = _server_words(command)
     seen, i = [("escapes", "", escapes)] if escapes else [], 1
     for name, kind in _ENV.items():
         if name in env and (kind not in _FLAG_OPTIONS or env[name] in _TRUE):
@@ -489,6 +482,38 @@ def _options(command):
             seen.append((kind, word, words[i] if takes else None))
             i += takes
     return PurePosixPath(words[0].replace("\\", "/")).name, seen
+
+
+def _server_words(command):
+    """(the words from llama-server on, the variables that it gets, the backslashes that a shell takes out) of a command
+    that may start it through another one: env, sudo, numactl, docker run, or `cd DIR &&`."""
+    try:
+        words = shlex.split(_OPERATOR.sub(lambda m: f" \0{m[1]} " if m[1] else m[0], command))
+    except ValueError as exc:
+        raise ValueError(f"--server-cmd: {exc}") from None
+    if all(map(_ASSIGNMENT.fullmatch, words)):
+        raise ValueError("--server-cmd: no command in it")
+    escapes = command.count("\\") - sum(word.count("\\") for word in words)
+    parts, skip = [[]], False
+    for word in words:
+        if skip:  # the file of a redirection
+            skip = False
+        elif not word.startswith("\0"):
+            parts[-1].append(word)
+        elif "<" in word or ">" in word:
+            skip = True
+        else:
+            parts.append([])
+    starts = [(part, i) for part in parts for i, word in enumerate(part)
+              if _SERVER.search(word) and not word.startswith("-") and part[i - 1:i] not in _NAMES]
+    if not starts:
+        raise ValueError("--server-cmd: no llama-server in it. The options are read as llama-server reads them, so a "
+                         "script or another program cannot be checked")
+    # `pkill llama-server; llama-server -m FILE`: the one that gets options is the one that serves
+    part, i = next((s for s in starts if any(word.startswith("-") for word in s[0][s[1]:])), starts[0])
+    before = [word for other in parts[:parts.index(part)] if other[:1] == ["export"] for word in other] + part[:i]
+    env = dict(found.groups() for word in before if (found := _ASSIGNMENT.fullmatch(word)))
+    return part[i:], env, escapes
 
 
 def _spec_types(seen):
@@ -649,6 +674,8 @@ def inspect(path=None, parent=None, *, url=None, block=None, fingerprint=False, 
         raise ValueError("give a model, --url, or both")
     if expect is not None and not _HEX.fullmatch(expect):
         raise ValueError(f"--expect {expect}: expected 8 to 64 hex digits of a fingerprint")
+    if url is None and expect is None and not fingerprint and (samples, sample_bytes) != (SAMPLES, SAMPLE_BYTES):
+        raise ValueError("--samples and --sample-kib go with --url, --fingerprint or --expect")
     model = head = published = remote = None
     if path is not None:
         model, head = _load(path, block, must_have_block=True)
