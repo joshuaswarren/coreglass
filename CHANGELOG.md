@@ -4,6 +4,19 @@
 
 ### Added
 
+- `mtp-audit --url URL` reads a published GGUF file with HTTP Range requests,
+  the header and the first bytes of some tensors of the head block, and gives
+  the head a fingerprint. With a local file, a head that is not the published one
+  is a finding. All requests share one second unless `--budget-s` gives more.
+  `--expect` pins a fingerprint, and `--block` names a head block without `nextn`
+  tensors.
+- `mtp-audit --server-cmd` checks a llama-server command line against the head
+  without running it: no `--spec-type draft-mtp` for a file that has a head, and
+  `--cpu-moe`, `--n-cpu-moe` or `-ot` that keep the head's tensors on the CPU.
+  It reads the overrides in order, since the first that matches a tensor wins.
+- The app has an **MTP head** screen for `mtp-audit`, with every option and every
+  value of a report: the fingerprints, each head tensor against the published
+  one, what the server sent, and where the command places each head tensor.
 - `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
   the Neural Engine's accumulator, and names the settings that give a matmul its
   exact sum. It finds an engine that ignores the setting, a loss at the setting
@@ -22,6 +35,17 @@
   makes work that used no ANE energy a finding. It also reads how much the
   Neural Engine read and wrote, in DRAM and on the fabric. The app has an
   **Energy by engine** screen for it.
+- The export button of the app gives a PNG with its SVG beside it, as
+  `coreglass export` does. It gave the SVG only. Without Chrome or Chromium it
+  still does, and a PNG that fails says why.
+- A PNG of `coreglass export` has the shape of its SVG. It had that of one
+  frame: a short receipt was white below, and a run was cut after its first
+  frame. In the image of a run, PNG or SVG, each frame is in its place again.
+- In the app, each card, cell and link has a tooltip, the table of kernels says
+  how many it leaves out, and six more options that take a file suggest files:
+  `export --after`, `live --replay`, `--record`, `forge-profile CANDIDATE` and
+  both files of `parity logprob`.
+- The app serves only the exports in its `out` folder.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
@@ -156,6 +180,15 @@
 
 ### Fixed
 
+- The receipt checks end the same as text and with `--json`, which the app ticks.
+  `b-sweep` refused to print its finding as JSON when two outputs were too far
+  apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost
+  nothing. `ane-energy` refuses a window that is too short to give a power.
+- JSON that is nested too deep to read is exit 2 with a message. It was a
+  traceback with exit 1, which a gate reads as a finding. The same holds for a
+  number of samples in `hard-strata` that is too large.
+- `hard-strata`, `mtp-audit`, `budget-cdf` and the other commands with `--emit`
+  that share their code refuse to print `Infinity` or `NaN`, which is not JSON.
 - A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
   form was scrolled down could be an empty page in the app. Each view opens at
   its top now.
@@ -218,6 +251,17 @@
   `doctor`, and the menu says so.
 - Each button and input of the app outside the Tools forms has a tooltip. It
   names the CLI command that does the same, where there is one.
+- An exported image was no image when a receipt held a character that XML
+  forbids, such as the color escape of a terminal in a span name or a NUL: a
+  browser showed a parse error. This was so for `coreglass export`, the export
+  of the app and every frame. The character is shown as `�`.
+- `export --view xray --top N` did nothing and always drew 15 rows. It draws
+  N. `export --top` refuses 0 and negative numbers, as `xray --top` does.
+- The title of an exported receipt or diff, and the note about a file that
+  could not be read, showed the absolute path of the file. From the app that
+  was the data folder in the home of the user, in an image made to be shared.
+  An absolute path is shown by its file name, and two files of one name by
+  folder and name. A relative path stays as it was typed.
 - The view of a Hawkeye chip no longer has the button `← all chips`. It
   opened the view that it was on.
 - **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,

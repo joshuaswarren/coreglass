@@ -574,8 +574,8 @@ def _preflight_cmd(args):
             if args.json:
                 message = payload
         print(message)
-    except (OSError, ValueError, OverflowError, model_stats.StatsError, gguf_inspect.InspectError,
-            float_audit.AuditError, weights_audit.AuditError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError, model_stats.StatsError, gguf_inspect.InspectError,
+            float_audit.AuditError, weights_audit.AuditError) as exc:  # RecursionError: JSON that is nested too deep to read
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -598,9 +598,9 @@ def _emit_report(args, parser, make, describe):
         parser.error(f"--emit: {args.emit} is not a file path that can be written")
     try:
         report = make()
-    except (OSError, ValueError) as exc:  # LintError and JSONDecodeError are ValueErrors
+        out = json.dumps(report, indent=1, allow_nan=False)
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:  # LintError and JSONDecodeError are ValueErrors
         parser.error(str(exc))
-    out = json.dumps(report, indent=1)
     if args.emit:
         args.emit.write_text(out + "\n", encoding="utf-8")
     print(out if args.json else describe(report))
@@ -677,23 +677,51 @@ def _budget_parser(sub):
 
 
 def _compression_parsers(sub):
-    """`hard-strata` and `mtp-audit` (Workbook #333)."""
+    """`hard-strata` and `mtp-audit` (Workbooks #333 and #338)."""
     hs = sub.add_parser("hard-strata", help="does a mean score hide a loss on hard reasoning? Compares each stratum of "
                                             "benchmarks with the whole set (Workbook #333); exit 1 on findings")
     hs.add_argument("path", type=Path, metavar="SCORES.json",
                     help='{"arms": [BASE, CANDIDATE, ...], "benchmarks": [{"benchmark", "stratum", "scores"}]}')
     hs.add_argument("--floor", type=_positive_float, metavar="F",
                     help=f"share of the base's score that every stratum must keep (default {hard_strata.FLOOR})")
-    ma = sub.add_parser("mtp-audit", help="did an export drop the multi-token-prediction (MTP) head? Reads headers and "
-                                          "config.json only (Workbook #333); exit 1 on findings")
-    ma.add_argument("path", type=Path, metavar="MODEL", help="safetensors model directory, or a .gguf file")
+    ma = sub.add_parser("mtp-audit", help="did an export drop the multi-token-prediction (MTP) head, is the head of a GGUF "
+                                          "file the published one, and does a llama-server command draft with it? "
+                                          "(Workbooks #333 and #338); exit 1 on findings")
+    ma.add_argument("path", type=Path, nargs="?", metavar="MODEL",
+                    help="safetensors model directory, or a .gguf file. Without it, --url is the model")
     ma.add_argument("--parent", type=Path, metavar="ORIGINAL",
                     help="the model it was made from; finds a head that was removed together with its config entry")
+    ma.add_argument("--url", metavar="URL",
+                    help="http(s) address of the .gguf file as it was published. It is read with Range requests: the "
+                         "header and the first bytes of some head tensors, never the file. With MODEL, a head that is "
+                         "not the published one is a finding")
+    ma.add_argument("--block", type=_non_negative_int, metavar="N",
+                    help="number of the GGUF block that holds the head (blk.N.*), for a file whose head tensors are not "
+                         "named nextn or mtp")
+    ma.add_argument("--fingerprint", action="store_true",
+                    help="also print the fingerprint of the head of a local .gguf file: the names, types and shapes of its "
+                         "tensors, and the first bytes of some. --url and --expect do this by themselves")
+    ma.add_argument("--expect", metavar="HEX",
+                    help="fingerprint that the head must have, or its first 8 or more hex digits; another one is a finding")
+    ma.add_argument("--samples", type=_non_negative_int, default=mtp_audit.SAMPLES, metavar="N",
+                    help="head tensors of which bytes are read for the fingerprint (default %(default)s; 0 reads names, "
+                         "types and shapes only). Two fingerprints compare only with the same --samples and --sample-kib")
+    ma.add_argument("--sample-kib", type=_positive_int, default=mtp_audit.SAMPLE_BYTES >> 10, metavar="K",
+                    help="KiB that are read at the start of each of those tensors (default %(default)s)")
+    ma.add_argument("--budget-s", type=_positive_float, default=mtp_audit.BUDGET_S, metavar="S",
+                    help="seconds that all requests to --url get together (default %(default)s). When they are over, the "
+                         "command stops with exit 2 and says how far it came")
+    ma.add_argument("--server-cmd", metavar="COMMAND",
+                    help="a llama-server command line, in quotes, to check against the head of a .gguf file. It is not "
+                         "run. Findings: no --spec-type draft-mtp for a file that has a head, and --cpu-moe, --n-cpu-moe "
+                         "or -ot that keep the head's tensors on the CPU")
     for parser in (hs, ma):
         parser.add_argument("--json", action="store_true", help="print the JSON receipt")
         parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     hs.set_defaults(fn=lambda a: _emit_report(a, hs, lambda: hard_strata.inspect(a.path, a.floor), hard_strata.describe))
-    ma.set_defaults(fn=lambda a: _emit_report(a, ma, lambda: mtp_audit.inspect(a.path, a.parent), mtp_audit.describe))
+    ma.set_defaults(fn=lambda a: _emit_report(a, ma, lambda: mtp_audit.inspect(
+        a.path, a.parent, url=a.url, block=a.block, fingerprint=a.fingerprint, expect=a.expect, samples=a.samples,
+        sample_bytes=a.sample_kib << 10, budget_s=a.budget_s, server_cmd=a.server_cmd), mtp_audit.describe))
 
 
 def _race_parsers(sub):
@@ -1121,7 +1149,7 @@ def _export_cmd(args):
     elif args.view == "xray":
         if not args.name:
             raise SystemExit("export --view xray needs --name")
-        spec["name"] = args.name
+        spec.update(name=args.name, top=args.top)
     elif args.view == "diff":
         if not (args.before and args.after):
             raise SystemExit("export --view diff needs --before and --after")
@@ -1781,7 +1809,8 @@ def build_parser():
     ex.add_argument("--counter-gate", type=_non_negative_float, metavar="PCT",
                     help="diff view: flag a kernel counter that got worse by more than PCT%%, as "
                          "`xray --diff --counter-gate` does")
-    ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
+    ex.add_argument("--top", type=_positive_int, metavar="N",
+                    help="xray/diff view: the most rows of each list (default 15 for xray, 10 for diff)")
     ex.add_argument("--app", default="http://127.0.0.1:8777",
                     help="running app's URL (live view source, default %(default)s)")
     ex.add_argument("-o", "--out", required=True, metavar="FILE.png|.svg", help="image to write; a .png also leaves the .svg beside it")

@@ -39,7 +39,7 @@ const has=s=>{const id=/^#(gallery|card-?\d+)$/.exec(s);return id?part('#stage')
 Object.assign(globalThis,{parts,part,toasts,sent,opened,routes,timers,
   document:{querySelector:s=>has(s)?part(s):null,addEventListener:(_,f)=>{globalThis.onkey=f}},
   location:{hash:'#key=k',pathname:'/'},sessionStorage:{},history:{replaceState(){}},matchMedia:()=>({matches:true}),setInterval:()=>0,
-  window:{open:u=>opened.push(u)},setTimeout:(f,ms)=>{timers.push([ms,f]);return 0},
+  window:{open:u=>{if(u)opened.push(u);return {document:{body:{}},close(){},set location(to){opened.push(to)}}}},setTimeout:(f,ms)=>{timers.push([ms,f]);return 0},
   fetch:(path,o)=>{sent.push(path);const at=Object.keys(routes).filter(k=>path.startsWith(k)).sort((a,b)=>b.length-a.length)[0];
     if(at===undefined)return new Promise(()=>{});const found=routes[at];
     return found===null?Promise.reject(new TypeError('fetch failed')):Promise.resolve({status:200,json:async()=>typeof found==='function'?found():found})}});

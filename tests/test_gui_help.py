@@ -30,6 +30,11 @@ def controls(page):
     return [(tag, has) for tag, has in found if "${n}" not in has and 'class="stdin"' not in has]
 
 
+def clickable(page):
+    """(tag, its attributes) of each link, and of each card or cell that works as a button."""
+    return re.findall(r"<(a)\b([^>]*)>", page) + re.findall(r'<(\w+)\b([^>]*\brole="button"[^>]*)>', page)
+
+
 class Help(unittest.TestCase):
     def test_every_option_says_what_it_does(self):
         bare = [f"{c['command']} {f['name']}" for c in commands(build_parser()) for f in c["fields"] if not f["help"].strip()]
@@ -63,6 +68,15 @@ class Titles(unittest.TestCase):
         found = controls(PAGE)
         self.assertGreater(len(found), 30)
         self.assertEqual([f"<{tag}{has}>" for tag, has in found if not re.search(r'\btitle="[^"]{8,}"', has)], [])
+
+    def test_every_card_cell_and_link_that_can_be_clicked_has_a_title(self):
+        found = clickable(PAGE)
+        self.assertGreater(len(found), 8)
+        self.assertEqual([f"<{tag}{has}>" for tag, has in found if not re.search(r'\btitle="[^"]{8,}"', has)], [])
+
+    def test_a_card_or_link_without_a_title_is_found(self):
+        self.assertEqual(clickable('<aside><a href="/x">x</a><div class="cap" role="button" tabindex="0">y</div><div>z</div>'),
+                         [("a", ' href="/x"'), ("div", ' class="cap" role="button" tabindex="0"')])
 
     def test_a_control_without_a_title_is_found(self):
         self.assertEqual(controls('<button onclick="x()">go</button><input ${n} value=""><input id="q">'),
