@@ -670,7 +670,7 @@ def _against(before, after):
         return None, []
     if kind_of(before) != kind_of(after) or kind_of(before) == "receipt":
         raise ValueError(f"before: {before} and {after} are not both GGUF files or both safetensors")
-    if Path(before).resolve() == Path(after).resolve():
+    if Path(before).samefile(after):
         raise ValueError("before: expected an earlier copy, and this is the same file")
     return audit_ledger({"checkpoints": [{"id": "before", "units": seal(before)},
                                          {"id": "after", "units": seal(after)}]}, files=True)

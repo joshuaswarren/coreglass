@@ -65,7 +65,7 @@ RENDER['coreglass/attn-grad-report']=r=>{
   +xTable('batch slices: the gradient of a view against the gradient of its copy',
     ['slice','offset of the view','gradient',r.tolerance?'values outside the tolerance':'values that differ','first at value','largest finite change','is the gradient of the copy of','values'],
     grads.map(([s,name,g])=>[esc(s.id),s.offset,esc(name),g.outside?`${g.outside} of ${g.values}`:'none',g.first===null?'':g.first,checkG(g.max_abs_change),
-      g.outside?(g.equals===null?'no other slice':esc(g.equals)):'',g.values]),checkHot(3,['none']))
+      g.copy_unstable?'not attributable: copy changed on repeat':g.outside?(g.equals===null?'no other slice':esc(g.equals)):'',g.values]),checkHot(3,['none']))
   +restView(r,['schema','prov','engine','tolerance','sweeps','slices','copy_repeats','findings','ok'])};
 
 const PARITY_PLACE={boundary:'at a boundary',steady:'in a steady batch',alone:'alone in the batch'};

@@ -136,15 +136,18 @@ def _channels(rows, where):
 
 
 def _traffic(rows):
-    """Bytes that the ANE moved, added up over the dies. A direction without a counter is None: not captured."""
-    total, used = dict.fromkeys(("dram_read", "dram_written", "fabric_read", "fabric_written")), []
+    """Bytes moved over all dies. A direction is unknown if it has no counters or one of its counters reset."""
+    total = dict.fromkeys(("dram_read", "dram_written", "fabric_read", "fabric_written"))
+    used, reset = [], set()
     for name, unit, change in rows:
         match = TRAFFIC.fullmatch(name)
         if match and unit == "B":
             key = ("dram" if match[1] else "fabric") + ("_read" if match[2] == "RD" else "_written")
             total[key] = (total[key] or 0) + change
+            if change < 0:
+                reset.add(key)
             used.append({"name": name, "bytes": change})
-    return {**total, "channels": used}
+    return {**total, **dict.fromkeys(reset), "channels": used}
 
 
 def _engine(rows, patterns, seconds):
@@ -193,9 +196,8 @@ def check(doc, *, expect_ane=False):
             engine["joules"] = engine["watts"] = None
     back = [c["name"] for c in traffic["channels"] if c["bytes"] < 0]
     if back:
-        findings.append({"kind": "counter-went-back", "detail": f"{', '.join(back)} went back during the window: the memory "
-                                                                "traffic of the ANE is not known"})
-        traffic = {**_traffic([]), "channels": traffic["channels"]}
+        findings.append({"kind": "counter-went-back", "detail": f"{', '.join(back)} went back during the window: the affected "
+                                                               "ANE traffic totals are not known"})
     ane = engines["ane"]
     if not ane["channels"]:
         findings.append({"kind": "ane-not-captured", "detail": "no ANE channel in the Energy Model group: the ANE energy is "

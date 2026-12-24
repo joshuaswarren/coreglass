@@ -16,6 +16,7 @@ import unittest
 
 import test_app_checks as tac
 import test_ane_binary_point as tab
+import test_attn_grad as tag
 import test_gui_parity as gui
 from test_app_output import needs_node
 
@@ -157,6 +158,22 @@ class BinaryPoint(unittest.TestCase):
                                  [(f"{count} of {total}", "settings give the exact sum in every case", count == "0"),
                                   (str(len(report["findings"])), "findings" if len(report["findings"]) != 1 else "finding",
                                    bool(report["findings"]))])
+
+
+@needs_node
+class AttentionControl(unittest.TestCase):
+    def test_unstable_control_is_explained_in_the_page_and_text(self):
+        slices = [
+            {"id": "view", "offset": 8, "grads": tag.grad([1., 2.], [3., 4.], again=[5., 6.])},
+            {"id": "other", "offset": 16, "grads": tag.grad([3., 4.], [3., 4.])},
+        ]
+        report = attn_grad.check(tag.receipt([tag.SWEEP], slices))
+        (page,) = gui.rendered([tac.json_copy(report)])
+        whole(self, report, page)
+        text = attn_grad.describe(report)
+        self.assertIn("difference in the view says nothing about slicing", text)
+        self.assertNotIn("FINDING slice-mismatch", text)
+        self.assertIn("not attributable: copy changed on repeat", tac.cells(page))
 
 
 class Form(unittest.TestCase):
