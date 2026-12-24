@@ -231,6 +231,16 @@
   compared the engine with the bytes of one part.
 - `mtp-audit --server-cmd` knows `-dev none`, `--device none` and
   `LLAMA_ARG_DEVICE=none`. Nothing is on a GPU then, so `--cpu-moe` is no finding.
+- `hawkeye check` printed FAIL and ended with 0, and so did `hawkeye validate`
+  and `hawkeye list` with a problem. That is exit 1 now. A cell that does not
+  exist, or a file that is no hawkeye-check receipt, is exit 2 with the reason.
+  The reason was cut to its first letter.
+- `kvqsa-probe` and `msl-lint` called a file fine that has nothing they check.
+  That is exit 2.
+- `build --anonymize` ended with a traceback for a host named `mac`, `gpu` or
+  `cpu`, since it also cut the name out of the names of fields.
+- `live`, also in the app, says at once that a host is down. It waited 30 s and
+  printed a traceback.
 - A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
   `cuda-barrier` and `nan` said it for folders without a source file, and
   `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without

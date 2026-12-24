@@ -1,8 +1,8 @@
-"""What an option changes, for each option of the CLI that no other test sets.
+"""What an option changes.
 
-tests/test_gui_parity.py proves that the app has each option and that it is parsed. That says nothing about the command. Here
-it runs with the option, and what it prints, writes or decides must follow. `python3 tools/option_coverage.py` lists the
-options that no test sets.
+tests/test_gui_parity.py proves that the app has each option, and tests/test_app_every_run.py that a run from the app ends
+like the same run from a shell. Both pass for an option that does nothing. Here a command runs with an option, and what it
+prints, writes or decides must follow. It has the options that no other test looked at when it was written.
 """
 import contextlib
 import html
@@ -404,6 +404,15 @@ class Images(InAFolder):
     def test_a_short_host_name_leaves_the_chip_and_the_numbers(self):
         found = model.scrub({"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "m2 · m2max", "clocks": {"P m2": 1}, "m2": 3}, {"m2": "target"})
         self.assertEqual(found, {"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "target · m2max", "clocks": {"P target": 1}, "m2": 3})
+
+    def test_a_host_name_inside_a_longer_word_leaves_it(self):
+        def scrubbed(text, host="arch"):
+            return model.scrub({"x": text, "lane": [host]}, {host: "target", "7.1.12-2-11.38-sep-ARCH": ""})
+
+        for text, left in (("beam search over 4 cores, monarch", "beam search over 4 cores, monarch"), ("on Arch, arch2 and x_arch_y", "on target, target2 and x_target_y"),
+                           ("Linux 7.1.12-2-11.38-sep-ARCH x86", "Linux  x86"), ("Linux 6.9.0-1-ARCH", "Linux 6.9.0-1-target")):
+            self.assertEqual(scrubbed(text), {"x": left, "lane": ["arch"]})
+        self.assertEqual(scrubbed("minimum", "mini")["x"], "minimum")
 
     def test_compare(self):
         words = ("compare", "run.jsonl#Q8 · mlx=before", "run.jsonl#Q8 · mlx=after")

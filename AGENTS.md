@@ -63,7 +63,6 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Does a llama-server command draft with the MTP head, and from the GPU? | `coreglass mtp-audit file.gguf --server-cmd 'llama-server ...'` (not run; flags a missing `--spec-type draft-mtp` and `--cpu-moe`/`--n-cpu-moe`/`--n-cpu-ffn` over the head block) |
 | Find a missing barrier with random thread delays | `coreglass jitter-race --cmd CMD --control CMD_WITHOUT_BARRIER` |
 | Tests | `python3 -m unittest discover -s tests` |
-| Options that no test sets | `python3 tools/option_coverage.py` (runs the suite, about 10 minutes; exit 1 when there is one) |
 
 Targets come from `~/.config/coreglass/hosts.toml` (format: `hosts.example.toml`). Each entry has
 `ssh`, `gpu_lock`, and optional `mlx_python`, `llm_model`, `llm_runs` (labeled engine runs), `busy_patterns`, `ane_cmd`,

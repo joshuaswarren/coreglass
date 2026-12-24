@@ -56,23 +56,25 @@ CODED = {"schema", "prov", "lane", "component", "unit"}  # fields that Coreglass
 
 
 def scrub(value, swaps):
-    """`value` with each name in `swaps` replaced in all its texts, in upper or lower case and inside longer words. A name of
-    up to three letters counts as a word of its own only: a host called "m" is no reason to change "measured", and one called
-    "m2" none to change "M2 Max"."""
+    """`value` with each name in `swaps` replaced in all its texts, in upper or lower case. A name that is a part of a longer
+    word stays: a host called "arch" is no reason to change "search". It counts next to a digit or a `_`, as in "arch2". A
+    name of up to three letters must match in case too, and does not count next to a digit: "m2" is not in "M2 Max"."""
     ordered = sorted(filter(None, swaps), key=len, reverse=True)
     if not ordered:
         return value
-    names = re.compile("|".join(rf"((?i:{re.escape(name)}))" if len(name) > 3 else rf"((?<![^\W_]){re.escape(name)}(?![^\W_]))"
-                                for name in ordered))
+    names = re.compile("|".join(rf"(?<![^\W\d_])((?i:{re.escape(name)}))(?![^\W\d_])" if len(name) > 3 else
+                                rf"(?<![^\W_])({re.escape(name)})(?![^\W_])" for name in ordered))
 
     def text(old):
         return names.sub(lambda m: swaps[ordered[m.lastindex - 1]], old)
 
     def clean(value, field=None):
+        if field in CODED:
+            return value
         if isinstance(value, dict):
-            return {text(key) if field in LABELED else key: v if key in CODED else clean(v, key) for key, v in value.items()}
+            return {text(key) if field in LABELED else key: clean(v, key) for key, v in value.items()}
         if isinstance(value, list):
-            return [clean(v) for v in value]
+            return [clean(v, field) for v in value]
         return text(value) if isinstance(value, str) else value
 
     return clean(value)
