@@ -125,13 +125,18 @@ RENDER['coreglass/b-sweep']=r=>{
   +cases.map(c=>restView(c,['id','dtype','terms',...(list(c.runs).length?[]:['runs'])])).join('')
   +restView(r,['schema','engine','cases'])};
 
-const requantChance=l=>l>-2?checkG(10**l):`1e${Math.round(l)}`;
+function requantChance(log){
+  if(!Number.isFinite(log))return 'not captured';
+  if(log>-2)return String(Number((10**log).toPrecision(2)));
+  const exponent=Math.floor(log),mantissa=Number((10**(log-exponent)).toPrecision(2));
+  return mantissa===10?`1e${exponent+1}`:`${mantissa}e${exponent}`;
+}
 const requantMarked=t=>t.lattice.caught||(t.comb&&(t.comb.empty||t.comb.uneven))?(t.declared?1:2):0;
 function requantTensors(ts){if(!ts.length)return '';
   const rows=[...ts].sort((a,b)=>requantMarked(b)-requantMarked(a)).slice(0,500),file=ts.some(t=>t.type!==undefined),comb=ts.some(t=>t.comb);
   const untested=ts.filter(t=>t.comb&&!t.comb.codes_tested).length,pick=(on,...cells)=>on?cells:[],of=(c,cells)=>c?cells(c):cells(null).map(()=>'not run');
   const cols=['tensor',...pick(file,'type'),'on a coarse lattice',...pick(comb,'empty codes','uneven codes'),'declared','bits of the label','codes read',
-    ...pick(file,'groups of 32 read','codes in a group'),'groups','coarse groups','most codes in a group','chance at random','gap between used codes','bits that leave that gap',
+    ...pick(file,'groups of 32 read','codes in a group'),'groups','coarse groups','most codes in a group','approximate chance at random','gap between used codes','bits that leave that gap',
     ...pick(comb,'codes tested','elements needed per code','empty every')];
   const at=cols.indexOf('on a coarse lattice'),said=cols.indexOf('declared');
   return (untested?checkNote(`empty and uneven codes not tested in ${checkN(untested,'tensor')}: too few elements per code`):'')

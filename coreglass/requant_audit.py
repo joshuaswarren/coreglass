@@ -165,6 +165,15 @@ def _log10(ln_p):
     return round(ln_p / math.log(10), 2)
 
 
+def _chance(log10_p):
+    """Display an approximate probability without rounding it to a power of ten or underflowing."""
+    if log10_p > -2:
+        return f"{10**log10_p:.2g}"
+    exponent = math.floor(log10_p)
+    mantissa = f"{10**(log10_p - exponent):.2g}"
+    return f"1e{exponent + 1}" if mantissa == "10" else f"{mantissa}e{exponent}"
+
+
 def _lattice_report(groups, alpha, table=None, known=()):
     """Lattice evidence over the groups of one tensor.
 
@@ -251,7 +260,7 @@ def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=
         source = f"the {lat['source']} table leaves" if lat["source"] else f"a {lat['source_bits']}-bit source leaves"
         found["coarse-lattice"] = (
             f"{'table values of the ' if table else ''}used codes are {lat['gap']} or more apart in "
-            f"{lat['coarse_groups']} of {_n(lat['groups'], 'group')} (chance 1e{lat['log10_p']:.0f}), "
+            f"{lat['coarse_groups']} of {_n(lat['groups'], 'group')} (chance ≈ {_chance(lat['log10_p'])}), "
             f"as {source} them; the label says {bits} bits")
     if cmb and cmb["empty"]:
         every = cmb["period"]

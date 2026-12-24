@@ -41,9 +41,9 @@ GROUPS = {
         "anec-quant", "macos-thermal")),
 }
 READS_STDIN = {"gpu-rpc"}
-# The form ticks --json. These options choose another output, so with one of them the box does not count: --diff prints JSON
-# by itself and refuses --json, and --json would hide what --term prints.
-OWN_OUTPUT = {"xray": ("--diff", "--term")}
+# The form ticks --json. X-Ray --diff prints JSON by itself and refuses --json, so the default box does not count there.
+# Unlike --diff, --term can be used with --json: the CLI gives explicit JSON priority.
+OWN_OUTPUT = {"xray": ("--diff",)}
 
 # Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse. An entry that starts with
 # "coreglass" is a command line: tests/test_app_every_run.py runs it and gives the file to xray. A guard prints its
