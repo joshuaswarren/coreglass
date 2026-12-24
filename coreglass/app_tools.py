@@ -120,7 +120,7 @@ RECEIPTS = {
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
 # Entries of open pull requests. They show up in the app when the pull request is merged.
-COMING = {"exl3-kslab-bench", "sandwich-norm-bench"}
+COMING = set()
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
 _FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
@@ -146,6 +146,11 @@ def options(parser):
     return {name_of(a): a for a in parser._actions if not isinstance(a, argparse._HelpAction)}
 
 
+def needed(action):
+    """False for a list that may be empty. Python 3.11 has `required` on such a positional, but its help shows [NAME ...]."""
+    return bool(action.required) and action.nargs != "*"
+
+
 def field(name, action, others=()):
     """The control of one option. An option that no control can fill in is an error, not a row that is left out.
     `others` are the options of which one is needed when this one is empty."""
@@ -169,7 +174,7 @@ def field(name, action, others=()):
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "many": not flag and (isinstance(action, argparse._AppendAction) or action.nargs not in (None, "?")),
             "count": action.nargs if isinstance(action.nargs, int) and not flag else None,
-            "required": bool(action.required), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
+            "required": needed(action), "or": list(others), "choices": [str(c) for c in action.choices] if action.choices else None}
 
 
 def catalog(parser):

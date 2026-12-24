@@ -55,6 +55,7 @@ It opens in its own window and drives everything from the keyboard.
 | `1` to `9` | pick a target |
 | `l` / `r` | watch it live / run the probe (P cores, E cores, GPU matmul, LLM, ANE) |
 | `m` / `f` / `esc` | mark the timeline / full screen / stop |
+| `ctrl` + `enter` | run the form that you type in |
 | `↑` `↓` then `enter` | pick a capture and replay it |
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
@@ -303,7 +304,8 @@ Recognized receipts (sniffed by content, any mix in one call):
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
 | llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
-| omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
+| omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join. FLOP/s of the prefill matmuls by shape and weight GB/s of the one-row decode matmuls, each as a range where the buffer sizes leave the shape open. Dispatches whose start and end tick are equal, with the evidence for the time they took: recent Honeykrisp profiles have this for the first dispatch of every submission, so the GPU looks idle while it works. For the EXL3 GEMV: GB/s of trellis per call, with a chain of K-slabs as one read, and the workgroups for each compute unit. For the fused sandwich RMSNorm: time per boundary. The share of GPU time in dispatches with fewer workgroups than the GPU has compute units (RX 9070, RX 9070 XT, Arc Pro B60, RTX 5060 Ti) |
+| omarchy-mlx | `scripts/exl3_kslab_ab_bench.py --out`, `scripts/rms_norm_sandwich_ab_bench.py --out` | K-slabs against a single pass, judged by the noise of the control shapes, and whether the single pass loses read rate above the slab limit at all; the fused norm against the separate ops. Medians come from the samples |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes. A `gpu.pass` counts only outside its dispatches; `gpu.wait*` and `gpu.idle` are shown but are not busy time |
 | metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
 | cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel, launches/s against the DRAM roofline floor with the achieved bandwidth and the extra bytes read, dominant warp stall with the stall-to-transform hint, L1/L2 hit and DRAM bytes |
@@ -973,14 +975,19 @@ coreglass ane-energy receipt.json                                    # read it a
 ```
 
 ```console
-Apple M1 Ultra, macOS 26.6.2: 7.36 s, read without root
-  ANE  2.808 J  0.3815 W
-  CPU  65.78 J  8.936 W
-  GPU  350.6 J  47.63 W
-  DRAM 73.79 J  10.02 W
+Apple M1 Ultra, macOS 26.6.2: 28.9 s, read without root
+  command: osascript -l JavaScript -e 'ObjC.import("Vision"); ObjC.import("Foundation"); …
+  ANE  0.376 J  0.01301 W
+  CPU  206.3 J  7.135 W
+  GPU  1097 J  37.94 W
+  DRAM 253.9 J  8.784 W
+  ANE in DRAM: read 2,475 MB, written 549.9 MB
+  ANE on the fabric: read 6,379 MB, written 3,051 MB
 ```
 
 - The numbers are for the whole Mac, not for one process. W is the mean of the window, with the start of the command.
+- The last two lines are what the Neural Engine alone read and wrote. The fabric also reaches the system cache, so its
+  count is higher.
 - An engine without a counter is `not captured`. One whose counter did not move is `below one step`. Neither is 0.
 - `--expect-ane` makes an ANE that used nothing a finding: the work ran on another engine, or the counter of this chip
   does not count.
@@ -1000,6 +1007,10 @@ documents both for an M4 on macOS 26.7.1: steps of 2^-B, and overflow when a sum
 other compilers or devices may ignore the attribute. The command takes these limits as its model, so they are
 `modeled`, and the outputs of the receipt are `measured`.
 
+An M1 under Linux was measured to add in the same way, and to hide one overflow: products that overflow in both
+directions give 0, not an infinity. There, `[2048, 126 ones, -2048]` is 126 at B=16 and 0 at B=20 in every K order. The
+report calls that `overflow-zero`. The outputs are in `tests/fixtures/ane/binary-point-m1.json`, from one matmul form.
+
 ```json
 {
   "schema": "coreglass/ane-binary-point/v1", "engine": "ane-native", "chip": "M4",
@@ -1016,10 +1027,15 @@ other compilers or devices may ignore the attribute. The command takes these lim
 `null` for a run without the attribute. A run may name its `order` of the K products. The outputs above are those that
 ane-native gives for its example. They were not measured for Coreglass.
 
+A receipt can also hold a whole matmul: `"matmul": {"reference": [...], "runs": [{"b": 16, "out": [...]}]}`, with the
+reference in double precision. The report gives the relative error at each B, as the Frobenius norm of the difference over
+the norm of the reference, next to the error that rounding to fp16 alone gives. `--max-error E` gates it at the setting in
+use, or at the compiler's choice when none is given.
+
 ```text
 $ coreglass ane-binary-point means.json --use 31
 ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional bits: 6)
-  limits are modeled: steps of 2^-B and overflow at 2^(31-B), as ane-native documents for an M4 on macOS 26.7.1
+  limits are modeled: steps of 2^-B and overflow at 2^(31-B), as ane-native documents for an M4 on macOS 26.7.1 and as measured on an M1 under Linux
   sixteenths: K=4, exact sum 0.0625
     B=4: 0 (rounded)
     B=6: 0.0625 (exact)
@@ -1040,10 +1056,11 @@ ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional b
 | `repeat` | two runs of one order differ |
 | `no-setting`, `no-sweep` | no B is exact in every case, or no B was run in every case |
 | `setting-not-run` | a case has no run at the setting in use |
+| `error`, `error-not-run` | the matmul is over `--max-error` or overflows at the setting in use, or has no run there |
 | `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
 
 A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
-is not documented, so the command accepts the step on either side. On another chip than the M4, `ignored` and
+is not documented, so the command accepts the step on either side. On another chip than the M4 and M1, `ignored` and
 `unexplained` can also mean that its accumulator has other limits.
 
 It exits `1` on a finding and `2` on bad input.

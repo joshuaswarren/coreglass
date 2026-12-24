@@ -181,5 +181,49 @@ class App(unittest.TestCase):
         self.assertEqual(tac.tiles(missing)[0], ("not captured", "Neural Engine", True))
 
 
+class Traffic(unittest.TestCase):
+    """What the ANE read and wrote, from the group "AMC Stats"."""
+
+    @staticmethod
+    def traffic(*rows):
+        return ane_energy.check(receipt(traffic=[{"name": n, "unit": u, "change": c} for n, u, c in rows]))["ane_traffic"]
+
+    def test_both_families_of_names(self):
+        ultra = self.traffic(("ANE0 DCS RD", "B", 5), ("ANE1 DCS RD", "B", 2), ("ANE0 DCS WR", "B", 3), ("ANE0 RD", "B", 9), ("ANE1 WR", "B", 4))
+        self.assertEqual([ultra[k] for k in ("dram_read", "dram_written", "fabric_read", "fabric_written")], [7, 3, 9, 4])
+        single = self.traffic(("ANE DCS RD", "B", 5), ("ANE DCS WR", "B", 3), ("ANE NRT AF RD", "B", 9), ("ANE NRT AF WR", "B", 4))
+        self.assertEqual([single[k] for k in ("dram_read", "dram_written", "fabric_read", "fabric_written")], [5, 3, 9, 4])
+
+    def test_other_counters_are_left_out_and_a_missing_one_is_not_0(self):
+        found = self.traffic(("ANE DCS RD", "events", 5), ("ANE DCS RD+WR", "B", 5), ("GFX DCS RD", "B", 5), ("ANE DCS WR", "B", 0))
+        self.assertEqual((found["dram_read"], found["dram_written"], found["fabric_read"]), (None, 0, None))
+
+    def test_a_receipt_without_the_counters_stays_valid(self):
+        report = ane_energy.check(receipt())
+        self.assertTrue(report["ok"])
+        self.assertIn("ANE in DRAM: read not captured, written not captured", ane_energy.describe(report))
+
+    def test_a_counter_that_went_back(self):
+        report = ane_energy.check(receipt(traffic=[{"name": "ANE DCS RD", "unit": "B", "change": -1}]))
+        self.assertEqual([f["kind"] for f in report["findings"]], ["counter-went-back"])
+        self.assertIsNone(report["ane_traffic"]["dram_read"])
+
+    def test_damaged_rows_are_refused(self):
+        for bad in ({}, None, [1], [{"name": "ANE DCS RD", "unit": "B"}], [{"name": "ANE DCS RD", "unit": "B", "change": 1.5}]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ane_energy.check(receipt(traffic=bad))
+
+    def test_a_measured_run_from_the_receipt_to_the_page(self):
+        report = ane_energy.inspect(Path(__file__).parent / "fixtures/ane/energy-m1-ultra.json", expect_ane=True)
+        self.assertTrue(report["ok"])
+        self.assertAlmostEqual(report["engines"]["ane"]["joules"], 0.376)
+        self.assertEqual(len(report["ane_traffic"]["channels"]), 8)
+        self.assertIn("ANE in DRAM: read 2,475 MB, written 549.9 MB", ane_energy.describe(report))
+        if shutil.which("node"):
+            (page,) = gui.rendered([report])
+            self.assertIn("memory traffic of the Neural Engine", page)
+            self.assertIn("2475 MB", page)
+
+
 if __name__ == "__main__":
     unittest.main()

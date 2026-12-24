@@ -505,7 +505,7 @@ def _preflight_cmd(args):
             message = bench_receipt.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "ane-binary-point":
-            report = ane_binary_point.inspect(args.path, use=args.use)
+            report = ane_binary_point.inspect(args.path, use=args.use, max_error=args.max_error)
             message = ane_binary_point.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "attn-grad":
@@ -2154,6 +2154,9 @@ def build_parser():
     abp.add_argument("--use", type=int, metavar="B",
                      help="the fractional bits that your program sets (4 to 31), instead of `use` in the receipt: an "
                           "output that is not the exact sum there is a finding")
+    abp.add_argument("--max-error", type=float, metavar="E",
+                     help="the largest relative error against the double-precision reference that the matmul may have at "
+                          "that setting (the compiler's choice when none is given), instead of `max_error` in the receipt")
     for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa, abp):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
