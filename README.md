@@ -626,7 +626,8 @@ the fields that it checks, or folders without a source file.
 
 `xray --audit-gguf` is GGUF header intake + quant audits with no GPU and no weight reads —
 the v2/v3 header (metadata KV + tensor infos) is parsed with the standard library alone
-(Workbook #180/#183, ISTA GSQ-RCO):
+(Workbook #180/#183, ISTA GSQ-RCO). A model in parts (`-00001-of-00009.gguf`) is read whole,
+whichever part is named:
 
 - every tensor whose `ne[0]` is not a multiple of the 256-wide K-quant block is flagged —
   it can only run at a reduced/fallback type;

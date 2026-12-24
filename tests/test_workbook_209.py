@@ -124,6 +124,16 @@ class SuperblockLint(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["linted_tensors"], 1)
 
+    def test_any_part_of_a_split_model_stands_for_all_of_it(self):
+        folder = Path(tempfile.mkdtemp())
+        good, bad = ("good", [256, 1], IQ4_XS, iq4xs_block(1.0)), ("mtp.bad", [256, 1], IQ4_XS, iq4xs_block(0.0))
+        parts = [write_gguf_data(folder / f"m-0000{i}-of-00002.gguf", [t]) for i, t in enumerate((good, bad), 1)]
+        for part in parts:
+            with self.subTest(part=part.name):
+                r = wa.superblock_lint(part)
+                self.assertEqual((r["linted_tensors"], [f["tensor"] for f in r["findings"]]), (2, ["mtp.bad"]))
+                self.assertEqual({k: v["tensors"] for k, v in wa.axes(part)["axes"].items() if v["tensors"]}, {"trunk": 1, "mtp": 1})
+
     def test_zero_and_nonfinite_super_scale(self):
         p = self._gguf([("w", [768, 1], IQ4_XS,
                          iq4xs_block(0.0) +              # zero_d

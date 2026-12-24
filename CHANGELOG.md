@@ -216,6 +216,13 @@
 
 ### Fixed
 
+- `xray --audit-gguf`, `--weight-axes`, `--superblock-lint` and `requant-audit`
+  read every part of a split GGUF. They judged the part that was named, so
+  `--audit-gguf` said "OK" for a model with findings in another part, and
+  ranked split models by the bits of one part. `requant-audit --resident-bytes`
+  compared the engine with the bytes of one part.
+- `mtp-audit --server-cmd` knows `-dev none`, `--device none` and
+  `LLAMA_ARG_DEVICE=none`. Nothing is on a GPU then, so `--cpu-moe` is no finding.
 - `inspect-gguf` read most `general.file_type` numbers from 9 up wrongly, so real
   Q5_K_M and Q6_K files failed as mislabeled. It also failed Q4_K expert stacks,
   and did not know the NVFP4 tensor type.
@@ -234,6 +241,14 @@
   are exit 2 with a message, not a traceback with exit 1.
 - `parity logprob --json` printed `NaN` and `Infinity` for a logprob that is not
   finite, which is not JSON. It prints `null`, and a finding names the step.
+- `mtp-audit` gives a reason and exit 2, not a traceback with exit 1, for a GGUF
+  layer count that is no whole number, an index that names no files, an address
+  that is none and a server that does not speak HTTP. `--block` goes with a
+  safetensors `--parent`.
+- `gate --null-calibration`, `forge-profile` and `spc` do the same for odd values.
+  `fused-pass` refuses more than 65536 drafts in one pass: one mistyped `m` filled
+  the memory. The `--json` of `abab`, `race-audit`, `spc` and `forge-profile` has no
+  `NaN` or `Infinity`, and `gate` and `train-health` end alike as text and as JSON.
 - The KV cache of a GGUF model follows what each layer keeps, by the rules of
   llama.cpp. `roofline --model`, `fused-pass model` and `xray --context-meter`
   counted every token of every layer. Layers with a sliding window (Gemma 2 to

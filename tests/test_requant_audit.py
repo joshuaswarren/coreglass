@@ -324,6 +324,25 @@ class Gguf(unittest.TestCase):
                                                             "saved_bytes": 64 * 16})
         self.assertIn("Q8_0 to Q4_0 on 1 tensor comes closest", report["findings"][0]["detail"])
 
+    def test_any_part_of_a_split_model_stands_for_all_of_it(self):
+        """One part has a share of the bytes, so an engine that repacked the model still held more than "the file"."""
+        rng = random.Random(16)
+        honest = [quantize(draw(rng, "gauss", 32), 8)[0] for _ in range(600)]
+        from_q4 = [requantize(draw(rng, "gauss", 32), 4) for _ in range(600)]
+        with TemporaryDirectory() as tmp:
+            parts = [write_gguf(Path(tmp) / f"m-0000{i}-of-00002.gguf", [(name, [600 * 32], Q8_0, q8_0(blocks))])
+                     for i, (name, blocks) in enumerate((("honest", honest), ("from_q4", from_q4)), 1)]
+            old = [write_gguf(Path(tmp) / f"old-0000{i}-of-00002.gguf", [(name, [600 * 32], Q8_0, q8_0(honest))])
+                   for i, name in enumerate(("honest", "from_q4"), 1)]
+            for part in parts:
+                with self.subTest(part=part.name):
+                    report = ra.inspect(part, blocks=200, resident_bytes=2 * 600 * 34 - 1)
+                    self.assertEqual(kinds(report), ["coarse-lattice", "resident-below-file"])
+                    self.assertEqual([t["name"] for t in report["tensors"]], ["honest", "from_q4"])
+                    self.assertEqual(report["resident"]["file_bytes"], 2 * 600 * 34)
+                    against = ra.inspect(part, before=old[0])
+                    self.assertEqual([f["unit"] for f in against["findings"] if f["kind"] == "silent-requant"], ["from_q4"])
+
     def test_a_file_cut_short_and_a_receipt_with_resident_bytes_are_refused(self):
         with TemporaryDirectory() as tmp:
             path = self.model(tmp, t=[[1] * 32] * 4)

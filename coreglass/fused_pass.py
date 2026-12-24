@@ -52,6 +52,9 @@ CLIFF_RATIO = 2.0
 # --- reading a sweep --------------------------------------------------------
 
 
+M_MAX = 1 << 16  # drafts in one pass. The gaps between the cells of a sweep are listed one by one
+
+
 def _count(value, where, minimum=1):
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ValueError(f"{where}: expected a whole number of {minimum} or more, got {value!r}")
@@ -72,7 +75,9 @@ def _cell(cell, where, proposal):
     if not isinstance(cell, dict):
         raise ValueError(f"{where}: expected an object")
     context = cell.get("context")
-    out = {"m": _count(cell.get("m"), f"{where} m"), "b_req": _count(cell.get("b_req"), f"{where} b_req"),
+    if _count(cell.get("m"), f"{where} m") > M_MAX:
+        raise ValueError(f"{where}: m {cell['m']} is more than the {M_MAX} drafts that a pass can have here")
+    out = {"m": cell["m"], "b_req": _count(cell.get("b_req"), f"{where} b_req"),
            "context": None if context is None else _count(context, f"{where} context"),
            "bound": cell.get("bound"), "error": cell.get("error"), "times": None, "tau": None,
            "state_ms": None if cell.get("state_ms") is None else _number(cell["state_ms"], f"{where} state_ms")}

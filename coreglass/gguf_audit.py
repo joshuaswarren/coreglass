@@ -6,7 +6,8 @@ metadata KV table and the tensor-info section (name, dimensions ne[], type,
 offset) — so every check runs without torch, gguf-py, or loading weight
 data.
 
-Three audits, over one or more shards of the same logical file:
+Three audits, over one or more files. A model that gguf-split wrote in parts is
+read whole, whichever part is named:
 
 1. Quant fallback (Workbook #180). K-quant destination types and the i-quants
    all block on 256-element rows; a tensor whose innermost dimension
@@ -37,6 +38,8 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
+
+from . import model_stats
 
 AUDIT_SCHEMA = "coreglass/gguf-audit/v1"
 
@@ -196,6 +199,16 @@ def read_gguf_header(path):
     return {"path": path, "version": version, "kv": kv, "tensors": tensors, "data_start": data_start}
 
 
+def read_gguf_model(path):
+    """The header of each file of a model: one, or every part when gguf-split wrote it in parts."""
+    header = read_gguf_header(path)
+    try:
+        files = model_stats.gguf_files(path, header["kv"])
+    except model_stats.StatsError as exc:
+        raise GgufError(str(exc)) from exc
+    return [header if f.name == Path(path).name else read_gguf_header(f) for f in files]
+
+
 def _numel(ne):
     n = 1
     for d in ne:
@@ -296,12 +309,16 @@ def monotonicity_audit(headers):
 
 
 def audit(paths, *, kv_min_bpw=DEFAULT_KV_MIN_BPW):
-    """Full gguf audit over 1..N shard files of one or more budgets."""
-    headers = [read_gguf_header(p) for p in paths]
+    """Full gguf audit over 1..N models of one or more budgets. Parts of one model count once, as the whole of it."""
+    models = {}
+    for path in paths:
+        parts = read_gguf_model(path)
+        models[parts[0]["path"]] = {**parts[0], "tensors": [t for h in parts for t in h["tensors"]], "parts": len(parts)}
+    headers = list(models.values())
     report = {"schema": AUDIT_SCHEMA,
               "files": [{"file": h["path"],
                          "bpw": round(file_bpw(h)[0], 4) if file_bpw(h)[1] else None,
-                         "tensors": len(h["tensors"]),
+                         "tensors": len(h["tensors"]), "parts": h["parts"],
                          "unknown_types": unknown_types(h)} for h in headers],
               "checks": []}
     for h in headers:
@@ -323,7 +340,8 @@ def audit_text(report):
     lines = [f"gguf audit: {'OK' if report['ok'] else 'FINDINGS'}"]
     for f in report["files"]:
         bpw = "bpw not known" if f["bpw"] is None else f"{f['bpw']} bpw"
-        lines.append(f"  {f['file']}: {f['tensors']} tensors, {bpw}")
+        parts = f" in {f['parts']} parts" if f["parts"] > 1 else ""
+        lines.append(f"  {f['file']}: {f['tensors']} tensors{parts}, {bpw}")
         for name, count in sorted(f["unknown_types"].items()):
             lines.append(f"  WARN {f['file']}: {count} tensors of unknown {name} are not in the bpw")
     for c in report["checks"]:
