@@ -1271,6 +1271,9 @@ the first 64 KiB of 8 tensors of the head block (`blk.40.*` in Qwen4-35B-A3B). A
   change what is sampled; two fingerprints compare only when both were made with the same values.
 - A file in parts (`-00001-of-00002.gguf`) is read part by part, from the server as from disk. A server that does not
   answer Range requests with 206 is refused, so the file is never downloaded.
+- One second is short for a model with a large vocabulary. The header of a Qwen4-35B-A3B file has more than 8 MiB, and the
+  check took 2.4 to 23 s on two busy machines. Give `--budget-s 30` for such a file; the form in the app has that filled in.
+- The address of a file's page on Hugging Face (`/blob/`) is read as the address of the file (`/resolve/`).
 
 `coreglass mtp-audit MODEL.gguf --server-cmd 'llama-server -m MODEL.gguf --cpu-moe --spec-type draft-mtp'` checks a
 llama-server command line against the head. The command does not run: the result is modeled from the options, by what
@@ -1290,9 +1293,14 @@ of options, for variables and for types come from the source of that build.
   a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
 - Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all
   options: no `-ot` comes ahead of `LLAMA_ARG_CPU_MOE`. Variables that are set elsewhere are not seen.
+- llama-server may stand behind another program: `env`, `sudo`, `numactl`, `cd DIR &&`, or `docker run -e NAME=VALUE`
+  with `llama-server` or the image `llama.cpp:server`. Only its own options and variables count, not those of the program
+  in front, or of a command after `;`, `|` or `&&`. A command without llama-server is refused with exit 2.
 - Each `--spec-type` adds to the ones before it, and `--spec-default` adds `ngram-mod`, which is not the MTP head. With
   `-md FILE` and no type, llama-server takes the type from that file, so the result is `unknown`.
-- The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes.
+- The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes. It may have several
+  lines with a backslash at the end of each, and comments. A line break without the backslash would end the command in a
+  shell: the check reads on, and a note says so.
 
 ## Output
 

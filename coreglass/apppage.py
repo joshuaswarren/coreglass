@@ -97,7 +97,7 @@ button.tool .tag{margin:0 0 0 8px}#runs{max-height:150px;overflow:auto}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px 18px;align-items:start}
 .fl{display:block;min-width:0}.fl i{font-style:normal;color:var(--dim)}.fl b{display:block;font:700 12px 'JetBrains Mono',monospace;color:var(--text);margin-bottom:4px}.fl small{display:block;margin-top:3px;font-size:11.5px;line-height:1.4}
 .fl input+input{margin-top:6px}.fl.flag{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center}.fl.flag input{order:-1}.fl.flag b{margin:0}.fl.flag small{grid-column:2}
-.facts th,.facts td{text-align:left;vertical-align:top;overflow-wrap:anywhere}.facts th{white-space:nowrap;width:1%}.rest{margin-top:4px}.jobout .tw td{max-width:560px;white-space:normal}.jobout code{overflow-wrap:anywhere}
+.facts th,.facts td{text-align:left;vertical-align:top;overflow-wrap:anywhere}.facts th{white-space:nowrap;width:1%}.rest{margin-top:4px}.jobout .tw td{max-width:560px;white-space:normal}.jobout code{overflow-wrap:anywhere;white-space:pre-wrap}
 .opts{margin-top:12px}.opts .grid{margin-top:10px}.jobout{margin-top:14px}.jobout .hx{margin-bottom:8px;overflow-wrap:anywhere}.log.out{max-height:60vh}
 @media (prefers-reduced-motion:reduce){#splash{display:none}.pill.live{animation:none}}
 """
@@ -332,6 +332,7 @@ function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==nul
   if(f.kind==='choice')return `<select ${n}><option value="">${hint}</option>${f.choices.map(c=>`<option ${v===c?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
   if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>`;
+  if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${esc(v??'')}</textarea>`;
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
 function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};

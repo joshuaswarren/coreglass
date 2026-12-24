@@ -20,7 +20,9 @@
   tensors on the CPU.
   It reads the overrides in order, since the first that matches a tensor wins,
   and the `LLAMA_ARG_*` variables in front of the command before all options, as
-  llama-server does. Each `--spec-type` adds to the ones before it.
+  llama-server does. Each `--spec-type` adds to the ones before it. llama-server
+  may stand behind `env`, `sudo`, `numactl` or `docker run -e`; a command of
+  another program is refused.
 - The app has an **MTP head** screen for `mtp-audit`, with every option and every
   value of a report: the fingerprints, each head tensor against the published
   one, what the server sent, and where the command places each head tensor.
@@ -58,6 +60,13 @@
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
+- In the app, an option that takes a command line (`mtp-audit --server-cmd`,
+  `abab --a`, `jitter-race --cmd` and four more) has a field of several lines. A
+  command pasted with a backslash at the end of each line lost its line breaks,
+  and ran with other arguments than in a shell.
+- `mtp-audit --server-cmd` reads such a command as a shell does. It could miss an
+  option at the start of a line. `--url` takes the address of a file's page on
+  Hugging Face, and the form allows 30 s for a real header.
 - The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
   `requant-audit`, with every option of each. A report starts with its findings
   in words. The tables mark the sweep that holds a score matrix, the gradient
@@ -230,6 +239,13 @@
   token. The decode ceiling left that out. MTP layers do not count as read.
 - `inspect-quant` reads every part of a split GGUF. `agx-stats` gives no two
   shaders of a log the same name.
+- The image of a receipt or a diff, from `export` and from the app, says how many
+  rows it leaves out. A receipt of 72 rows gave an image of 15 that looked
+  complete. `--top` counts for the new and the removed rows of a diff too, which
+  stopped at 6.
+- `xray --attest-verify --json` prints JSON. It printed the text.
+- `build` and `export --view run` say why they cannot read a file. They ended with
+  a traceback on one that is no bundle and no capture.
 - The receipt checks end the same as text and with `--json`, which the app ticks.
   `b-sweep` refused to print its finding as JSON when two outputs were too far
   apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost

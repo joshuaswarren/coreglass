@@ -110,6 +110,36 @@ class Top(unittest.TestCase):
                                          *(["--top", top] if top else []))[0], 0)
                     self.assertEqual(len([t for t in texts(out.read_text()) if t.startswith("kernel")]), rows)
 
+    def test_the_image_says_how_many_rows_it_leaves_out(self):
+        """It showed 15 rows of 72 and looked complete."""
+        def said(svg):
+            return [int(n) for t in texts(svg) for n in re.findall(r"(\d+) more rows? ", t)]
+        with gui.served() as (_, port), tempfile.TemporaryDirectory() as tmp:
+            before, after = report(Path(tmp) / "before.json"), report(Path(tmp) / "after.json", slower=2)
+            for path in (before, after):
+                (appmod.DATA / "xray" / path.name).write_text(path.read_text())
+            out = Path(tmp) / "x.svg"
+            for options, query, cut in ((("--view", "xray", "--name", before), "view=xray&name=before.json", (33, 45, 1, 0)),
+                                        (("--view", "diff", "--before", before, "--after", after),
+                                         "view=diff&before=before.json&after=after.json", (38, 45, 1, 0))):
+                self.assertEqual(said(exported(port, query)), [cut[0]], "the export button")
+                for top, left in zip((None, 3, 47, 48), cut):
+                    with self.subTest(query=query, top=top):
+                        self.assertEqual(cli("export", *options, "-o", out, *(["--top", top] if top else []))[0], 0)
+                        self.assertEqual(said(out.read_text()), [left] if left else [])
+
+    def test_top_bounds_the_new_and_the_removed_rows_of_a_diff_too(self):
+        """They stopped at 6, also with a larger --top."""
+        with tempfile.TemporaryDirectory() as tmp:
+            before = trace(Path(tmp) / "before.json", [f"old{i}" for i in range(9)])
+            after, out = trace(Path(tmp) / "after.json", [f"new{i}" for i in range(9)]), Path(tmp) / "x.svg"
+            for top, rows in ((None, 9), (8, 8), (2, 2)):
+                with self.subTest(top=top):
+                    self.assertEqual(cli("export", "--view", "diff", "--before", before, "--after", after, "-o", out,
+                                         *(["--top", top] if top else []))[0], 0)
+                    shown = texts(out.read_text())
+                    self.assertEqual([sum(t.startswith(mark) for t in shown) for mark in ("+ new", "- old")], [rows, rows])
+
     def test_a_top_that_is_no_count_is_refused_as_xray_refuses_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt, out = trace(Path(tmp) / "r.json", ["a", "b"]), Path(tmp) / "x.svg"

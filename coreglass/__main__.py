@@ -93,7 +93,8 @@ def _xray_cmd(args, parser):
             if args.attest_verify:
                 doc = json.loads(Path(args.attest_verify).read_text(encoding="utf-8"))
                 ok = kernel_attest.check(doc)
-                print("attestation ok" if ok else "attestation failed")
+                said = "attestation ok" if ok else "attestation failed"
+                print(json.dumps({"kind": "attest-verify", "ok": ok, "findings": [] if ok else [said]}, indent=1) if args.json else said)
                 raise SystemExit(0 if ok else 1)
             if not args.attest_key:
                 parser.error("--attest requires --attest-key")
@@ -693,9 +694,10 @@ def _compression_parsers(sub):
                     help="seconds that all requests to --url get together (default %(default)s). When they are over, the "
                          "command stops with exit 2 and says how far it came")
     ma.add_argument("--server-cmd", metavar="COMMAND",
-                    help="a llama-server command line, in quotes, to check against the head of a .gguf file. It is not "
-                         "run. Findings: no --spec-type draft-mtp for a file that has a head, and --cpu-moe, --n-cpu-moe, "
-                         "--n-cpu-ffn or -ot that keep the head's tensors on the CPU")
+                    help="a llama-server command line, in quotes, to check against the head of a .gguf file, also behind "
+                         "env, sudo, numactl or docker run -e. It is not run. Findings: no --spec-type draft-mtp for a file "
+                         "that has a head, and --cpu-moe, --n-cpu-moe, --n-cpu-ffn or -ot that keep the head's tensors on "
+                         "the CPU")
     for parser in (hs, ma):
         parser.add_argument("--json", action="store_true", help="print the JSON receipt")
         parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
