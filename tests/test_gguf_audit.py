@@ -86,6 +86,46 @@ class QuantFallback(unittest.TestCase):
             self.assertEqual(r["unaligned"], [])
 
 
+class NewerTypes(unittest.TestCase):
+    """Types that ggml.h has above MXFP4, and types that this table does not have yet."""
+    NEW = 144  # GGML_TYPE_COUNT in llama.cpp 24cb049969
+
+    def audit(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            return g.run([write_gguf(Path(tmp) / f"{i}.gguf", tensors) for i, tensors in enumerate(files)])
+
+    def test_bits_follow_the_blocks_of_ggml(self):
+        # ggml-common.h: codes and scales of one block, in bits
+        for tid, name, weights, bits in ((40, "NVFP4", 64, 64 * 4 + 4 * 8), (41, "Q1_0", 128, 128 + 16), (42, "Q2_0", 64, 64 * 2 + 16),
+                                         (43, "F8_E4M3", 1, 8), (143, "PTQ1_0", 128, 24 * 8 + 2 * 8 + 16)):
+            self.assertEqual((g.type_name(tid), g.type_bpw(tid)), (name, bits / weights))
+
+    def test_an_nvfp4_file_has_a_bpw(self):
+        report, text = self.audit([("blk.0.attn_k.weight", [256, 256], 40), ("blk.0.ffn_up.weight", [256, 256], Q8_0)])
+        self.assertEqual((report["ok"], report["files"][0]["bpw"], report["files"][0]["unknown_types"]), (True, (4.5 + 8.5) / 2, {}))
+        self.assertNotIn("WARN", text)
+
+    def test_an_unknown_type_is_a_warning_and_not_0_bits(self):
+        report, text = self.audit([("blk.0.ffn_up.weight", [256, 256], self.NEW), ("blk.1.ffn_up.weight", [256, 256], self.NEW)])
+        self.assertFalse(report["ok"])
+        self.assertIsNone(report["files"][0]["bpw"])
+        self.assertIn("2 tensors, bpw not known", text)
+        self.assertIn("2 tensors of unknown type#144 are not in the bpw", text)
+        report, text = self.audit([("blk.0.ffn_up.weight", [256, 256], self.NEW), ("blk.1.ffn_up.weight", [256, 256], Q8_0)])
+        self.assertEqual((report["ok"], report["files"][0]["bpw"]), (False, 8.5))
+        self.assertIn("1 tensors of unknown type#144", text)
+
+    def test_a_file_without_a_measured_bpw_is_not_ranked(self):
+        """The known part of the first file has 2.6 bits, its unknown part may have 16. It cannot be called the smaller one."""
+        mixed = [("a", [256, 256], Q4_K), ("b", [256, 256], Q2_K), ("c", [256, 256], self.NEW)]
+        plain = [("a", [256, 256], Q2_K), ("b", [256, 256], Q8_0), ("c", [256, 256], Q8_0)]
+        report, text = self.audit(mixed, plain)
+        (check,) = [c for c in report["checks"] if c["check"] == "cross-budget-monotonicity"]
+        self.assertEqual((check["inversions"], len(check["files"]), len(check["not_ranked"])), ([], 1, 1))
+        self.assertIn("not compared with the other files", text)
+        self.assertFalse(report["ok"])
+
+
 class Monotonicity(unittest.TestCase):
     def _files(self, tmp, hi_q_type):
         lo = write_gguf(Path(tmp) / "lo.gguf",

@@ -223,6 +223,8 @@ def safetensors_header(path):
             meta = json.loads(f.read(hlen))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise AuditError(f"{p.name}: bad JSON header: {exc}")
+    if not isinstance(meta, dict):
+        raise AuditError(f"{p.name}: the header is not a JSON object")
     tensors = {}
     for name, e in meta.items():
         if name == "__metadata__":

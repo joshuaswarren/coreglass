@@ -4,6 +4,7 @@ One session at a time (live, scripted run, or replay) streams into the embedded 
 Captures and rendered frames live under $XDG_DATA_HOME/coreglass.
 """
 
+import hmac
 import json
 import math
 import mimetypes
@@ -20,12 +21,13 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
+from . import app_screens, app_tools, apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
 PREFS = Path.home() / ".config/coreglass/app.json"
 ICON = Path(__file__).with_name("icon.svg")
+NO_KEY = "this window cannot run commands: open Coreglass from the app launcher, or with `coreglass app`"
 
 
 class App:
@@ -38,6 +40,9 @@ class App:
         self.log, self.error, self.cancel = [], None, threading.Event()
         prefs = json.loads(PREFS.read_text()) if PREFS.exists() else {}
         self.theme_name = prefs.get("theme", "synthwave")
+        from .__main__ import build_parser  # it imports this module
+        self.key = app_tools.app_key(DATA / "app.key")
+        self.tools = app_tools.Tools(DATA / "tools", build_parser())
 
     # -- state -------------------------------------------------------------------------------
     def palette(self):
@@ -48,7 +53,7 @@ class App:
         return {"mode": self.mode, "target": self.target, "capture": self.capture, "log": self.log[-12:],
                 "error": self.error, "theme": self.theme_name, "palette": p["name"],
                 "samples": self.session.hub.count if self.session else 0,
-                "omarchy": theme.omarchy() is not None}
+                "omarchy": theme.omarchy() is not None, "runs": self.tools.runs()}
 
     def set_theme(self, name):
         self.theme_name = name if name in ("synthwave", "omarchy") else "synthwave"
@@ -158,13 +163,19 @@ class App:
         out = []
         for p in sorted((DATA / "captures").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             man = p.with_suffix(".run.json")
-            info = json.loads(man.read_text()) if man.exists() else {}
-            with p.open() as f:
+            with p.open(errors="replace") as f:
                 first = f.readline()
             if not first.startswith('{"meta"'):  # a run stopped before the sampler spoke; nothing to show
                 continue
-            meta = json.loads(first)["meta"]
             built = DATA / "out" / p.stem / "index.html"
+            try:
+                info = json.loads(man.read_text()) if man.exists() else {}
+                meta = json.loads(first)["meta"]
+            except ValueError:  # one damaged file must not take the whole list away
+                out.append({"name": p.name, "host": "?", "model": "", "seconds": 0, "steps": [], "kind": "damaged",
+                            "bytes": p.stat().st_size, "built": built.exists(),
+                            "when": datetime.fromtimestamp(p.stat().st_mtime).strftime("%b %d %H:%M")})
+                continue
             out.append({"name": p.name, "host": meta.get("host", "?"), "model": meta.get("model", ""),
                         "seconds": round(info.get("seconds", 0), 1), "steps": [s["label"] for s in info.get("steps", [])],
                         "kind": "run" if info else "live", "bytes": p.stat().st_size,
@@ -197,6 +208,15 @@ class App:
         rel = out.relative_to(DATA)
         return {**r, "svg": f"/{rel}/compare.svg", "png": f"/{rel}/compare.png" if build.browser() else None}
 
+    # -- tools -------------------------------------------------------------------------------
+    def tools_menu(self):
+        """Every command with its options, the dedicated screens, the receipt types, and files to pick from."""
+        menu = app_tools.catalog(self.tools.parser)
+        files = [p for d in ("xray", "captures", "tools") for p in (DATA / d).glob("*") if p.is_file()]
+        return {"groups": menu, "screens": app_screens.screens({c["command"] for g in menu for c in g["commands"]}),
+                "receipts": app_tools.receipts(Path(xray.__file__).read_text()),
+                "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder)}
+
     # -- x-ray receipts ----------------------------------------------------------------------
     def _xray_path(self, name):
         """Resolve a receipt name inside the drop dir; Path(name).name also blocks traversal."""
@@ -214,8 +234,9 @@ class App:
 
     def xray_ingest(self, src):
         """Copy an existing receipt file into the xray drop dir and relist.
-        Only files that parse to at least one attribution row are accepted -
-        the endpoint must not become an arbitrary file-copy primitive."""
+        Only files that parse to at least one row are accepted - the endpoint
+        must not become an arbitrary file-copy primitive. An ANE package or a
+        dispatch plan has compile and headroom rows and no attribution."""
         p = Path(src)
         if not p.is_file():
             raise SystemExit(f"no such file: {src}")
@@ -225,20 +246,22 @@ class App:
             raise
         except (ValueError, KeyError, OSError) as e:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
-        if not rep.get("attribution"):
+        if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
         dest = DATA / "xray" / p.name
         if p.resolve() != dest.resolve():
             shutil.copy2(p, dest)
-        return self.xray_receipts()
+        return {**self.xray_receipts(), "name": dest.name}
 
     def xray_report(self, name):
         """The normalized xray report for one receipt (coreglass/xray-report/v2)."""
         return xray.load_report(self._xray_path(name))
 
-    def xray_diff(self, before, after, top=None, gate=None):
+    def xray_diff(self, before, after, top=None, gate=None, counter_gate=None):
         """The before/after diff of two receipts (coreglass/xray-diff/v1), with
-        the optional gate verdict evaluated over every diff row."""
+        the optional gate verdict evaluated over every diff row. `gate` is the
+        CLI's --ci-gate and `counter_gate` its --counter-gate: a kernel whose
+        registers grew is no row of the first and a failure of the second."""
         b_path = self._xray_path(before)
         a_path = self._xray_path(after)
         sides = {"before": xray.load_report(b_path), "after": xray.load_report(a_path)}
@@ -253,6 +276,11 @@ class App:
             worst = xray.diff_gate(d)
             d["gate"] = {"threshold": gate, "tripped": bool(worst and worst[0] > gate),
                          "worst": ({"pct": worst[0], "row": worst[1]} if worst else None)}
+        if counter_gate is not None:
+            if not (counter_gate == counter_gate and 0 <= counter_gate < float("inf")):
+                raise SystemExit("--counter-gate must be a finite non-negative percent")
+            why = xray.counter_gate_failure(d, counter_gate)
+            d["counter_gate"] = {"threshold": counter_gate, "tripped": why is not None, "why": why}
         return d
 
     def export(self, view, p):
@@ -275,7 +303,8 @@ class App:
             spec = {"view": "diff",
                     "before": str(self._xray_path(p["before"])),
                     "after": str(self._xray_path(p["after"])),
-                    "gate": float(p["gate"]) if p.get("gate") else None}
+                    "gate": float(p["gate"]) if p.get("gate") else None,
+                    "counter_gate": float(p["counter_gate"]) if p.get("counter_gate") else None}
         else:
             raise SystemExit(f"export: unknown view {view!r}")
         fmt = p.get("fmt", "svg")
@@ -343,6 +372,17 @@ def handler(app):
             # allow_nan=False fails loud if anything non-finite survives _jsonable.
             self.send_body(json.dumps(_jsonable(obj), allow_nan=False), "application/json", code)
 
+        def read(self, get):
+            """Send what `get` returns. A file that it cannot read is a message on the page: without an answer the page
+            waits for ever and gives no reason."""
+            try:
+                found = get()
+            except SystemExit as e:
+                return self.json({"error": str(e)}, 500)
+            except Exception as e:
+                return self.json({"error": f"{type(e).__name__}: {e}"}, 500)
+            self.json(found)
+
         def do_GET(self):
             url = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -357,12 +397,23 @@ def handler(app):
                 return self.send_body(ICON.read_bytes(), "image/svg+xml")
             if path == "/api/state":
                 return self.json(app.state())
+            if path == "/api/tools":
+                return self.json(app.tools_menu())
+            if path == "/api/tools/job":
+                if self._loopback_only() or not self._keyed():
+                    return self.json({"error": NO_KEY}, 403)
+                try:
+                    return self.json(app.tools.status(q.get("id", "")))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/hosts":
-                return self.json(app.hosts())
+                return self.read(app.hosts)
             if path == "/api/captures":
-                return self.json(app.captures())
+                return self.read(app.captures)
             if path == "/api/phases":
-                return self.json(app.phases(q["name"]))
+                if q.get("name") is None:
+                    return self.json({"error": "missing query param: name"}, 400)
+                return self.read(lambda: app.phases(q["name"]))
             if path == "/api/xray":
                 return self.json(app.xray_receipts())
             if path == "/api/xray/report":
@@ -387,7 +438,8 @@ def handler(app):
                 try:
                     top = int(q["top"]) if q.get("top") else None
                     gate = float(q["gate"]) if q.get("gate") else None
-                    return self.json(app.xray_diff(q["before"], q["after"], top, gate))
+                    counter_gate = float(q["counter_gate"]) if q.get("counter_gate") else None
+                    return self.json(app.xray_diff(q["before"], q["after"], top, gate, counter_gate))
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
             if path == "/api/export":
@@ -416,6 +468,23 @@ def handler(app):
             origin = self.headers.get("Origin")
             return origin is not None and urlparse(origin).netloc not in ok
 
+        def _keyed(self):
+            """The page got the key of the app from the window that the app opened."""
+            return hmac.compare_digest(self.headers.get("X-Coreglass-Key", "").encode(), app.key.encode())
+
+        def body(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 1_000_000:
+                raise ValueError("the request is too large")
+            data = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+            return data
+
+        def run_tool(self):
+            form = self.body()
+            self.json(app.tools.start(form["command"], form.get("values") or {}, form.get("stdin") or ""))
+
         def do_POST(self):
             if self._loopback_only():
                 return self.send_error(403)
@@ -432,17 +501,21 @@ def handler(app):
                                                           q.get("anonymize") == "1")),
                 "/api/compare": lambda: self.json(app.compare(q["names"].split(","), q.get("anonymize") == "1")),
                 "/api/xray/ingest": lambda: self.json(app.xray_ingest(q["path"])),
+                "/api/tools/run": self.run_tool,
+                "/api/tools/stop": lambda: self.json(app.tools.stop(q["id"])),
                 "/api/hawkeye/check": lambda: self.json(app.hawkeye_check(
                     q["chip"], q["strategy"], q["path"])),
             }
             if url.path not in actions:
                 return self.send_error(404)
+            if url.path.startswith("/api/tools/") and not self._keyed():
+                return self.json({"error": NO_KEY}, 403)
             try:
                 actions[url.path]()
-            except SystemExit as e:
+            except (SystemExit, ValueError) as e:
                 self.json({"error": str(e)}, 400)
             except KeyError as e:
-                self.json({"error": f"missing query param: {e}"}, 400)
+                self.json({"error": f"missing value: {e}"}, 400)
 
     return Handler
 
@@ -472,7 +545,7 @@ def run(port=8777, window=True):
     if already_running(port):
         print(f"coreglass app already running: {url}")
         if window:
-            open_window(url)
+            open_window(f"{url}#key={app_tools.app_key(DATA / 'app.key')}")
         return
     app = App()
     try:
@@ -484,6 +557,7 @@ def run(port=8777, window=True):
         url = f"http://127.0.0.1:{port}/"
         server = ThreadingHTTPServer(("127.0.0.1", port), handler(app))
     server.daemon_threads = True
+    url = f"{url}#key={app.key}"  # the part after # stays in the browser
     print(f"coreglass app: {url}  (data in {DATA})", flush=True)
     if window:
         open_window(url)
@@ -493,6 +567,7 @@ def run(port=8777, window=True):
         pass
     finally:
         app.stop()
+        app.tools.stop_all()
 
 
 DESKTOP = """[Desktop Entry]
