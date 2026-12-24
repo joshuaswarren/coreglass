@@ -248,10 +248,13 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f)return;if(st.mod
   if(xrays[xi]?.name!==f.name||st.mode!=='idle')return;  // another one was picked while it loaded
   if(screenKey!=='xray|'+f.name)s.scrollTop=0;  // a view opens at its top: a browser may keep the place in the longer one before it
   screenKey='xray|'+f.name;
-  s.innerHTML=`<h2>${esc(f.name)}</h2>${toolTags(r)}
+  let tags,tables;
+  try {tags=toolTags(r);tables=reportTables(r)}
+  catch(e){s.innerHTML=`<h2>${esc(f.name)}</h2><div class="why">Cannot display this X-Ray report: ${esc(e.message)}. Check the report with <code>coreglass xray --validate</code>.</div>`;return}
+  s.innerHTML=`<h2>${esc(f.name)}</h2>${tags}
   <div class="actions"><button title="use this receipt as the before side of a diff" onclick="xSet('b',xi)">${xb===f.name?'✓ BEFORE':'set BEFORE'}</button><button title="use this receipt as the after side of a diff" onclick="xSet('a',xi)">${xa===f.name?'✓ AFTER':'set AFTER'}</button>
   ${xb&&xa?`<button class="primary" title="compare the two receipts, as coreglass xray --diff does" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" title="as --ci-gate: flag the diff when the worst regression row grew more than this percent of its before value" placeholder="ci-gate %" style="width:7em"><input id="xcgate" title="as --counter-gate: flag a kernel counter that got worse by more than this percent of its before value" placeholder="counter-gate %" style="width:9em">`:''}</div>
-  ${reportTables(r)}`}
+  ${tables}`}
 // The two gates of `xray --diff`: --ci-gate judges times and rates, --counter-gate registers, spills and occupancy per kernel.
 let xgates='';  // the boxes are gone once the diff is on the page, and its export needs the same gates
 function xGates(){if($('#xgate')){const g=$('#xgate').value.trim(),c=$('#xcgate').value.trim();
@@ -276,7 +279,8 @@ const factTable=(title,facts)=>facts.length?`${title?`<div class="hx">${esc(titl
 function restView(o,shown){const h=anyView(restOf(o,shown),'');return h?`<details class="opts rest"><summary>more from this report</summary>${h}</details>`:''}
 // An empty list is an answer: the findings of a check that passed.
 const nothingIn=j=>factTable('',Object.entries(j).filter(([,v])=>v&&typeof v==='object'&&!Object.keys(v).length).map(([k])=>[k,'none']));
-function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):j&&typeof j==='object'&&!Array.isArray(j)?anyView(restOf(j,['schema','prov']),'')+nothingIn(j)+restView(j,Object.keys(j).filter(k=>k!=='schema'&&k!=='prov')):anyView(j,'result')||'<div class="hx">an empty result</div>'}
+function plainResult(j){return j&&typeof j==='object'&&!Array.isArray(j)?anyView(restOf(j,['schema','prov']),'')+nothingIn(j)+restView(j,Object.keys(j).filter(k=>k!=='schema'&&k!=='prov')):anyView(j,'result')||'<div class="hx">an empty result</div>'}
+function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):plainResult(j)}
 const noRows=(r,parts,why)=>parts.some(p=>(r[p]||[]).length)?'':`<div class="hx">${why}</div>`;
 function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
   ${xTable('attribution',['component','label','value','unit','share','prov','note','source'],
@@ -326,18 +330,18 @@ async function loadTools(){const m=await api('/api/tools');if(m.error)return $('
   $('#screens').innerHTML=menu.screens.map((s,i)=>`<div class="cap" data-screen="${esc(s.id)}" title="open the forms of this screen" role="button" tabindex="0" onclick="showScreen(${i})"><div class="cn">${esc(s.title)}</div><div class="cm">${esc(s.about)}</div></div>`).join('');
   $('#files').innerHTML=menu.files.map(f=>`<option value="${esc(f)}">`).join('');renderTools()}
 function renderTools(){if(!menu)return;const w=$('#toolq').value.trim().toLowerCase();
-  $('#tools').innerHTML=menu.groups.map((g,i)=>{const hits=g.commands.map((c,j)=>[c,j]).filter(([c])=>!w||`${c.command} ${c.help} ${c.fields.map(f=>f.name).join(' ')}`.toLowerCase().includes(w));
+  $('#tools').innerHTML=menu.groups.map((g,i)=>{const hits=g.commands.map((c,j)=>[c,j]).filter(([c])=>!w||`${c.command} ${c.help} ${c.fields.flatMap(f=>[f.name,...f.aliases]).join(' ')}`.toLowerCase().includes(w));
     return hits.length?`<details class="tg" ${w?'open':''}><summary>${esc(g.group)}<span>${hits.length}</span></summary>${hits.map(([c,j])=>
       `<button class="tool" data-command="${esc(c.command)}" title="${esc(c.help)}" onclick="showTool(${i},${j})">${esc(c.command)}</button>`).join('')}</details>`:''}).join('')||'<div class="hx">no command matches</div>'}
 function control(f,v){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==null?`default ${f.default}`:f.many&&!f.count?`${f.metavar}, one on each line`:f.metavar);
   if(f.kind==='flag')return `<input type="checkbox" ${n} ${v?'checked':''}>`;
-  if(f.kind==='choice'&&f.many)return `<select multiple size="${Math.min(6,f.choices.length)}" ${n}>${f.choices.map(c=>`<option ${(v||[]).includes(c)?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
-  if(f.kind==='choice')return `<select ${n}><option value="">${hint}</option>${f.choices.map(c=>`<option ${v===c?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
+  if(f.kind==='choice'&&!f.many)return `<select ${n}><option value="">${hint}</option>${f.choices.map(c=>`<option ${v===c?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
-  if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>`;
+  // A multiple select sorts by option order and cannot repeat a choice. An append action needs the typed sequence.
+  if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>${f.choices?`<small class="choices">Choices (one per line): ${esc(f.choices.join(', '))}</small>`:''}`;
   if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${esc(v??'')}</textarea>`;
   return `<input ${f.kind==='number'?'inputmode="decimal"':f.kind==='file'?'list="files"':f.target?'list="targets"':''} ${n} value="${esc(v??'')}" placeholder="${hint}">`}
-function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small></label>`}
+function fieldRow(f,v){return `<label class="fl ${f.kind}"><b>${esc(f.name)}${f.required?' *':''}${f.or.length?` * <i>or ${esc(f.or.join(' or '))}</i>`:''}</b>${control(f,v)}<small>${esc(f.help)}</small>${f.aliases.length?`<small class="aliases">Also ${esc(f.aliases.join(', '))}.</small>`:''}</label>`}
 function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,stdin:c.stdin})-1,first=opt.fields||c.fields.map(f=>f.name),vals={...(opt.values||{})};
   if(!opt.typed&&c.fields.some(f=>f.name==='--json'))vals['--json']=true;
   const main=c.fields.filter(f=>first.includes(f.name)),rest=c.fields.filter(f=>!first.includes(f.name));
@@ -350,7 +354,6 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;
     else if(f.count){const v=els.map(x=>x.value.trim());if(v.some(Boolean))out[f.name]=v.filter(Boolean)}
-    else if(e.multiple)out[f.name]=[...e.selectedOptions].map(o=>o.value);
     else if(f.many)out[f.name]=e.value.split('\n').map(s=>s.trim()).filter(Boolean);
     else out[f.name]=e.value.trim()}
   return out}

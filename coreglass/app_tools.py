@@ -184,7 +184,8 @@ def field(name, action, others=()):
     else:
         kind = "file" if action.type is Path or any(w in metavar.lower() for w in _FILE_WORDS) else "text"
     default = None if flag or callable(action.default) or action.default in (None, []) else str(action.default)
-    return {"name": name, "kind": kind, "metavar": metavar, "default": default,
+    return {"name": name, "aliases": [opt for opt in action.option_strings if opt != name],
+            "kind": kind, "metavar": metavar, "default": default,
             "target": kind == "text" and action.dest in TARGETS and action.nargs in (None, "?"),
             "help": action.help % {**vars(action), "prog": "coreglass"} if action.help else "",
             "lines": metavar in COMMAND_LINES,

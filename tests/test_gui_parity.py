@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from coreglass import app as appmod
-from coreglass import app_screens, app_tools, apppage, metal_counters, theme, xray
+from coreglass import app_screens, app_tools, apppage, metal_counters, theme, xray, xray_schema
 from coreglass.__main__ import build_parser
 
 PACKAGE = Path(appmod.__file__).parent
@@ -153,6 +153,14 @@ class Parity(unittest.TestCase):
     def test_every_option_reaches_the_command_from_its_form(self):
         self.assertEqual(missing_options(build_parser()), [], "The Tools form in coreglass/app_tools.py cannot set these options")
 
+    def test_every_flag_spelling_is_named_in_the_form(self):
+        parser = build_parser()
+        flags = {(cmd, spelling) for cmd, sub in cli(parser) for action in sub._actions
+                 if not isinstance(action, argparse._HelpAction) for spelling in action.option_strings}
+        shown = {(card["command"], spelling) for group in app_tools.catalog(parser) for card in group["commands"]
+                 for form in card["fields"] for spelling in (form["name"], *form["aliases"]) if spelling.startswith("-")}
+        self.assertEqual(shown, flags)
+
     def test_every_receipt_type_has_a_name_in_the_app(self):
         types, unread = receipt_types(Path(xray.__file__).read_text())
         self.assertGreater(len(types), 60)
@@ -199,6 +207,8 @@ class Parity(unittest.TestCase):
                 with self.subTest(receipt=path.name):
                     self.assertEqual((code, report["skipped"]), (200, []))
                     self.assertIn(record["kind"], app_tools.RECEIPTS)
+                    findings = xray_schema.report_findings(report)
+                    self.assertFalse(xray_schema.has_errors(findings), xray_schema.text(findings))
                 opened += 1
             self.assertGreater(opened, 20)
 
