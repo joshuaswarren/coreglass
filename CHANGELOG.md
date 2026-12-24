@@ -287,6 +287,9 @@
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
+- The app screen for `roofline --model` and `xray --context-meter` is named
+  **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
+  GGUF file or safetensors directory.
 
 ### Added
 
