@@ -132,9 +132,13 @@ def stats(config, source, name=None):
         return total(*body), total(*index), matrix(f"{ff}.experts", moe, h, 3 * experts) if routed else (0, 0)
 
     embedding = matrix("embed_tokens", vocab, h)
-    head = (0, 0) if config.get("tie_word_embeddings") else matrix("lm_head", vocab, h)
+    tied = cfg.get("tie_word_embeddings", config.get("tie_word_embeddings", False))
+    # Tying removes the second copy of the weights, not the vocabulary projection.
+    head = embedding if tied else matrix("lm_head", vocab, h)
     gates = vector(loop["cycles"] * (h + 1)) if looped else (0, 0)
-    stored, step, routed_step = [embedding, head, vector(h), gates], [head, vector(h), gates, vector(h)], []
+    stored, step, routed_step = [embedding, vector(h), gates], [head, vector(h), gates, vector(h)], []
+    if not tied:
+        stored.append(head)
     for i in range(layers):
         body, index, routed = layer(i, indexers[i] == "full", i >= dense)
         passes = loop["cycles"] if loop["prelude"] <= i < loop["prelude"] + loop["layers"] else 1

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from coreglass import __main__ as cli
-from coreglass import config_stats, context_meter, fused_pass, hf_forensics, model_stats, roofline
+from coreglass import app_tools, config_stats, context_meter, fused_pass, hf_forensics, model_stats, roofline
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hf-configs"
 GIB = 2**30
@@ -63,6 +63,26 @@ class PublishedTotals(unittest.TestCase):
         self.check(config("GLM-5.2"), 753_329_940_480, 2 * 753_329_921_024 + 4 * 19_456)
         self.check(config("GLM-5.1"), 753_864_139_008, 2 * 753_864_119_552 + 4 * 19_456)
         self.assertNotIn("loop", stats("GLM-5.2"))
+
+    def test_tied_embeddings_save_storage_not_output_projection_work(self):
+        for model in ("GLM-5.2", "GLM-5.4"):
+            with self.subTest(model=model):
+                untied = config(model, tie_word_embeddings=False)
+                untied.pop("quantization_config", None)
+                tied = copy.deepcopy(untied)
+                text = tied.get("text_config", tied)
+                text["tie_word_embeddings"] = True
+                count = text["hidden_size"] * text["vocab_size"]
+                separate = config_stats.stats(untied, "untied")
+                shared = config_stats.stats(tied, "tied")
+                self.assertEqual(separate["elements"] - shared["elements"], count)
+                self.assertEqual(separate["weight_bytes"] - shared["weight_bytes"], 2 * count)
+                self.assertEqual(shared["per_token_params"], separate["per_token_params"])
+                self.assertEqual(shared["per_token_bytes"], separate["per_token_bytes"])
+                for key in ("rtx3090", "rx9070", "m5-max"):
+                    profile = roofline.load_profile(key)
+                    a, b = (roofline.model_bounds(profile, r, context=16) for r in (separate, shared))
+                    self.assertEqual((a["decode"], a["prefill"]), (b["decode"], b["prefill"]))
 
     def test_glm_5_3_with_the_misspelled_indexer_entry_of_its_config(self):
         # the published list: these names for every layer and the MTP layer, with indexers_proj for indexer.weights_proj
@@ -259,6 +279,20 @@ class Meter(unittest.TestCase):
 
 
 class Rooflines(unittest.TestCase):
+    def test_tied_config_roofline_form_matches_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(config(tie_word_embeddings=True)))
+            parser = cli.build_parser()
+            for key in ("rtx3090", "rx9070", "m5-max"):
+                with self.subTest(profile=key):
+                    hand = ["roofline", "--gpu", key, "--model", str(path), "--context", "16", "--json"]
+                    form = app_tools.argv(parser, "roofline",
+                                          {"--gpu": key, "--model": str(path), "--context": "16", "--json": True})
+                    direct, from_form = run_cli(*hand), run_cli(*form)
+                    self.assertEqual(direct[0], 0, direct[2])
+                    self.assertEqual(from_form, direct)
+
     def test_floors_stay_below_published_step_times(self):
         # vLLM, "GLM-5.4 on vLLM" (2026-12-23): GB300 x 8, MXFP8, 32K prompts, 6 rows for each request
         measured = {1: 8.90, 2: 11.00, 4: 14.08, 8: 18.53, 16: 24.69}
