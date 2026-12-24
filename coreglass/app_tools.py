@@ -283,6 +283,17 @@ class Tools:
             pass
         return self.status(job)
 
+    def runs(self):
+        """The commands that are kept, the newest first. `code` is None while one runs. What a command printed is not
+        here: that needs the key of the app, and this is part of the open state."""
+        with self.lock:
+            jobs = list(self.jobs.items())[::-1]
+        rows = [{"id": job, "command": j["command"], "code": j["proc"].poll()} for job, j in jobs]
+        for (_, j), row in zip(jobs, rows):
+            if row["code"] is not None and j["seconds"] is None:  # nobody watched it end: its time stops here
+                j["seconds"] = time.monotonic() - j["begun"]
+        return rows
+
     def _job(self, job):
         if job not in self.jobs:
             raise ValueError(f"no such job: {job}")

@@ -175,6 +175,26 @@
 - The export of an X-Ray diff in the app has the gates of the diff. It read them
   from boxes that the diff had taken the place of, so the image of a failed gate
   did not say so.
+- The app lists the commands that it ran, above the Tools search, with their
+  state. Before, a command whose form was closed could not be stopped and its
+  result could not be read, also when the app said "4 commands are running.
+  Stop one first".
+- The app says why something is missing. A `hosts.toml` that is not TOML, a
+  damaged capture and a capture without samples closed the connection with no
+  answer: the targets stayed at "checking targets…" and the list of captures
+  was empty. `coreglass hosts` and `coreglass phases` give the same reason and
+  no traceback.
+- The app takes in ANE packages and dispatch plans, which `xray` reads and the
+  ingest box refused.
+- In the app, BEFORE and AFTER are set on the receipt that is open, also after
+  a refresh has moved it in the list. The button took its old place in the list.
+- In the app, a failed build of frames gives its reason and does not stay at
+  "rendering frames…". `b` and `c` open the picked capture from any screen, `e`
+  no longer exports a capture from a screen that has no image, and `k` opens
+  the Hawkeye matrix, as the key card says.
+- The app shows "app not running" when its server is gone, `none` for an empty
+  list such as the findings of a guard that passed, and a sentence for a
+  receipt or a diff without rows.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
