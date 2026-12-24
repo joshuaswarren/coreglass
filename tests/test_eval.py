@@ -386,6 +386,74 @@ class EvalReceiptAndSummary(unittest.TestCase):
         self.assertTrue(any("out-of-context" in reason for reason in block["reasons"]))
         self.assertTrue(any("out-of-context" in flag for flag in out["flags"]))
 
+    def output_cap(self, results):
+        scored = evaluator.score_receipts([])
+        runs = [{"label": f"run{i}", "result": r} for i, r in enumerate(results)]
+        return evaluator.eval_receipt(scored, (runs, [], [], "h"))
+
+    def test_at_cap_rate_and_stop_at_success_cost(self):
+        block = self.output_cap([
+            {"finish_reason": "length", "gen_tokens": 256, "max_tokens": 256},
+            {"finish_reason": "stop", "prompt_tokens": 18, "gen_tokens": 120},
+            {"finish_reason": "stop", "prompt_tokens": 18, "gen_tokens": 60},
+            {"finish_reason": "stop", "gen_tokens": 90},
+        ])["output_cap"]
+        self.assertEqual((block["runs"], block["decided"], block["at_cap"]), (4, 4, 1))
+        self.assertAlmostEqual(block["at_cap_rate"], .25)
+        self.assertEqual(block["stop_runs"], 3)
+        # the no-prompt_tokens run stays out of the mean — unknown is not zero
+        self.assertAlmostEqual(block["stop_success_tokens_mean"], (138 + 78) / 2)
+
+    def test_a_max_tokens_request_without_observed_generation_stays_undecided(self):
+        block = self.output_cap([
+            {"max_tokens": 256},                          # nothing observed: unknown
+            {"max_tokens": 256, "gen_tokens": 256},
+        ])["output_cap"]
+        self.assertEqual((block["decided"], block["at_cap"], block["stop_runs"]), (1, 1, 0))
+
+    def test_a_stop_run_without_prompt_tokens_stays_out_of_the_cost_mean(self):
+        block = self.output_cap([
+            {"finish_reason": "stop", "gen_tokens": 10},
+            {"finish_reason": "stop", "prompt_tokens": 450, "gen_tokens": 60},
+        ])["output_cap"]
+        self.assertEqual(block["stop_runs"], 2)
+        self.assertAlmostEqual(block["stop_success_tokens_mean"], 510)
+
+    def test_a_cap_decided_from_max_tokens_when_the_step_records_no_finish_reason(self):
+        block = self.output_cap([
+            {"max_tokens": 256, "gen_tokens": 256},   # a server that honoured the cap cut there
+            {"max_tokens": 256, "gen_tokens": 24},    # an EOS stop before the cap
+        ])["output_cap"]
+        self.assertEqual((block["decided"], block["at_cap"], block["stop_runs"]), (2, 1, 1))
+        self.assertAlmostEqual(block["at_cap_rate"], .5)
+
+    def test_unknown_finish_stays_out_of_the_rate(self):
+        block = self.output_cap([{"gen_tokens": 5}, {}])["output_cap"]
+        self.assertEqual((block["runs"], block["decided"], block["at_cap"]), (2, 0, 0))
+        self.assertIsNone(block["at_cap_rate"])
+        self.assertIsNone(block["stop_success_tokens_mean"])
+        out = self.output_cap([{"gen_tokens": 5}])
+        self.assertNotIn("every scored run hit", "\n".join(out.get("flags") or []))
+        self.assertTrue(any("not measured" in line for line in evaluator.summary_lines(out)))
+
+    def test_every_decided_run_at_the_cap_flags_the_probe(self):
+        out = self.output_cap([{"finish_reason": "length", "gen_tokens": 8, "max_tokens": 8},
+                               {"max_tokens": 8, "gen_tokens": 8}])
+        self.assertTrue(any("every scored run hit the output token cap (2 of 2)" in f
+                            for f in out["flags"]))
+
+    def test_a_partial_cap_rate_is_no_flag(self):
+        out = self.output_cap([{"finish_reason": "length", "gen_tokens": 8, "max_tokens": 8},
+                               {"finish_reason": "stop", "gen_tokens": 8}])
+        self.assertFalse(any("output token cap" in f for f in out["flags"]))
+
+    def test_summary_mentions_output_cap(self):
+        out = self.output_cap([{"finish_reason": "length", "gen_tokens": 256, "max_tokens": 256},
+                               {"finish_reason": "stop", "prompt_tokens": 18, "gen_tokens": 120}])
+        text = "\n".join(evaluator.summary_lines(out))
+        self.assertIn("output cap: at-cap 1 of 2 (50.0%)", text)
+        self.assertIn("stop-at-success cost 138 tok mean over 1 stop runs", text)
+
     def test_summary_mentions_context_integrity(self):
         scored = evaluator.score_receipts([])
         runs = [{"label": "LLM", "result": {"context_limit": 131072, "compaction_enabled": False,
