@@ -163,6 +163,12 @@
   `fused-pass run`, `ledger mark`, `hawkeye show`, `hawkeye check` and
   `gpu-rpc`. Each has one now. `hawkeye show` and `hawkeye check` list the
   chips and the strategies, which `hawkeye list` cuts to 12 letters.
+- The **Receipt types** list of the app left out the mil-hwxc compile log,
+  which `xray` reads as the type `compile`. The list said those lines belong
+  to `compile-stats`, which is the Vulkan pipeline statistics only. Both
+  entries are right now. The test that compares the list with `xray` did not
+  see a type that is set by assignment; it does now, and such a log is among
+  the receipts that the app tests open.
 - `probe` had an empty line in the menu of the app. It is another name of
   `doctor`, and the menu says so.
 - Each button and input of the app outside the Tools forms has a tooltip. It
