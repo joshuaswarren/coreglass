@@ -2099,7 +2099,8 @@ def build_parser():
     ane.add_argument("--host", metavar="HOST",
                      help="read a Mac instead: a hosts.toml name, an ssh alias or local; it needs python3")
     ane.add_argument("--seconds", type=float, metavar="S", help="with --host: shortest window to measure (default 5)")
-    ane.add_argument("--run", metavar="CMD", help="with --host: shell command to run on that Mac during the window")
+    ane.add_argument("--run", metavar="CMD",
+                     help="with --host: shell command to run on that Mac during the window, with no time limit")
     ane.add_argument("--save", type=Path, metavar="OUT.json", help="with --host: write the receipt")
     ane.add_argument("--expect-ane", action="store_true",
                      help="the work was meant for the Neural Engine: no ANE energy is a finding")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 from . import remote
@@ -27,12 +28,12 @@ from .repeatability import _number
 SCHEMA = "coreglass/ane-energy/v1"
 REPORT_SCHEMA = "coreglass/ane-energy-report/v1"
 UNITS = {"mJ": 1e-3, "uJ": 1e-6, "nJ": 1e-9}
-# engine -> names of its summary channels; the first pattern with a match is used
+# engine -> names of its summary channels; the first pattern with a match is used, so a total is never added to its parts
 ENGINES = {
-    "ane": (r"ANE\d*(_\d+)?",),
-    "cpu": (r"(DIE_\d+_)?CPU Energy",),
-    "gpu": (r"GPU Energy", r"GPU\d*(_\d+)?"),
-    "dram": (r"DRAM\d*(_\d+)?",),
+    "ane": (r"ANE", r"ANE\d+(_\d+)?"),
+    "cpu": (r"CPU Energy", r"DIE_\d+_CPU Energy"),
+    "gpu": (r"GPU Energy", r"GPU\d+(_\d+)?"),
+    "dram": (r"DRAM", r"DRAM\d+(_\d+)?"),
 }
 LABELS = {"ane": "ANE", "cpu": "CPU", "gpu": "GPU", "dram": "DRAM"}
 
@@ -76,7 +77,10 @@ if len(sys.argv) > 2:
     run = {"command": sys.argv[2], "status": done.returncode}
 time.sleep(max(0.0, float(sys.argv[1]) - (time.monotonic() - start)))
 last, end = sample(sub, used, None), time.monotonic()
-rows = item(delta(first, last, None), new(None, b"IOReportChannels", UTF8))
+change = delta(first, last, None) if last else None
+rows = item(change, new(None, b"IOReportChannels", UTF8)) if change else None
+if not rows:
+    sys.exit("IOReport gave no second sample")
 chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
 print(json.dumps({"schema": "coreglass/ane-energy/v1", "chip": chip or "unknown", "macos": platform.mac_ver()[0] or "unknown",
     "euid": os.geteuid(), "seconds": end - start, "run": run,
@@ -89,11 +93,18 @@ def capture(name, seconds, run=None):
     if not 0.1 <= seconds <= 3600:
         raise ValueError("--seconds: expected 0.1 to 3600")
     args = [f"{seconds:g}", *([run] if run else [])]
-    done = remote.ssh(remote.resolve(name), "python3 - " + shlex.join(args), PROBE, timeout=None if run else seconds + 60)
+    limit = None if run else seconds + 60  # a command takes as long as it takes
+    try:
+        done = remote.ssh(remote.resolve(name), "python3 - " + shlex.join(args), PROBE, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{name}: no answer in {limit:g} s") from None
     if done.returncode or not done.stdout.strip():
         lines = done.stderr.strip().splitlines()
         raise ValueError(f"{name}: " + (lines[-1] if lines else f"the probe ended with status {done.returncode}"))
-    return json.loads(done.stdout)
+    try:
+        return json.loads(done.stdout)
+    except json.JSONDecodeError:
+        raise ValueError(f"{name}: the answer is not a receipt: {done.stdout.strip()[:80]!r}") from None
 
 
 def _channels(doc):
@@ -104,6 +115,8 @@ def _channels(doc):
         _keys(row, f"channels[{i}]", ("name", "unit", "change"))
         if type(row["change"]) is not int:
             raise ValueError(f"channels[{i}].change: expected a whole number")
+        if not isinstance(row["unit"], str):
+            raise ValueError(f"channels[{i}].unit: expected a string")  # noqa: TRY004 - the CLI reports ValueError as bad input
         rows.append((_text(row["name"], f"channels[{i}].name"), row["unit"], row["change"]))
     return rows
 

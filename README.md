@@ -930,7 +930,7 @@ my-engine: 2 of 6 rows give the number of B=1 (batch sizes: 2, 4)
 The command adds the terms from first to last, from last to first, in pairs, in 2 to 64 lanes and in blocks of 2 to 64.
 It names the orders that give each number. Several orders can give the same one: use more terms to tell them apart. A
 kernel can also add in an order that is not in the list, and the report says so. Terms that give one sum in every order
-are refused.
+are a finding: they cannot show a change of order.
 
 It exits `1` on a finding and `2` on bad input.
 

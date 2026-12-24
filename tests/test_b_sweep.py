@@ -4,10 +4,13 @@ import contextlib
 import copy
 import io
 import json
+import math
+import random
 import shutil
 import struct
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 import test_app_checks as tac
@@ -103,6 +106,8 @@ class Gate(unittest.TestCase):
             json.dumps(report, allow_nan=False)
             size = report["cases"][0]["sizes"][0]
             self.assertEqual((size["differ"], size["first_row"], size["value"], size["max_abs_change"]), (1, 1, None, 0.0))
+            size = b_sweep.check(receipt([{"b": 1, "out": [5]}, {"b": 2, "out": [bad, bad]}]))["cases"][0]["sizes"][0]
+            self.assertEqual((size["differ"], size["max_abs_change"]), (2, None))  # no finite change is not a change of 0
 
     def test_a_number_no_order_gives_is_named_as_such(self):
         report = b_sweep.check(receipt([{"b": 1, "out": [5]}, {"b": 2, "out": [5, 123.5]}]))
@@ -112,6 +117,7 @@ class Gate(unittest.TestCase):
         good = same()
         for edit in (lambda d: d.update(schema="x"), lambda d: d.update(engine=" "), lambda d: d.update(cases=[]),
                      lambda d: d.update(extra=1), lambda d: d["cases"][0].update(dtype="bf16"),
+                     lambda d: d["cases"][0].update(dtype=["fp32"]),
                      lambda d: d["cases"][0].update(terms=[1, 2]), lambda d: d["cases"][0].update(terms=[1, 2, "3"]),
                      lambda d: d["cases"][0].update(terms=[1, 2, 0.1]),  # not an fp32 number
                      lambda d: d["cases"][0].update(dtype="fp16"),  # 2^24 is not an fp16 number
@@ -125,6 +131,18 @@ class Gate(unittest.TestCase):
             edit(doc)
             with self.subTest(str(doc)[:200]), self.assertRaises(ValueError):
                 b_sweep.check(doc)
+
+
+class Rounding(unittest.TestCase):
+    def test_an_addition_that_goes_through_a_double_is_rounded_as_if_once(self):
+        rng = random.Random(334)
+        for fmt, bits, low in (("<f", 24, -149), ("<e", 11, -24)):
+            for _ in range(4000):
+                a, b = (b_sweep._cast(rng.choice((-1, 1)) * rng.uniform(1, 2) * 2.0 ** rng.randint(-14, 9), fmt) for _ in "ab")
+                exact = Fraction(a) + Fraction(b)
+                top = math.frexp(float(exact))[1] - 1
+                ulp = Fraction(2) ** max(top - bits + 1, low)
+                self.assertEqual(b_sweep._chain([a, b], fmt), float(round(exact / ulp) * ulp), (a, b, fmt))
 
 
 class Probe(unittest.TestCase):
@@ -181,6 +199,13 @@ class App(unittest.TestCase):
         doc = receipt(engine(CANCEL, (1, 1, 2), one_row_path))
         done = self.run_form("b-sweep", tac.Form.doc(doc), **{"--json": True})
         self.assertEqual((done["code"], done["errors"], done["json"]), (1, "", tac.json_copy(b_sweep.check(doc))))
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+    def test_the_view_shows_no_0_for_a_change_that_is_not_finite(self):
+        nan = float("nan")
+        report = tac.json_copy(b_sweep.check(receipt([{"b": 1, "out": [5]}, {"b": 2, "out": [nan, nan]}])))
+        (page,) = gui.rendered([report])
+        self.assertEqual(tac.cells(page)[:7], ["gemv", "2", "2 of 2", "0", "not finite", "no order of the list", "no finite number"])
 
     @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
     def test_the_view_marks_the_batch_sizes_that_differ(self):

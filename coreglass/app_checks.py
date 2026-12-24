@@ -99,7 +99,7 @@ RENDER['coreglass/b-sweep-report']=r=>{
   +`<div class="sub">${esc(r.engine)} · batch sizes ${esc(r.batch_sizes.join(', ')||'none')} · ${esc(r.prov)}</div>`
   +xTable('each batch size against batch size 1',['case','batch size','rows that differ','first row','its number','the order that gives it','largest finite change'],
     sizes.map(([c,s])=>[esc(c.id),s.b,s.differ?`${s.differ} of ${s.b}`:'none',s.differ?s.first_row:'',s.differ?(s.value===null?'not finite':s.value):'',
-      s.differ?esc(sweepOrders(s.orders)):'',checkG(s.max_abs_change)]),checkHot(2,['none']))
+      s.differ?esc(sweepOrders(s.orders)):'',s.max_abs_change===null?'no finite number':checkG(s.max_abs_change)]),checkHot(2,['none']))
   +xTable('the terms of each case. Cancellation: the sum of the sizes of the terms over the size of their sum',
     ['case','K','arithmetic','number at batch size 1','the order that gives it','different sums','orders tried','cancellation','second runs at batch size 1'],
     r.cases.map(c=>[esc(c.id),c.k,esc(c.dtype),c.reference,esc(sweepOrders(c.reference_orders)),c.sums,c.orders,

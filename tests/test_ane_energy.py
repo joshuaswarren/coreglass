@@ -56,6 +56,11 @@ class Report(unittest.TestCase):
         report = ane_energy.check(receipt([("CPU Energy", "mJ", 10), ("GPU Energy", "nJ", 5_000_000), ("ANE", "mJ", 7), ("DRAM", "mJ", 3)]))
         self.assertEqual([round(e["joules"], 6) for e in report["engines"].values()], [0.007, 0.01, 0.005, 0.003])
 
+    def test_a_total_is_not_added_to_its_parts(self):
+        rows = [(f"{name}{part}", "mJ", joules) for name in ("ANE", "DRAM") for part, joules in (("", 3), ("0", 1), ("1", 2))]
+        report = ane_energy.check(receipt([*rows, ("CPU Energy", "mJ", 3), ("DIE_0_CPU Energy", "mJ", 3)]))
+        self.assertEqual([report["engines"][k]["joules"] for k in ("ane", "dram", "cpu")], [0.003] * 3)
+
     def test_an_engine_without_a_channel_is_not_captured_and_not_0(self):
         report = ane_energy.check(receipt([("CPU Energy", "mJ", 10)]))
         self.assertEqual([f["kind"] for f in report["findings"]], ["ane-not-captured"])
@@ -83,6 +88,7 @@ class Report(unittest.TestCase):
                      lambda d: d.update(euid=True), lambda d: d.update(channels=[]), lambda d: d.update(channels={}),
                      lambda d: d.update(run={"command": "x"}), lambda d: d.update(run={"command": "x", "status": "0"}),
                      lambda d: d["channels"][0].update(change=1.5), lambda d: d["channels"][0].pop("unit"),
+                     lambda d: d["channels"][0].update(unit=[]),
                      lambda d: [c.update(unit="cal") for c in d["channels"] if c["name"] == "ANE0_0"]):
             doc = copy.deepcopy(ran())
             edit(doc)
@@ -103,9 +109,13 @@ class Capture(unittest.TestCase):
         self.assertIsNone(ssh.call_args.kwargs["timeout"])  # the command takes as long as it takes
 
     def test_a_probe_that_failed_is_an_error_and_not_an_empty_receipt(self):
-        for code, out, err, message in ((1, "", "x\nno IOReport on this machine", "no IOReport"), (0, "", "", "status 0")):
+        for code, out, err, message in ((1, "", "x\nno IOReport on this machine", "no IOReport"), (0, "", "", "status 0"),
+                                        (0, "Welcome!", "", "some-mac: the answer is not a receipt: 'Welcome!'")):
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 self.capture("some-mac", 2, code=code, out=out, err=err)
+        with (mock.patch.object(remote, "ssh", side_effect=subprocess.TimeoutExpired("ssh", 62)),
+              self.assertRaisesRegex(ValueError, "some-mac: no answer in 62 s")):
+            ane_energy.capture("some-mac", 2)
 
     def test_a_window_out_of_range_is_refused(self):
         for seconds in (0, -1, 3601, float("nan")):

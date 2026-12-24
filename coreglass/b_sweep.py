@@ -37,6 +37,8 @@ K_MAX = 1 << 16
 
 
 def _cast(value, fmt):
+    """`value` rounded to the format. A sum of two fp32 or fp16 numbers that went through a double is rounded right:
+    a double has more than twice their precision."""
     try:
         return struct.unpack(fmt, struct.pack(fmt, value))[0]
     except OverflowError:
@@ -89,7 +91,7 @@ def probe(k, dtype="fp32"):
 
 def _terms(case, where):
     terms, dtype = case["terms"], case.get("dtype", "fp32")
-    if dtype not in DTYPES:
+    if not isinstance(dtype, str) or dtype not in DTYPES:
         raise ValueError(f"{where}.dtype: expected one of {', '.join(DTYPES)}")
     if not isinstance(terms, list) or not 3 <= len(terms) <= K_MAX:
         raise ValueError(f"{where}.terms: expected a list of 3 to {K_MAX} numbers")
@@ -157,7 +159,7 @@ def _case(case, where, findings):
             continue
         rows = [i for i, x in enumerate(out) if x != reference]
         size = {"b": b, "differ": len(rows), "first_row": rows[0] if rows else None, "value": None, "orders": [],
-                "max_abs_change": max((abs(out[i] - reference) for i in rows if math.isfinite(out[i])), default=0.0)}
+                "max_abs_change": max((abs(x - reference) for x in out if math.isfinite(x)), default=None)}
         if rows:
             value = out[rows[0]]
             size["value"], size["orders"] = value if math.isfinite(value) else None, orders(value)
