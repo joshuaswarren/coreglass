@@ -127,7 +127,7 @@ class ModelAuditParity(unittest.TestCase):
             for form, reason in (({"--list": True}, "--list takes only --json"),
                                  ({"--gpu": "b60", "--flops": "1e12", "--bytes": "1e9"}, "--context only applies to --model")):
                 with self.subTest(form=form):
-                    given = {**form, "--context": "8192"}
+                    given = {**form, "--context": "4096"}
                     status, started = gui.call(port, "/api/tools/run", {"command": "roofline", "values": given},
                                                {"X-Coreglass-Key": app.key})
                     self.assertEqual(status, 200)

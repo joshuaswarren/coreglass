@@ -402,7 +402,7 @@ def _preflight_cmd(args):
     status = 0
     try:
         if args.command == "roofline":
-            context_given = args.context is not None
+            context_given = args.context is not None and args.context != roofline.DEFAULT_CONTEXT
             if args.list:
                 if context_given or any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages,
                                                                 args.emit, args.model)):
