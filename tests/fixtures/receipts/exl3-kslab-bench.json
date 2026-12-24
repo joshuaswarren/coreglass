@@ -1,0 +1,3 @@
+{"provenance": "measured", "device": "AMD Radeon RX 9070 (RADV GFX1201)", "slab_mb": "auto", "rows": [
+  {"shape": "2560x245760x8", "bit_diffs": 0, "single_gb_s": -1, "samples_us": {"A": [1008.8, 1013.8, 1022.8], "B": [1017.5]}},
+  {"shape": "2560x248320x8", "bit_diffs": 0, "single_gb_s": -1, "samples_us": {"A": [1173.6, 1178.6, 1187.6], "B": [1016.3]}}]}
