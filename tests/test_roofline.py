@@ -58,6 +58,18 @@ class Roofline(unittest.TestCase):
         with self.assertRaises(ValueError):
             roofline.calculate(self.profile, 1, 1, measured_ms=0)
 
+    def test_the_float_range_boundary_is_checked_before_coercing_integers(self):
+        largest = float.fromhex("0x1.fffffffffffffp1023")
+        r = roofline.calculate(dict(self.profile, F=largest, BW=largest), 1, largest)
+        self.assertEqual(r["floor_ms"], 1000)
+        for field, call in (
+            ("F", lambda: roofline.calculate(dict(self.profile, F=10**400), 1, 1)),
+            ("flops", lambda: roofline.calculate(self.profile, 10**400, 1)),
+            ("stages", lambda: roofline.calculate(dict(self.profile, tau_graph=1e-6), 1, 1, stages=10**400)),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"^{field}"):
+                call()
+
     def test_model_bounds_units(self):
         stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 9e9,
                  "per_token_params": 5e9, "kv_bytes_per_token": 1e6}

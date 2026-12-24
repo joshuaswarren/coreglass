@@ -133,6 +133,11 @@ class Lattice(unittest.TestCase):
 
 
 class Comb(unittest.TestCase):
+    def test_subnormal_alpha_keeps_a_finite_comb_threshold(self):
+        report = ra.check(receipt([[0, 2, 4]]), alpha=math.ulp(0.0))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["tensors"][0]["comb"]["need"], 747)
+
     def test_a_finer_scale_leaves_empty_codes(self):
         rng = random.Random(5)
         for ratio, every in ((1.25, 5), (1.1, 11), (1.02, 51)):

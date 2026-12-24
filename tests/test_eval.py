@@ -8,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from coreglass import eval as evaluator, remote, streaming
+from coreglass import eval as evaluator, remote, roofline, streaming
 from coreglass.__main__ import main
 
 
@@ -162,6 +162,25 @@ class EvalScoring(unittest.TestCase):
         self.assertEqual(rows[0]["sense"], "cost")
         self.assertEqual(rows[0]["distance"], 15.0)
         self.assertEqual(rows[0]["climb"], 0.4)
+
+    def test_roofline_uses_saved_inputs_for_every_vendor_not_a_stale_floor(self):
+        for key in roofline.profiles():
+            with self.subTest(profile=key):
+                profile = roofline.load_profile(key)
+                # One second of FLOPs, half a second of traffic, 2 seconds measured.
+                report = {**roofline_receipt(10.0, 2000.0), "profile": profile,
+                          "flops": profile["F"], "bytes": profile["BW"] / 2}
+                rows, skipped = evaluator.distance_rows(report, "r.json")
+                self.assertEqual(skipped, [])
+                self.assertEqual((rows[0]["y_star"], rows[0]["distance"], rows[0]["climb"]),
+                                 (1000, 1000, 0.5))
+
+    def test_bad_roofline_inputs_do_not_fall_back_to_a_saved_floor(self):
+        profile = {"name": "calibration", "F": 2e12, "BW": "unknown"}
+        report = {**roofline_receipt(10.0, 25.0), "profile": profile, "flops": 4e9, "bytes": 1e8}
+        rows, skipped = evaluator.distance_rows(report, "r.json")
+        self.assertEqual(rows, [])
+        self.assertIn("BW (bytes/s)", skipped[0])
 
     def test_roofline_without_measured_skips(self):
         rows, skipped = evaluator.distance_rows(roofline_receipt(10.0), "r.json")

@@ -215,7 +215,7 @@ def _comb_report(groups, alpha, zero):
     inside = sum(max(0, max(h) - min(h) - 1) for h in (*hists, pooled))
     if not inside:
         return {"codes_tested": 0, "need": None, "empty": 0, "uneven": 0, "period": None}
-    need = math.log(inside / alpha)
+    need = math.log(inside) - math.log(alpha)
     rows = [_comb(h, need, zero) for h in hists]
     if not any(holes or odd for _, holes, odd in rows):
         rows.append(_comb(pooled, need, zero))

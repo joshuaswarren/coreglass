@@ -28,11 +28,10 @@ import shlex
 import time
 from pathlib import Path
 
-from . import bench_gates, remote, streaming, tco
+from . import bench_gates, remote, roofline, streaming, tco
 
 EVAL_SCHEMA = "coreglass/eval/v1"
 FORMULA = "100 * mean(clamp(y_star / y, 0, 1) for cost rows, y / y_star for share rows)"
-_ROOFLINE_SCHEMA = "coreglass/roofline/v1"
 _XRAY_SCHEMA = "coreglass/xray-report/v2"
 
 
@@ -48,9 +47,16 @@ def distance_rows(report, src):
     `skipped` names them so a silent score of zero rows cannot pass as a good one."""
     rows, skipped = [], []
     schema = report.get("schema")
-    if schema == _ROOFLINE_SCHEMA:
-        floor, measured = _num(report.get("floor_ms")), _num(report.get("measured_ms"))
+    if schema == roofline.SCHEMA:
         profile = report.get("profile")
+        # Only floor-only receipts lack the inputs needed to recompute the result.
+        if {"flops", "bytes", "stages"} & report.keys() or isinstance(profile, dict) and {"F", "BW"} & profile.keys():
+            try:
+                report = roofline.from_receipt(report)
+            except ValueError as exc:
+                return [], [f"{src}: invalid roofline inputs: {exc}"]
+            profile = report["profile"]
+        floor, measured = _num(report.get("floor_ms")), _num(report.get("measured_ms"))
         label = str((profile.get("name") if isinstance(profile, dict) else None) or src)
         if floor and floor > 0 and measured and measured > 0:
             rows.append(_row(label, measured, floor, "ms", src, report.get("prov"), "cost"))
