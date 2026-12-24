@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from coreglass import __main__ as cli
@@ -37,6 +38,25 @@ class SelftestTest(unittest.TestCase):
             self.assertIn("gate_caught", out.getvalue())
             saved = json.loads(emit.read_text())
             self.assertEqual(saved["schema"], repeatability.SELFTEST_SCHEMA)
+
+    def test_a_clean_case_fails_when_one_load_flips(self):
+        """The -5% case must stay clean. It passed as long as one load still said b-better."""
+        real = repeatability.abab
+
+        def flips_a_close_load(doc):
+            report = real(doc)
+            for row in report["loads"]:
+                if row["verdict"] == "noise":
+                    row["verdict"] = "b-worse"
+                    break
+            return report
+
+        with unittest.mock.patch.object(repeatability, "abab", flips_a_close_load):
+            report = repeatability.abab_selftest()
+        missed = [c for c in report["cases"] if not c["gate_caught"]]
+        self.assertEqual([c["case"] for c in missed], ["planted -5% B on every load (abab)"])
+        self.assertIn("b-better", missed[0]["got"])
+        self.assertFalse(report["ok"])
 
     def test_a_broken_gate_fails_the_selftest(self):
         """Plant through a detector that always says ok: the selftest must report FAILED."""

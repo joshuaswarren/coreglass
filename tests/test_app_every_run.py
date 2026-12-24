@@ -105,7 +105,7 @@ def files(folder):
         "seed.json": {"seed_hex": "11" * 32}, "profile.json": tka._PROFILE, "nothing.json": {"kernels": [], "rows": []},
         "signed.json": kernel_attest.attest(tka._PROFILE, bytes.fromhex("11" * 32)),
         "spec.json": {"schema": "coreglass/spec-tau/v1", "prov": "measured", "plain_tokens": 1200, "plain_ms": 6000,
-                      "rounds": [{"offered": 4, "accepted": 4, "verify_ms": 12, "samples": 40}]},
+                      "rounds": [{"offered": 4, "accepted": 4, "draft_ms": 3, "verify_ms": 12, "samples": 40}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))

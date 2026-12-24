@@ -13,6 +13,10 @@ more drafting there is slower than not drafting at all. A band without rounds is
 is not a finding: a drafter that always lands in the top band has nothing to fix. The receipt then says
 nothing about drafting at that acceptance, good or bad.
 
+A round costs the time to propose its drafts and the time to verify them. Both are required, because
+without ``draft_ms`` every band looks faster than it ran and a losing band can pass. Write 0 when the
+drafts are free or when ``verify_ms`` already covers the whole round.
+
 The strata are fixed bands, not chosen from the data: tau in [0, .5), [.5, .8), [.8, .95), [.95, 1].
 ``samples`` on a receipt row lets one row stand for many identical rounds (a bench report compressed to
 counts).
@@ -23,7 +27,7 @@ from math import isfinite
 from .repeatability import _number
 
 SCHEMA = "coreglass/spec-tau/v1"
-EXPECTED = ('expected {"rounds": [{"offered": N, "accepted": N, "verify_ms": MS}], '
+EXPECTED = ('expected {"rounds": [{"offered": N, "accepted": N, "draft_ms": MS, "verify_ms": MS}], '
             '"plain_tokens": N, "plain_ms": MS}')
 
 # Fixed acceptance bands. The top band starts at the same 95% the deep-draft gates in
@@ -45,10 +49,10 @@ def _int(value, where, least=0):
     return int(number)
 
 
-def _ms(value, where):
+def _ms(value, where, zero=False):
     number = _number(value, where)
-    if not isfinite(number) or number <= 0:
-        raise SpecTauError(f"{where}: expected a positive time in ms, got {value!r}")
+    if not isfinite(number) or number < 0 or (number == 0 and not zero):
+        raise SpecTauError(f"{where}: expected a {'time of 0 or more' if zero else 'positive time'} in ms, got {value!r}")
     return number
 
 
@@ -71,12 +75,16 @@ def _parse(doc):
         accepted = _int(entry.get("accepted"), f"{where} accepted")
         if accepted > offered:
             raise SpecTauError(f"{where}: accepted {accepted} exceeds offered {offered}")
+        if entry.get("draft_ms") is None:
+            raise SpecTauError(f"{where}: no draft_ms, the time to propose the drafts; without it every band looks "
+                               f"faster than it ran. Write 0 if they are free or verify_ms covers the whole round")
+        draft_ms = _ms(entry["draft_ms"], f"{where} draft_ms", zero=True)
         verify_ms = _ms(entry.get("verify_ms"), f"{where} verify_ms")
         samples = _int(entry.get("samples", 1), f"{where} samples", least=1)
         # Each round commits its accepted drafts plus the anchor token the target was
         # certain of. `committed` lets a producer that already accounts differently override.
         committed = _int(entry.get("committed", accepted + 1), f"{where} committed", least=1)
-        rounds.append({"offered": offered, "accepted": accepted, "verify_ms": verify_ms,
+        rounds.append({"offered": offered, "accepted": accepted, "ms": draft_ms + verify_ms,
                        "samples": samples, "committed": committed,
                        "tau": accepted / offered})
     baseline = None
@@ -108,7 +116,7 @@ def inspect(path):
         offered = sum(r["offered"] * r["samples"] for r in rows)
         accepted = sum(r["accepted"] * r["samples"] for r in rows)
         committed = sum(r["committed"] * r["samples"] for r in rows)
-        ms = sum(r["verify_ms"] * r["samples"] for r in rows)
+        ms = sum(r["ms"] * r["samples"] for r in rows)
         tok_per_ms = committed / ms
         strata.append({"band": name, "range": [lo, hi], "samples": samples,
                        "offered": offered, "accepted": accepted, "committed": committed,
@@ -119,7 +127,7 @@ def inspect(path):
 
     total_samples = sum(r["samples"] for r in rounds)
     total_committed = sum(r["committed"] * r["samples"] for r in rounds)
-    total_ms = sum(r["verify_ms"] * r["samples"] for r in rounds)
+    total_ms = sum(r["ms"] * r["samples"] for r in rounds)
     pooled_tok_per_ms = total_committed / total_ms
     pooled = {"samples": total_samples, "committed": total_committed, "ms": round(total_ms, 6),
               "tok_per_ms": round(pooled_tok_per_ms, 6),

@@ -690,11 +690,13 @@ pooled over very different rounds, and a band where drafting loses can hide unde
 ```json
 {"schema": "coreglass/spec-tau/v1", "prov": "measured",
  "plain_tokens": 1200, "plain_ms": 6000,
- "rounds": [{"offered": 4, "accepted": 4, "verify_ms": 12, "samples": 40}]}
+ "rounds": [{"offered": 4, "accepted": 4, "draft_ms": 3, "verify_ms": 12, "samples": 40}]}
 ```
 
-Each round names the drafts it offered, the tokens the target kept, and the verify time; `samples` lets one row stand
-for repeated identical rounds. `spec-tau` splits rounds into fixed acceptance bands (rejected/weak/good/near-perfect),
+Each round names the drafts it offered, the tokens the target kept, and the time to draft and to verify; `samples` lets
+one row stand for repeated identical rounds. `draft_ms` is required, because without it a losing band can pass. Write
+`0` when the drafts are free or `verify_ms` already covers the whole round.
+`spec-tau` splits rounds into fixed acceptance bands (rejected/weak/good/near-perfect),
 reports committed tokens per ms of each band against `plain_tokens/plain_ms` of the no-draft arm, and exits `1` when
 a band loses to plain decode — doubly so when the pooled figure still claims a win (`mean-hides-loss`). A band
 without rounds is listed as `no rounds` and is not a finding. Without the plain arm the report notes that payment

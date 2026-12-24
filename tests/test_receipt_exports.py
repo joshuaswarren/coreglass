@@ -48,7 +48,7 @@ FILES = {
                  b"ptxas info    : Used 168 registers, 0 bytes smem\n"
                  b"ptxas info    : 24 bytes stack frame, 8 bytes spill stores, 12 bytes spill loads\n"),
     "spec.json": {"schema": "coreglass/spec-tau/v1", "prov": "measured", "plain_tokens": 1200, "plain_ms": 6000,
-                  "rounds": [{"offered": 4, "accepted": 4, "verify_ms": 12, "samples": 40}]},
+                  "rounds": [{"offered": 4, "accepted": 4, "draft_ms": 3, "verify_ms": 12, "samples": 40}]},
     "texts.txt": b"one\n",
     "case.json": tga.base_case(),
     "search.json": trt.PlacementTest.search(0.05, 0.004, **trt.PlacementTest.GEOMETRY),

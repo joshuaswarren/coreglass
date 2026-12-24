@@ -2149,7 +2149,7 @@ def build_parser():
                                          "which acceptance bands pay, and whether the pooled mean hides a "
                                          "losing band (Workbook #355); exit 1 on findings")
     st.add_argument("path", type=Path, metavar="RECEIPT.json",
-                    help="a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/verify_ms, plus "
+                    help="a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/draft_ms/verify_ms, plus "
                          "plain_tokens/plain_ms of the no-draft baseline")
     for p_ in (rp, st):
         p_.add_argument("--json", action="store_true", help="print the JSON receipt")

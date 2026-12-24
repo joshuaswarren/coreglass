@@ -499,6 +499,9 @@ def abab_selftest(seed=20261224):
         cases.append({"case": f"planted -{drop:.0%} B on {scope} (abab)", "planted": {"loss_pct": drop * 100,
                                                                                       "load": where},
                       "tool": "abab", "expected": expected_abab, "got": verdicts})
+        if expected == "ok":
+            # Clean means that no load says otherwise. A load too close to call is honest here.
+            cases[-1]["allowed"] = ["b-better", "noise"]
 
     # Equal-arm drift: B's edge is real but tiny next to a +8%/run trend, so the paired
     # comparison must say drift, not a win. A verdict of "b-better" here would be the gate
@@ -517,7 +520,7 @@ def abab_selftest(seed=20261224):
                   "got": sorted({row["verdict"] for row in a["loads"]})})
 
     for case in cases:
-        case["gate_caught"] = case["expected"] in case["got"]
+        case["gate_caught"] = case["expected"] in case["got"] and set(case["got"]) <= set(case.get("allowed", case["got"]))
     return {"schema": SELFTEST_SCHEMA, "tool": "abab", "seed": seed, "cases": cases,
             "ok": all(c["gate_caught"] for c in cases)}
 
