@@ -4,6 +4,7 @@ shader logs and the EXL3 K-slab bench. Each case gave a wrong number, a wrong re
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -11,8 +12,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from coreglass import agx_mesh, app_tools, context_meter, exl3_kernels, model_stats, tco_diff, xray
-from coreglass.__main__ import main
+from coreglass.__main__ import build_parser, main
 from tests.test_model_stats import make_gguf
+
+import test_gui_forms as forms
+import test_gui_parity as gui
 
 U32, STR, ARRAY = 4, 8, 9
 SHAPE = {"general.architecture": (STR, "llama"), "general.name": (STR, "toy"), "llama.block_count": (U32, 4),
@@ -73,6 +77,18 @@ class SplitGguf(Files):
         for path in (*self.parts("two", TENSORS[:2], TENSORS[2:]), *self.parts("empty", [], TENSORS)):
             with self.subTest(path=path.name):
                 self.assertEqual(self.bounds(path), whole)
+
+    @forms.needs_node
+    def test_the_page_shows_the_totals_of_the_whole_model_for_any_part(self):
+        paths = [self.gguf("whole.gguf", SHAPE | HEADS), *self.parts("two", TENSORS[:2], TENSORS[2:])]
+        parser = build_parser()
+        reports = [json.loads(self.cli(*app_tools.argv(parser, "roofline", {"--gpu": "rx9070", "--model": str(p), "--json": True}))[1])
+                   for p in paths]
+        for path, page in zip(paths, gui.rendered(reports)):
+            with self.subTest(path=path.name):
+                shown = re.sub(r"<[^>]+>", " ", page).replace(",", "").split()
+                self.assertIn(str(2 * (512 * 1000 + 512 * 512 + 512 * 2048)), shown, "weight_bytes")
+                self.assertIn(str(512 * 1000 + 512 * 512 + 512 * 2048), shown, "elements")
 
     def test_the_context_meter_counts_every_part(self):
         first, _ = self.parts("two", TENSORS[:2], TENSORS[2:])

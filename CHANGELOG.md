@@ -221,6 +221,13 @@
   are exit 2 with a message, not a traceback with exit 1.
 - `parity logprob --json` printed `NaN` and `Infinity` for a logprob that is not
   finite, which is not JSON. It prints `null`, and a finding names the step.
+- The image of a receipt or a diff, from `export` and from the app, says how many
+  rows it leaves out. A receipt of 72 rows gave an image of 15 that looked
+  complete. `--top` counts for the new and the removed rows of a diff too, which
+  stopped at 6.
+- `xray --attest-verify --json` prints JSON. It printed the text.
+- `build` and `export --view run` say why they cannot read a file. They ended with
+  a traceback on one that is no bundle and no capture.
 - The receipt checks end the same as text and with `--json`, which the app ticks.
   `b-sweep` refused to print its finding as JSON when two outputs were too far
   apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost

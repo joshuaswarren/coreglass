@@ -146,6 +146,20 @@ class AttestTests(unittest.TestCase):
                     cli(["xray", "--attest-verify", str(out)])
             self.assertEqual(bad.exception.code, 1)
 
+    def test_verify_prints_json_with_json_and_ends_as_the_text_does(self):
+        doc = kernel_attest.attest(_PROFILE, bytes.fromhex(_RFC[1][0]))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "attest.json"
+            for content, ok in ((doc, True), ({**doc, "signature": "00" * 64}, False), ([], False)):
+                path.write_text(json.dumps(content))
+                for flags in ((), ("--json",)):
+                    with self.subTest(ok=ok, flags=flags), contextlib.redirect_stdout(io.StringIO()) as out:
+                        with self.assertRaises(SystemExit) as end:
+                            cli(["xray", "--attest-verify", str(path), *flags])
+                        self.assertEqual(end.exception.code, 0 if ok else 1)
+                        if flags:
+                            self.assertIs(json.loads(out.getvalue())["ok"], ok)
+
 
 if __name__ == "__main__":
     unittest.main()
