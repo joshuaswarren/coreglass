@@ -28,7 +28,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Which imported KV rows a receiver should recompute and keep (AttuneKV), and what the eviction costs | `coreglass attunekv event.json` or `--demo SEED` (`--recompute B`, `--retention RHO`, `--sweep`; exit 1 on findings) |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
 | One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, Vulkan pipeline statistics from llama.cpp or Fossilize, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
-| Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine) |
+| Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine; `hf:zai-org/GLM-5.4` needs only the config) |
 | Swarm-scaling eval + stream quality | `coreglass eval <receipt> [...]` (`--host NAME` isolated probe, `--stream FILE` RTF/VRAM counters; see README "Eval receipts") |
 | Hawkeye kernel matrix | `coreglass hawkeye list/show/validate/check` — 10 strategies x 5 chips under `coreglass/hawkeye/matrix/`; see README "Hawkeye matrix" |
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
@@ -45,10 +45,13 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
 | Does the attention backward pass hold a full score matrix, and does a batch slice get the gradient its copy gets? | `coreglass attn-grad receipt.json` (`--tol X` allows X times the copy's largest gradient; exit 1 on findings, also when the lengths are too short to tell or no view starts past 0) |
 | Does each stream decode the same in a mixed batch as alone, across joins and leaves? | `coreglass batch-parity receipt.json` (`--tol-nats X` gates logprobs; exit 1 on findings, also when no join or no leave was crossed) |
+| Does a matmul give one row the same number at every batch size, and which summation order gave another one? | `coreglass b-sweep receipt.json` (`--probe K` prints a receipt to fill in, with K terms that cancel; exit 1 on findings, also when the terms hide the order) |
+| Energy of the ANE, CPU, GPU and DRAM of a Mac on macOS, without root | `coreglass ane-energy --host HOST --run 'CMD' --save receipt.json` (`--expect-ane`: exit 1 when the ANE used nothing; `coreglass ane-energy receipt.json` reads it again) |
 | Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger), `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors), `coreglass requant-audit exl3-dir` (EXL3 bits against their labels), or either with `--before earlier-copy` (exit 1 on findings) |
 | Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
 | Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
 | matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |
+| Which `ANEBinaryPoint` settings give a matmul its exact sum, and does the engine apply the setting? | `coreglass ane-binary-point receipt.json` (`--use B` is the setting of your program; exit 1 on findings) |
 | Does a kernel's isolated win show in the whole decode? | `coreglass race-diverge kernel.json decode.json --share F` (two `abab` receipts) |
 | Cost of one GPU stage from runs that repeat it 5 times | `coreglass stage-repeat stages.json` |
 | Buffer placement against L2/SLC sets; L2 eviction policies in ncu output or PTX | `coreglass cache-place FILE` (`.json`, `.csv`, `.ptx`) |
@@ -90,6 +93,8 @@ still missing.
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
 - The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
   `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
+- Give each new option a `help=`. The Tools form shows it under the control. Give each new button and input outside the
+  forms a `title`. `tests/test_gui_help.py` fails without either.
 
 ## Review and merge rule (2026-10-10)
 

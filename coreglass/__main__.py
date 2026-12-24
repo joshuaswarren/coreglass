@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import attn_grad, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -416,6 +416,8 @@ def _preflight_cmd(args):
                            % (chip, who, dec["bound"], dec["tps_ceiling"],
                               args.context, pre["bound"], pre["tps_ceiling"],
                               gb, ptb, kv_s))
+                if loop := stats.get("loop"):
+                    message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
                 for line in stats.get("assumptions", []):
                     message += "\nassumption: " + line
                 for line in stats.get("unmodeled", []):
@@ -502,9 +504,41 @@ def _preflight_cmd(args):
             report = bench_receipt.inspect(args.path)
             message = bench_receipt.describe(report)
             status = 0 if report["ok"] else 1
+        elif args.command == "ane-binary-point":
+            report = ane_binary_point.inspect(args.path, use=args.use)
+            message = ane_binary_point.describe(report)
+            status = 0 if report["ok"] else 1
         elif args.command == "attn-grad":
             report = attn_grad.inspect(args.path, tol=args.tol)
             message = attn_grad.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "b-sweep":
+            if (args.path is None) == (args.probe is None):
+                raise ValueError("give either a receipt or --probe K")
+            if args.probe is None and args.dtype:
+                raise ValueError("--dtype goes with --probe; a receipt names the dtype of each case")
+            if args.probe is not None:
+                report = b_sweep.probe(args.probe, args.dtype or "fp32")
+                message = json.dumps(report, indent=1)
+            else:
+                report = b_sweep.inspect(args.path)
+                message = b_sweep.describe(report)
+                status = 0 if report["ok"] else 1
+        elif args.command == "ane-energy":
+            if (args.path is None) == (args.host is None):
+                raise ValueError("give either a receipt or --host")
+            if args.host is None and (args.run or args.save or args.seconds is not None):
+                raise ValueError("--seconds, --run and --save go with --host")
+            if args.host is None:
+                receipt = json.loads(args.path.read_text())
+            else:
+                if args.save and (args.save.is_dir() or not args.save.parent.is_dir()):
+                    raise ValueError(f"--save: {args.save} is not a file path that can be written")
+                receipt = ane_energy.capture(args.host, 5.0 if args.seconds is None else args.seconds, args.run)
+                if args.save:
+                    args.save.write_text(json.dumps(receipt, indent=1) + "\n")
+            report = ane_energy.check(receipt, expect_ane=args.expect_ane)
+            message = ane_energy.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "batch-parity":
             report = batch_parity.inspect(args.path, tol=args.tol_nats)
@@ -696,8 +730,8 @@ def _race_parsers(sub):
     fru = fsub.add_parser("run", help="measure a sweep: run a command for each cell")
     fru.add_argument("--cmd", required=True, metavar="CMD",
                      help='reads COREGLASS_FUSED_M, _REQUESTS, _CONTEXT and _PROPOSAL; prints {"round_ms": MS, "tau": T}')
-    fru.add_argument("--device", required=True, metavar="NAME")
-    fru.add_argument("--model", required=True, metavar="NAME")
+    fru.add_argument("--device", required=True, metavar="NAME", help="name of the GPU, written into the sweep")
+    fru.add_argument("--model", required=True, metavar="NAME", help="name of the model, written into the sweep")
     fru.add_argument("--out", required=True, type=Path, metavar="SWEEP.json", help="write the sweep here")
     fru.add_argument("--passes", type=_positive_int, default=2, metavar="N", help="runs of each cell (default 2); every second one "
                                                                         "takes M downwards against drift")
@@ -705,7 +739,8 @@ def _race_parsers(sub):
     fru.add_argument("--recurrent-layers", type=_positive_int, metavar="N", help="recurrent layers of a hybrid model")
     fru.add_argument("--timeout", type=_positive_float, default=600.0, metavar="S", help="for one cell (default 600)")
     fmo = fsub.add_parser("model", help="roofline floors from a model file, without a GPU")
-    fmo.add_argument("model", type=Path, metavar="MODEL", help="a .gguf file or a safetensors directory")
+    fmo.add_argument("model", type=Path, metavar="MODEL", help="a .gguf file, a safetensors directory, a GLM-5 config.json "
+                                                                     "or hf:OWNER/NAME for its config.json")
     fmo.add_argument("--device", action="append", metavar="GPU",
                      help=f"a bundled profile ({', '.join(roofline.profiles())}) or a .json one; repeat for more "
                           "(default: all bundled)")
@@ -747,6 +782,11 @@ def _race_parsers(sub):
     for parser in (ml, rd, sr, cp, jr):
         parser.add_argument("--json", action="store_true", help="print the JSON receipt")
         parser.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+
+
+_GUARD_JSON = "print the verdict and the findings as JSON"
+_HAWKEYE_CHIP = f"chip of the cell: {', '.join(hawkeye.chip_ids())}"
+_HAWKEYE_STRATEGY = f"strategy of the cell: {', '.join(hawkeye.strategy_ids())}"
 
 
 def _guard_cmd(args, parser):
@@ -1202,7 +1242,7 @@ def build_parser():
     ap.set_defaults(fn=lambda a: app.run())
 
     a = sub.add_parser("app", help="open the Coreglass app window (default)")
-    a.add_argument("--port", type=int, default=8777)
+    a.add_argument("--port", type=int, default=8777, help="port of the app on 127.0.0.1 (default %(default)s)")
     a.add_argument("--no-window", action="store_true", help="serve only; open http://127.0.0.1:<port>/ yourself")
     a.set_defaults(fn=lambda a: app.run(a.port, not a.no_window))
 
@@ -1211,8 +1251,9 @@ def build_parser():
 
     b = sub.add_parser("build", help="render bundles to out/index.html, frames/*.svg|png, summary.{json,md}")
     b.add_argument("bundles", nargs="+", help="`reference`, coreglass/v1 JSON bundles, and *.jsonl captures, merged in order")
-    b.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave")
-    b.add_argument("-o", "--out", default="out")
+    b.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave",
+                   help="colors of the frames: synthwave, or your current Omarchy theme (default %(default)s)")
+    b.add_argument("-o", "--out", default="out", help="folder for index.html, the frames and the summary (default %(default)s)")
     b.add_argument("--demo", action="store_true", help="add synthetic per-core texture; every frame is stamped DEMO")
     b.add_argument("--png", action="store_true", help="also screenshot each frame with headless Chrome")
     b.add_argument("--scale", type=float, default=2, help="PNG device scale (2 = 3200x1800)")
@@ -1225,9 +1266,10 @@ def build_parser():
                                        "same step across runs (versions, before/after a code change)")
     c.add_argument("specs", nargs="+", metavar="CAPTURE[#STEP][=LABEL]",
                    help="a capture adds every LLM result it has; #STEP picks one (e.g. '#serve omlx'); =LABEL names it")
-    c.add_argument("-o", "--out", default="out/compare")
+    c.add_argument("-o", "--out", default="out/compare", help="folder for compare.svg, compare.json and compare.md (default %(default)s)")
     c.add_argument("--title", help="frame title (default: 'Inference engines on Linux' or 'Before and after')")
-    c.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave")
+    c.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave",
+                   help="colors of the frames: synthwave, or your current Omarchy theme (default %(default)s)")
     c.add_argument("--png", action="store_true", help="also write compare.png (3200x1800) with headless Chrome")
     c.add_argument("--anonymize", action="store_true", help="show chip names instead of host names and kernels")
     c.set_defaults(fn=lambda a: print(compare.compare(a.specs, a.out, a.title, a.png, 2.0, a.anonymize, a.theme)))
@@ -1238,9 +1280,9 @@ def build_parser():
     i.add_argument("--host-profile", help="HostProfile run dir (default: newest with host-split.json)")
     i.add_argument("--gemv", help="GemvBw window dir (default: newest with q.ndjson)")
     i.add_argument("--ane", help="ANE run dir with enc-*.log (needs --ane-macos-ms)")
-    i.add_argument("--ane-macos-ms", type=float)
-    i.add_argument("--ane-label", default="ANE encoder")
-    i.add_argument("--ane-host", default="?")
+    i.add_argument("--ane-macos-ms", type=float, help="time of the same encoder on macOS in ms, to pair with the --ane run")
+    i.add_argument("--ane-label", default="ANE encoder", help="label of the --ane record (default %(default)s)")
+    i.add_argument("--ane-host", default="?", help="machine that made the --ane run, as the record names it (default %(default)s)")
     i.add_argument("--ane-id", help="record id; reuse a fixture id (e.g. ane.encoder.m2max) to replace that replay")
     i.set_defaults(fn=ingest_lab)
 
@@ -1260,7 +1302,8 @@ def build_parser():
                    help="print the terminal tables and kernel timeline even into a pipe; a terminal gets them by "
                         "default, a pipe or -o gets the full markdown")
     x.add_argument("--context-meter", metavar="MODEL",
-                   help="memory bar for a GGUF file or safetensors directory: weights plus a KV cache of --context "
+                   help="memory bar for a GGUF file, a safetensors directory, or a GLM-5 to GLM-5.4 config.json "
+                        "(hf:zai-org/GLM-5.4 fetches only that file): weights plus a KV cache of --context "
                         "tokens against this machine's memory, and the largest context that fits; "
                         "coreglass/context-meter/v1 JSON with --json; exit 1 when it does not fit, 2 when it "
                         "cannot tell")
@@ -1429,7 +1472,8 @@ def build_parser():
     roof.add_argument("--bytes", type=float, help="total bytes read and written (required for calculation)")
     roof.add_argument("--stages", type=_positive_int, help="serial stages, for profiles with tau_graph in seconds")
     roof.add_argument("--measured-ms", type=float, help="compare an observed latency against the modeled floor")
-    roof.add_argument("--model", type=Path, help="GGUF file or safetensors model directory: derive the "
+    roof.add_argument("--model", type=Path, help="GGUF file, safetensors model directory, GLM-5 config.json or "
+                                                "hf:OWNER/NAME for its config.json: derive the "
                                                 "decode/prefill memory-roofline from its header (zero-GPU)")
     roof.add_argument("--context", type=int, default=8192,
                       help="prompt length for the prefill bound and KV table (default %(default)s)")
@@ -1631,16 +1675,18 @@ def build_parser():
                     help="device the rate was measured on")
     tc.add_argument("--ref", action="append", metavar="NAME", choices=tco.device_names(),
                     default=None, help="reference device (repeatable; default H100 + GB300)")
-    tc.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS)
-    tc.add_argument("--usd-per-kwh", type=_non_negative_float, default=tco.USD_PER_KWH)
+    tc.add_argument("--amortization-hours", type=_positive_int, default=tco.AMORTIZATION_HOURS,
+                    help="hours over which the price of the device is spread (default %(default)s, 3 years)")
+    tc.add_argument("--usd-per-kwh", type=_non_negative_float, default=tco.USD_PER_KWH,
+                    help="price of electricity in USD per kWh (default %(default)s)")
     tc.add_argument("--json", action="store_true", help="print the coreglass/tco/v1 receipt")
     tc.set_defaults(fn=_tco_cmd, parser=tc)
 
     lv = sub.add_parser("live", help="stream counters from a host (or replay a capture) into the live dashboard")
     lv.add_argument("host", help="hosts.toml name, ssh alias, or 'local'; ignored with --replay")
-    lv.add_argument("--hz", type=float, default=10)
+    lv.add_argument("--hz", type=float, default=10, help="samples per second (default %(default)s)")
     lv.add_argument("--record", help="capture path (default captures/<host>-<UTC>.jsonl)")
-    lv.add_argument("--port", type=int, default=8777)
+    lv.add_argument("--port", type=int, default=8777, help="port of the dashboard on 127.0.0.1 (default %(default)s)")
     lv.add_argument("--seconds", type=float, help="stop after this many seconds")
     lv.add_argument("--headless", action="store_true", help="record only, no dashboard")
     lv.add_argument("--replay", help="play a recorded capture .jsonl through the dashboard instead")
@@ -1670,9 +1716,9 @@ def build_parser():
     rn.add_argument("--seconds", type=float, default=10, help="length of each built-in probe step")
     rn.add_argument("--baseline", type=float, default=8, help="idle seconds before the first and after the last step")
     rn.add_argument("--gap", type=float, default=4, help="idle seconds between steps")
-    rn.add_argument("--hz", type=float, default=10)
-    rn.add_argument("--port", type=int, default=8777)
-    rn.add_argument("--headless", action="store_true")
+    rn.add_argument("--hz", type=float, default=10, help="samples per second (default %(default)s)")
+    rn.add_argument("--port", type=int, default=8777, help="port of the dashboard on 127.0.0.1 (default %(default)s)")
+    rn.add_argument("--headless", action="store_true", help="record only, no dashboard")
     rn.add_argument("--force", action="store_true", help="run even if the host is busy or its GPU lock is held")
     rn.add_argument("--wait", type=duration, default=0, metavar="TIME",
                     help="wait up to TIME (e.g. 600, 45m, 3h) for a busy host to become ready, then run")
@@ -1687,7 +1733,7 @@ def build_parser():
     ph = sub.add_parser("phases", help="per-phase means of a capture (idle baseline + each run step): CPU, GPU, "
                                        "engine busy, power; the producer acceptance check")
     ph.add_argument("capture", help="captures/<file>.jsonl (uses <file>.run.json for step windows when present)")
-    ph.add_argument("--json", action="store_true")
+    ph.add_argument("--json", action="store_true", help="print the means as JSON")
     ph.set_defaults(fn=lambda a: remote.phases_cmd(a.capture, a.json))
 
     lg = sub.add_parser("ledger", help="daily performance ledger: run the frozen suite (ledger.toml) on every "
@@ -1717,16 +1763,17 @@ def build_parser():
     ex.add_argument("--top", type=int, help="xray/diff view: cap listed rows")
     ex.add_argument("--app", default="http://127.0.0.1:8777",
                     help="running app's URL (live view source, default %(default)s)")
-    ex.add_argument("-o", "--out", required=True, metavar="FILE.png|.svg")
+    ex.add_argument("-o", "--out", required=True, metavar="FILE.png|.svg", help="image to write; a .png also leaves the .svg beside it")
     ex.add_argument("--scale", type=float, default=2.0, help="PNG raster scale (default %(default)s)")
-    ex.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave")
+    ex.add_argument("--theme", choices=("synthwave", "omarchy"), default="synthwave",
+                    help="colors of the image: synthwave, or your current Omarchy theme (default %(default)s)")
     ex.set_defaults(fn=_export_cmd)
 
     lm = lsub.add_parser("mark", help="mark one row contaminated (kept on the page, never a baseline or reference)")
     lm.add_argument("date", help="ledger day, e.g. 2026-10-06")
     lm.add_argument("chip", help="the row's Mac, as on the page (e.g. 'M1 Ultra')")
     lm.add_argument("stack", help="the row's stack (e.g. 'macOS reference')")
-    lm.add_argument("reason")
+    lm.add_argument("reason", help="why the row is contaminated; the ledger page shows it on the row")
     lm.set_defaults(fn=lambda a: ledger.mark_cmd(a.date, a.chip, a.stack, a.reason))
     la = lsub.add_parser("add", help="merge a row from finished ledger captures that a run never merged")
     la.add_argument("host", help="hosts.toml name")
@@ -1742,12 +1789,15 @@ def build_parser():
     hsub.add_parser("list", help="chips x strategies coverage table").set_defaults(
         fn=lambda a: hawkeye.list_cmd())
     hs = hsub.add_parser("show", help="one cell's config, check contract and guide")
-    hs.add_argument("chip"); hs.add_argument("strategy")
+    hs.add_argument("chip", help=_HAWKEYE_CHIP)
+    hs.add_argument("strategy", help=_HAWKEYE_STRATEGY)
     hs.set_defaults(fn=lambda a: hawkeye.show_cmd(a.chip, a.strategy))
     hsub.add_parser("validate", help="validate every cell's config.json and files").set_defaults(
         fn=lambda a: hawkeye.validate_cmd())
     hc = hsub.add_parser("check", help="score a hawkeye-check receipt against a cell")
-    hc.add_argument("chip"); hc.add_argument("strategy"); hc.add_argument("receipt")
+    hc.add_argument("chip", help=_HAWKEYE_CHIP)
+    hc.add_argument("strategy", help=_HAWKEYE_STRATEGY)
+    hc.add_argument("receipt", help="hawkeye-check receipt JSON to score")
     hc.set_defaults(fn=lambda a: hawkeye.check_cmd(a.chip, a.strategy, a.receipt))
 
     g = sub.add_parser("guard", help="Workbook integrity guards: torch.compile "
@@ -1768,14 +1818,14 @@ def build_parser():
     gr.add_argument("--emit", metavar="RECEIPT.json",
                     help="also write a coreglass/torch-compile-report/v1 receipt "
                          "for `coreglass xray`")
-    gr.add_argument("--json", action="store_true")
+    gr.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gr.set_defaults(fn=lambda a: _guard_cmd(a, gr))
     gi = gsub.add_parser("iso", help="Iso-Time vs Iso-Token guard: warn when a "
                                      "speedup claim is iso-token only, with no "
                                      "wall-clock throughput parity")
     gi.add_argument("path", help="claim JSON (baseline/candidate or arms, each "
                                "with tokens and optional wall_s/wall_ms)")
-    gi.add_argument("--json", action="store_true")
+    gi.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gi.set_defaults(fn=lambda a: _guard_cmd(a, gi))
     gq = gsub.add_parser("quant-manifest", help="selective-quantization manifest "
                                                 "guard: conv projections, candidate "
@@ -1783,7 +1833,7 @@ def build_parser():
                                                 "BF16/FP32")
     gq.add_argument("path", help="manifest JSON (layers/tensors entries or a "
                                  "flat name->dtype map)")
-    gq.add_argument("--json", action="store_true")
+    gq.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gq.set_defaults(fn=lambda a: _guard_cmd(a, gq))
     gp = gsub.add_parser("ptx", help="Workbook #88 TensorLean static PTX/kernel "
                                      "bug-pattern gate: int32 index wrap near "
@@ -1794,7 +1844,7 @@ def build_parser():
                     help=".cu/.cuh/.h/.hpp/.cc/.cpp/.ptx files or directories")
     gp.add_argument("--emit", metavar="RECEIPT.json",
                     help="also write a coreglass/ptx-gate-report/v1 receipt")
-    gp.add_argument("--json", action="store_true")
+    gp.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gp.set_defaults(fn=lambda a: _guard_cmd(a, gp))
     gc = gsub.add_parser("spec-cliff", help="Workbook #179 spec-verify cliff: "
                                             "find the first draft width B in a "
@@ -1802,26 +1852,26 @@ def build_parser():
                                             "cost regresses")
     gc.add_argument("path", help="sweep JSON: [{\"batch\": B, \"ms\": T}] or "
                                "{\"rows\": [...]}")
-    gc.add_argument("--json", action="store_true")
+    gc.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gc.set_defaults(fn=lambda a: _guard_cmd(a, gc))
     gn = gsub.add_parser("ne00", help="Workbook #179 ne[0] width-alignment drop "
                                       "detector: unaligned innermost widths "
                                       "slower than the aligned median")
     gn.add_argument("path", help="width-sweep JSON: [{\"ne0\": N, \"ms\"|\"tok_s\"}]")
-    gn.add_argument("--json", action="store_true")
+    gn.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gn.set_defaults(fn=lambda a: _guard_cmd(a, gn))
     gd = gsub.add_parser("dflash-copy", help="Workbook #179 DFlash host-copy "
                                              "prefill canary: host<->device "
                                              "copies inside the prefill window")
     gd.add_argument("path", help="trace JSON: {\"events\": [...]} or a bare event list")
-    gd.add_argument("--json", action="store_true")
+    gd.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gd.set_defaults(fn=lambda a: _guard_cmd(a, gd))
     gv = gsub.add_parser("vulkan-ts", help="Workbook #181 Honeykrisp/KosmicKrisp "
                                            "Vulkan timestamp guard: query pool "
                                            "<4096, per-dispatch CB fallback on "
                                            "zero/duplicate timestamps")
     gv.add_argument("path", help="profile-spec JSON (query_pool_size, timestamps)")
-    gv.add_argument("--json", action="store_true")
+    gv.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gv.set_defaults(fn=lambda a: _guard_cmd(a, gv))
     gg = gsub.add_parser("gdn-split", help="Workbook #181 GDN split-invariance: "
                                            "outputs must be bitwise identical "
@@ -1833,14 +1883,14 @@ def build_parser():
                          "num_splits=1 reference arm")
     gg.add_argument("--ulp", type=int, default=0, metavar="N",
                     help="relax the bitwise check to an N-ULP bound")
-    gg.add_argument("--json", action="store_true")
+    gg.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gg.set_defaults(fn=lambda a: _guard_cmd(a, gg))
     gs = gsub.add_parser("spark-sync", help="Workbook #181 DGX Spark "
                                             "CU_CTX_SCHED_BLOCKING_SYNC check: "
                                             "async launches make wall timings "
                                             "undercount")
     gs.add_argument("path", help="receipt JSON (device, env, ctx_flags)")
-    gs.add_argument("--json", action="store_true")
+    gs.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gs.set_defaults(fn=lambda a: _guard_cmd(a, gs))
     gf = gsub.add_parser("fp16-promote", help="Workbook #186 fp16-scale -> "
                                              "fp32-matmul promotion detector: "
@@ -1848,49 +1898,49 @@ def build_parser():
                                              "per-element promote inside loops")
     gf.add_argument("paths", nargs="+", metavar="PATH",
                     help="kernel source files (.metal/.cu/.cpp/.h/...)")
-    gf.add_argument("--json", action="store_true")
+    gf.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gf.set_defaults(fn=lambda a: _guard_cmd(a, gf))
     gj = gsub.add_parser("vision-enc", help="Workbook #186 use_ij_pos_encoding "
                                             "vision check: the encoder needs "
                                             "the i,j grid flag or it falls back "
                                             "to learned 1-D positions")
     gj.add_argument("path", help="model/vision config JSON")
-    gj.add_argument("--json", action="store_true")
+    gj.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gj.set_defaults(fn=lambda a: _guard_cmd(a, gj))
     gk = gsub.add_parser("kv-bf16", help="Workbook #179 sm_120/sm_121 verify-path "
                                          "KV dtype check: KV must stay bf16")
     gk.add_argument("path", help="receipt JSON (kv_dtype/kv_cache_dtype)")
-    gk.add_argument("--json", action="store_true")
+    gk.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gk.set_defaults(fn=lambda a: _guard_cmd(a, gk))
     gm = gsub.add_parser("moe-war", help="Workbook #181 MoE write-after-read "
                                          "hazard: expert-buffer writes with no "
                                          "barrier after in-flight reads")
     gm.add_argument("path", help="trace JSON: {\"events\": [...]} or a bare list")
-    gm.add_argument("--json", action="store_true")
+    gm.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gm.set_defaults(fn=lambda a: _guard_cmd(a, gm))
     ga = gsub.add_parser("affine-scale", help="Workbook #186 bf16-vs-fp16 affine "
                                               "scale detector: mixed half dtypes "
                                               "in the dequant pair")
     ga.add_argument("path", help="kernel spec JSON (scale_dtype, bias_dtype, ...)")
-    ga.add_argument("--json", action="store_true")
+    ga.add_argument("--json", action="store_true", help=_GUARD_JSON)
     ga.set_defaults(fn=lambda a: _guard_cmd(a, ga))
     gdr = gsub.add_parser("dequant-roofline", help="Workbook #262 dequant-redundancy "
                                                  "roofline: decompressed output re-read by "
                                                  "the next matmul, and CUDA/Metal event-vs-HW "
                                                  "timer attribution split")
     gdr.add_argument("path", help="kernel trace JSON: {\"kernels\": [...]}")
-    gdr.add_argument("--json", action="store_true")
+    gdr.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gdr.set_defaults(fn=lambda a: _guard_cmd(a, gdr))
     glf = gsub.add_parser("lora-fusion-break", help="Workbook #260 LoRA fusion-breaking "
                                                     "dequant/recast split detector")
     glf.add_argument("path", help="per-layer launch JSON: {\"kernels\": [...]}")
-    glf.add_argument("--json", action="store_true")
+    glf.add_argument("--json", action="store_true", help=_GUARD_JSON)
     glf.set_defaults(fn=lambda a: _guard_cmd(a, glf))
     gs = gsub.add_parser("spde", help="Workbook #183 sub-4-bit SPDE safety: "
                                       "prompt-critical tensors below 4 bpw "
                                       "(embeddings, norms/head, attn K/V)")
     gs.add_argument("path", help="tensor manifest JSON: {\"tensors\": [...]} or list")
-    gs.add_argument("--json", action="store_true")
+    gs.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gs.set_defaults(fn=lambda a: _guard_cmd(a, gs))
     gbc = gsub.add_parser("bench-card", help="Workbook #216 benchmark-card "
                                              "discipline: cold fresh-prose vs "
@@ -1898,7 +1948,7 @@ def build_parser():
                                              "separated, and lookup_corpus "
                                              "(none|public|private) disclosed")
     gbc.add_argument("path", help="benchmark card JSON or {\"cards\": [...]}")
-    gbc.add_argument("--json", action="store_true")
+    gbc.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gbc.set_defaults(fn=lambda a: _guard_cmd(a, gbc))
     gl = gsub.add_parser("license-lint", help="Workbook #216 license provenance "
                                               "firewall: flags AGPL-3.0, "
@@ -1906,7 +1956,7 @@ def build_parser():
                                               "and Mistral-MaaS non-OSI terms")
     gl.add_argument("path", help="license manifest JSON: strings, {name: lic} "
                                  "map, or {\"models\"/\"dependencies\": [...]}")
-    gl.add_argument("--json", action="store_true")
+    gl.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gl.set_defaults(fn=lambda a: _guard_cmd(a, gl))
     gsy = gsub.add_parser("sycl-prof", help="Workbook #217 SYCL enable_profiling "
                                             "lint: profiling queues/events pay "
@@ -1914,14 +1964,14 @@ def build_parser():
                                             "on the hot path")
     gsy.add_argument("paths", nargs="+", metavar="PATH",
                      help="SYCL C++ sources or directories to scan")
-    gsy.add_argument("--json", action="store_true")
+    gsy.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gsy.set_defaults(fn=lambda a: _guard_cmd(a, gsy))
     gcb = gsub.add_parser("cuda-barrier", help="Workbook #246 static CUDA "
                                                "barrier and shared-memory "
                                                "hazard lint")
     gcb.add_argument("paths", nargs="+", metavar="PATH",
                      help="CUDA sources or directories to scan")
-    gcb.add_argument("--json", action="store_true")
+    gcb.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gcb.set_defaults(fn=lambda a: _guard_cmd(a, gcb))
     gnk = gsub.add_parser("nan", help="Workbook #294 static kernel audit: "
                                       "-ffast-math-unsafe isnan(), unclamped "
@@ -1930,7 +1980,7 @@ def build_parser():
                                       "across MSL/CUDA/WGSL/GLSL sources")
     gnk.add_argument("paths", nargs="+", metavar="PATH",
                      help="kernel sources or directories to scan")
-    gnk.add_argument("--json", action="store_true")
+    gnk.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gnk.set_defaults(fn=lambda a: _guard_cmd(a, gnk))
     gwr = gsub.add_parser("weight-residency",
                           help="Workbook #294 Pre-Ready Weight Residency "
@@ -1939,7 +1989,7 @@ def build_parser():
                                "during the measurement")
     gwr.add_argument("paths", nargs="+", metavar="PATH",
                      help="residency receipt JSON files")
-    gwr.add_argument("--json", action="store_true")
+    gwr.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gwr.set_defaults(fn=lambda a: _guard_cmd(a, gwr))
     gsc = gsub.add_parser("spec-ctx", help="Workbook #217 report-field check: "
                                            "decode must be labelled plain vs "
@@ -1947,7 +1997,7 @@ def build_parser():
                                            "context_configured and "
                                            "context_filled must be quoted")
     gsc.add_argument("path", help="report JSON or {\"reports\"/\"cards\": [...]}")
-    gsc.add_argument("--json", action="store_true")
+    gsc.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gsc.set_defaults(fn=lambda a: _guard_cmd(a, gsc))
     gsr = gsub.add_parser("staging-reset", help="Workbook #218 staging-slot "
                                                 "reset parity: after a "
@@ -1957,14 +2007,14 @@ def build_parser():
                                                 "(Strata v0.2.36.1 regression)")
     gsr.add_argument("path", help="receipt JSON (prompt_tokens, staging_slot, "
                                   "baseline/post decode tok/s)")
-    gsr.add_argument("--json", action="store_true")
+    gsr.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gsr.set_defaults(fn=lambda a: _guard_cmd(a, gsr))
     gaq = gsub.add_parser("anec-quant", help="Workbook #224 (@anemll) ANEC "
                                            "manifest lint: HWX silent FP16 "
                                            "fallback, FP8 scale groups >64, "
                                            "and zero-point=-128 saturation")
     gaq.add_argument("path", help="ANEC manifest JSON (mil-hwxc *-anec-package)")
-    gaq.add_argument("--json", action="store_true")
+    gaq.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gaq.set_defaults(fn=lambda a: _guard_cmd(a, gaq))
     gmt = gsub.add_parser("macos-thermal", help="Workbook #224 macOS silent-"
                                               "throttle guard: PMU/CLPC "
@@ -1973,7 +2023,7 @@ def build_parser():
                                               "nominal thermal state")
     gmt.add_argument("path", help="probe capture: {samples: [...]} JSON or raw "
                                   "CGT_*/thermlog text")
-    gmt.add_argument("--json", action="store_true")
+    gmt.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gmt.set_defaults(fn=lambda a: _guard_cmd(a, gmt))
 
     pr = sub.add_parser("parity", help="Workbook #217/#219 parity gates: "
@@ -1987,7 +2037,7 @@ def build_parser():
     pl.add_argument("trainer", help="trainer logprobs JSON list or JSONL")
     pl.add_argument("--tol-nats", type=float, default=5.0,
                     help="|delta_logp| fail threshold in nats (default 5)")
-    pl.add_argument("--json", action="store_true")
+    pl.add_argument("--json", action="store_true", help="print the report as JSON")
     pl.set_defaults(fn=lambda a: _parity_cmd(a, pl))
     cg = sub.add_parser("cgroup", help="cgroup v2 memory profiler: two-rung "
                                        "memory.current + memory.peak sampling "
@@ -2003,7 +2053,7 @@ def build_parser():
                     help="one-shot two-rung read + headroom sizing, no sampling")
     cg.add_argument("--headroom", type=float, default=1.3,
                     help="memory.max = peak x this factor (default 1.3)")
-    cg.add_argument("--json", action="store_true")
+    cg.add_argument("--json", action="store_true", help="print the report as JSON")
     cg.set_defaults(fn=_cgroup_cmd)
 
     td = sub.add_parser("tco-diff", help="throughput-per-dollar TCO regression diff between two "
@@ -2011,8 +2061,8 @@ def build_parser():
                         "Joshua #15800): per-device decode_tok_s, "
                         "tok/$ and J/tok deltas across Apple Silicon, Arc B60, RX 9070, "
                         "RTX 5060 Ti and GB10, plus a worst-regression CI gate")
-    td.add_argument("baseline", metavar="BASELINE.json")
-    td.add_argument("candidate", metavar="CANDIDATE.json")
+    td.add_argument("baseline", metavar="BASELINE.json", help="receipt of the run to compare against")
+    td.add_argument("candidate", metavar="CANDIDATE.json", help="receipt of the run under test")
     td.add_argument("--json", action="store_true",
                     help="print the coreglass/tco-diff/v1 report instead of the markdown table")
     td.add_argument("--fail-on-regression", type=float, metavar="PCT", default=None,
@@ -2058,6 +2108,24 @@ def build_parser():
     bpy.add_argument("--tol-nats", type=float, metavar="NATS",
                      help="largest logprob change allowed; without it and without tolerance_nats in the receipt, "
                           "logprob changes are reported and only token ids are gated")
+    bsw = sub.add_parser("b-sweep", help="does a matmul give a row the same number at every batch size, and which "
+                                         "summation order over K gave another one? (Workbook #334); exit 1 on findings")
+    bsw.add_argument("path", nargs="?", type=Path, metavar="RECEIPT.json", help="a coreglass/b-sweep/v1 receipt")
+    bsw.add_argument("--probe", type=int, metavar="K",
+                     help="print a receipt without runs instead, with K terms that cancel: run them through the engine "
+                          "and add its outputs")
+    bsw.add_argument("--dtype", choices=tuple(b_sweep.DTYPES), help="with --probe: arithmetic of the sum (default fp32)")
+    ane = sub.add_parser("ane-energy", help="energy of the Neural Engine, CPU, GPU and DRAM of a Mac from IOReport, "
+                                            "read without root (Workbook #334); exit 1 on findings")
+    ane.add_argument("path", nargs="?", type=Path, metavar="RECEIPT.json", help="a coreglass/ane-energy/v1 receipt")
+    ane.add_argument("--host", metavar="HOST",
+                     help="read a Mac instead: a hosts.toml name, an ssh alias or local; it needs python3")
+    ane.add_argument("--seconds", type=float, metavar="S", help="with --host: shortest window to measure (default 5)")
+    ane.add_argument("--run", metavar="CMD",
+                     help="with --host: shell command to run on that Mac during the window, with no time limit")
+    ane.add_argument("--save", type=Path, metavar="OUT.json", help="with --host: write the receipt")
+    ane.add_argument("--expect-ane", action="store_true",
+                     help="the work was meant for the Neural Engine: no ANE energy is a finding")
     rqa = sub.add_parser("requant-audit", help="were quantized codes written twice with no record of it? Codes on a "
                                                "coarse lattice, empty codes, and sealed units that changed between "
                                                "checkpoints (Workbook #332); exit 1 on findings")
@@ -2072,13 +2140,20 @@ def build_parser():
                           "bytes changed, or that is gone, is a finding")
     rqa.add_argument("--resident-bytes", type=int, metavar="BYTES",
                      help="with a GGUF file: bytes of weights the engine holds after it loaded the file")
-    for parser in (ags, cmt, brc, agr, bpy, rqa):
+    abp = sub.add_parser("ane-binary-point", help="which ANEBinaryPoint settings of the Neural Engine's accumulator give a "
+                                                  "matmul its exact sum, and is the setting applied? (Workbook #334); "
+                                                  "exit 1 on findings")
+    abp.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/ane-binary-point/v1 receipt")
+    abp.add_argument("--use", type=int, metavar="B",
+                     help="the fractional bits that your program sets (4 to 31), instead of `use` in the receipt: an "
+                          "output that is not the exact sum there is a finding")
+    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa, abp):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 
     grp = sub.add_parser("gpu-rpc", help="serve the GPU readings of a capture as JSON-RPC 2.0 on stdin and stdout, "
                                          "one message per line, read-only (Workbook #319)")
-    grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl")
+    grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl", help="capture whose GPU readings to serve")
     grp.set_defaults(fn=_gpu_rpc_cmd, parser=grp)
 
     return ap

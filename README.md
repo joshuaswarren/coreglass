@@ -62,8 +62,11 @@ It opens in its own window and drives everything from the keyboard.
 | `/` | find a command or option under **Tools** |
 
 **Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
-tables. **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
+tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
+**Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
 the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+**Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
+frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
 
 Captures and frames live in `~/.local/share/coreglass/`.
 `coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
@@ -379,6 +382,29 @@ an F16 KV cache of `--context` tokens (default 8192) against this machine's memo
 fits. On macOS the limit is `iogpu.wired_limit_mb` when it is set, otherwise the GPU limit Metal reports, which is
 lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another machine. Exit code 1 means it does not
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
+In the app, the **Speed and memory of a model** screen has this meter, and the speed limits of `roofline --model`.
+
+For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
+
+```sh
+coreglass xray --context-meter hf:zai-org/GLM-5.4 --context 1048576 --memory-gb 1024
+```
+
+```text
+  █ weights    726.64 GiB
+  loop       78 stored layers, 106 layer passes for each token: layers 26-53 run 2 times on one copy of their weights
+  ▒ KV cache    93.00 GiB  (93.0 KiB/token, modeled)
+         56.25 GiB  prelude and coda, 50 layers
+         31.50 GiB  loop cycle 1, 28 layers
+          3.94 MiB  loop cycle 2, 28 layers, last 128 tokens only
+          5.25 GiB  index keys, 21 layers
+        124.50 GiB  in total if the runtime keeps every token of every cycle
+```
+
+GLM-5.4 is a Loop Transformer. A looped layer counts once in memory and once for each cycle in the weights that a token
+reads. Its first cycle keeps the whole KV cache. A later cycle reads that cache again and adds a window of its own. A
+path to a `config.json` works too, and `roofline --model` and `fused-pass model` take the same names. Other model types
+are refused: their shapes are not known from the config.
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
@@ -897,6 +923,130 @@ toy: 1 of 1 length sweeps show a backward pass that holds no score matrix
 
 It exits `1` on a finding and `2` on bad input.
 
+## One row at every batch size
+
+`b-sweep` checks that a matmul gives a row the same number at every batch size B (Workbook #334). It reads a receipt.
+It runs no model. In the app, it is on the **Receipt checks** screen.
+
+One output of a matmul is a sum of K products, and a floating-point sum depends on the order. An engine that adds in
+another order at another batch size gives the same row another number. Most weights hide this in the last bit. Terms
+that cancel show it.
+
+The receipt has the K terms of one output, and that output in each row of a batch whose rows all hold the same input.
+`coreglass b-sweep --probe 512` prints a receipt with such terms. Put them in the weights, use ones as the input, and
+add the outputs of the engine as `runs`. A second run at B=1 shows that the engine repeats itself.
+
+```json
+{
+  "schema": "coreglass/b-sweep/v1", "engine": "my-engine",
+  "cases": [
+    {"id": "gemv", "dtype": "fp32", "terms": [16777216, 1, 1, 1, -16777216, 1, 1, 1],
+     "runs": [{"b": 1, "out": [3]}, {"b": 1, "out": [3]}, {"b": 2, "out": [3, 3]}, {"b": 4, "out": [6, 6, 6, 6]}]}
+  ]
+}
+```
+
+```console
+$ coreglass b-sweep receipt.json
+my-engine: 2 of 6 rows give the number of B=1 (batch sizes: 2, 4)
+  gemv: K=8 fp32, cancellation 5.59e+06x, 3 different sums in 8 orders; B=1 is 3 (order: first to last, blocks of 4)
+  FINDING batch-size: gemv: at B=4, 4 of 4 rows differ from B=1. Row 0 is 6 (order: last to first, 4 lanes, 4 lanes in pairs); B=1 is 3 (order: first to last, blocks of 4)
+```
+
+The command adds the terms from first to last, from last to first, in pairs, in 2 to 64 lanes and in blocks of 2 to 64.
+It names the orders that give each number. Several orders can give the same one: use more terms to tell them apart. A
+kernel can also add in an order that is not in the list, and the report says so. Terms that give one sum in every order
+are a finding: they cannot show a change of order.
+
+It exits `1` on a finding and `2` on bad input.
+
+## Energy by engine on a Mac
+
+`ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM from the IOReport counters of macOS (Workbook
+#334). It needs no root, and `python3` on the Mac. In the app, it is the **Energy by engine** screen.
+
+```sh
+coreglass ane-energy --host my-mac --seconds 10                      # what the Mac uses now
+coreglass ane-energy --host my-mac --run './my-coreml-test' --expect-ane --save receipt.json
+coreglass ane-energy receipt.json                                    # read it again
+```
+
+```console
+Apple M1 Ultra, macOS 26.6.2: 7.36 s, read without root
+  ANE  2.808 J  0.3815 W
+  CPU  65.78 J  8.936 W
+  GPU  350.6 J  47.63 W
+  DRAM 73.79 J  10.02 W
+```
+
+- The numbers are for the whole Mac, not for one process. W is the mean of the window, with the start of the command.
+- An engine without a counter is `not captured`. One whose counter did not move is `below one step`. Neither is 0.
+- `--expect-ane` makes an ANE that used nothing a finding: the work ran on another engine, or the counter of this chip
+  does not count.
+
+It was tested on an M1 Ultra. Apple does not document these counters, and nobody checked them against a power meter
+here.
+
+## Binary point of the ANE accumulator
+
+`ane-binary-point` reads a sweep of `ANEBinaryPoint` (Workbook #334). This private MIL attribute asks for B fractional
+bits in the fixed-point accumulator that adds the K products of a matmul output. It reads a receipt. It runs no model
+and needs no Mac. In the app, it is on the **ANE accumulator** screen.
+
+A small B rounds small products to zero, and a large B leaves no room for the sum.
+[ane-native](https://github.com/paoloanzn/ane-native/blob/main/docs/api-guide.md#set-the-accumulator-binary-point)
+documents both for an M4 on macOS 26.7.1: steps of 2^-B, and overflow when a sum reaches 2^(31-B). It also says that
+other compilers or devices may ignore the attribute. The command takes these limits as its model, so they are
+`modeled`, and the outputs of the receipt are `measured`.
+
+```json
+{
+  "schema": "coreglass/ane-binary-point/v1", "engine": "ane-native", "chip": "M4",
+  "cases": [
+    {"id": "sixteenths", "lhs": [0.0625, 0.0625, 0.0625, 0.0625], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 0}, {"b": 6, "out": 0.0625}, {"b": 31, "out": 0.0625}]},
+    {"id": "ones", "lhs": [0, 1, 1, 2], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 1}, {"b": 6, "out": 1}, {"b": 31, "out": Infinity}]}
+  ]
+}
+```
+
+`lhs` and `rhs` are the K factors of one output, as the fp16 numbers that the engine multiplied. `b` is the setting, or
+`null` for a run without the attribute. A run may name its `order` of the K products. The outputs above are those that
+ane-native gives for its example. They were not measured for Coreglass.
+
+```text
+$ coreglass ane-binary-point means.json --use 31
+ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional bits: 6)
+  limits are modeled: steps of 2^-B and overflow at 2^(31-B), as ane-native documents for an M4 on macOS 26.7.1
+  sixteenths: K=4, exact sum 0.0625
+    B=4: 0 (rounded)
+    B=6: 0.0625 (exact)
+    B=31: 0.0625 (exact)
+  ones: K=4, exact sum 1
+    B=4: 1 (exact)
+    B=6: 1 (exact)
+    B=31: inf (overflow)
+  FINDING setting: ones: at B=31, the setting in use, the output is inf: the sum overflows the accumulator
+```
+
+| Finding | Meaning |
+|---|---|
+| `setting` | the output at the setting in use (`--use B`, or `use` in the receipt) is not the exact sum |
+| `ignored` | the output is the exact sum at a B that cannot give it |
+| `unexplained` | the output is neither the exact sum nor one that the B can give |
+| `order` | another K order gives another sum, and no partial sum can overflow |
+| `repeat` | two runs of one order differ |
+| `no-setting`, `no-sweep` | no B is exact in every case, or no B was run in every case |
+| `setting-not-run` | a case has no run at the setting in use |
+| `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
+
+A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
+is not documented, so the command accepts the step on either side. On another chip than the M4, `ignored` and
+`unexplained` can also mean that its accumulator has other limits.
+
+It exits `1` on a finding and `2` on bad input.
+
 ## GPU telemetry for programs
 
 `gpu-rpc` serves the GPU readings of a capture as [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one message per
@@ -994,7 +1144,9 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
 - **Hybrid models** (Gated DeltaNet, such as Qwen3.5 and Qwen3.8) keep a recurrent state for each draft, while all drafts
   share one KV cache. In Figure 9 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
   state and the request count from which it alone makes the first extra draft paid.
-- `fused-pass model` gives floors from peak rates, not predictions. It does not model kernel launches or the shapes a
+- For GLM-5.4 a pass reads the looped layers' weights once for each cycle, and each row reads only the KV positions its
+  sparse attention picks.
+- `fused-pass model` gives floors from peak rates, not predictions. It does not check that the model fits. It does not model kernel launches or the shapes a
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
 - The command exits `1` when the sweep has holes or failed cells.
 

@@ -121,6 +121,8 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
                        expert amplification, adjacent Jaccard and router entropy
                        (see coreglass.looped_moe for an example receipt)
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
+  model roofline       schema "coreglass/model-roofline/v1" (`roofline --model --emit`): modeled decode
+                       and prefill floors of one model on one device
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
   attunekv             schema "coreglass/attunekv/v1" (`coreglass attunekv --emit`), or
                        the event itself: positions recomputed, KV bytes kept, output
@@ -4847,6 +4849,19 @@ def _roofline_report(d, path):
     return out
 
 
+def _model_roofline_report(d, path):
+    # Recompute from the saved inputs, as for a roofline receipt.
+    sides = {side: roofline.calculate(d["profile"], d[side]["flops"], d[side]["bytes"]) for side in ("decode", "prefill")}
+    name, src = sides["decode"]["profile"]["name"], _src(path)
+    out = {"tool": "coreglass", "kind": "model-roofline", "flags": [], "headroom": [], "attribution": [],
+           "meta": {"chip": name, "model": d["model"].get("model"), "context": d["context"]}}
+    for side, r in sides.items():
+        tokens = d["context"] if side == "prefill" else 1
+        note = f"{name}: {r['bound']} limit, {tokens * 1000 / r['floor_ms']:.4g} tok/s modeled ceiling"
+        out["attribution"].append(_att("gpu", f"{side} latency floor", r["floor_ms"], "ms", src, prov="modeled", note=note))
+    return out
+
+
 def _attunekv_report(d, path):
     """A decision of `coreglass attunekv`. Counts, bytes and norms: no row is a time or a rate, so none trips a gate."""
     if d["schema"] == attunekv.EVENT_SCHEMA:
@@ -5131,6 +5146,8 @@ def _detect_json(d):
         return "looped-moe"
     if schema == roofline.SCHEMA:
         return "roofline"
+    if schema == roofline.MODEL_SCHEMA:
+        return "model-roofline"
     if schema == locate_error.SCHEMA:
         return "locate-error"
     if schema == gate.SCHEMA:
@@ -5242,6 +5259,7 @@ def _parse(path):
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
                       "roofline": _roofline_report,
+                      "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]

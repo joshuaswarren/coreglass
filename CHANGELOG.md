@@ -4,6 +4,21 @@
 
 ### Added
 
+- `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
+  the Neural Engine's accumulator, and names the settings that give a matmul its
+  exact sum. It finds an engine that ignores the setting, a loss at the setting
+  in use, and a K order that changes the sum. The app has it on the **ANE
+  accumulator** screen. The limits are modeled from what ane-native documents
+  for an M4.
+- `b-sweep` checks that a matmul gives one row the same number at every batch
+  size, and names the summation order over K that gave another one. It refuses
+  terms that hide a change of order, and `--probe K` makes terms that cancel.
+  In the app it is on the **Receipt checks** screen.
+- `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
+  from the IOReport counters of macOS, without root, for a window or for a
+  command. An engine without a counter is not captured, never 0. `--expect-ane`
+  makes work that used no ANE energy a finding. The app has an **Energy by
+  engine** screen for it.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
@@ -58,6 +73,14 @@
   (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
   requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
   floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `xray --context-meter`, `roofline --model` and `fused-pass model` size GLM-5 to
+  GLM-5.4 from their config.json, without the weights (`hf:zai-org/GLM-5.4`). For the
+  Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
+  cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
+  same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
+- `xray` reads the receipt that `roofline --model --emit` writes
+  (`coreglass/model-roofline/v1`). It gives the decode and prefill floors,
+  computed again from the saved rates.
 - `budget-cdf` compares the attempts that two models solve within a token budget, and
   reports when a task subset changes which model leads.
 - `hard-strata` compares a compressed model with its original on each stratum of
@@ -131,8 +154,36 @@
   malformed trace. They now report it, and byte counts or timers that cannot be.
 - `eval` names each malformed or unusable headroom row instead of stopping or
   leaving it out.
+- 59 options had no help text, in `--help` and under their control in the
+  Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
+  and `parity logprob`, and 28 options and arguments of `app`, `build`,
+  `compare`, `export`, `ingest-lab`, `live`, `run`, `tco`, `tco-diff`,
+  `fused-pass run`, `ledger mark`, `hawkeye show`, `hawkeye check` and
+  `gpu-rpc`. Each has one now. `hawkeye show` and `hawkeye check` list the
+  chips and the strategies, which `hawkeye list` cuts to 12 letters.
+- `probe` had an empty line in the menu of the app. It is another name of
+  `doctor`, and the menu says so.
+- Each button and input of the app outside the Tools forms has a tooltip. It
+  names the CLI command that does the same, where there is one.
+- The view of a Hawkeye chip no longer has the button `← all chips`. It
+  opened the view that it was on.
+- **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
+  it ended the command with SIGTERM, so the command did none of the work that it
+  does after Ctrl-C: `live` did not print what it recorded, and `ledger run`
+  did not run `quiet_clear`, so the Mac that it reserved stayed reserved. A
+  command that is still running after 150 s is killed. The button reads
+  **Kill** while the command finishes, and ends it at once. When the app closes,
+  each running command gets 10 s.
+- The app's sidebar lists and the Hawkeye matrix can be used from the keyboard.
+  Every target, capture, receipt, screen, chip and matrix cell that a click
+  opens is now reachable with Tab and opens with Enter or Space, and shows the
+  focus outline. The single-letter shortcuts still work.
+- A sidebar list that fails to refresh says the reason where the list is,
+  instead of showing stale contents as if they were fresh. Building shareable
+  frames no longer leaves "rendering frames…" on screen when the build fails;
+  it returns to the capture.
+>>>>>>> origin/main
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
-  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
 - `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
   member that is not a name, and for a number too large for a float. The
@@ -147,6 +198,26 @@
 - The export of an X-Ray diff in the app has the gates of the diff. It read them
   from boxes that the diff had taken the place of, so the image of a failed gate
   did not say so.
+- The app lists the commands that it ran, above the Tools search, with their
+  state. Before, a command whose form was closed could not be stopped and its
+  result could not be read, also when the app said "4 commands are running.
+  Stop one first".
+- The app says why something is missing. A `hosts.toml` that is not TOML, a
+  damaged capture and a capture without samples closed the connection with no
+  answer: the targets stayed at "checking targets…" and the list of captures
+  was empty. `coreglass hosts` and `coreglass phases` give the same reason and
+  no traceback.
+- The app takes in ANE packages and dispatch plans, which `xray` reads and the
+  ingest box refused.
+- In the app, BEFORE and AFTER are set on the receipt that is open, also after
+  a refresh has moved it in the list. The button took its old place in the list.
+- In the app, a failed build of frames gives its reason and does not stay at
+  "rendering frames…". `b` and `c` open the picked capture from any screen, `e`
+  no longer exports a capture from a screen that has no image, and `k` opens
+  the Hawkeye matrix, as the key card says.
+- The app shows "app not running" when its server is gone, `none` for an empty
+  list such as the findings of a guard that passed, and a sentence for a
+  receipt or a diff without rows.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
@@ -164,6 +235,18 @@
 - `xray` skipped a whole llama.cpp perf log when one matmul in it took 0 us.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
+- `roofline --model` stopped with a traceback on a calibration file that holds
+  no JSON object. It is refused now.
+- `roofline --model` left attention over the context out of the decode FLOP of a
+  model without KV banks, and the recurrent states of a hybrid out of the decode
+  bytes. `fused-pass model` counted both. One decode row now costs the same in
+  both: a hybrid reads two times its state size more for each token.
+- `roofline --model` and `fused-pass model` gave floors for more context than the
+  model takes. They refuse it now (1,048,576 tokens for GLM-5.4).
+- A GLM `config.json` with a malformed field stopped with a traceback, and one
+  that names 10 million layers or loop cycles ran for minutes. Each is refused
+  now: text for `quantization_config` or `max_position_embeddings`, a number for
+  `indexer_types`, more experts for a token than there are.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
   so it showed up as the top bottleneck and cut every kernel's share. Only the
   pass time outside dispatches counts now, in metal-xray timelines and in its
@@ -213,6 +296,9 @@
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
+- The app screen for `roofline --model` and `xray --context-meter` is named
+  **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
+  GGUF file or safetensors directory.
 
 ### Added
 
