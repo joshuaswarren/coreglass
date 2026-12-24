@@ -4,6 +4,37 @@
 
 ### Added
 
+- `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
+  the Neural Engine's accumulator, and names the settings that give a matmul its
+  exact sum. It finds an engine that ignores the setting, a loss at the setting
+  in use, and a K order that changes the sum. The app has it on the **ANE
+  accumulator** screen. The limits are modeled from what ane-native documents
+  for an M4.
+- `b-sweep` checks that a matmul gives one row the same number at every batch
+  size, and names the summation order over K that gave another one. It refuses
+  terms that hide a change of order, and `--probe K` makes terms that cancel.
+  In the app it is on the **Receipt checks** screen.
+- `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
+  from the IOReport counters of macOS, without root, for a window or for a
+  command. An engine without a counter is not captured, never 0. `--expect-ane`
+  makes work that used no ANE energy a finding. The app has an **Energy by
+  engine** screen for it.
+- The app has a **Token budget** screen for `budget-cdf`. It draws the solve
+  curves of both models and shows each sign flip above them, also a flip in the
+  token costs, which has no row in the table.
+- The app has a **Receipt checks** screen for `attn-grad`, `batch-parity` and
+  `requant-audit`, with every option of each. A report starts with its findings
+  in words. The tables mark the sweep that holds a score matrix, the gradient
+  that differs, the stream with its first difference and where it fell, the
+  tensor on a coarse lattice, and the sealed unit that changed. A declared
+  requantization is shown and not marked. It replaces the screen "Attention
+  gradient and batch parity".
+- `attn-grad` reads the peak memory of an attention backward pass at a short and
+  a long length and says whether the pass holds a full score matrix, and how many
+  at least. It compares the gradient of each batch slice with the gradient of a
+  copy of the same values, and names the other slice whose gradient the view
+  got. It refuses a sweep too short to tell and a receipt in which no view
+  starts past the first element of its buffer.
 - `attunekv` works out an AttuneKV handoff (arXiv:2612.37607) on a recorded event
   or a toy cache: which transferred message positions one receiver token says to
   recompute and to keep, how far the eviction moves that token's attention
@@ -38,8 +69,26 @@
 - `xray` reads the op timings of llama.cpp's Vulkan backend (`GGML_VK_PERF_LOGGER=1`):
   GPU time per op, GFLOP/s and GB/s per matmul shape, and the fixed cost of a dispatch.
 - `jitter-race` looks for a missing barrier with random thread delays.
+- `fused-pass` profiles self-speculative passes that verify and draft at once
+  (FuseSpec): the ridge, the cliffs and tau against tok/s for 1 to 8 drafts, 1 to 8
+  requests and 1K to 32K of context. It reads or measures sweeps, and gives roofline
+  floors for the bundled Apple, NVIDIA, AMD and Intel GPUs.
+- `xray --context-meter`, `roofline --model` and `fused-pass model` size GLM-5 to
+  GLM-5.4 from their config.json, without the weights (`hf:zai-org/GLM-5.4`). For the
+  Loop Transformer GLM-5.4 they count each looped layer once in memory and once a
+  cycle in the weights read, and give each KV bank. GLM-5 weight folders use the
+  same numbers; their KV cache was taken for plain attention, 12 to 40 times too large.
+- `xray` reads the receipt that `roofline --model --emit` writes
+  (`coreglass/model-roofline/v1`). It gives the decode and prefill floors,
+  computed again from the saved rates.
 - `budget-cdf` compares the attempts that two models solve within a token budget, and
   reports when a task subset changes which model leads.
+- `hard-strata` compares a compressed model with its original on each stratum of
+  benchmarks, and reports a loss on hard reasoning that the overall mean hides,
+  scores at chance, and benchmarks left out of the comparison.
+- `mtp-audit` finds a multi-token-prediction head that an export dropped, in
+  safetensors and GGUF. `--parent` also finds one that was removed together with
+  its config entry, and gives the size ratio with MTP left out on both sides.
 - `xray --diff` compares compiler counters kernel by kernel for Vulkan, Metal and
   CUDA: registers, spills, scratch, occupancy and estimated cycles.
   `--counter-gate PCT` exits 3 when one got worse.
@@ -49,6 +98,9 @@
   A shader whose driver reports no spill counter no longer counts as spill-free.
 - `xray` splits ANE exec time by clock level from omarchy-ane's `ane_timeline`, and
   reads the clock level and CPU boost gauges in `ane_stats`.
+- `xray` reads the decode A/B logs of omarchy-mlx (`decode_steady.py`): ms, dispatches
+  and submissions per token of each arm. It flags runs that other work slowed, and
+  says so when they change which arm wins.
 - `tco` prices Apple's Pro, Max and Ultra desktop chips (M1 to M5) from Apple's launch
   prices and published wall power, and receipts state every price they used.
 - `xray --diff --device BEFORE --device AFTER` shows tokens per dollar next to
@@ -77,6 +129,9 @@
   `waterfall` list (40 time slices per kernel), checked by `--validate`.
 - `xray --context-meter MODEL [--context N] [--memory-gb GIB]`: weights plus KV
   cache against memory, and the largest context that fits.
+- The app has a form for every command and option (**Tools**, `/`), screens for shader
+  counters, attention gradients and batch parity, and cost, and a list of the receipt
+  types. A test fails when the CLI has something that the app lacks.
 - `doctor` on macOS names the chip, sees the ANE that macOS drives, and looks
   for MoltenVK in the Homebrew and SDK folders. Missing `ioreg` or `sysctl`
   reads as absent.
@@ -90,6 +145,70 @@
 
 ### Fixed
 
+- 59 options had no help text, in `--help` and under their control in the
+  Tools view of the app: the `--json` of 28 guards and of `phases`, `cgroup`
+  and `parity logprob`, and 28 options and arguments of `app`, `build`,
+  `compare`, `export`, `ingest-lab`, `live`, `run`, `tco`, `tco-diff`,
+  `fused-pass run`, `ledger mark`, `hawkeye show`, `hawkeye check` and
+  `gpu-rpc`. Each has one now. `hawkeye show` and `hawkeye check` list the
+  chips and the strategies, which `hawkeye list` cuts to 12 letters.
+- `probe` had an empty line in the menu of the app. It is another name of
+  `doctor`, and the menu says so.
+- Each button and input of the app outside the Tools forms has a tooltip. It
+  names the CLI command that does the same, where there is one.
+- The view of a Hawkeye chip no longer has the button `← all chips`. It
+  opened the view that it was on.
+- **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
+  it ended the command with SIGTERM, so the command did none of the work that it
+  does after Ctrl-C: `live` did not print what it recorded, and `ledger run`
+  did not run `quiet_clear`, so the Mac that it reserved stayed reserved. A
+  command that is still running after 150 s is killed. The button reads
+  **Kill** while the command finishes, and ends it at once. When the app closes,
+  each running command gets 10 s.
+- The app's sidebar lists and the Hawkeye matrix can be used from the keyboard.
+  Every target, capture, receipt, screen, chip and matrix cell that a click
+  opens is now reachable with Tab and opens with Enter or Space, and shows the
+  focus outline. The single-letter shortcuts still work.
+- A sidebar list that fails to refresh says the reason where the list is,
+  instead of showing stale contents as if they were fresh. Building shareable
+  frames no longer leaves "rendering frames…" on screen when the build fails;
+  it returns to the capture.
+- `budget-cdf` no longer reports a sign flip for two equal token costs that
+  differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
+  and 0.4.
+- `budget-cdf` exits 2 with a message, not 1 with a traceback, for a subset
+  member that is not a name, and for a number too large for a float. The
+  second fix also covers `stage-repeat` and the other commands that share the
+  number check. Exit 1 means a finding.
+- The app's X-Ray diff has the counter gate of `xray --diff --counter-gate`,
+  next to its ci-gate, and a table of the kernel counters that moved. A shader
+  whose registers grew from 49 to 71 is a removed row and a new one, which the
+  ci-gate leaves out: the app said "gate clear" for a diff the CLI fails with
+  exit 3. `coreglass export --view diff` takes `--counter-gate` too. The CLI,
+  the app and the exported image give the reason in the same sentence.
+- The export of an X-Ray diff in the app has the gates of the diff. It read them
+  from boxes that the diff had taken the place of, so the image of a failed gate
+  did not say so.
+- The app lists the commands that it ran, above the Tools search, with their
+  state. Before, a command whose form was closed could not be stopped and its
+  result could not be read, also when the app said "4 commands are running.
+  Stop one first".
+- The app says why something is missing. A `hosts.toml` that is not TOML, a
+  damaged capture and a capture without samples closed the connection with no
+  answer: the targets stayed at "checking targets…" and the list of captures
+  was empty. `coreglass hosts` and `coreglass phases` give the same reason and
+  no traceback.
+- The app takes in ANE packages and dispatch plans, which `xray` reads and the
+  ingest box refused.
+- In the app, BEFORE and AFTER are set on the receipt that is open, also after
+  a refresh has moved it in the list. The button took its old place in the list.
+- In the app, a failed build of frames gives its reason and does not stay at
+  "rendering frames…". `b` and `c` open the picked capture from any screen, `e`
+  no longer exports a capture from a screen that has no image, and `k` opens
+  the Hawkeye matrix, as the key card says.
+- The app shows "app not running" when its server is gone, `none` for an empty
+  list such as the findings of a guard that passed, and a sentence for a
+  receipt or a diff without rows.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
@@ -97,18 +216,46 @@
   unrecognized receipt, because they print one more column. Columns a driver
   appends later no longer hide the ring.
 - `xray` no longer stops with a division by zero on a ring whose jobs took no time.
+- `xray` showed nothing for a real cuda-xray wall receipt, because it looked for field
+  names that cuda-xray does not write.
+- `xray` shows the DRAM roofline gap of each kernel in a cuda-xray profile and the SSD
+  read bandwidth of a metal-xray stream report. It left both out.
+- `xray` reads the H18G ANEP packages of mil-hwx-compiler.
+- `xray` showed a missing time or register count in CUDA and Metal receipts as a
+  measured 0. It is now listed as unknown, and so are NaN and infinite values.
+- `xray` skipped a whole llama.cpp perf log when one matmul in it took 0 us.
 - `xray --diff` no longer subtracts values of different units. A kernel that went
   from 140 registers to 50 spills showed a change of -90 spills.
+- `roofline --model` stopped with a traceback on a calibration file that holds
+  no JSON object. It is refused now.
+- `roofline --model` left attention over the context out of the decode FLOP of a
+  model without KV banks, and the recurrent states of a hybrid out of the decode
+  bytes. `fused-pass model` counted both. One decode row now costs the same in
+  both: a hybrid reads two times its state size more for each token.
+- `roofline --model` and `fused-pass model` gave floors for more context than the
+  model takes. They refuse it now (1,048,576 tokens for GLM-5.4).
+- A GLM `config.json` with a malformed field stopped with a traceback, and one
+  that names 10 million layers or loop cycles ran for minutes. Each is refused
+  now: text for `quantization_config` or `max_position_embeddings`, a number for
+  `indexer_types`, more experts for a token than there are.
 - `xray` counted Metal 4 GPU time twice. A `gpu.pass` encloses its dispatches,
   so it showed up as the top bottleneck and cut every kernel's share. Only the
   pass time outside dispatches counts now, in metal-xray timelines and in its
   Perfetto exports. `gpu.wait*` and `gpu.idle` no longer count as GPU busy.
 - `xray` on a metal-xray stream report names each variant of a Metal 4 kernel by
   its function constants when the kernel appears more than once.
+- In the app, an X-Ray report closed by itself within a second, and a diff left out the
+  kernel counters and the values of new and removed rows. The name of a capture could
+  run as code when its report was opened. A target that is offline no longer starts a
+  live view, and a receipt that is gone gives a message.
 - `xray --context-meter` on macOS used total RAM as the limit unless
   `iogpu.wired_limit_mb` was set, so a model could be reported to fit when the
   GPU could not hold it. It now uses Metal's recommendedMaxWorkingSetSize
   (107.5 of 128 GiB on an M1 Ultra).
+- `xray --context-meter` and `roofline --model` counted a KV cache for the
+  recurrent layers of Gated DeltaNet hybrids too, 4 times the real size for
+  Qwen3-Next, and found none in configs that nest the language model (Qwen3.5,
+  Qwen3.8). Only attention layers count now.
 - `xray` three counter/provenance defects the new schema validator found in the
   target parsers. A `cuobjdump --dump-sass`-only receipt no longer emits a
   fabricated `0 registers` row (the register count is now an evidence unknown,
@@ -138,10 +285,16 @@
   NVFP4 weights 0.0 bits per weight and left those tensors out of the average of a
   mixed file. A type it does not know is now a warning, and such a file is not
   ranked against others. `requant-audit --resident-bytes` accepts these types too.
+- `xray` reads shader-db lines with a name in front, such as `-- lse_base: CS shader:`
+  or `shaderdb nt k4s8 CS shader:`, and names the shader by it. It skipped such a log
+  as an unrecognized receipt.
 - `degeneration_gate` fails closed when no completion is long enough to
   check. An llmprobe arm that emits only short or empty output no longer
   records `degeneration_ok`; the gate flags the receipt instead of passing
   it unchecked.
+- The app screen for `roofline --model` and `xray --context-meter` is named
+  **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
+  GGUF file or safetensors directory.
 
 ### Added
 

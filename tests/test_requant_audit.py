@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from coreglass import __main__ as cli
+from coreglass import batch_parity as bp
 from coreglass import requant_audit as ra
 
 F32, Q8_0, Q4_K, IQ4_NL, IQ4_XS = 0, 8, 12, 20, 23
@@ -888,6 +889,264 @@ class Exl3(unittest.TestCase):
             (root / "empty").mkdir()
             with self.assertRaisesRegex(ValueError, "no .safetensors file"):
                 ra.inspect(root / "empty")
+
+
+# What a tensor was before it was written in its type: {name: (bits, the values that source leaves)}.
+SOURCES = {"2 bits": (2, lambda v: coarse(v, 2)), "3 bits": (3, lambda v: coarse(v, 3)),
+           "Q4_K": (4, lambda v: through(Q4_K, v)), "IQ4_XS": (4, lambda v: through(IQ4_XS, v)),
+           "IQ4_NL": (4, lambda v: through(IQ4_NL, v)), "Q8_0": (8, lambda v: through(Q8_0, v)),
+           "floats": (32, lambda v: v)}
+TARGETS = {"Q8_0": (Q8_0, 8), "Q4_K": (Q4_K, 4), "IQ4_XS": (IQ4_XS, 4), "IQ4_NL": (IQ4_NL, 4)}
+
+
+def grid(tmp, values, name="grid.gguf", sources=SOURCES):
+    """One tensor for every source written in every type, named 'source in type'."""
+    return gguf_of(tmp, name, **{f"{source} in {target}": (kind, SOURCES[source][1](values))
+                                 for source in sources for target, (kind, _) in TARGETS.items()})
+
+
+class Matrix(unittest.TestCase):
+    """Every source in every type the auditor reads. A source of fewer bits than the type is the fault."""
+
+    def test_a_source_of_fewer_bits_is_caught_in_every_type_and_no_other_tensor_is(self):
+        fewer = [f"{source} in {target}" for source, (bits, _) in SOURCES.items()
+                 for target, (_, held) in TARGETS.items() if bits < held]
+        self.assertEqual(len(fewer), 4 * 2 + 3)
+        for kind in ("gauss", "uniform", "relu"):
+            for seed in range(2):
+                values = weights(random.Random(f"matrix/{kind}/{seed}"), kind, 256 * 8)
+                with self.subTest(kind=kind, seed=seed), TemporaryDirectory() as tmp:
+                    report = ra.inspect(grid(tmp, values))
+                    self.assertEqual([f["tensor"] for f in report["findings"]], fewer)
+                    self.assertEqual({f["kind"] for f in report["findings"]}, {"coarse-lattice"})
+                    rows = {t["name"]: t["lattice"] for t in report["tensors"]}
+                    self.assertEqual(len(rows), len(SOURCES) * len(TARGETS))
+                    for source in ("IQ4_XS", "IQ4_NL"):
+                        row = rows[f"{source} in Q8_0"]
+                        self.assertEqual((row["source"], row["source_bits"]), ("IQ4", 4))
+                    if kind != "relu":  # values of one sign use half the levels of a source that is even about zero
+                        self.assertEqual([rows[name]["source_bits"] for name in fewer], [2] * 4 + [3] * 4 + [4] * 3)
+
+    def test_two_sources_in_a_row_are_caught_and_the_one_of_fewest_bits_is_named(self):
+        for kind in ("gauss", "uniform"):
+            values = weights(random.Random(f"chain/{kind}"), kind, 256 * 16)
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                report = ra.inspect(gguf_of(
+                    tmp, a=(Q8_0, through(Q4_K, coarse(values, 2))), b=(Q8_0, through(Q4_K, coarse(values, 3))),
+                    c=(Q8_0, through(IQ4_XS, through(Q4_K, values))), d=(Q8_0, through(Q4_K, through(IQ4_XS, values))),
+                    e=(Q4_K, through(IQ4_XS, coarse(values, 2))), f=(Q4_K, through(Q4_K, through(Q4_K, values)))))
+                self.assertEqual([f["tensor"] for f in report["findings"]], ["a", "b", "c", "d", "e"])
+                # the last 4-bit type is the one whose levels the codes sit on
+                self.assertEqual([(t["lattice"]["source"], t["lattice"]["source_bits"]) for t in report["tensors"]],
+                                 [(None, 2), (None, 3), ("IQ4", 4), (None, 4), (None, 2), (None, None)])
+
+    def test_weights_that_crowd_a_few_codes_hide_a_source_of_2_or_3_bits_in_q4_k(self):
+        # A miss, kept here so that it stays known. One outlier, or the zeros of a sparse tensor, set the scale of
+        # 16 values, and the rest use too few codes to show the gaps of the source.
+        for kind, hidden in (("heavy", ["2 bits in Q4_K", "3 bits in Q4_K"]), ("sparse", ["3 bits in Q4_K"])):
+            for seed in range(2):
+                values = weights(random.Random(f"crowd/{kind}/{seed}"), kind, 256 * 8)
+                with self.subTest(kind=kind, seed=seed), TemporaryDirectory() as tmp:
+                    honest = grid(tmp, values, "honest.gguf", ("floats",))
+                    names = [f"{source} in {target}" for source in ("2 bits", "3 bits") for target in TARGETS]
+                    after = gguf_of(tmp, "after.gguf", **{
+                        name: (TARGETS[name.split(" in ")[1]][0], SOURCES[name.split(" in ")[0]][1](values))
+                        for name in names})
+                    before = gguf_of(tmp, "before.gguf", **{name: (TARGETS[name.split(" in ")[1]][0], values)
+                                                            for name in names})
+                    self.assertEqual(ra.inspect(honest)["findings"], [])
+                    alone = [f["tensor"] for f in ra.inspect(after)["findings"]]
+                    for name in hidden:
+                        self.assertNotIn(name, alone)
+                    self.assertLessEqual({"2 bits in Q8_0", "3 bits in Q8_0"}, set(alone))  # 8 bits show them
+                    against = ra.inspect(after, before=before)
+                    self.assertEqual([f["unit"] for f in against["findings"] if f["kind"] == "silent-requant"], names)
+
+    def test_a_part_of_a_tensor_from_fewer_bits(self):
+        for kind in ("gauss", "uniform"):
+            values = weights(random.Random(f"part/{kind}"), kind, 256 * 16)
+            for share, caught in ((2, ["q8_0", "q4_k"]), (4, ["q8_0"])):
+                cut = len(values) - len(values) // share
+                with self.subTest(kind=kind, share=share), TemporaryDirectory() as tmp:
+                    tensors = {"q8_0": (Q8_0, values[:cut] + through(Q4_K, values[cut:])),
+                               "q4_k": (Q4_K, values[:cut] + coarse(values[cut:], 2))}
+                    after = gguf_of(tmp, "after.gguf", **tensors)
+                    report = ra.inspect(after)
+                    # A miss, kept here so that it stays known: a quarter of a Q4_K tensor from 2 bits. The groups
+                    # that are whole outweigh it in the sum over groups.
+                    self.assertEqual([f["tensor"] for f in report["findings"]], caught)
+                    self.assertEqual(report["tensors"][0]["lattice"]["source_bits"], 4)
+                    sampled = ra.inspect(after, blocks=32)  # 32 of 128 blocks, evenly spaced, reach the last part
+                    self.assertIn("q8_0", [f["tensor"] for f in sampled["findings"]])
+                    self.assertEqual(sampled["tensors"][0]["blocks"], 32)
+                    before = gguf_of(tmp, "before.gguf", q8_0=(Q8_0, values), q4_k=(Q4_K, values))
+                    self.assertEqual([f["unit"] for f in ra.inspect(after, before=before)["findings"]
+                                      if f["kind"] == "silent-requant"], ["q8_0", "q4_k"])
+
+    def test_a_file_whose_rows_256_does_not_divide_holds_types_that_are_not_read(self):
+        # llama-quant.cpp writes Q5_0 for Q4_K, Q5_1 for Q5_K, Q8_0 for Q6_K and IQ4_NL for IQ4_XS where 256 does not
+        # divide the row, as in the 576 wide SmolLM2-135M. Of those the auditor reads Q8_0 and IQ4_NL.
+        values = weights(random.Random("narrow"), "gauss", 576 * 8)
+        with TemporaryDirectory() as tmp:
+            rows = [("blk.0.attn_q.weight", [576, 8], 6, bytes(22 * 144)),  # Q5_0
+                    ("blk.0.attn_v.weight", [576, 8], 7, bytes(24 * 144)),  # Q5_1
+                    ("blk.0.ffn_down.weight", [576, 8], Q8_0,
+                     encode(Q8_0, through(Q4_K, values[:4352]) + values[4352:])),
+                    ("blk.1.ffn_down.weight", [576, 8], Q8_0, encode(Q8_0, values)),
+                    ("blk.0.ffn_up.weight", [576, 8], IQ4_NL, encode(IQ4_NL, coarse(values, 2))),
+                    ("blk.1.ffn_up.weight", [576, 8], IQ4_NL, encode(IQ4_NL, values)),
+                    ("output.weight", [1024, 4], 14, bytes(210 * 16))]  # Q6_K
+            report = ra.inspect(write_gguf(Path(tmp) / "narrow.gguf", rows))
+        self.assertEqual([f["tensor"] for f in report["findings"]], ["blk.0.ffn_down.weight", "blk.0.ffn_up.weight"])
+        self.assertEqual(report["not_audited"], {"Q5_0": 1, "Q5_1": 1, "Q6_K": 1})
+        self.assertEqual([(t["name"], t["blocks"]) for t in report["tensors"]],
+                         [(row[0], 144) for row in rows[2:6]])
+        self.assertIn("codes not read: 1 Q5_0 tensor, 1 Q5_1 tensor, 1 Q6_K tensor", ra.describe(report))
+
+
+EXL3_RATES = (2, 2.5, 3, 3.5, 4, 5, 6, 8)
+
+
+class Exl3Matrix(unittest.TestCase):
+    Q = "model.layers.0.self_attn.q_proj"
+
+    def test_a_trellis_at_any_other_rate_than_its_label_is_caught(self):
+        with TemporaryDirectory() as tmp:
+            for said in EXL3_RATES:
+                for held in EXL3_RATES:
+                    with self.subTest(said=said, held=held):
+                        root = exl3_model(Path(tmp) / f"{said}-{held}",
+                                          {**exl3_layers(said, head=8), self.Q: (64, 128, held)},
+                                          relabel=exl3_layers(said, head=8), bits=float(said), head_bits=8)
+                        found = [(f["kind"], f["tensor"], f["detail"]) for f in ra.inspect(root)["findings"]]
+                        mean = said + (held - said) * 64 * 128 / (2 * 64 * 128 + 2 * 192 * 64)
+                        tensor = ("bits-not-as-labelled", self.Q, (f"{self.Q}: the trellis holds {held:g} bits per "
+                                                                   f"weight, and quantization_config.json says "
+                                                                   f"{said:g}"))
+                        low = ("bits-not-as-labelled", None, (f"the trellises hold {mean:.2f} bits per weight without "
+                                                              f"the output layer, and the label says {said:g}"))
+                        # more bits than the label is no loss, so the mean is a finding only below it
+                        self.assertEqual(found, [] if held == said else [tensor, low] if held < said else [tensor])
+
+    def test_an_output_layer_below_its_label_is_caught_at_every_rate(self):
+        with TemporaryDirectory() as tmp:
+            for held in EXL3_RATES:
+                with self.subTest(held=held):
+                    report = ra.inspect(exl3_model(Path(tmp) / f"{held}", exl3_layers(4, head=held), bits=4.0,
+                                                   head_bits=6))
+                    self.assertEqual([f["detail"] for f in report["findings"]],
+                                     [f"the output layer holds {held:g} bits per weight, and the label says 6"]
+                                     if held < 6 else [])
+                    self.assertEqual((report["exl3"]["head_bits"], report["exl3"]["head_bits_label"]), (held, 6))
+
+    def test_a_small_tensor_with_fewer_bits_and_a_new_label_of_its_own_shows_only_against_the_earlier_file(self):
+        # A miss, kept here so that it stays known. `bits` is the mean to a hundredth: 256 weights of 41216 at 3.5
+        # bits leave it at 3.997.
+        with TemporaryDirectory() as tmp:
+            before = exl3_model(Path(tmp) / "before", {**exl3_layers(4), "model.layers.0.gate": (16, 16, 4)},
+                                bits=4.0, head_bits=6)
+            small = exl3_model(Path(tmp) / "small", {**exl3_layers(4), "model.layers.0.gate": (16, 16, 3.5)},
+                               bits=4.0, head_bits=6)
+            large = exl3_model(Path(tmp) / "large", {**exl3_layers(4), "model.layers.0.gate": (16, 16, 4),
+                                                     self.Q: (64, 128, 3.5)}, bits=4.0, head_bits=6)
+            alone, against = ra.inspect(small), ra.inspect(small, before=before)
+            large = ra.inspect(large)
+        self.assertEqual((alone["findings"], alone["exl3"]["bits_mean"]), ([], 3.9969))
+        self.assertEqual([f["unit"] for f in against["findings"]],
+                         ["model.layers.0.gate.trellis"])
+        self.assertIn("format 'EXL3 4 bits, I16 1x1x64' -> 'EXL3 3.5 bits, I16 1x1x56'",
+                      against["findings"][0]["detail"])
+        self.assertEqual([f["detail"] for f in large["findings"]],
+                         ["the trellises hold 3.90 bits per weight without the output layer, and the label says 4"])
+
+
+ROWS, COLS = 16, 128  # tokens to choose from, and the width of a state
+
+
+class KernelEngine:
+    """A decoder with one weight matrix, and one kernel for a stream alone and another for a batch of two or more.
+
+    `batched` is the injected fault: the weights the second kernel reads, where an honest engine reads the same ones
+    in both. Each stream's state at a step is fixed by its name, so its tokens depend on the weights alone.
+    """
+
+    def __init__(self, held, batched=None):
+        self.held, self.batched = held, held if batched is None else batched
+
+    def run(self, plan):
+        out = {name: {"id": name, "start": start, "tokens": [], "logprobs": []} for name, (start, _) in plan.items()}
+        for step in range(max(start + count for start, count in plan.values())):
+            active = [name for name, (start, count) in plan.items() if start <= step < start + count]
+            matrix = self.batched if len(active) > 1 else self.held
+            for name in active:
+                rng = random.Random(f"{name}/{step - plan[name][0]}")
+                state = [rng.gauss(0, 1) for _ in range(COLS)]
+                logits = [40 * math.fsum(w * x for w, x in zip(matrix[r * COLS:(r + 1) * COLS], state, strict=True))
+                          for r in range(ROWS)]
+                token = max(range(ROWS), key=logits.__getitem__)
+                out[name]["tokens"].append(token)
+                out[name]["logprobs"].append(logits[token] - math.log(math.fsum(math.exp(x) for x in logits)))
+        return out
+
+    def parity(self, plan):
+        """The batch-parity receipt: each stream alone, and all of them in the batch of `plan`."""
+        solos = [{k: v for k, v in self.run({name: (0, count)})[name].items() if k != "start"}
+                 for name, (_, count) in plan.items()]
+        return {"schema": bp.SCHEMA, "engine": "kernels", "tolerance_nats": 0, "solo": solos,
+                "batches": [{"id": "mixed", "streams": list(self.run(plan).values())}]}
+
+
+KERNEL_PLAN = {"a": (0, 24), "b": (8, 8), "c": (12, 8)}  # a is alone at steps 0-7 and 20-23
+
+
+class BatchedKernel(unittest.TestCase):
+    """Both gates on one fault: the kernel for batches reads weights that went through fewer bits, or through
+    another type of the same bits. The file the engine was given says nothing of it."""
+
+    def run_both(self, kind, batched, tmp):
+        values = weights(random.Random(f"kernel/{kind}"), "gauss", ROWS * COLS)
+        held = through(kind, values)
+        seen = held if batched is None else batched(held)
+        report = bp.check(KernelEngine(held, seen).parity(KERNEL_PLAN))
+        given = gguf_of(tmp, "given.gguf", w=(kind, held))
+        resident = gguf_of(tmp, "resident.gguf", w=(kind, seen))  # the weights of the batched kernel, as labelled
+        return report, ra.inspect(resident), ra.inspect(resident, before=given)
+
+    def test_an_engine_with_the_same_weights_in_both_kernels_passes_in_every_type(self):
+        for name, (kind, _) in TARGETS.items():
+            with self.subTest(type=name), TemporaryDirectory() as tmp:
+                report, alone, against = self.run_both(kind, None, tmp)
+                self.assertTrue(report["ok"], report["findings"])
+                self.assertEqual((report["exact"], report["crossings"]["join"], report["crossings"]["leave"]),
+                                 (3, 3, 3))
+                self.assertEqual((alone["findings"], against["findings"]), ([], []))
+
+    def test_weights_through_fewer_bits_in_the_batched_kernel_are_caught_by_both_gates(self):
+        for name, (kind, held) in TARGETS.items():
+            for source, (bits, lower) in SOURCES.items():
+                if bits >= held:
+                    continue
+                with self.subTest(type=name, source=source), TemporaryDirectory() as tmp:
+                    report, alone, against = self.run_both(kind, lower, tmp)
+                    first = {s["id"]: s["difference"] for s in report["batches"][0]["streams"]}
+                    # a differs from the step b joins, and b and c from their first token: they are never alone
+                    self.assertEqual({k: (d["step"], d["place"]) for k, d in first.items()},
+                                     {"a": (8, "boundary"), "b": (8, "boundary"), "c": (12, "boundary")})
+                    self.assertTrue(report["findings"][0]["detail"].endswith("at step 8, as b joined"))
+                    self.assertEqual([f["kind"] for f in alone["findings"]], ["coarse-lattice"])
+                    self.assertEqual(alone["tensors"][0]["lattice"]["source_bits"], bits)
+                    self.assertEqual([f["kind"] for f in against["findings"]], ["coarse-lattice", "silent-requant"])
+
+    def test_weights_through_another_type_of_the_same_bits_fail_parity_and_show_against_the_file(self):
+        for name, other in (("Q4_K", IQ4_XS), ("IQ4_XS", Q4_K), ("IQ4_NL", Q4_K)):
+            with self.subTest(type=name), TemporaryDirectory() as tmp:
+                report, alone, against = self.run_both(TARGETS[name][0], lambda v, other=other: through(other, v),
+                                                       tmp)
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["batches"][0]["streams"][0]["difference"]["step"], 8)
+                self.assertEqual(alone["findings"], [])  # 4 bits in 4 bits: no lattice to see
+                self.assertEqual([(f["kind"], f["detail"]) for f in against["findings"]], [
+                    ("silent-requant", "w: other bytes under the same type and shape since the earlier copy")])
 
 
 class Cli(unittest.TestCase):

@@ -1,7 +1,8 @@
 """`coreglass xray --context-meter MODEL`: do the weights plus a KV cache of N tokens fit in memory?
 
 Weight bytes are read from the model file. KV bytes per token are modeled from its dimensions (coreglass/model_stats.py),
-so the bar is modeled. The memory the GPU holds right now is measured on macOS and printed beside the bar, never added
+so the bar is modeled. A looped layer (GLM-5.4) stores its weights once, but every cycle has its own KV cache; the report
+lists each bank. The memory the GPU holds right now is measured on macOS and printed beside the bar, never added
 to it: a running server may already hold this very model.
 """
 
@@ -52,21 +53,60 @@ def local_memory():
     return _ram(), "total RAM; the default macOS GPU limit is lower" if sampler.DARWIN else "total RAM"
 
 
+def _largest_context(spare, per_token, windows):
+    """Tokens whose KV cache fits in ``spare`` bytes. A bank with a window grows up to it and is a fixed cost after."""
+    for b in sorted(windows, key=lambda b: b["window"], reverse=True):
+        beyond = (spare - sum(w["bytes_per_token"] * w["window"] for w in windows)) // per_token
+        if beyond >= b["window"]:
+            return beyond
+        # below this window the bank grows with the context like any other
+        per_token += b["bytes_per_token"]
+        windows = [w for w in windows if w is not b]
+    return max(0, spare // per_token)
+
+
 def meter(path, context, memory_gb=None):
     stats = model_stats.model_stats(path)
     limit, limit_src = (int(memory_gb * GIB), "--memory-gb") if memory_gb else local_memory()
     weights, per_token = stats["weight_bytes"], stats["kv_bytes_per_token"]
-    kv = per_token * context if per_token else None
+    kv = model_stats.kv_bytes(stats, context) if per_token else None
+    windows = [b for b in stats.get("kv_banks") or [] if "window" in b]
+    most = stats.get("max_positions") or 2**63
     in_use = [g["vram_used_gb"] for g in sampler.darwin_gpus().values() if "vram_used_gb" in g]
+    most_fit = _largest_context(limit - weights, per_token, windows) if per_token else None
     fits = weights + (kv or 0) <= limit
     known = per_token and not stats["unmodeled"]  # a partial total can prove a miss, never a fit
     return {"schema": SCHEMA, "prov": "modeled", "model": stats["model"], "src": stats["file"], "context": context,
             "limit_bytes": limit, "limit_src": limit_src, "weight_bytes": weights, "kv_bytes_per_token": per_token,
             "kv_bytes": kv, "used_pct": round(100 * (weights + (kv or 0)) / limit, 1),
-            "max_context": max(0, (limit - weights) // per_token) if known else None,
+            "max_context": min(most_fit, most) if known else None,
+            "max_positions": stats.get("max_positions"),
             "ok": fits if known or not fits else None,
             "gpu_in_use_gib": sum(in_use) if in_use else None,
+            "loop": stats.get("loop"),
+            "kv_banks": [{**b, "bytes": b["bytes_per_token"] * min(context, b.get("window", context))}
+                         for b in stats.get("kv_banks") or []],
+            "kv_bytes_without_window": sum(b["bytes_per_token"] * context for b in stats["kv_banks"]) if windows else None,
             "assumptions": stats["assumptions"], "unmodeled": stats["unmodeled"]}
+
+
+def _size(n):
+    return f"{n / GIB:8.2f} GiB" if n >= GIB / 100 else f"{n / 2**20:8.2f} MiB"
+
+
+def _loop_text(r):
+    loop = r["loop"]
+    first, last = loop["prelude"], loop["prelude"] + loop["layers"] - 1
+    yield (f"  loop       {loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token: "
+           f"layers {first}-{last} run {loop['cycles']} times on one copy of their weights")
+
+
+def _bank_text(r):
+    for b in r["kv_banks"]:
+        window = f", last {b['window']} tokens only" if "window" in b else ""
+        yield f"      {_size(b['bytes'])}  {b['bank']}, {b['layers']} layers{window}"
+    if (r["kv_bytes_without_window"] or 0) > r["kv_bytes"]:
+        yield f"      {_size(r['kv_bytes_without_window'])}  in total if the runtime keeps every token of every cycle"
 
 
 def text(r, width=48):
@@ -82,11 +122,20 @@ def text(r, width=48):
              f"  ▒ KV cache {r['kv_bytes'] / GIB:8.2f} GiB  ({r['kv_bytes_per_token'] / 1024:,.1f} KiB/token, modeled)"
              if r["kv_bytes"] else "  ▒ KV cache not captured: the model file does not name its layer and head sizes",
              f"  limit      {r['limit_bytes'] / GIB:8.2f} GiB  ({r['limit_src']})"]
+    if r["kv_bytes"] and r.get("kv_banks"):
+        lines[4:4] = _bank_text(r)
+    if r.get("loop"):
+        lines[3:3] = _loop_text(r)
     if r["gpu_in_use_gib"] is not None:
         lines.append(f"  in use now {r['gpu_in_use_gib']:8.2f} GiB  (measured, all GPU clients; not added to the bar)")
     if r["max_context"] is not None:
-        lines.append(f"largest context that fits in memory: {r['max_context']:,} tokens (before runtime buffers and other apps)")
+        reason = "the most this model takes" if r["max_context"] == r.get("max_positions") else \
+            "before runtime buffers and other apps"
+        lines.append(f"largest context that fits in memory: {r['max_context']:,} tokens ({reason})")
+    if r.get("max_positions") and r["context"] > r["max_positions"]:
+        lines.append(f"the model takes {r['max_positions']:,} tokens at most, fewer than --context")
     lines += [f"assumes: {a}" for a in r["assumptions"]]
     if r["unmodeled"]:
-        lines.append(f"weights undercount: {len(r['unmodeled'])} tensors of unknown type")
+        lines.append(f"weights undercount: {len(r['unmodeled'])} tensors of unknown type" if not r.get("kv_banks") else
+                     f"not certain: {'; '.join(r['unmodeled'])}")
     return "\n".join(lines)

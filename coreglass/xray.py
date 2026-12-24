@@ -89,6 +89,8 @@ Timeline traces (one span model: track, name, start, duration):
   driver ring          `ane_timeline` / `agx_timeline` debugfs dumps: exec,
                        dispatch and host gap per submission, and exec time per
                        ANE clock level
+  cuda-xray wall       schema "cuda-xray-app-wall-receipt/1": verified wall time
+                       of a whole process, outside and inside it
   hawkeye check        schema "coreglass/hawkeye-check/v1": a Hawkeye matrix
                        cell check — naive vs optimized kernel times plus
                        the profiler metrics that prove the strategy engaged
@@ -119,6 +121,8 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
                        expert amplification, adjacent Jaccard and router entropy
                        (see coreglass.looped_moe for an example receipt)
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
+  model roofline       schema "coreglass/model-roofline/v1" (`roofline --model --emit`): modeled decode
+                       and prefill floors of one model on one device
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
   attunekv             schema "coreglass/attunekv/v1" (`coreglass attunekv --emit`), or
                        the event itself: positions recomputed, KV bytes kept, output
@@ -133,12 +137,17 @@ Compile statistics:
   anec package         schema "mil-hwxc.h<T>-anec-package.v<N>": ANEC program-pack
                        manifest — per-program op/task-descriptor/byte counters
                        and the package's dispatch plan
+  anep package         schema "mil-hwxc.h18g-anep-package.v1": the slot-addressed
+                       H18G pack - programs, task descriptors, bytes per kind
   mil-hwxc compile     "compiled target=H13 artifacts=N ..." lines
   pipeline statistics  VK_KHR_pipeline_executable_properties as llama.cpp
                        (GGML_VK_PIPELINE_STATS) or fossilize-replay
                        (--enable-pipeline-stats) prints it
   ggml-vulkan timings  llama.cpp stderr with GGML_VK_PERF_LOGGER=1: GPU time per
                        op, matmul FLOP/s and GB/s by shape, fixed dispatch cost
+  decode A/B logs      omarchy-mlx's decode_steady.py, alone or in a script that
+                       starts one process per arm: ms, dispatches and
+                       submissions per token, and the runs that were slowed
   hk frame anatomy     an HK_FRAME_ANATOMY log (Honeykrisp sampled submits):
                        compute-stream NAX matrix flags, per-program
                        instr/gpr/spill counters, stream timings
@@ -172,6 +181,7 @@ from coreglass import (
     pipeline_stats,
     roofline,
     tco,
+    token_ab,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -205,6 +215,15 @@ def _src(path):
     return str(path)
 
 
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _us_to_ms(us):
+    """None stays None: `parse` lists such a row under evidence.unknowns, where a 0.0 would read as measured."""
+    return round(us / 1e3, 3) if _finite(us) else None
+
+
 def _att(component, label, value, unit, src, prov="measured", share=None, note=None,
          monotonic=None):
     row = {"component": component, "label": label, "value": value, "unit": unit,
@@ -225,7 +244,7 @@ def _att(component, label, value, unit, src, prov="measured", share=None, note=N
 def _head(label, value, ceiling, unit, src, prov="measured", note=None):
     row = {"label": label, "value": value, "ceiling": ceiling, "unit": unit,
            "prov": prov, "src": src}
-    if ceiling:
+    if _finite(ceiling) and ceiling and _finite(value):
         row["headroom_pct"] = round(100.0 * (ceiling - value) / ceiling, 1)
         row["factor"] = round(ceiling / value, 3) if value else None
     if note:
@@ -959,8 +978,9 @@ def _hwxc_benchmark(d, path):
     for p in _dicts(d.get("programs")):
         name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
         submit = p.get("submitSeconds") or {}
-        if submit.get("samples"):
-            s = _latency(f"{name} submit", [v * 1e3 for v in submit["samples"]])
+        samples = [v * 1e3 for v in submit.get("samples") or [] if _finite(v)]
+        if samples:
+            s = _latency(f"{name} submit", samples)
             if submit.get("medianSeconds") is not None:  # the producer's own median, as for transfer and readback
                 s["median"] = round(submit["medianSeconds"] * 1e3, 4)
             _latency_rows(out, s, src, share=round(s["median"] / end, 4) if end else None)
@@ -985,11 +1005,12 @@ def _hwxc_plan(d, path):
                     "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs)}}
     observations, unknowns = [], []
     for i, p in enumerate(programs):
-        surfaces = (p.get("inputs") or []) + (p.get("outputs") or [])
-        out["compile"].append(_comp(
-            "ane", f"{p.get('operation', '?')} ({p.get('file', '?')})", p.get("taskDescriptors"), "TDs", src,
-            note=f"encoder {p.get('encoder')}, {len(p.get('inputs') or [])} in / {len(p.get('outputs') or [])} out, "
-                 f"{sum(s.get('allocationBytes') or 0 for s in surfaces)} B surfaces"))
+        surfaces = _dicts(p.get("inputs")) + _dicts(p.get("outputs"))
+        if p.get("taskDescriptors") is not None:  # without the count, `unknowns` below names it
+            out["compile"].append(_comp(
+                "ane", f"{p.get('operation', '?')} ({p.get('file', '?')})", p["taskDescriptors"], "TDs", src,
+                note=f"encoder {p.get('encoder')}, {len(p.get('inputs') or [])} in / {len(p.get('outputs') or [])} out, "
+                     f"{sum(s.get('allocationBytes') or 0 for s in surfaces)} B surfaces"))
         # knife anti-fabrication (#14477): ANE op names are unmodeled — they
         # record verbatim as observations, and a plan row missing its
         # operation/encoder/taskDescriptor fields is an explicit unknown,
@@ -1047,8 +1068,9 @@ def _anec_package(d, path):
                 f"({p.get('constantBytes')} B constants, {p.get('scratchBytes')} B scratch), "
                 f"{len(_dicts(p.get('inputs')))} in / {len(_dicts(p.get('outputs')))} out, "
                 f"{surf_alloc} B surfaces")
-        out["compile"].append(_comp("ane", f"{p.get('operation', '?')} ({p.get('file', '?')})",
-                                    p.get("taskDescriptors"), "TDs", src, note=note))
+        if p.get("taskDescriptors") is not None:  # without the count, `unknowns` below names it
+            out["compile"].append(_comp("ane", f"{p.get('operation', '?')} ({p.get('file', '?')})",
+                                        p["taskDescriptors"], "TDs", src, note=note))
         # knife anti-fabrication (#14477): op names record verbatim; absent
         # fields are explicit unknowns, never silent zeros.
         if p.get("operation"):
@@ -1369,18 +1391,20 @@ def _cuda_profile(d, path):
         share = k.get("exclusive_share_pct")
         share = k.get("raw_share_pct") if share is None else share
         out["attribution"].append(_att(
-            "gpu", k.get("short_name") or k.get("kernel") or "?", round((k.get("total_us") or 0) / 1e3, 3), "ms", src,
+            "gpu", k.get("short_name") or k.get("kernel") or "?", _us_to_ms(k.get("total_us")), "ms", src,
             share=round(share / 100.0, 4) if share is not None else None,
             note=f"{k.get('calls')} calls, avg {k.get('avg_us')} us; share of the GPU trace span"))
     for m in _dicts(tl.get("memory_ops"))[:4]:
         share = m.get("share_pct")
-        out["attribution"].append(_att("gpu", m.get("name") or "memory op", round((m.get("total_us") or 0) / 1e3, 3),
+        out["attribution"].append(_att("gpu", m.get("name") or "memory op", _us_to_ms(m.get("total_us")),
                                        "ms", src, share=round(share / 100.0, 4) if share is not None else None,
                                        note=f"{m.get('calls')} calls"))
     if tl.get("wall_span_us"):
-        out["timeline"].append({"track": "gpu", "label": None, "spans": sum(k.get("calls") or 0 for k in kernels),
-                                "busy_ms": round((tl.get("gpu_busy_us") or 0) / 1e3, 3),
-                                "wall_ms": round(tl["wall_span_us"] / 1e3, 3), "busy_pct": tl.get("gpu_busy_pct"),
+        busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
+        out["timeline"].append({"track": "gpu", "label": None,
+                                "spans": kernel_counters.total(*(k.get("calls") for k in kernels)),
+                                "busy_ms": busy_ms, "wall_ms": round(tl["wall_span_us"] / 1e3, 3),
+                                "busy_pct": tl.get("gpu_busy_pct") if busy_ms is not None else None,
                                 "median_us": None, "p99_us": None, "prov": "measured", "src": src})
         if tl.get("gpu_busy_pct") is not None:
             out["headroom"].append(_head("GPU busy in the trace span", tl["gpu_busy_pct"], 100.0, "%", src,
@@ -1409,6 +1433,16 @@ def _cuda_profile(d, path):
                 bits.append(_bytes_note(k["dram_bytes"]))
             out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
                                          note="; ".join(bits) or None))
+        roof = k.get("roofline") if isinstance(k.get("roofline"), dict) else {}
+        floor, took = roof.get("roofline_floor_us"), roof.get("duration_us")
+        if _finite(floor) and _finite(took) and floor > 0 and took > 0:
+            bits = [f"DRAM {roof.get('achieved_dram_bw_gbs')} of {roof.get('peak_bw_gbs')} GB/s"]
+            if roof.get("dram_amplification_ratio") is not None:
+                bits.append(f"{roof['dram_amplification_ratio']}x the ideal bytes")
+            out["headroom"].append(_head(f"{name} launches/s at the DRAM floor", 1e6 / took, 1e6 / floor, "launches/s",
+                                         src, prov="modeled", note="; ".join(bits)))
+            if took < floor:
+                out["flags"].append(f"{name}: measured time beats the modeled DRAM floor; check the chip and the bytes")
         stall_rows += _stall_rows(out, k, name, src, used_labels,
                                   k.get("id") or k.get("kernel") or str(i))
     if not stall_rows:
@@ -1426,7 +1460,7 @@ def _cuda_trace(d, path):
         share = h.get("gpu_span_share_pct") if share is None else share
         matched = (h.get("source_matches") or {}).get("matched")
         out["attribution"].append(_att(
-            "gpu", h.get("short_name") or h.get("base_name") or "?", round((h.get("total_us") or 0) / 1e3, 3), "ms",
+            "gpu", h.get("short_name") or h.get("base_name") or "?", _us_to_ms(h.get("total_us")), "ms",
             src, share=round(share / 100.0, 4) if share is not None else None,
             note=f"{h.get('calls')} calls; source {'matched' if matched else 'not matched'}"))
     if d.get("host_gap_pct"):
@@ -1532,7 +1566,7 @@ def _cuda_analyze(d, path):
             sev = str(h.get("severity", "")).lower()
             msg = str(h.get("message", ""))
             if sev in ("high", "medium") or any(
-                    w in (h.get("name", "") + " " + msg).lower()
+                    w in f"{h.get('name') or ''} {msg}".lower()
                     for w in ("spill", "occup", "roofline", "bound", "local")):
                 out["flags"].append(f"{name}: {h.get('name', 'heuristic')} "
                                     f"[{sev or '?'}] — {msg[:160]}")
@@ -1677,7 +1711,7 @@ def _cuda_analyze(d, path):
     vsg = d.get("verify_sync_gate")
     if isinstance(vsg, dict):
         _apply_verify_sync_gate(out, vsg, src, scope="analyze-summary")
-    for k in d.get("kernels") or []:
+    for k in _dicts(d.get("kernels")):
         kg = k.get("verify_sync_gate")
         if not isinstance(kg, dict) or not kg.get("applicable"):
             continue
@@ -1866,7 +1900,7 @@ def _cuda_world(d, path):
     out = {"tool": "cuda-xray", "kind": "world-model", "attribution": [], "headroom": [],
            "flags": [], "meta": {"target": d.get("canonical_target") or d.get("target"),
                                  "arch": d.get("arch")}}
-    attempts = d.get("attempts") or []
+    attempts = _dicts(d.get("attempts"))
     by_status = {}
     for a in attempts:
         st = str(a.get("status", "?")).upper()
@@ -2117,9 +2151,10 @@ def _cuda_tile_ir(d, path):
         elif k.get("tile_ir") is False:
             out["flags"].append(f"{label}: no Tile IR provenance — PTX/SASS-only entry "
                                 "inside a Tile IR cubin")
-        out["attribution"].append(_att("gpu", label, regs, "registers", src,
+        out["attribution"].append(_att("gpu", label, k.get("registers"), "registers", src,
                                        share=None, note="; ".join(note_bits) or None))
-        out["attribution"].append(_att("gpu", f"{label} spill bytes", spills,
+        out["attribution"].append(_att("gpu", f"{label} spill bytes",
+                                       kernel_counters.total(k.get("spill_stores"), k.get("spill_loads")),
                                        "spill-B", src, share=None))
         if k.get("sass_instrs"):
             out["attribution"].append(_att("gpu", f"{label} SASS instrs",
@@ -2390,17 +2425,17 @@ def _metal_analyze(d, path):
             out["flags"].append(f"widest loop load is {width} B — below one 16 B float4; "
                                 "vectorize the load to lift coalescing")
     # per-workload regime split: mem vs compute vs launch microseconds
-    wcs = est.get("workload_costs") or []
+    wcs = [w for w in _dicts(est.get("workload_costs")) if _finite(w.get("est_total_us"))]  # no total, no share
     if wcs:
         total = sum(w.get("est_total_us") or 0 for w in wcs)
         if total > 0:
             for part in ("est_mem_us", "est_compute_us", "est_launch_us"):
-                s = sum(w.get(part) or 0 for w in wcs)
+                s = kernel_counters.total(*(w.get(part) for w in wcs))
                 lane = {"est_mem_us": "mem", "est_compute_us": "compute",
                         "est_launch_us": "launch"}[part]
                 out["attribution"].append(_att(
-                    "gpu", f"{lane} regime", round(s, 1), "us", src,
-                    prov="modeled", share=round(s / total, 3),
+                    "gpu", f"{lane} regime", None if s is None else round(s, 1), "us", src,
+                    prov="modeled", share=None if s is None else round(s / total, 3),
                     note="sum over modeled workloads; rule: cost_model regime split"))
     out["meta"]["primary_bottleneck"] = est.get("primary_bottleneck")
     out["meta"]["geomean_est_us"] = est.get("geomean_est_us")
@@ -2603,6 +2638,11 @@ def _metal_stream_xray(d, path):
                                 "busy_pct": cp.get("gpu_busy_pct"),
                                 "median_us": None, "p99_us": None,
                                 "prov": "measured", "src": src})
+    ssd = d.get("ssd") if isinstance(d.get("ssd"), dict) else {}
+    if ssd.get("reads"):
+        out["headroom"].append(_head("SSD read bandwidth", ssd.get("active_read_gbs"), ssd.get("nvme_ceiling_gbs"),
+                                     "GB/s", src, note=f"while reading; {ssd.get('wall_read_gbs')} GB/s over the window, "
+                                                       f"{ssd['reads']} reads, {ssd.get('small_read_pct')}% under 64 KiB"))
     # the forensics maps key on the event name: {name: {count, total_ms, share_of_gpu_busy_pct, p50/p95}}
     for forensics, comp in ((d.get("gpu"), "gpu"), (d.get("cpu"), "cpu")):
         if not isinstance(forensics, dict):
@@ -2853,6 +2893,9 @@ def _cpu_xray(d, path):
 # 0:0 spills:fills, 17 sends, scheduled with mode top-down. ..." — period-
 # separated sentences, different label vocabulary.
 _SHADER_LINE = re.compile(r"^(CS SIMD(?:8|16|32)|[A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
+# A script that dumps many shaders can name each one before its line: "-- lse_base: CS shader: ...", or
+# "shaderdb nt k4s8 CS shader: ...". Only these two marks count: a name from any other text would be a guess.
+_SHADER_NAME = re.compile(r"^(?:--|shaderdb)\s+(\S.*?):?\s+(?=(?:CS SIMD(?:8|16|32)|[A-Z]{2,3})\s+shader:)")
 _NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 # Mesa RADV (`RADV_DEBUG=shaderstats`, src/amd/vulkan/radv_pipeline.c): a shader-name
@@ -2966,7 +3009,8 @@ def parse_shaderdb_text(text, path):
             i = j + 1
             continue
         i += 1
-        m = _SHADER_LINE.match(stripped)
+        named = _SHADER_NAME.match(stripped)
+        m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
             continue
         stage, rest = m.group(1), m.group(2)
@@ -2989,7 +3033,7 @@ def parse_shaderdb_text(text, path):
                 fields, isa = bf, "intel"
         if not fields:
             continue
-        rows.append({"stage": stage, "isa": isa, "fields": fields, "raw": stripped})
+        rows.append({"stage": named[1] if named else stage, "isa": isa, "fields": fields, "raw": stripped})
     return rows
 
 
@@ -3217,6 +3261,50 @@ def _pipeline_stats(path, found):
     return out
 
 
+def _decode_ab(path, runs):
+    """`token_ab.parse` output: ms, dispatches and submissions per token of each arm, and which comparisons hold."""
+    src = _src(path)
+    out = {"tool": "omarchy-mlx", "kind": "decode-ab", "attribution": [], "headroom": [], "flags": [], "compile": [],
+           "meta": {"runs": len(runs)}}
+    for group, arms in token_ab.arms(runs).items():
+        for arm, members in arms.items():
+            slow = {}
+            for prompt in token_ab.prompts(members):
+                ms = [t for t, _ in token_ab.times(members, prompt)]
+                unit = "rounds" if len(ms) > len(members) else "runs"
+                note = f"median of {len(ms)} {unit}, {min(ms):g} to {max(ms):g}" if len(ms) > 1 else "one run"
+                out["attribution"].append(_att("gpu", f"{group} {prompt}, arm {arm}", round(statistics.median(ms), 3), "ms/token",
+                                               src, note=note))
+                for t, run, over in token_ab.slowed(members, prompt):
+                    if over > slow.get(id(run), (0,))[0]:
+                        slow[id(run)] = (over, run, f"{prompt} took {t:g} ms per token, {100 * over:.1f}% over the fastest")
+            for _, run, text in slow.values():
+                state = [text.format(v) for text, v in (("load {:g}", run.load), ("chip at {:g} C", run.die)) if v is not None]
+                out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: slowed: {text} of its arm"
+                                    + (f" (at the start: {', '.join(state)})" if state else ""))
+            counts = [run.trace[letter] for run, letter in members if letter in run.trace]
+            for i, unit in enumerate(("dispatches/token", "submissions/token")):
+                for value in dict.fromkeys(c[i] for c in counts if c[i] is not None):
+                    out["attribution"].append(_att("gpu", f"{group}, arm {arm}", value, unit, src, note="dispatch trace"))
+            for run, letter in members:
+                if other := [p for at, p in run.other_tokens if at == letter]:
+                    out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: other tokens than arm A for {', '.join(other)}, "
+                                        "so its times are of different work")
+                if run.exit:
+                    out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: the process ended with exit {run.exit}")
+        base, *rest = arms
+        for arm in rest:
+            gaps = token_ab.gaps(arms[base], arms[arm])
+            for g in gaps:
+                out["compile"].append(_comp("gpu", f"{group} {g.prompt}, arm {arm} / arm {base}", round(g.median, 4), "x time", src,
+                                            note=f"medians; {g.fastest:.4f} by the fastest runs; arm {arm} is faster in {g.faster} of "
+                                                 f"{g.pairs} pairs of runs"))
+            if unsettled := [g.prompt for g in gaps if g.unsettled]:
+                out["flags"].append(f"{group}: no winner between arm {base} and arm {arm} for {', '.join(unsettled)}: runs were slowed, "
+                                    "and the fastest runs, the medians and the means do not agree. Repeat it on a quiet host")
+    return out
+
+
 def _ggml_matmuls(out, src, name, unit, rows, prov, rule, top=5):
     """The rates of `rows`, [(shape text, calls, us, amount)], as one row over all shapes and the longest ones."""
     fastest = max(rows, key=lambda r: r[3] / r[2])
@@ -3235,12 +3323,19 @@ def _ggml_timings(path, found, pipelines=None, top=12):
     src, reports = _src(path), found["reports"]
     ops = ggml_timings.merged(reports)
     calls, total = sum(op.calls for op in ops), sum(op.us for op in ops)
+    untimed = sum(op.calls for op in ops if not op.us)
+    ops = [op for op in ops if op.us]
     out = {"tool": "llama.cpp", "kind": "vulkan-timings", "attribution": [], "headroom": [], "compile": [], "kernels": [],
            "meta": {"reports": len(reports), "dispatches": calls, "gpu_ms": round(total / 1e3, 3)},
            "flags": [("perf logger: a barrier follows every op, and a time includes any wait since the op before; these "
                       "timings are not release performance")]}
     if len(found["devices"]) == 1:
         out["meta"]["device"] = found["devices"][0]
+    if untimed:
+        rec = out if ops else pipelines or out
+        rec["flags"].append(f"{untimed} dispatches took 0 us in the log: the GPU did not time them, so they have no row")
+        if not ops:
+            return rec
     kinds = {}
     for op in ops:
         row = kinds.setdefault(ggml_timings.kind(op), [0, 0.0])
@@ -3600,6 +3695,32 @@ def _ane_islands(d, path):
     if not variants:
         out["flags"].append("no variant rows in the receipt")
     return out
+
+
+def _anep_package(d, path):
+    """An H18G ANEP pack: up to 1,024 one-tile programs on driver slots, so one row per program kind."""
+    src, programs, kinds = _src(path), _dicts(d.get("programs")), {}
+    for p in programs:
+        kinds.setdefault(str(p.get("kind") or "?"), []).append(p)
+
+    def total(rows, key):
+        """None unless every program states the count: a sum over some of them would read as the whole."""
+        values = [p.get(key) for p in rows]
+        return sum(values) if values and all(map(_finite, values)) else None
+
+    def note(rows):
+        size = total(rows, "bytes")
+        return f"{len(rows)} programs, " + ("size unknown" if size is None else f"{size} B")
+
+    layout = d.get("iovaLayout") if isinstance(d.get("iovaLayout"), dict) else {}
+    return {"tool": "mil-hwxc", "kind": "anep-package", "attribution": [], "headroom": [], "flags": [],
+            "compile": [_comp("ane", kind, total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
+                        for kind, rows in sorted(kinds.items())],
+            "meta": {"schema": d.get("schema"), "target": d.get("target"), "soc": d.get("soc"),
+                     "artifact_format": d.get("artifactFormat"), "programs": len(programs),
+                     "task_descriptors": total(programs, "taskDescriptors"),
+                     "package_bytes": total(programs, "bytes"), "slots": layout.get("slotCount"),
+                     "rows": d.get("rows"), "column_tiles": d.get("columnTiles")}}
 
 
 def _hawkeye_check(d, path):
@@ -4741,6 +4862,19 @@ def _roofline_report(d, path):
     return out
 
 
+def _model_roofline_report(d, path):
+    # Recompute from the saved inputs, as for a roofline receipt.
+    sides = {side: roofline.calculate(d["profile"], d[side]["flops"], d[side]["bytes"]) for side in ("decode", "prefill")}
+    name, src = sides["decode"]["profile"]["name"], _src(path)
+    out = {"tool": "coreglass", "kind": "model-roofline", "flags": [], "headroom": [], "attribution": [],
+           "meta": {"chip": name, "model": d["model"].get("model"), "context": d["context"]}}
+    for side, r in sides.items():
+        tokens = d["context"] if side == "prefill" else 1
+        note = f"{name}: {r['bound']} limit, {tokens * 1000 / r['floor_ms']:.4g} tok/s modeled ceiling"
+        out["attribution"].append(_att("gpu", f"{side} latency floor", r["floor_ms"], "ms", src, prov="modeled", note=note))
+    return out
+
+
 def _attunekv_report(d, path):
     """A decision of `coreglass attunekv`. Counts, bytes and norms: no row is a time or a rate, so none trips a gate."""
     if d["schema"] == attunekv.EVENT_SCHEMA:
@@ -4965,6 +5099,8 @@ def _detect_json(d):
         return "hwxc-plan"
     if isinstance(schema, str) and _ANEC_SCHEMA.match(schema):
         return "anec-package"
+    if schema == "mil-hwxc.h18g-anep-package.v1":
+        return "anep-package"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
     if schema == "vulkan-compile-stats/1":
@@ -5023,6 +5159,8 @@ def _detect_json(d):
         return "looped-moe"
     if schema == roofline.SCHEMA:
         return "roofline"
+    if schema == roofline.MODEL_SCHEMA:
+        return "model-roofline"
     if schema == locate_error.SCHEMA:
         return "locate-error"
     if schema == gate.SCHEMA:
@@ -5048,10 +5186,15 @@ def _cuda_wall(d, path):
     src = _src(path)
     out = {"tool": "cuda-xray", "kind": "app-wall-receipt", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
-    # wall receipt: verified app wall time; emit as attribution vs any gpu span when present
-    wall_ms = d.get("wall_ms") or d.get("app_wall_ms")
-    if wall_ms:
-        out["attribution"].append(_att("host", "verified app wall", wall_ms, "ms", src))
+    # cuda-xray writes external_wall_ms and child_internal_wall_ms; the other names are from older receipts
+    wall_ms = next((d[k] for k in ("external_wall_ms", "wall_ms", "app_wall_ms") if d.get(k) is not None), None)
+    workload, iters = d.get("child_workload"), d.get("child_iters")
+    out["attribution"].append(_att("host", "verified app wall", wall_ms, "ms", src,
+                                   note=f"{workload}, iterations: {iters}" if workload else None))
+    if d.get("child_internal_wall_ms") is not None:
+        out["attribution"].append(_att("host", "app wall inside the process", d["child_internal_wall_ms"], "ms", src))
+    if d.get("ok") is False:
+        out["flags"].append(f"wall receipt of a failed run: exit code {d.get('child_returncode')}")
     for k in ("gpu_busy_ms", "gpu_span_ms", "kernel_ms"):
         if isinstance(d.get(k), (int, float)):
             out["attribution"].append(_att("gpu", k, d[k], "ms", src))
@@ -5059,7 +5202,24 @@ def _cuda_wall(d, path):
 
 
 def parse(path):
-    """Parse one receipt file into a normalized xray record, or None if unrecognized."""
+    """Parse one receipt file into a normalized xray record, or None if unrecognized.
+
+    A row whose value is missing or not finite measured nothing. It is taken out and named under `evidence.unknowns`."""
+    rec = _parse(path)
+    lost = []
+    for key in ("attribution", "headroom", "compile") if rec else ():
+        rows = rec.get(key) or []
+        empty = [r for r in rows if r["value"] is None or isinstance(r["value"], float) and not _finite(r["value"])]
+        if empty:
+            lost += [r["label"] for r in empty]
+            rec[key] = [r for r in rows if r not in empty]
+    if lost:
+        evidence = rec.setdefault("evidence", {})
+        evidence["unknowns"] = [*evidence.get("unknowns", []), {"what": "no value in the receipt", "values": lost}]
+    return rec
+
+
+def _parse(path):
     path = Path(path)
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
@@ -5069,8 +5229,9 @@ def parse(path):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):
+        nonfinite = []  # Python producers write NaN and Infinity; append returns None, so they read as not captured
         try:
-            d = json.loads(text)
+            d = json.loads(text, parse_constant=nonfinite.append)
         except json.JSONDecodeError:
             d = None
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
@@ -5083,7 +5244,7 @@ def parse(path):
                       "cuda-world": _cuda_world, "cuda-wall": _cuda_wall,
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
-                      "anec-package": _anec_package,
+                      "anec-package": _anec_package, "anep-package": _anep_package,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
@@ -5111,10 +5272,14 @@ def parse(path):
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
                       "roofline": _roofline_report,
+                      "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]
-                return fn(d, path)
+                rec = fn(d, path)
+                if nonfinite and rec:
+                    rec["flags"].append(f"{len(nonfinite)} NaN or infinite values in the receipt read as not captured")
+                return rec
         if isinstance(d, list):
             return _chrome_trace(d, path) if any(isinstance(e, dict) and "ph" in e for e in d) else None
         if d is None:  # not one JSON value: a JSON-lines trace
@@ -5135,6 +5300,9 @@ def parse(path):
         return _ggml_timings(path, timings, _pipeline_stats(path, pipelines) if pipelines else None)
     if pipelines:
         return _pipeline_stats(path, pipelines)
+    decode = token_ab.parse(text)
+    if decode:
+        return _decode_ab(path, decode)
     perf = _perf_stat_text(text, path)
     if perf:
         return perf
@@ -5653,6 +5821,22 @@ def counter_gate(d):
     worst = max(rows, key=kernel_counters.worse_by, default=None)
     return (bool(compiled.get("compared") or measured),
             None if worst is None else (kernel_counters.worse_by(worst), worst))
+
+
+def counter_gate_failure(d, threshold):
+    """Why a diff fails the counter gate at `threshold` percent, or None when it passes. The CLI,
+    the app and the exported image all say it with this sentence."""
+    compared, worst = counter_gate(d)
+    if not compared:
+        return ("no kernel has counters on both sides, so the gate checked nothing "
+                "(a report saved by an older coreglass has none: pass the original receipt)")
+    if worst and worst[0] > threshold:
+        how, row = worst
+        far = ("up from zero" if how == math.inf
+               else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
+        return (f"'{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
+                f"{row['after']:g} {row['unit']}, {far} (threshold {threshold:g})")
+    return None
 
 
 def diff_markdown(d, title="xray diff"):

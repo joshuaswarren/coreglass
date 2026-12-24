@@ -20,7 +20,7 @@ import math
 import struct
 from pathlib import Path
 
-from . import weights_audit
+from . import config_stats, hf_forensics, weights_audit
 
 SCHEMA = "coreglass/model-stats/v1"
 
@@ -177,6 +177,29 @@ def _hf_config(path):
     return data if isinstance(data, dict) else None
 
 
+def _gated_delta(cfg, layers, conv_width=2):
+    """``{"layers", "state_bytes"}`` of the Gated DeltaNet layers of a hybrid model, or None without any.
+
+    One sequence's state in one layer is a (value heads × key dim × value dim) matrix plus the last
+    ``linear_conv_kernel_dim - 1`` inputs of the convolution over query, key and value."""
+    kinds, interval = cfg.get("layer_types"), _find(("full_attention_interval",), cfg)
+    if isinstance(kinds, list):
+        count = kinds.count("linear_attention")
+    else:
+        count = layers - layers // interval if layers and interval else 0
+    if not count:
+        return None
+    key_heads, heads, key_dim, value_dim, kernel = (_find((f"linear_{k}",), cfg) for k in (
+        "num_key_heads", "num_value_heads", "key_head_dim", "value_head_dim", "conv_kernel_dim"))
+    if None in (key_heads, heads, key_dim, value_dim, kernel):
+        return {"layers": count, "state_bytes": None}
+    # mamba_ssm_dtype sets the matrix only. The convolution inputs keep the model's own type (vLLM does the same),
+    # so F32 beside 2 bytes is meant. llama.cpp keeps both parts as F32 and passes conv_width=4.
+    width = 4 if cfg.get("mamba_ssm_dtype") == "float32" else 2
+    conv = (2 * key_heads * key_dim + heads * value_dim) * (kernel - 1)
+    return {"layers": count, "state_bytes": count * (heads * key_dim * value_dim * width + conv * conv_width)}
+
+
 def _tensor_bytes(dtype, elems):
     spec = weights_audit._DTYPES.get(dtype)
     return None if spec is None or spec[0] is None else spec[1] * elems
@@ -191,10 +214,61 @@ def _classify(name):
     return "body"
 
 
+def kv_bytes(stats, context):
+    """Size of the KV cache of one request at ``context`` tokens. A bank with a window stops growing at it."""
+    banks = stats.get("kv_banks") or [{"bytes_per_token": stats.get("kv_bytes_per_token") or 0}]
+    return sum(b["bytes_per_token"] * min(context, b.get("window", context)) for b in banks)
+
+
+def kv_read_bytes(stats, context, rows=1):
+    """KV cache that one pass over ``rows`` tokens of a request reads. Sparse attention reads only the positions that
+    its indexer picked, up to ``topk`` for each row; a loop cycle after the first reads the first one's bank again."""
+    if not stats.get("kv_banks"):
+        return kv_bytes(stats, context)
+    return sum(b["reads"] * b["bytes_per_token"] * min(context, b.get("window", context), rows * b.get("topk", context))
+               for b in stats["kv_banks"])
+
+
+def check_context(stats, context):
+    """Refuse more context than the model takes: a floor there would describe a run that cannot happen."""
+    most = stats.get("max_positions")
+    if most and context > most:
+        raise ValueError(f"context {context:,} is more than the {most:,} tokens the model takes")
+
+
+def attention_flops(stats, context):
+    """FLOP of attention over the context for one row, apart from the projections, or 0 without the shape."""
+    if stats.get("kv_banks"):
+        return sum(b["reads"] * b["flops_per_token"] * min(context, b.get("window", context), b.get("topk", context))
+                   for b in stats["kv_banks"])
+    dims = stats.get("dims") or {}
+    heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
+    if not (heads and head_dim and layers):
+        return 0
+    return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * context
+
+
+def _from_hub(repo):
+    """Stats from the config.json of a Hugging Face repo. Fetches that one file and no weights."""
+    if not hf_forensics._is_repo_id(repo):
+        raise ValueError(f"hf:{repo}: expected hf:OWNER/NAME")
+    try:
+        config = hf_forensics._get_json(hf_forensics._resolve(repo, "config.json"))
+    except hf_forensics.ForensicsError as exc:
+        raise ValueError(str(exc)) from exc
+    return config_stats.stats(config, f"hf:{repo}", repo)
+
+
 def model_stats(path):
-    """`coreglass/model-stats/v1` for one GGUF file or a model directory/file
-    of safetensors beside a ``config.json``."""
+    """`coreglass/model-stats/v1` for one GGUF file, a model directory/file of safetensors beside a ``config.json``,
+    or a config.json alone: a path to it, or ``hf:OWNER/NAME``."""
+    if str(path).startswith("hf:"):
+        return _from_hub(str(path)[3:])
     path = Path(path)
+    if not path.exists() and hf_forensics._is_repo_id(str(path)):
+        raise ValueError(f"{path}: no such file; to read the config of that Hugging Face repo, write hf:{path}")
+    if path.suffix.lower() == ".json":
+        return config_stats.stats(json.loads(path.read_text(encoding="utf-8")), str(path))
     if path.suffix.lower() == ".safetensors" or path.is_dir():
         return _safetensors_stats(path)
     return _gguf_stats(path)
@@ -246,14 +320,28 @@ def _gguf_stats(path):
                 if t["name"] == "token_embd.weight"), None)
     if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
         dims["vocab"] = emb["dims"][1]
+    # llama.cpp keeps the Gated DeltaNet shape in its ssm.* keys and holds both parts of the state as F32
+    heads, inner = (md.get(f"{prefix}ssm.{k}") for k in ("time_step_rank", "inner_size"))
+    hybrid = {"full_attention_interval": md.get(f"{prefix}full_attention_interval"), "mamba_ssm_dtype": "float32",
+              "linear_num_key_heads": md.get(f"{prefix}ssm.group_count"), "linear_num_value_heads": heads,
+              "linear_key_head_dim": md.get(f"{prefix}ssm.state_size"),
+              "linear_value_head_dim": inner // heads if inner and heads else None,
+              "linear_conv_kernel_dim": md.get(f"{prefix}ssm.conv_kernel")}
     return _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
                    (body_elems, expert_elems, embed_elems), dims,
-                   md.get("general.name") or arch, unmodeled)
+                   md.get("general.name") or arch, unmodeled, _gated_delta(hybrid, dims["layers"], 4))
 
 
 def _safetensors_stats(path):
     root = Path(path) if Path(path).is_dir() else Path(path).parent
-    shards = sorted(root.glob("*.safetensors"))
+    shards, cfg = sorted(root.glob("*.safetensors")), _hf_config(root)
+    if cfg and (not shards or cfg.get("model_type") in config_stats.SUPPORTED):
+        report = config_stats.stats(cfg, str(path))
+        held = sum(s.stat().st_size for s in shards)
+        if held and abs(held - report["weight_bytes"]) > 0.02 * report["weight_bytes"]:
+            report["unmodeled"].append(f"the .safetensors files hold {held / 1e9:.1f} GB, the config describes "
+                                       f"{report['weight_bytes'] / 1e9:.1f} GB")
+        return report
     if not shards:
         raise StatsError(f"{root}: no .safetensors shards to read")
     tensors, unmodeled = [], []
@@ -280,18 +368,21 @@ def _safetensors_stats(path):
             else:
                 body_bytes += tb
                 body_elems += elems
-    cfg = _hf_config(root)
-    dims = {k: _find(keys, cfg or {}) for k, keys in _CONFIG_KEYS.items()}
+    # multimodal checkpoints keep the language model's shape under text_config
+    text = cfg.get("text_config") if cfg else None
+    text = text if isinstance(text, dict) else cfg or {}
+    dims = {k: _find(keys, text) for k, keys in _CONFIG_KEYS.items()}
     if dims["head_dim"] is None and dims["hidden"] and dims["heads"]:
         dims["head_dim"] = dims["hidden"] // dims["heads"]
     label = None
     if cfg:
         label = cfg.get("model_type") or cfg.get("_name_or_path")
     return _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
-                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled)
+                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled,
+                   _gated_delta(text, dims["layers"]))
 
 
-def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled):
+def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recurrent=None):
     body_bytes, expert_bytes, embed_bytes = byt
     body_elems, expert_elems, embed_elems = ele
     assumptions = []
@@ -320,8 +411,15 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled):
         "dims": {k: v for k, v in dims.items() if v is not None},
         "assumptions": assumptions, "unmodeled": unmodeled,
     }
+    if expert_bytes:
+        report["expert_bytes"] = expert_bytes
     kv = None
     layers, kv_heads, head_dim = dims.get("layers"), dims.get("kv_heads"), dims.get("head_dim")
+    if recurrent:
+        report["recurrent"] = recurrent
+        layers = layers - recurrent["layers"] if layers else None  # a recurrent layer keeps a state, not a KV cache
+        if recurrent["state_bytes"] is None:
+            unmodeled.append("recurrent state size: the config names no linear_* dimensions")
     if layers and head_dim:
         # KV assumes an F16 cache (the common runtime default); 2 bytes per element.
         kv = 2 * layers * (kv_heads or dims.get("heads") or 0) * head_dim * 2

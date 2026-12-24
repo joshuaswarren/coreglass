@@ -59,9 +59,18 @@ It opens in its own window and drives everything from the keyboard.
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
 | `t` | switch between the synthwave look and your current Omarchy theme |
+| `/` | find a command or option under **Tools** |
+
+**Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
+tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
+**Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
+the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+**Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
+frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
 
 Captures and frames live in `~/.local/share/coreglass/`.
-`coreglass app --no-window --port 8777` serves the app to a browser instead.
+`coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
+the `#` allows that window to run commands. Other users of the machine do not have the key.
 
 ## Quick start
 
@@ -256,7 +265,8 @@ judged, because unrolling and larger tiles raise them on purpose.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when no kernel could be compared. It also judges the measured
-  Metal counters below. `--ci-gate` keeps judging times and rates only.
+  Metal counters below. `--ci-gate` keeps judging times and rates only. The app's X-Ray diff has a box for each gate
+  and lists the counters that moved.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
 - Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:
@@ -287,6 +297,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
+| omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
 | llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
@@ -294,14 +305,15 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join |
 | metal-xray | `timeline.jsonl` (`sushi.timeline.v1`) | GPU dispatches by kernel, CPU, SSD and memory lanes. A `gpu.pass` counts only outside its dispatches; `gpu.wait*` and `gpu.idle` are shown but are not busy time |
 | metal-xray, Perfetto | Chrome trace JSON (`stream.pftrace.json`, `{"traceEvents": [...]}`) | spans per process or category |
-| cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel, dominant warp stall with the stall-to-transform hint, L1/L2 hit and DRAM bytes |
+| cuda-xray | `profile --out` (`cuda-xray-profile/1`) | per-kernel time, GPU busy share, idle gaps, SOL per kernel, launches/s against the DRAM roofline floor with the achieved bandwidth and the extra bytes read, dominant warp stall with the stall-to-transform hint, L1/L2 hit and DRAM bytes |
+| cuda-xray | app wall receipt (`cuda-xray-app-wall-receipt/1`) | verified wall time of a whole process, outside and inside it |
 | cuda-xray | `analyze-trace --out` (`cuda-xray-trace-analysis/1`) | hotspots with their share and source match |
 | omarchy-ane | resident decode `timings.tsv` (`qwen_m2_decode.py`: prompt, step, program, CALL wall ms, exec ms) | per-CALL device exec against the host round-trip around it, per-program exec, steps/s with the host round-trip removed as the ceiling |
 | omarchy-ane | `ane-run --time` log lines, `--time-raw` file, `omarchy-ane.parakeet-encoder-islands.v1` receipt JSON | per-call ANE exec time: median, p99, tail and drift flags, calls/s headroom; encoder-islands: per-variant encoder wall + summed ANE exec_ms, submission counts, hidden/transcript divergence flags |
 | omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags; exec time per ANE clock level when the driver prints the `aux` column |
 | linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`, `dvfs_level`, `boost_held`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges, ANE clock level and CPU boost; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
-| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines | ANE compile statistics: programs, task descriptors, surfaces |
+| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile statistics: programs, task descriptors, surfaces |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
 | coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
 | neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |
@@ -313,7 +325,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | `safe-kernel --out` (`cuda-xray-safe-kernel/1`) | safe-kernel gate: zero-spill cubin and cuBLASLt output parity verdicts (derived fail-closed when unreported), parity margin and share of cuBLASLt throughput |
 | metal-xray | `shader-profile` report (`{"kind": "shader_profile"}`) | per-kernel GPU seconds and shares measured by the shader profiler for a launched process |
 | metal-xray | `dispatch-profile` receipt (`metal_xray.dispatch_profile.v1`) | per-kernel GPU time and share from a dispatch swizzle, static threadgroup SRAM against the chip's pool, threadgroups per dispatch against the GPU cores, and the under-filled-grid warning |
-| metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus top GPU events, Metal 4 kernels and findings |
+| metal-xray | `stream-xray` report (`{"kind": "stream_xray"}`) | a window's critical path — GPU busy vs SSD/CPU stall shares — plus SSD read bandwidth against the NVMe ceiling, top GPU events, Metal 4 kernels and findings |
 | Instruments | `xcrun xctrace export` XML of the `metal-gpu-counter-intervals` table | Apple GPU counters over time: Neural Accelerator (NAX) throughput, register pressure and occupancy. Counts only compute work when the file also holds `metal-gpu-intervals` |
 | Xcode Metal debugger | counter table exported as CSV | the same counters per encoder, so each encoder gets its own limit |
 | gpudebug (macOS 27) | JSON `{"counters": {"<group>--<counter>": {"average", "min", "max", "unit"}}}`, optional `shader` and `frame` | the same counters for one captured dispatch, plus registers and spilled bytes |
@@ -370,6 +382,29 @@ an F16 KV cache of `--context` tokens (default 8192) against this machine's memo
 fits. On macOS the limit is `iogpu.wired_limit_mb` when it is set, otherwise the GPU limit Metal reports, which is
 lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another machine. Exit code 1 means it does not
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
+In the app, the **Speed and memory of a model** screen has this meter, and the speed limits of `roofline --model`.
+
+For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
+
+```sh
+coreglass xray --context-meter hf:zai-org/GLM-5.4 --context 1048576 --memory-gb 1024
+```
+
+```text
+  █ weights    726.64 GiB
+  loop       78 stored layers, 106 layer passes for each token: layers 26-53 run 2 times on one copy of their weights
+  ▒ KV cache    93.00 GiB  (93.0 KiB/token, modeled)
+         56.25 GiB  prelude and coda, 50 layers
+         31.50 GiB  loop cycle 1, 28 layers
+          3.94 MiB  loop cycle 2, 28 layers, last 128 tokens only
+          5.25 GiB  index keys, 21 layers
+        124.50 GiB  in total if the runtime keeps every token of every cycle
+```
+
+GLM-5.4 is a Loop Transformer. A looped layer counts once in memory and once for each cycle in the weights that a token
+reads. Its first cycle keeps the whole KV cache. A later cycle reads that cache again and adds a window of its own. A
+path to a `config.json` works too, and `roofline --model` and `fused-pass model` take the same names. Other model types
+are refused: their shapes are not known from the config.
 
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
@@ -705,6 +740,8 @@ It exits `1` on a finding and `2` on bad input.
 
 Two gates for an engine that batches streams and keeps weights or caches as quantized codes (Workbook #332). Both read
 receipts and files. Neither runs a model.
+In the app, the **Receipt checks** screen has both, with every option. It shows the findings first, and then the tables
+with the stream, the tensor or the sealed unit of each finding marked.
 
 `batch-parity` checks that each stream decodes the same in a mixed batch as it does alone. A batch is mixed when its
 members change while it runs: a stream joins, a stream finishes, a long prompt is prefilled among decoders.
@@ -826,6 +863,190 @@ ledger: 23 sealed units over 60 checkpoints, 16 declared changes, 8 silent
 
 Both exit `1` on a finding and `2` on bad input.
 
+## Attention backward pass
+
+`attn-grad` checks an attention backward pass for two faults that a forward test does not show (Workbook #335). It
+reads a receipt. It runs no model.
+In the app, it is on the **Receipt checks** screen, which marks the sweep that holds a score matrix and each gradient
+that differs from its copy's.
+
+The first fault is a backward pass that falls back to the unfused graph and holds every score at once. The receipt
+gives the peak memory of one forward and backward call at a short length and at a long one. Memory that grows as
+the lengths do has no score matrix in it. Growth above that by half of what one score matrix adds is the finding,
+and the report gives the least number of score matrices the pass holds. A sweep is refused when the short run
+already holds enough to hide a score matrix: measure a longer length.
+
+The second fault is a batch slice that gets another gradient than a copy of the same values gets. A slice is a
+view that starts partway into its buffer, and an engine that applies the offset twice reads the rows of another
+batch. The receipt gives each gradient for the view and for the copy, and a second run of the copy (`again`) to
+show that the engine repeats itself.
+
+```json
+{
+  "schema": "coreglass/attn-grad/v1", "engine": "my-engine",
+  "sweeps": [
+    {"id": "window512-bf16", "batch": 1, "heads": 8, "itemsize": 2,
+     "short": {"q_len": 4096, "k_len": 4096, "peak_bytes": 171966464},
+     "long": {"q_len": 16384, "k_len": 16384, "peak_bytes": 687865856}}
+  ],
+  "slices": [
+    {"id": "b1", "offset": 16384,
+     "grads": {"q": {"copy": [0.25, -1.5], "view": [0.25, -1.5], "again": [0.25, -1.5]}}}
+  ]
+}
+```
+
+`itemsize` is the bytes in one score. `offset` is the element of its buffer at which the view starts, and a receipt
+in which every view starts at 0 is refused. The two gradients must be the same numbers. `--tol X`, or `tolerance`
+in the receipt, allows a difference of X times the largest gradient of the copy. A value that is not finite is a
+finding under any tolerance.
+
+The tests run a toy attention with each fault switched on. Without the fused path it builds the scores and the
+weights of every query before the backward pass. With the offset fault it finds each row of a view by adding the
+offset of the view twice:
+
+```text
+$ coreglass attn-grad unfused.json
+toy: 0 of 1 length sweeps show a backward pass that holds no score matrix
+  L8-64: 8x8 to 64x64, peak 2.8 KiB to 78.0 KiB, 56.0 KiB more than the lengths grow; one score matrix at the long length is 32.0 KiB
+  9 of 9 gradients of a batch slice match the copy's (the same numbers), at offsets 0, 24, 48
+  no second run of a copy: whether the engine repeats itself is not shown
+  FINDING score-matrix: L8-64: from 8x8 to 64x64 the peak grows 56.0 KiB more than the lengths do, and one score matrix at the long length is 32.0 KiB: the backward pass holds at least 2.0 of them
+$ coreglass attn-grad double-offset.json
+toy: 1 of 1 length sweeps show a backward pass that holds no score matrix
+  L8-64: 8x8 to 64x64, peak 1.9 KiB to 15.0 KiB, no more than the lengths grow; one score matrix at the long length is 32.0 KiB
+  3 of 9 gradients of a batch slice match the copy's (the same numbers), at offsets 0, 24, 48
+  no second run of a copy: whether the engine repeats itself is not shown
+  FINDING slice-mismatch: b1.q: the view at offset 24 differs from its copy in 24 of 24 values, first at value 0, by up to 1.37; it is the gradient of the copy of b2
+  ...
+```
+
+It exits `1` on a finding and `2` on bad input.
+
+## One row at every batch size
+
+`b-sweep` checks that a matmul gives a row the same number at every batch size B (Workbook #334). It reads a receipt.
+It runs no model. In the app, it is on the **Receipt checks** screen.
+
+One output of a matmul is a sum of K products, and a floating-point sum depends on the order. An engine that adds in
+another order at another batch size gives the same row another number. Most weights hide this in the last bit. Terms
+that cancel show it.
+
+The receipt has the K terms of one output, and that output in each row of a batch whose rows all hold the same input.
+`coreglass b-sweep --probe 512` prints a receipt with such terms. Put them in the weights, use ones as the input, and
+add the outputs of the engine as `runs`. A second run at B=1 shows that the engine repeats itself.
+
+```json
+{
+  "schema": "coreglass/b-sweep/v1", "engine": "my-engine",
+  "cases": [
+    {"id": "gemv", "dtype": "fp32", "terms": [16777216, 1, 1, 1, -16777216, 1, 1, 1],
+     "runs": [{"b": 1, "out": [3]}, {"b": 1, "out": [3]}, {"b": 2, "out": [3, 3]}, {"b": 4, "out": [6, 6, 6, 6]}]}
+  ]
+}
+```
+
+```console
+$ coreglass b-sweep receipt.json
+my-engine: 2 of 6 rows give the number of B=1 (batch sizes: 2, 4)
+  gemv: K=8 fp32, cancellation 5.59e+06x, 3 different sums in 8 orders; B=1 is 3 (order: first to last, blocks of 4)
+  FINDING batch-size: gemv: at B=4, 4 of 4 rows differ from B=1. Row 0 is 6 (order: last to first, 4 lanes, 4 lanes in pairs); B=1 is 3 (order: first to last, blocks of 4)
+```
+
+The command adds the terms from first to last, from last to first, in pairs, in 2 to 64 lanes and in blocks of 2 to 64.
+It names the orders that give each number. Several orders can give the same one: use more terms to tell them apart. A
+kernel can also add in an order that is not in the list, and the report says so. Terms that give one sum in every order
+are a finding: they cannot show a change of order.
+
+It exits `1` on a finding and `2` on bad input.
+
+## Energy by engine on a Mac
+
+`ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM from the IOReport counters of macOS (Workbook
+#334). It needs no root, and `python3` on the Mac. In the app, it is the **Energy by engine** screen.
+
+```sh
+coreglass ane-energy --host my-mac --seconds 10                      # what the Mac uses now
+coreglass ane-energy --host my-mac --run './my-coreml-test' --expect-ane --save receipt.json
+coreglass ane-energy receipt.json                                    # read it again
+```
+
+```console
+Apple M1 Ultra, macOS 26.6.2: 7.36 s, read without root
+  ANE  2.808 J  0.3815 W
+  CPU  65.78 J  8.936 W
+  GPU  350.6 J  47.63 W
+  DRAM 73.79 J  10.02 W
+```
+
+- The numbers are for the whole Mac, not for one process. W is the mean of the window, with the start of the command.
+- An engine without a counter is `not captured`. One whose counter did not move is `below one step`. Neither is 0.
+- `--expect-ane` makes an ANE that used nothing a finding: the work ran on another engine, or the counter of this chip
+  does not count.
+
+It was tested on an M1 Ultra. Apple does not document these counters, and nobody checked them against a power meter
+here.
+
+## Binary point of the ANE accumulator
+
+`ane-binary-point` reads a sweep of `ANEBinaryPoint` (Workbook #334). This private MIL attribute asks for B fractional
+bits in the fixed-point accumulator that adds the K products of a matmul output. It reads a receipt. It runs no model
+and needs no Mac. In the app, it is on the **ANE accumulator** screen.
+
+A small B rounds small products to zero, and a large B leaves no room for the sum.
+[ane-native](https://github.com/paoloanzn/ane-native/blob/main/docs/api-guide.md#set-the-accumulator-binary-point)
+documents both for an M4 on macOS 26.7.1: steps of 2^-B, and overflow when a sum reaches 2^(31-B). It also says that
+other compilers or devices may ignore the attribute. The command takes these limits as its model, so they are
+`modeled`, and the outputs of the receipt are `measured`.
+
+```json
+{
+  "schema": "coreglass/ane-binary-point/v1", "engine": "ane-native", "chip": "M4",
+  "cases": [
+    {"id": "sixteenths", "lhs": [0.0625, 0.0625, 0.0625, 0.0625], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 0}, {"b": 6, "out": 0.0625}, {"b": 31, "out": 0.0625}]},
+    {"id": "ones", "lhs": [0, 1, 1, 2], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 1}, {"b": 6, "out": 1}, {"b": 31, "out": Infinity}]}
+  ]
+}
+```
+
+`lhs` and `rhs` are the K factors of one output, as the fp16 numbers that the engine multiplied. `b` is the setting, or
+`null` for a run without the attribute. A run may name its `order` of the K products. The outputs above are those that
+ane-native gives for its example. They were not measured for Coreglass.
+
+```text
+$ coreglass ane-binary-point means.json --use 31
+ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional bits: 6)
+  limits are modeled: steps of 2^-B and overflow at 2^(31-B), as ane-native documents for an M4 on macOS 26.7.1
+  sixteenths: K=4, exact sum 0.0625
+    B=4: 0 (rounded)
+    B=6: 0.0625 (exact)
+    B=31: 0.0625 (exact)
+  ones: K=4, exact sum 1
+    B=4: 1 (exact)
+    B=6: 1 (exact)
+    B=31: inf (overflow)
+  FINDING setting: ones: at B=31, the setting in use, the output is inf: the sum overflows the accumulator
+```
+
+| Finding | Meaning |
+|---|---|
+| `setting` | the output at the setting in use (`--use B`, or `use` in the receipt) is not the exact sum |
+| `ignored` | the output is the exact sum at a B that cannot give it |
+| `unexplained` | the output is neither the exact sum nor one that the B can give |
+| `order` | another K order gives another sum, and no partial sum can overflow |
+| `repeat` | two runs of one order differ |
+| `no-setting`, `no-sweep` | no B is exact in every case, or no B was run in every case |
+| `setting-not-run` | a case has no run at the setting in use |
+| `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
+
+A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
+is not documented, so the command accepts the step on either side. On another chip than the M4, `ignored` and
+`unexplained` can also mean that its accumulator has other limits.
+
+It exits `1` on a finding and `2` on bad input.
+
 ## GPU telemetry for programs
 
 `gpu-rpc` serves the GPU readings of a capture as [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one message per
@@ -886,11 +1107,55 @@ coreglass jitter-race --cmd './bench --kernel new' --control './bench --kernel n
 - `jitter-race` sets `COREGLASS_JITTER_SEED` and `COREGLASS_JITTER_NS`; your kernel must turn them into delays. It says
   `no-race-seen` only when the same delays break the control. Otherwise a pass is `unproven`.
 
+## Self-speculative decoding passes
+
+`coreglass fused-pass` shows how many next-round drafts one verify-and-draft pass can carry (Workbook #328). The method is
+FuseSpec ([arXiv 2612.37709](https://arxiv.org/abs/2612.37709)): one pass over the target model verifies a proposal and
+drafts the next one from `M` likely prefixes. More drafts give a longer acceptance length (tau) but a slower pass.
+
+```sh
+# Without a GPU: where each bundled GPU stops being memory-bound, for M 1-8, 1-8 requests and 1K-32K of context.
+coreglass fused-pass model model.gguf --device m5-max --device gb10 --device rx9070
+
+# Measure your engine. The command reads COREGLASS_FUSED_M, _REQUESTS, _CONTEXT and _PROPOSAL and prints one line
+# {"round_ms": 14.2, "tau": 3.9}. A cell that fails is recorded and the sweep goes on.
+coreglass fused-pass run --cmd './bench-fused' --device 'M5 Max' --model Qwen3.5-9B --baseline --out m5.json
+
+# Compare devices, and print every M.
+coreglass fused-pass report m5.json gb10.json --curves
+
+# Throughput ceilings of another GPU, with the tau you measured.
+coreglass fused-pass model model.gguf --device gb10 --tau m5.json
+```
+
+The points of Figure 3 of the paper (Qwen3-14B, GB200), from `tests/fixtures/fused-pass/fusespec-fig3.json`:
+
+```text
+context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s each  tok/s all
+   1024         1        4  stairs      3, 6, 8          M=8      M=2        1372       1372
+  the longest tau is not the fastest in 1 of 1 rows. Largest loss: context 1024, 1 request, where M=8 accepts 10.8% more than M=2 but gives 28.4% fewer tok/s
+```
+
+- **Ridge M** is the last `M` whose pass stays within 15% (`--ridge-pct`) of the fastest pass at a smaller `M`, the rule
+  of `guard spec-cliff`. A `+` means that the sweep ended before the limit.
+- A **step** of 3% or less is free (`--free-pct`), a larger one is paid. A paid step that costs at least twice the step
+  before it is a **cliff**. A curve is `flat`, `stairs` or a `ramp`, where every draft is paid. A step inside the spread of
+  repeated runs counts as neither.
+- **Hybrid models** (Gated DeltaNet, such as Qwen3.5 and Qwen3.8) keep a recurrent state for each draft, while all drafts
+  share one KV cache. In Figure 9 of the paper the hybrid is the only ramp. `fused-pass model` gives the time of that
+  state and the request count from which it alone makes the first extra draft paid.
+- For GLM-5.4 a pass reads the looped layers' weights once for each cycle, and each row reads only the KV positions its
+  sparse attention picks.
+- `fused-pass model` gives floors from peak rates, not predictions. It does not check that the model fits. It does not model kernel launches or the shapes a
+  kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
+- The command exits `1` when the sweep has holes or failed cells.
+
 ## Solve rate within a token budget
 
 `coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of
 output tokens (Workbook #331). It prints the curve's value at each `--budget`, the plain solve rate, the median solved
 attempt and the tokens per solved attempt.
+In the app, the **Token budget** screen has the same options, draws the curves, and shows the findings of the guard first.
 
 ```json
 {"arms": ["base", "adapter"], "attempts_per_task": 3, "budgets": [30000],
@@ -907,6 +1172,52 @@ attempt and the tokens per solved attempt.
   breaks on one model's hard tasks removes exactly those. A task never graded for either model is counted, not reported.
 - A tie on one of the two sets is not a flip. A flip can also be noise: read the 95% interval beside it, which is paired
   by task. The command exits `1` on findings.
+- The guard checks the budgets in the report and no others. Without `--budget` these are the quartiles of what a solved
+  attempt cost, so name the budget that matters to you.
+
+## Checks for a compressed model
+
+Two checks for a model that was pruned, merged or converted (Workbook #333). Both exit `1` on findings and take `--json`.
+
+`coreglass hard-strata scores.json` compares it with the original on each group of benchmarks. Most benchmarks are
+easier than the hard reasoning ones, so one mean over all of them can stay high while those collapse:
+
+```
+$ coreglass hard-strata nested-moe.json --floor 0.8
+mean score in percent against teacher; floor 80% of it
+64 experts:
+  all      9 benchmarks   73.1 ->  60.6  (-12.5)  keeps  82.9%
+  other    7 benchmarks   78.5 ->  71.2  (-7.4)  keeps  90.6%
+  hard     2 benchmarks   54.2 ->  23.6  (-30.6  95% -36.8 to -24.3)  keeps  43.6%  BELOW FLOOR
+hidden-loss: 64 experts keeps 82.9% of teacher over all benchmarks but 43.6% on hard, below the floor of 80%
+```
+
+These are the published scores of Nested-MoE (arXiv:2612.37744) for Qwen3.5-35B-A3B. The input is
+
+```json
+{"arms": ["teacher", "64 experts"],
+ "benchmarks": [{"benchmark": "GPQA-Diamond", "stratum": "hard", "samples": 198, "chance": 25,
+                 "scores": {"teacher": 75.25, "64 experts": 37.88}},
+                {"benchmark": "MMStar", "stratum": "other", "scores": {"teacher": 78.71, "64 experts": 74.43}}]}
+```
+
+- Scores are percentages. You choose the strata; choose them before you see the candidate's scores. The floor is 90% of
+  the original's score unless you set `--floor`.
+- `samples` gives a 95% interval. It treats the two runs as independent, so it is too wide rather than too narrow.
+- `chance` is what guessing scores. `at-chance` means the candidate does no better, and a score well below it usually
+  means missing or cut-off answers. `no-headroom` means the original itself only guesses, so the benchmark cannot show a loss.
+- `reversed` is a candidate that leads overall but trails on a stratum. `not-scored` names a benchmark that one side lacks.
+
+`coreglass mtp-audit MODEL --parent ORIGINAL` tells whether the multi-token-prediction (MTP) head is still there. Many
+tools load a model without it and save it that way. The answers stay the same, but speculative decoding with the head no
+longer works, and the export looks smaller than pruning made it. It reads headers and `config.json` only.
+
+- `dropped`: the config declares a head that the file does not have. `partial`: it has fewer MTP layers than declared.
+- `dropped-from-parent`: the head and its config entry are both gone, or the original never declared it. Only `--parent`
+  can show this.
+- `undeclared`: the tensors are there but the config says 0.
+- MODEL is a safetensors directory or a GGUF file. A model with missing shards is refused, because a missing head would
+  prove nothing. That the head is present does not show that it works.
 
 ## Output
 
