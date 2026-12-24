@@ -69,7 +69,10 @@ Timeline traces (one span model: track, name, start, duration):
                        (first record {"k":"meta","period_ns":...}): one GPU span
                        per Vulkan compute dispatch, host cost of record, submit
                        and join; FLOP/s of the prefill matmuls, weight GB/s of
-                       the decode ones, dispatches without a measured time
+                       the decode ones, dispatches without a measured time,
+                       EXL3 GEMV read rate, small grids
+  omarchy-mlx A/B      scripts/exl3_kslab_ab_bench.py ({"slab_mb", "rows"}) and
+                       scripts/rms_norm_sandwich_ab_bench.py ({"chain", "rows"})
   metal-xray timeline  `sushi.timeline.v1` JSONL ({"lane","event","ts_ns",
                        "dur_ns"}): GPU dispatches by kernel, CPU, SSD, memory
   Chrome trace         {"traceEvents": [...]} or a bare event list (metal-xray
@@ -155,6 +158,7 @@ from pathlib import Path
 
 from coreglass import (
     bench_gates,
+    exl3_kernels,
     gate,
     guards,
     kernel_counters,
@@ -551,6 +555,62 @@ def _mlx_matmul_rates(out, src, dispatches, top=5):
                                 f"record does not bound the shape: {', '.join(k for k, _ in left.most_common(3))}")
 
 
+def _plural(count, noun, many=None):
+    return f"{count} {noun if count == 1 else many or noun + 's'}"
+
+
+def _grid_note(workgroups, device):
+    count = exl3_kernels.cores(device)
+    return _plural(workgroups, "workgroup") + (
+        f" on {count} compute units" if count else "; the number of compute units of this GPU is not known")
+
+
+def _mlx_exl3(out, src, dispatches, device, top=5):
+    """EXL3 GEMVs by the trellis that they read, and the fused sandwich RMSNorm. exl3_kernels states the rules."""
+    rows, left = exl3_kernels.gemv(dispatches)
+    names = ["EXL3 GEMV, " + (_plural(r["rows"], "row") + ", " if r["rows"] else "")
+             + f"{r['outputs']} out, {r['bytes'][1] / 2 ** 20:.4g} MiB" for r in rows]
+    for name, r in zip(names[:top], rows, strict=False):
+        if names.count(name) > 1:  # one profile holds two ways to read this trellis
+            name += f", {r['way']}"
+        value, most, note = _at_least(*(calls * size / r["ns"] for calls, size in zip(r["calls"], r["bytes"])), "GB/s")
+        calls = _plural(r["calls"][0], "call") if r["calls"][0] == r["calls"][1] else f"{r['calls'][0]} to {r['calls'][1]} calls"
+        note += f"; {r['way']}, {calls}, {_plural(r['dispatches'], 'dispatch', 'dispatches')}, {r['ns'] / 1e6:.3f} ms"
+        if r["way"] == "K-slabs" and r["calls"][0] == r["calls"][1]:
+            each = r["dispatches"] // r["calls"][0]
+            note += f"; {each} slabs of at most {math.ceil(r['bytes'][1] / each / 2 ** 20)} MiB"
+        note += f"; {_grid_note(r['workgroups'], device)}"
+        step = exl3_kernels.STEP
+        if r["way"] == "single pass" and r["bytes"][1] > step["at"]:
+            note += (f"; the loss above {step['at'] >> 20} MiB that K-slabs avoid was measured at {step['above']} to "
+                     f"{step['below']} GB/s ({step['source']})")
+        out["attribution"].append(_att("gpu", name, value, "GB/s", src, prov="modeled", at_most=most, note=note))
+        peak = exl3_kernels.bandwidth(device) if r["bytes"][0] > exl3_kernels.UNCACHED else None
+        if peak:
+            out["headroom"].append(_head(f"{name}: trellis read rate", value, peak[0], "GB/s", src, prov="modeled",
+                                         note=f"ceiling: read bandwidth measured on an {peak[1]}"))
+    if left:
+        out["flags"].append(f"EXL3 GEMV: no rate for {left / 1e6:.3f} ms, because a dispatch of the call has no measured "
+                            "time or the record is incomplete")
+    for r in exl3_kernels.sandwich(dispatches)[:top]:
+        out["attribution"].append(_att(
+            "gpu", f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}", round(r["ns"] / r["calls"] / 1e3, 3),
+            "us/boundary", src, note=f"{_plural(r['calls'], 'boundary', 'boundaries')}, {r['ns'] / 1e6:.3f} ms; "
+                                     f"{_grid_note(r['rows'], device)}"))
+
+
+def _mlx_grids(out, src, dispatches, device, top=3):
+    """The GPU time of dispatches that are too small to give every compute unit a workgroup."""
+    count = exl3_kernels.cores(device)
+    if not count or not dispatches:
+        return
+    share, few = exl3_kernels.starved(dispatches, count)
+    longest = ", ".join(f"{kernel} ({size})" for (kernel, size), _ in few.most_common(top))
+    out["attribution"].append(_att(
+        "gpu", "GPU time with fewer workgroups than compute units", round(100 * share, 1), "%", src, prov="modeled",
+        note=f"{count} compute units" + (f"; the most time: {longest}" if few else "")))
+
+
 def _mlx_untimed(out, src, dispatches, top=5):
     """Dispatches whose two stamps are the same tick. Their work ran, so the gap before them is not all idle time."""
     rows = matmul_rate.untimed(dispatches)
@@ -689,6 +749,8 @@ def _mlx_gpu_profile(records, bad, path):
     dispatches = _mlx_dispatches(spans, timed)
     _mlx_matmul_rates(out, src, dispatches)
     _mlx_untimed(out, src, dispatches)
+    _mlx_exl3(out, src, dispatches, meta.get("device"))
+    _mlx_grids(out, src, dispatches, meta.get("device"))
     out["meta"] = {"device": meta.get("device"), "wheel": meta.get("wheel"), "label": meta.get("label") or None,
                    "dispatches": end.get("dispatches"), "submissions": end.get("submissions"),
                    "barriers": end.get("barriers"), "barriers_skipped": end.get("barriers_skipped"),
@@ -4731,6 +4793,57 @@ def _gate_report(d, path):
     return out
 
 
+def _exl3_kslab_bench(d, path):
+    """omarchy-mlx scripts/exl3_kslab_ab_bench.py --out: the EXL3 GEMV in a single pass and in K-slabs."""
+    src, device = _src(path), str(d.get("device") or "")
+    found = exl3_kernels.slab_bench(d)
+    noise, peak = found["noise_pct"], exl3_kernels.bandwidth(device)
+    out = {"tool": "omarchy-mlx", "kind": "exl3-kslab-bench", "attribution": [], "headroom": [], "flags": found["findings"],
+           "meta": {"provenance": d.get("provenance")}}
+    around = "noise not known" if noise is None else f"the controls move by up to {noise:.2f}%"
+    for s in found["shapes"]:
+        name = f"EXL3 GEMV, {s['inputs']} in, {s['outputs']} out, {s['bits']} bits"
+        size = f"{s['bytes'] / 2 ** 20:.1f} MiB"
+        single, slab = (float(f"{s['bytes'] / s[key] / 1e3:.4g}") for key in ("single_us", "slab_us"))
+        control = "" if s["slabs"] > 1 else f"; control: one pass in both arms, {s['change_pct']:+.2f}%"
+        out["attribution"].append(_att("gpu", f"{name}, single pass", single, "GB/s", src,
+                                       note=f"{size}, {s['single_us']:.1f} us{control}"))
+        if s["slabs"] > 1:
+            out["attribution"].append(_att("gpu", f"{name}, K-slabs", slab, "GB/s", src, note=(
+                f"{s['slabs']} slabs, {s['slab_us']:.1f} us, {s['change_pct']:+.2f}% time: {s['verdict']} ({around})")))
+        if peak and s["bytes"] > exl3_kernels.UNCACHED:
+            out["headroom"].append(_head(f"{name}: read rate of the faster arm", max(single, slab), peak[0], "GB/s", src,
+                                         prov="modeled", note=f"ceiling: read bandwidth measured on an {peak[1]}"))
+    if found["step"]:
+        below, above = found["step"]
+        rates = [s["bytes"] / s["single_us"] / 1e3 for s in (below, above)]
+        change, step = 100 * (rates[1] / rates[0] - 1), exl3_kernels.STEP
+        lost = noise is not None and change < -noise
+        out["attribution"].append(_att(
+            "gpu", "EXL3 GEMV, single pass: change of the read rate above the slab limit", round(change, 2), "%", src, prov="modeled",
+            note=f"{rates[0]:.1f} GB/s at {below['bytes'] / 2 ** 20:.1f} MiB, {rates[1]:.1f} GB/s at "
+                 f"{above['bytes'] / 2 ** 20:.1f} MiB; {around}. K-slabs can only win back a loss. {step['source']}: "
+                 f"{100 * (step['above'] / step['below'] - 1):.1f}%"))
+        if noise is not None and not lost:
+            out["flags"].append("the single pass loses no read rate above the slab limit, so K-slabs have nothing to win back here")
+    return out
+
+
+def _sandwich_norm_bench(d, path):
+    """omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out: separate norms and residual add against one dispatch."""
+    src, device = _src(path), str(d.get("device") or "")
+    rows, findings = exl3_kernels.norm_bench(d)
+    out = {"tool": "omarchy-mlx", "kind": "sandwich-norm-bench", "attribution": [], "headroom": [], "flags": findings,
+           "meta": {"provenance": d.get("provenance")}}
+    for r in rows:
+        name = f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}"
+        out["attribution"] += [
+            _att("gpu", f"{name}, separate ops", round(r["separate_us"], 2), "us/boundary", src),
+            _att("gpu", f"{name}, fused", round(r["fused_us"], 2), "us/boundary", src,
+                 note=f"{r['change_pct']:+.2f}% time; {_grid_note(r['rows'], device)}")]
+    return out
+
+
 def _locate_report(d, path):
     if not isinstance(d.get("ok"), bool) or d["ok"] != (d["first_index"] is None):
         raise ValueError("inconsistent locate-error verdict")
@@ -4872,6 +4985,10 @@ def _detect_json(d):
         return "hwxc-plan"
     if isinstance(schema, str) and _ANEC_SCHEMA.match(schema):
         return "anec-package"
+    if "slab_mb" in d and "rows" in d:
+        return "exl3-kslab-bench"
+    if "chain" in d and isinstance(d.get("rows"), list) and any(isinstance(r, dict) and "fused_us" in r for r in d["rows"]):
+        return "sandwich-norm-bench"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
     if schema == "vulkan-compile-stats/1":
@@ -5005,6 +5122,8 @@ def parse(path):
                       "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
                       "cp-kv": _cp_kv, "bw": _bw_profile,
+                      "exl3-kslab-bench": _exl3_kslab_bench,
+                      "sandwich-norm-bench": _sandwich_norm_bench,
                       "twincore-parity": _twincore_parity,
                       "cuverflo-scan": _cuverflo_scan,
                       "coda-dma": _coda_dma, "coda-smcopy": _coda_smcopy,
