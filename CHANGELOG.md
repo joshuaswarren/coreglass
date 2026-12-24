@@ -16,6 +16,17 @@
   real unclosed `<think>` responses: a text with two or more closed think pairs
   behind a trailing open is a periodic segment refresh the sampler cut, not a
   template failure, and the report shows the unclosed rate both ways.
+- The app shows the receipt that `b-sweep --probe K` prints as what it is: the
+  number of terms, that no engine ran, and what to fill in before the same form
+  checks the file. The page showed it as a plain table with an empty line for
+  the engine.
+- A form option that takes one target (`ane-energy --host`, `eval --host`, and
+  the target of `run`, `live`, `doctor`, `probe` and `ledger add`) offers the
+  targets that the app lists. Any other name can be typed.
+- On the **MTP head** screen, the card for a llama-server command shows
+  `--budget-s` with 30 s filled in, as the card for the published head does.
+  With an address in place of a file it had 1 s, which is short for the header
+  of a model with a large vocabulary.
 - The app has a **KV handoff** screen for `attunekv`, a card for the speed limit
   of one kernel (`roofline --flops --bytes --measured-ms`), and views of
   `roofline --model`, `xray --context-meter` and `attunekv` that open with the
