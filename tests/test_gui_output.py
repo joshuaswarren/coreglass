@@ -20,7 +20,8 @@ import test_b_sweep as tbs
 import test_budget_cdf as tbc
 import test_gui_forms as forms
 import test_gui_parity as gui
-from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, b_sweep, batch_parity, budget_cdf, requant_audit, tco, tco_diff
+import test_mtp_audit_remote as tmr
+from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, b_sweep, batch_parity, budget_cdf, mtp_audit, requant_audit, tco, tco_diff
 from coreglass import theme, xray
 from coreglass import app as appmod
 
@@ -79,6 +80,7 @@ def views():
         "coreglass/b-sweep-report": ([b_sweep.check(tbs.same()),
                                       b_sweep.check(tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}]))], b_sweep.describe),
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
+        "coreglass/mtp-audit": (tmr.examples(), mtp_audit.describe),
         "coreglass/tco": ([tco_report()], lambda r: "\n".join(map(tco.summary_line, r["rows"]))),
         "coreglass/tco-diff": ([tco_change()], tco_diff.markdown),
         "coreglass/xray-diff": ([xray_change()], xray.diff_markdown),
