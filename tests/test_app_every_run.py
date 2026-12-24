@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -282,7 +283,12 @@ def stand_ins():
                                           "http_proxy": nowhere, "https_proxy": nowhere, "no_proxy": "127.0.0.1"}):
             for name in ("COREGLASS_LAB_ROOT", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
                 os.environ.pop(name, None)
-            yield
+            # urlopen reads the proxies once, at the first request of the process, and keeps them for all later ones.
+            urllib.request.install_opener(None)
+            try:
+                yield
+            finally:
+                urllib.request.install_opener(None)
 
 
 def shell(folder, *args, **options):
@@ -304,6 +310,18 @@ def written(folder, before):
     """{name: content} of the files that a run made or changed."""
     found = {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file() and p.relative_to(folder).parts[0] != "logs"}
     return {name: steady(content.decode(errors="replace"), folder) for name, content in found.items() if before.get(name) != content}
+
+
+class StandIns(unittest.TestCase):
+    def test_the_dead_proxy_ends_with_them(self):
+        """The tests that run after this file in the same process ask an app too."""
+        urllib.request.install_opener(None)  # as in a process that has made no request
+        with stand_ins(), gui.served() as (_, port):
+            self.assertEqual(gui.call(port, "/api/tools")[0], 200)
+            with self.assertRaises(urllib.error.URLError):
+                urllib.request.urlopen("http://192.0.2.1/", timeout=5)  # the proxy refuses it, and no packet goes out
+        with gui.served() as (_, port):
+            self.assertEqual(gui.call(port, "/api/tools")[0], 200)
 
 
 class Runs(unittest.TestCase):
