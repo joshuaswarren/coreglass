@@ -4,6 +4,12 @@
 
 ### Added
 
+- `ane-binary-point` reads a sweep of `ANEBinaryPoint`, the fractional bits of
+  the Neural Engine's accumulator, and names the settings that give a matmul its
+  exact sum. It finds an engine that ignores the setting, a loss at the setting
+  in use, and a K order that changes the sum. The app has it on the **ANE
+  accumulator** screen. The limits are modeled from what ane-native documents
+  for an M4.
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.
@@ -177,6 +183,14 @@
   command that is still running after 150 s is killed. The button reads
   **Kill** while the command finishes, and ends it at once. When the app closes,
   each running command gets 10 s.
+- The app's sidebar lists and the Hawkeye matrix can be used from the keyboard.
+  Every target, capture, receipt, screen, chip and matrix cell that a click
+  opens is now reachable with Tab and opens with Enter or Space, and shows the
+  focus outline. The single-letter shortcuts still work.
+- A sidebar list that fails to refresh says the reason where the list is,
+  instead of showing stale contents as if they were fresh. Building shareable
+  frames no longer leaves "rendering frames…" on screen when the build fails;
+  it returns to the capture.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.
@@ -193,6 +207,26 @@
 - The export of an X-Ray diff in the app has the gates of the diff. It read them
   from boxes that the diff had taken the place of, so the image of a failed gate
   did not say so.
+- The app lists the commands that it ran, above the Tools search, with their
+  state. Before, a command whose form was closed could not be stopped and its
+  result could not be read, also when the app said "4 commands are running.
+  Stop one first".
+- The app says why something is missing. A `hosts.toml` that is not TOML, a
+  damaged capture and a capture without samples closed the connection with no
+  answer: the targets stayed at "checking targets…" and the list of captures
+  was empty. `coreglass hosts` and `coreglass phases` give the same reason and
+  no traceback.
+- The app takes in ANE packages and dispatch plans, which `xray` reads and the
+  ingest box refused.
+- In the app, BEFORE and AFTER are set on the receipt that is open, also after
+  a refresh has moved it in the list. The button took its old place in the list.
+- In the app, a failed build of frames gives its reason and does not stay at
+  "rendering frames…". `b` and `c` open the picked capture from any screen, `e`
+  no longer exports a capture from a screen that has no image, and `k` opens
+  the Hawkeye matrix, as the key card says.
+- The app shows "app not running" when its server is gone, `none` for an empty
+  list such as the findings of a guard that passed, and a sentence for a
+  receipt or a diff without rows.
 - `xray` flags a `memory_probe` that is text, a number or a list instead of
   crashing the whole parse with an `AttributeError`; its rows are simply
   absent.
@@ -294,6 +328,9 @@
   ended with a traceback, where `xray` on the same file names it as skipped.
   A saved report without its attribution rows ended `xray --diff` with a
   `KeyError`. Both now give the reason.
+- The app screen for `roofline --model` and `xray --context-meter` is named
+  **Speed and memory of a model**. It was named after GLM-5.4, but it takes any
+  GGUF file or safetensors directory.
 
 ### Added
 

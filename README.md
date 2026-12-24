@@ -63,7 +63,8 @@ It opens in its own window and drives everything from the keyboard.
 | `/` | find a command or option under **Tools** |
 
 **Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
-tables. **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
+tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
+**Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
 the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
 **Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
 frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
@@ -388,6 +389,7 @@ an F16 KV cache of `--context` tokens (default 8192) against this machine's memo
 fits. On macOS the limit is `iogpu.wired_limit_mb` when it is set, otherwise the GPU limit Metal reports, which is
 lower than total RAM. Elsewhere it is total RAM. `--memory-gb` checks another machine. Exit code 1 means it does not
 fit; 2 means it cannot tell (unknown KV size or weights of unknown type).
+In the app, the **Speed and memory of a model** screen has this meter, and the speed limits of `roofline --model`.
 
 For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
 
@@ -991,6 +993,66 @@ Apple M1 Ultra, macOS 26.6.2: 7.36 s, read without root
 
 It was tested on an M1 Ultra. Apple does not document these counters, and nobody checked them against a power meter
 here.
+
+## Binary point of the ANE accumulator
+
+`ane-binary-point` reads a sweep of `ANEBinaryPoint` (Workbook #334). This private MIL attribute asks for B fractional
+bits in the fixed-point accumulator that adds the K products of a matmul output. It reads a receipt. It runs no model
+and needs no Mac. In the app, it is on the **ANE accumulator** screen.
+
+A small B rounds small products to zero, and a large B leaves no room for the sum.
+[ane-native](https://github.com/paoloanzn/ane-native/blob/main/docs/api-guide.md#set-the-accumulator-binary-point)
+documents both for an M4 on macOS 26.7.1: steps of 2^-B, and overflow when a sum reaches 2^(31-B). It also says that
+other compilers or devices may ignore the attribute. The command takes these limits as its model, so they are
+`modeled`, and the outputs of the receipt are `measured`.
+
+```json
+{
+  "schema": "coreglass/ane-binary-point/v1", "engine": "ane-native", "chip": "M4",
+  "cases": [
+    {"id": "sixteenths", "lhs": [0.0625, 0.0625, 0.0625, 0.0625], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 0}, {"b": 6, "out": 0.0625}, {"b": 31, "out": 0.0625}]},
+    {"id": "ones", "lhs": [0, 1, 1, 2], "rhs": [0.25, 0.25, 0.25, 0.25],
+     "runs": [{"b": 4, "out": 1}, {"b": 6, "out": 1}, {"b": 31, "out": Infinity}]}
+  ]
+}
+```
+
+`lhs` and `rhs` are the K factors of one output, as the fp16 numbers that the engine multiplied. `b` is the setting, or
+`null` for a run without the attribute. A run may name its `order` of the K products. The outputs above are those that
+ane-native gives for its example. They were not measured for Coreglass.
+
+```text
+$ coreglass ane-binary-point means.json --use 31
+ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional bits: 6)
+  limits are modeled: steps of 2^-B and overflow at 2^(31-B), as ane-native documents for an M4 on macOS 26.7.1
+  sixteenths: K=4, exact sum 0.0625
+    B=4: 0 (rounded)
+    B=6: 0.0625 (exact)
+    B=31: 0.0625 (exact)
+  ones: K=4, exact sum 1
+    B=4: 1 (exact)
+    B=6: 1 (exact)
+    B=31: inf (overflow)
+  FINDING setting: ones: at B=31, the setting in use, the output is inf: the sum overflows the accumulator
+```
+
+| Finding | Meaning |
+|---|---|
+| `setting` | the output at the setting in use (`--use B`, or `use` in the receipt) is not the exact sum |
+| `ignored` | the output is the exact sum at a B that cannot give it |
+| `unexplained` | the output is neither the exact sum nor one that the B can give |
+| `order` | another K order gives another sum, and no partial sum can overflow |
+| `repeat` | two runs of one order differ |
+| `no-setting`, `no-sweep` | no B is exact in every case, or no B was run in every case |
+| `setting-not-run` | a case has no run at the setting in use |
+| `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
+
+A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
+is not documented, so the command accepts the step on either side. On another chip than the M4, `ignored` and
+`unexplained` can also mean that its accumulator has other limits.
+
+It exits `1` on a finding and `2` on bad input.
 
 ## GPU telemetry for programs
 
