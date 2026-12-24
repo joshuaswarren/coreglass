@@ -327,7 +327,10 @@ class Runs(unittest.TestCase):
             for command, typed, code in RUNS:
                 values = {k: str(port) if v == "PORT" else v for k, v in typed.items()}
                 with self.subTest(command=command, values=values):
-                    here, there = app.tools.folder, Path(tmp, "shell")
+                    here, there = app.tools.folder, Path(tmp, "s" * max(1, len(str(app.tools.folder)) - len(tmp) - 1))
+                    # Both folders' paths end up inside both outputs. Equal lengths keep word-wrap in the terminal
+                    # rendering identical, because steady() can equalize the words but not the line breaks that the
+                    # differing lengths of the random temp names cause on one host and not another.
                     self.fresh(here)
                     self.fresh(there)
                     status, job = gui.call(port, "/api/tools/run", {"command": command, "values": values}, {KEY: app.key})
