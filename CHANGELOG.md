@@ -27,7 +27,9 @@
   accumulator** screen. The limits are modeled from what ane-native documents
   for an M4, and an M1 was measured to agree. It knows that products that
   overflow in both directions give 0, and it compares a whole matmul with
-  double precision (`--max-error`).
+  double precision (`--max-error`). It accepts what an M1 and an M2 Max were
+  measured to do: drop some products under two steps, and round a sum in the
+  middle of two fp16 numbers away from zero.
 - `b-sweep` checks that a matmul gives one row the same number at every batch
   size, and names the summation order over K that gave another one. It refuses
   terms that hide a change of order, and `--probe K` makes terms that cancel.

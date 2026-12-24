@@ -11,7 +11,8 @@ product of 2^(31-B) is an infinity already, and when products of both signs are,
 The receipt gives the K factors of one output on each side, and that output for each B of a sweep. The gate:
 
 * works out from the products what an accumulator of B bits can give. A product under half a step counts as 0, any
-  other as the step below or above it, because the rounding is not documented. A partial sum can overflow when the
+  other as the step below or above it, because the rounding is not documented. One under two steps can also count as 0:
+  an M1 and an M2 Max drop a product when the exponents of its factors add up to less than -B. Partial sums can overflow when the
   products of one sign reach the limit together.
 * names the settings that give the exact sum in every case. A setting that loses something is no finding by itself:
   a sweep is there to find it. It is one for the setting in use (``use``).
@@ -60,6 +61,18 @@ def _half(units):
     return _fp16(math.copysign(math.ldexp(kept, shift - _UNIT), units))
 
 
+def _near(units):
+    """The fp16 numbers nearest to `units` x 2^-48: one, or both when it lies in the middle, the larger size first."""
+    even = _half(units)
+    if not math.isfinite(even):
+        return (even,)
+    other = 2 * units - int(even * 2 ** _UNIT)  # as far from the sum, on its other side
+    tie = _half(other)
+    if tie == even or not math.isfinite(tie) or int(tie * 2 ** _UNIT) != other:
+        return (even,)
+    return tuple(sorted((even, tie), key=abs, reverse=True))
+
+
 def _factors(case, key, where):
     """The factors in units of 2^-24, which every fp16 number is a whole number of."""
     values = case[key]
@@ -92,10 +105,12 @@ def limits(products, b):
             if 2 * abs(product) < step:
                 zeroed += 1
                 least = most = 0
+            elif abs(product) < 2 * step:
+                least, most = min(least, 0), max(most, 0)
         low, high = low + least, high + most
         up, down = up + max(most, 0), down + min(least, 0)
     over, under = max(products) >= top, min(products) <= -top  # on an M1, one such product is an infinity already
-    return {"low": _half(low), "high": _half(high), "rounded": rounded, "zeroed": zeroed,
+    return {"low": min(_near(low)), "high": max(_near(high)), "rounded": rounded, "zeroed": zeroed,
             "up": up >= top, "down": down < -top or under, "both": over and under,
             "must": low >= top or high < -top}
 
@@ -130,10 +145,10 @@ def _runs(case, where):
     return runs
 
 
-def _verdict(limit, out, exact):
+def _verdict(limit, out, near):
     if limit and not _can_give(limit, out):
-        return "ignored" if out == exact else "unexplained"
-    if out == exact:
+        return "ignored" if out in near else "unexplained"
+    if out in near:
         return "exact"
     if math.isinf(out):
         return "overflow"
@@ -157,7 +172,8 @@ def _case(case, where, use, findings):
     if len(lhs) != len(rhs):
         raise ValueError(f"{where}: lhs has {len(lhs)} factors and rhs has {len(rhs)}")
     products = [x * y for x, y in zip(lhs, rhs, strict=True)]
-    exact = _half(sum(products))
+    near = _near(sum(products))
+    exact = near[0]
     if not math.isfinite(exact):
         raise ValueError(f"{where}: the exact sum does not fit in fp16, so no setting can give it")
 
@@ -167,9 +183,9 @@ def _case(case, where, use, findings):
     rows, first = [], {}
     for b, order, out in _runs(case, where):
         limit = None if b is None else limits(products, b)
-        verdict = _verdict(limit, out, exact)
+        verdict = _verdict(limit, out, near)
         rows.append({"b": b, "order": order, "out": out if math.isfinite(out) else str(out), "verdict": verdict,
-                     "exact_possible": limit is None or _can_give(limit, exact),
+                     "exact_possible": limit is None or any(_can_give(limit, value) for value in near),
                      "rounded": limit and limit["rounded"], "zeroed": limit and limit["zeroed"],
                      "overflow": limit and ("always" if limit["must"] else
                                             "possible" if limit["up"] or limit["down"] else "no")})
