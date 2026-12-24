@@ -319,8 +319,9 @@ async function runCard(i){const c=cards[i],j=await keyed('/api/tools/run',{comma
 async function stopCard(i){const j=await keyed('/api/tools/stop?id='+encodeURIComponent(cards[i].job),{});if(!j.error)showJob(i,j)}
 function errorView(j){const m=j.code===2&&j.errors.match(/\berror: ([^]*)/);  // argparse prints its usage before the reason
   return m?`<div class="why joberror">${esc(m[1].trim())}</div><details class="opts"><summary>usage</summary><pre class="log">${esc(j.errors)}</pre></details>`:j.errors?`<pre class="log">${esc(j.errors)}</pre>`:''}
-function showJob(i,j){const box=$('#card'+i);if(!box||cards[i].job!==j.id)return;box.querySelector('.halt').hidden=!j.running;
-  const state=j.running?`running · ${j.seconds} s`:`exit ${j.code} · ${j.seconds} s`;
+function showJob(i,j){const box=$('#card'+i);if(!box||cards[i].job!==j.id)return;const halt=box.querySelector('.halt');halt.hidden=!j.running;
+  halt.textContent=j.stopping?'Kill':'Stop';  // the first Stop is the Ctrl-C of a terminal, and the command finishes its work
+  const state=j.running?j.stopping?`stopping · ${j.seconds} s · the command finishes its work, and Kill ends it now`:`running · ${j.seconds} s`:`exit ${j.code} · ${j.seconds} s`;
   box.querySelector('.jobout').innerHTML=`<div class="hx"><code>${esc(j.line)}</code></div><div class="hx jobstate">${esc(state)} · files with a relative name are in ${esc(j.folder)}</div>
   ${errorView(j)}${j.json!==undefined?resultView(j.json):j.text?`<pre class="log out">${esc(j.text)}</pre>`:''}`;
   if(j.running)setTimeout(async()=>{if($('#card'+i)===box&&cards[i].job===j.id){const n=await keyed('/api/tools/job?id='+encodeURIComponent(j.id));if(!n.error)showJob(i,n)}},500);
