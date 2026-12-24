@@ -117,12 +117,12 @@ class Keys(unittest.TestCase):
         (found,) = page(PHASES + f"caps=[{CAPTURE}];pickCap(0);await rest();routes['/api/export']={{svg:'/out/x.svg'}};await press('e');return opened")
         self.assertEqual(found, ["/out/x.svg"])
 
-    def test_k_opens_the_matrix_and_all_chips_goes_back_to_it(self):
+    def test_k_opens_the_matrix_and_k_goes_back_to_it(self):
         first, chip, back = page(
             "routes['/api/hawkeye']={chips:[{id:'agx',name:'AGX',vendor:'v',language:'l',backend:'b'}],strategies:[{id:'pipes',title:'Pipes'}],"
             "cells:{agx:{pipes:{status:'ready',problems:[]}}}};await press('k');return part('#stage').innerHTML",
             "await click(part('#hawkeyes').innerHTML,'agx');return part('#stage').innerHTML",
-            "await click(part('#stage').innerHTML,'all chips');return part('#stage').innerHTML")
+            "await press('k');return part('#stage').innerHTML")
         self.assertIn("Hawkeye kernel matrix", first)
         self.assertIn(">ready</td>", first)
         self.assertIn("<h2>AGX</h2>", chip)
