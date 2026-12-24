@@ -28,6 +28,7 @@ prove equal files.
 """
 
 import hashlib
+import http.client
 import json
 import re
 import shlex
@@ -75,6 +76,7 @@ _VALUE_OPTIONS = {
     "n-cpu-ffn": ("-ncffn", "--n-cpu-ffn"),
     "n-cpu-moe-draft": ("-ncmoed", "--n-cpu-moe-draft", "--spec-draft-n-cpu-moe", "--spec-draft-ncmoe"),
     "gpu-layers": ("-ngl", "--gpu-layers", "--n-gpu-layers"),
+    "device": ("-dev", "--device"),
 }
 _FLAG_OPTIONS = {
     "cpu-moe": ("-cmoe", "--cpu-moe"),
@@ -85,7 +87,8 @@ _KIND = {name: (kind, takes) for table, takes in ((_VALUE_OPTIONS, True), (_FLAG
          for kind, names in table.items() for name in names}
 # In the order in which llama-server reads them, which is before all options of the command.
 _ENV = {"LLAMA_ARG_OVERRIDE_TENSOR": "override", "LLAMA_ARG_CPU_MOE": "cpu-moe", "LLAMA_ARG_N_CPU_MOE": "n-cpu-moe",
-        "LLAMA_ARG_N_CPU_FFN": "n-cpu-ffn", "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_MODEL": "model",
+        "LLAMA_ARG_N_CPU_FFN": "n-cpu-ffn", "LLAMA_ARG_N_GPU_LAYERS": "gpu-layers", "LLAMA_ARG_DEVICE": "device",
+        "LLAMA_ARG_MODEL": "model",
         "LLAMA_ARG_HF_REPO": "repo", "LLAMA_ARG_SPEC_DRAFT_HF_REPO": "draft",
         "LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "cpu-moe-draft", "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "n-cpu-moe-draft",
         "LLAMA_ARG_SPEC_DRAFT_MODEL": "draft", "LLAMA_ARG_SPEC_TYPE": "spec"}
@@ -104,6 +107,13 @@ def _is_head(text):
     return bool(_HEAD & set(_TOKEN_SPLIT.split(text.lower())))
 
 
+def _layers(key, value, where):
+    """How many MTP layers the field `key` declares."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{where}: {key} must be a whole number, got {value!r}")
+    return value
+
+
 def _config(config, where):
     """(declared MTP layers or None, every field about MTP, decoder layers) of a config.json, also one level down."""
     declared, fields = None, {}
@@ -111,9 +121,7 @@ def _config(config, where):
     for prefix, part in parts.items():
         for key, value in part.items():
             if key in COUNT_KEYS and value is not None:
-                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                    raise ValueError(f"{where}: {prefix}{key} must be a whole number, got {value!r}")
-                declared = max(declared or 0, value)
+                declared = max(declared or 0, _layers(prefix + key, value, where))
             if _is_head(key) and value is not None:
                 fields[prefix + key] = value
     counts = [parts.get(prefix, {}).get("num_hidden_layers") for prefix in ("", "text_config.", "language_config.")]
@@ -130,11 +138,12 @@ def _measure(tensors):
             "mtp_layers": len(blocks), "mtp_blocks": sorted(blocks, key=lambda block: (len(block), block))}
 
 
-def _gguf_found(headers, block=None):
+def _gguf_found(headers, where, block=None):
     """(what the parsed headers of a GGUF file and its parts declare and hold, the tensors of the head)."""
     metadata = headers[0]["metadata"]
     fields = {key: value for key, value in metadata.items() if _is_head(key)}
-    declared = max((value for key, value in fields.items() if key.endswith(".nextn_predict_layers")), default=None)
+    declared = max((_layers(key, value, where) for key, value in fields.items() if key.endswith(".nextn_predict_layers")),
+                   default=None)
     rows = [(part, t, label, size) for part, header in enumerate(headers)
             for t, (_, label, size) in zip(header["tensors"], _header_tensors(header))]
     # A head is a whole block here: its nextn tensors, and the attention and MLP that share the block number.
@@ -155,7 +164,7 @@ def _gguf_found(headers, block=None):
 
 def _gguf_files(path):
     split = _SPLIT_GGUF.search(path.name)
-    if not split:
+    if not split or not int(split.group(1)):
         return [path]
     stem, count = path.name[:split.start()], int(split.group(1))
     files = [path.with_name(f"{stem}-{i:05d}-of-{count:05d}.gguf") for i in range(1, count + 1)]
@@ -189,8 +198,8 @@ def _safetensors(path):
     if (folder / INDEX).is_file():
         document = json.loads((folder / INDEX).read_text(encoding="utf-8"))
         index = document.get("weight_map") if isinstance(document, dict) else None
-        if not isinstance(index, dict):
-            raise ValueError(f"{folder / INDEX}: no \"weight_map\"")
+        if not isinstance(index, dict) or not all(isinstance(shard, str) for shard in index.values()):
+            raise ValueError(f"{folder / INDEX}: no \"weight_map\" that names the file of each tensor")
         missing = sorted(shard for shard in set(index.values()) if not (folder / shard).is_file())
         if missing:
             raise ValueError(f"{folder}: {len(missing)} files of the index are missing ({missing[0]}), so a missing head "
@@ -224,7 +233,7 @@ def _load(path, block=None, must_have_block=False):
                 raise ValueError(f"{path}: --block is the number of a GGUF block, and this is no .gguf file")
             return {"path": str(path), **_safetensors(path), "head": None}, None
         files = _gguf_files(path)
-        found, head = _gguf_found([model_stats.gguf_header(f) for f in files], block)
+        found, head = _gguf_found([model_stats.gguf_header(f) for f in files], path, block)
     except (float_audit.AuditError, model_stats.StatsError) as exc:
         raise ValueError(str(exc)) from exc
     _block_is_there(path, found, block, must_have_block)
@@ -295,6 +304,8 @@ class _Remote:
             if isinstance(exc.reason, TimeoutError):
                 self._left()
             raise ValueError(f"{name}: {exc.reason}") from None
+        except http.client.HTTPException as exc:  # an address that is none, or an answer that is not HTTP
+            raise ValueError(f"{name}: {exc!r}") from None
 
     def read(self, urls):
         def one(window):
@@ -361,7 +372,7 @@ def _remote_header(net, url):
 def _load_remote(net, url, block, must_have_block):
     urls = _remote_urls(url)
     try:
-        found, head = _gguf_found(_each(lambda u: _remote_header(net, u), urls), block)
+        found, head = _gguf_found(_each(lambda u: _remote_header(net, u), urls), _name(url), block)
     except model_stats.StatsError as exc:
         raise ValueError(str(exc)) from exc
     _block_is_there(_name(url), found, block, must_have_block)
@@ -616,9 +627,10 @@ def _lint(command, model, head):
     elif asks and not draft and not has_head:
         findings.append({"kind": "mtp-missing", "detail": f"the command asks for --spec-type {MTP_TYPE}, but the file has no "
                          "MTP head and the command names no draft file (-md)"})
-    no_gpu = "gpu-layers" in last and last["gpu-layers"][1].strip() == "0"
+    no_gpu = next((f"{last[kind][0]} {none}" for kind, none in (("gpu-layers", "0"), ("device", "none"))
+                   if kind in last and last[kind][1].strip() == none), None)
     if drafts_with == "head" and on_cpu and no_gpu:
-        notes.append(f"{last['gpu-layers'][0]} 0 keeps every tensor on the CPU, so the overrides move nothing: the head "
+        notes.append(f"{no_gpu} keeps every tensor on the CPU, so the overrides move nothing: the head "
                      "drafts from system memory like the rest")
     elif drafts_with == "head" and on_cpu:
         by = list(dict.fromkeys(row["from"] for row in on_cpu))
@@ -681,7 +693,8 @@ def inspect(path=None, parent=None, *, url=None, block=None, fingerprint=False, 
         model, head = _load(path, block, must_have_block=True)
         if head is None and (fingerprint or expect is not None or url is not None or server_cmd is not None):
             raise ValueError(f"{path}: a fingerprint, --url and --server-cmd need a .gguf file")
-    original = _load(parent, block)[0] if parent else None
+    # --block is a number in the GGUF file. The model that it was made from is often a safetensors one.
+    original = _load(parent, block if Path(parent).suffix.lower() == ".gguf" else None)[0] if parent else None
     if url is not None:
         net = _Remote(budget_s)
         there, their_head, urls = _load_remote(net, url, block, must_have_block=path is None)
