@@ -62,6 +62,16 @@ SCREENS = [
           "fields": ["--context-meter", "--context", "--memory-gb"]}]},
 ]
 JS = r"""
+RENDER['coreglass/eval']=r=>{
+  const c=r.output_cap;
+  if(!c)return plainResult(r);
+  const rate=c.at_cap_rate==null?'not measured':(100*c.at_cap_rate).toFixed(1)+'%';
+  const cost=c.stop_success_tokens_mean==null?'not measured':`${c.stop_success_tokens_mean} tokens (mean)`;
+  return factTable('Output cap',[
+    ['At-cap rate',`${rate} (${c.at_cap} of ${c.decided} classified; ${c.runs} total runs)`],
+    ['Stop-at-success cost',cost],
+    ['Stop runs',c.stop_runs],
+  ])+plainResult(restOf(r,['output_cap']))};
 RENDER['coreglass/tco']=r=>{const refs=r.refs||[];
   return xTable('cost, modeled from list prices and power',['device','tok/s','$ per hour','tokens per $',...refs.map(d=>`times the tokens per $ of ${d}`)],
     (r.rows||[]).map(x=>[esc(x.device),cell(x.tok_s),cell(x.cost_per_hour_usd),cell(x.tokens_per_dollar),...refs.map(d=>cell(((x.vs||{})[d]||{}).effective_cluster_cost_multiplier))]),

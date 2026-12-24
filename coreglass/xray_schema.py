@@ -47,7 +47,7 @@ ERROR = "error"
 WARNING = "warning"
 
 PROV = ("measured", "modeled", "replay", "demo", "reflection")
-COMPONENTS = ("gpu", "cpu", "ane", "ssd", "mem", "host")
+COMPONENTS = ("gpu", "cpu", "ane", "ssd", "mem", "host", "kv", "moe")
 
 # The report sections build_report always emits, and their row validators.
 _LIST_SECTIONS = ("attribution", "headroom", "timeline", "compile", "skipped")
@@ -134,8 +134,9 @@ def attribution_row(findings, row, path):
         _finding(findings, f"{path}.component",
                  f"component {comp!r} is not one of {', '.join(COMPONENTS)}")
     _field(findings, row, "label", path, kinds=_STR)
-    _field(findings, row, "value", path, kinds=_NUMBER)
-    _field(findings, row, "unit", path, kinds=_STR)
+    unit = _field(findings, row, "unit", path, kinds=_STR)
+    # GPU identifiers are displayed in attribution but are not numeric counters or diff deltas.
+    _field(findings, row, "value", path, kinds=_STR if unit == "id" else _NUMBER)
     _field(findings, row, "src", path, kinds=_STR)
     _prov(findings, row, path)
     _share(findings, row, "share", path)

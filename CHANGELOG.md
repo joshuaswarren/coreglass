@@ -228,6 +228,12 @@
 
 ### Fixed
 
+- The Tools search and forms show alternate CLI flag spellings. Repeatable
+  choices keep their entered order and duplicates, including when a run is
+  reopened. The eval form shows the at-cap percentage with its classified-run
+  denominator and the stop-at-success cost in tokens.
+- X-Ray validates its own AttuneKV, handoff, MoE, Coda and KV checkpoint reports
+  without treating GPU identifiers as numeric counters.
 - The **Receipt types** screen of the app named `guard recompiles --json`,
   `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
   makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses
