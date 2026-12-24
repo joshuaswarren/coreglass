@@ -359,6 +359,10 @@ def _xray_cmd(args, parser):
                                  refs=args.tco_ref, tco_kw=tco_kw)
         except ValueError as exc:
             parser.error(str(exc))
+        if args.paths and len(report["skipped"]) == len(args.paths):
+            sys.stderr.write("xray: no profile generated — every receipt was skipped: "
+                             + ", ".join(f"{s['src']} ({s['error']})" for s in report["skipped"]) + "\n")
+            raise SystemExit(1)
         if args.bundle:
             Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
         if args.summary:
