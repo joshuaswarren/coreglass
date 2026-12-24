@@ -134,7 +134,8 @@ def model_bounds(profile, stats, context=8192):
         assumptions.append("decode reads and writes each recurrent state once; prefill leaves the states out")
     assumptions.append(
         "prefill FLOPs include causal self-attention over growing prefixes, up to each bank's window and top-k"
-        if prefill_attention else "prefill FLOPs use 2×per_token_params×context; no self-attention FLOPs counted")
+        if prefill_attention else "prefill FLOPs use 2×per_token_params×context; self-attention "
+        "O(context²) not counted — compute ceiling optimistic at long context")
     if (trained := stats.get("trained_context")) and context > trained:
         assumptions.append(f"context {context:,} is more than the {trained:,} tokens that the model file names")
     model_block["assumptions"] = assumptions
