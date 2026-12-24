@@ -104,7 +104,7 @@ button.tool .tag{margin:0 0 0 8px}#runs{max-height:150px;overflow:auto}
 
 BODY = """
 <header class="bar"><img src="/icon.svg" alt=""><span class="mark">Coreglass</span><span id="status" class="pill">idle</span>
-<span class="sp"></span><button title="open the view on the screen as a PNG, as coreglass export does" onclick="exportView()">export<kbd>e</kbd></button>
+<span class="sp"></span><button title="open the view on the screen as an image, as coreglass export does: a PNG, or an SVG on a machine without Chrome or Chromium" onclick="exportView()">export<kbd>e</kbd></button>
 <button id="themeBtn" title="switch between the synthwave look and your Omarchy theme" onclick="toggleTheme()">theme<kbd>t</kbd></button>
 <button title="show the keys" onclick="toggleHelp()">Keys<kbd>?</kbd></button></header>
 <div id="app"><aside>
@@ -142,7 +142,7 @@ async function loadHosts(){const d=await api('/api/hosts');hosts=d.hosts||[];ren
   if(d.error)$('#hosts').innerHTML=whyNot(d.error);
   else if(!hosts.length)$('#hosts').innerHTML=`<div class="hx">No targets yet. Copy hosts.example.toml to<br>${esc(d.file)}</div>`}
 function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflight,[cls,txt]=badge(h);
-  const busy=h.blockers.length>0;return `<div class="host ${i===hi?'sel':''}" role="button" tabindex="0" onclick="hi=${i};renderHosts()">
+  const busy=h.blockers.length>0;return `<div class="host ${i===hi?'sel':''}" title="pick this target for Live and Run probe" role="button" tabindex="0" onclick="hi=${i};renderHosts()">
   <div class="hn"><kbd>${i+1}</kbd><b>${esc(h.name)}</b><span class="badge ${cls}">${txt}</span></div>
   <div class="hm">${esc(p.reachable?p.model.replace(/^Apple /,''):h.ssh)}</div>
   ${p.reachable?`<div class="hx">${esc(p.arch)} · load ${p.load1.toFixed(2)} · GPU ${p.stats.some(s=>s==='agx_stats'||s.startsWith('drm:'))?'stats':'irq'}${p.stats.includes('vulkan:honeykrisp')?' · Honeykrisp':''} · MLX ${p.mlx_python?'✓':'–'}</div>
@@ -151,7 +151,7 @@ function renderHosts(){$('#hosts').innerHTML=hosts.map((h,i)=>{const p=h.preflig
   <div class="hb"><button title="watch this target live, as coreglass live does" onclick="event.stopPropagation();hi=${i};live()" ${p.reachable?'':'disabled'}>Live<kbd>l</kbd></button>
   <button class="primary" title="capture this target while the built-in probe runs, as coreglass run does" onclick="event.stopPropagation();hi=${i};run()" ${busy||!p.reachable?'disabled':''}>Run probe<kbd>r</kbd></button></div></div>`}).join('')}
 async function loadCaps(){const d=await api('/api/captures');caps=d.error?[]:d;renderCaps();if(d.error)$('#caps').innerHTML=whyNot(d.error)}
-function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" role="button" tabindex="0" onclick="pickCap(${i})">
+function renderCaps(){$('#caps').innerHTML=caps.length?caps.map((c,i)=>`<div class="cap ${i===ci?'sel':''}" title="open this capture: its phases, its results and its frames" role="button" tabindex="0" onclick="pickCap(${i})">
   <div class="cn">${esc(c.name.replace(/\.jsonl$/,''))}</div><div class="cm">${esc(c.when)} · ${esc(c.host)}${c.seconds?` · ${c.seconds}s`:''}</div>
   <div>${c.kind==='run'?c.steps.map(s=>`<span class="tag">${esc(s)}</span>`).join(''):c.kind==='damaged'?'<span class="tag hot">DAMAGED</span>':'<span class="tag">LIVE</span>'}${c.built?'<span class="tag">FRAMES</span>':''}${picked.has(c.name)?'<span class="tag hot">MARKED</span>':''}</div></div>`).join('')
   :'<div class="hx">Captures land here. Press <kbd>r</kbd> to make one.</div>'}
@@ -171,8 +171,13 @@ async function buildFrames(){const c=await capView();if(!c)return;const ref=$('#
   $('#gallery').innerHTML='<div class="hx">rendering frames…</div>';
   const r=await post(`/api/build?name=${encodeURIComponent(c.name)}&reference=${ref}&anonymize=${anon}`);if(r.error)return capFailed(c,'no frames',r.error);
   built[c.name]=r;c.built=true;renderCaps();if(showsCap(c))showCap()}
-async function exportImg(view,params){const d=await api(`/api/export?view=${view}${params||''}`);
-  if(d.error)return toast(d.error);window.open(d.png||d.svg,'_blank')}
+// A PNG, with the SVG beside it as `coreglass export --out x.png` leaves it. Without a browser that draws the PNG, the SVG alone.
+// The window opens at once: a PNG takes seconds, and a browser blocks a window that comes that long after the key.
+async function exportImg(view,params){const w=window.open('','_blank'),ask=fmt=>api(`/api/export?view=${view}${params||''}&fmt=${fmt}`);
+  if(w)w.document.body.textContent='drawing the image…';
+  let d=await ask(st.png?'png':'svg'),why=st.png&&d.error;if(why)d=await ask('svg');
+  if(d.error){if(w)w.close();return toast(d.error)}if(why)toast('no PNG, so this is the SVG: '+why);
+  const at=d.png||d.svg;if(w)w.location=at;else toast('the window was blocked. The image is at '+location.origin+at)}
 function exportView(){
   if(screenKey==='xdiff'&&xb&&xa)return exportImg('diff',`&before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+xGates());
   if(screenKey.startsWith('xray|'))return exportImg('xray','&name='+encodeURIComponent(screenKey.slice(5)));
@@ -186,8 +191,8 @@ function pick(){const c=caps[ci];if(!c)return;picked.has(c.name)?picked.delete(c
 async function compareNow(){const c=await capView();if(!c)return;const names=picked.size>1?[...picked]:[c.name];
   const anon=$('#anon')?.checked?1:0;$('#gallery').innerHTML='<div class="hx">rendering the comparison…</div>';
   const r=await post(`/api/compare?names=${encodeURIComponent(names.join(','))}&anonymize=${anon}`);if(r.error)return capFailed(c,'no comparison',r.error);
-  if(showsCap(c))$('#gallery').innerHTML=`<div class="hx">${esc(r.variants.join(' vs '))}${r.png?` · <a href="${r.png}" download>download PNG (3200×1800)</a>`:''}</div>
-  <a class="wide" href="${r.png||r.svg}" target="_blank"><img src="${r.svg}?${Date.now()}"></a>`}
+  if(showsCap(c))$('#gallery').innerHTML=`<div class="hx">${esc(r.variants.join(' vs '))}${r.png?` · <a href="${r.png}" title="save the comparison as an image" download>download PNG (3200×1800)</a>`:''}</div>
+  <a class="wide" href="${r.png||r.svg}" title="open the comparison in a window of its own" target="_blank"><img src="${r.svg}?${Date.now()}"></a>`}
 async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)return welcome();
   const d=await api('/api/phases?name='+encodeURIComponent(c.name)),ph=d.error?null:d;
   if(caps[ci]?.name!==c.name||screenKey!==''||st.mode!=='idle')return;  // the user went on while it loaded
@@ -197,14 +202,14 @@ async function showCap(){const c=caps[ci],s=$('#stage');screenKey='';if(!c)retur
   s.innerHTML=`<h2>${esc(stem)}</h2><div class="sub">${esc(c.model||c.host)} · ${c.seconds||'?'} s · ${c.kind}</div>
   <div class="actions"><button class="primary" title="play this capture in the dashboard, as coreglass live --replay does" onclick="replay()">Replay<kbd>enter</kbd></button><button title="render the frames and the summary of this capture, as coreglass build does" onclick="buildFrames()">Build frames<kbd>b</kbd></button>
   <button title="one frame that compares the marked captures, or the engines of this one, as coreglass compare does" onclick="compareNow()">Share comparison<kbd>c</kbd></button>
-  <button title="open the view on the screen as a PNG, as coreglass export does" onclick="exportView()">Export<kbd>e</kbd></button>
+  <button title="open the view on the screen as an image, as coreglass export does: a PNG, or an SVG on a machine without Chrome or Chromium" onclick="exportView()">Export<kbd>e</kbd></button>
   <label><input type="checkbox" id="ref" title="put the bundled measurements into the frames, as coreglass build reference CAPTURE does" checked>add reference measurements</label><label><input type="checkbox" id="anon" title="drop host names, kernel strings and capture file names, as --anonymize does">anonymize for posting</label>
   ${r?`<button title="open index.html with all frames of this capture" onclick="openReport()">Open report</button>`:''}</div>
   ${ph?'':whyNot(`no phases or results: ${d.error}`)}
   ${ph?`<div class="tw"><table><tr><th>phase</th><th>n</th>${keys.map(k=>`<th>${esc(k)}</th>`).join('')}</tr>${ph.phases.map(p=>`<tr><td>${esc(p.phase)}</td><td>${p.n}</td>${keys.map(k=>{const v=p[k];
     const hot=(k.endsWith('busy')&&v>=0.9)||(k==='gpu_fw_irq_s'&&v>=3*(ph.phases[0][k]||1));return `<td class="${hot?'hot':''}">${v===null?'–':v}</td>`}).join('')}</tr>`).join('')}</table></div>`:''}
   ${ph?(ph.results.length>1?compareTable(ph.results):ph.results.map(resultCards).join('')):''}
-  <div class="gallery" id="gallery">${r?r.frames.map(f=>`<a href="/out/${encodeURIComponent(stem)}/index.html#${f}" target="_blank"><img loading="lazy" src="/out/${encodeURIComponent(stem)}/frames/${f}.svg?${Date.now()}"></a>`).join(''):'<div class="hx">Press <kbd>b</kbd> to render shareable 1600×900 frames.</div>'}</div>`}
+  <div class="gallery" id="gallery">${r?r.frames.map(f=>`<a href="/out/${encodeURIComponent(stem)}/index.html#${f}" title="open this frame in the report of the capture" target="_blank"><img loading="lazy" src="/out/${encodeURIComponent(stem)}/frames/${f}.svg?${Date.now()}"></a>`).join(''):'<div class="hx">Press <kbd>b</kbd> to render shareable 1600×900 frames.</div>'}</div>`}
 function openReport(){const c=caps[ci];if(c)window.open(`/out/${encodeURIComponent(c.name.replace(/\.jsonl$/,''))}/index.html`)}
 const RESULT_CARDS=[['decode_tok_s','decode tok/s'],['ttft_ms','time to first token, ms'],['prefill_tok_s','prefill tok/s'],
   ['j_per_token','J per token'],['host_cpu_ms_per_token','host CPU ms per token'],['weights_gb_s_modeled','weight reads GB/s (modeled)'],
@@ -223,7 +228,7 @@ function xSet(side,i){const n=xrays[i]&&xrays[i].name;if(!n)return;if(side==='b'
 async function loadXray(){const d=await api('/api/xray');if(d.error)return toast(d.error);xrayDir=d.dir;setXrays(d.files,xrays[xi]?.name)}
 // A new receipt moves the others in the list. The picked one is known by its name, or BEFORE and AFTER get another file.
 function setXrays(files,name){xrays=files;xi=files.findIndex(f=>f.name===name);renderXrays()}
-function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" role="button" tabindex="0" onclick="xi=${i};renderXrays();showXray()">
+function renderXrays(){$('#xrays').innerHTML=xrays.length?xrays.map((f,i)=>`<div class="cap ${i===xi?'sel':''}" title="open this receipt, as coreglass xray does" role="button" tabindex="0" onclick="xi=${i};renderXrays();showXray()">
   <div class="cn">${esc(f.name)}</div><div class="cm">${esc(f.when)} · ${(f.bytes/1024).toFixed(1)} KiB</div>
   <div>${xb===f.name?'<span class="tag hot">BEFORE</span>':''}${xa===f.name?'<span class="tag hot">AFTER</span>':''}</div></div>`).join('')
   :`<div class="hx">Drop receipts into<br><code>${esc(xrayDir)}</code><br>or ingest a path:</div>`;
@@ -282,7 +287,8 @@ function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));
-  return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))}
+  return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))
+    +(ks.length>500?`<div class="hx">${ks.length-500} more kernels are not shown. coreglass xray --json has them all</div>`:'')}
 const toolTags=r=>`<div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>`;
 const withUnit=(v,unit)=>v===null||v===undefined?'–':esc(v+unit);
 const srcCell=s=>s?`<span title="${esc(s)}">${esc(String(s).split('/').pop())}</span>`:'';
@@ -314,7 +320,7 @@ const key=(()=>{const m=location.hash.match(/key=([\w-]+)/);if(m){sessionStorage
 async function keyed(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'X-Coreglass-Key':key},body:body?JSON.stringify(body):undefined}).catch(()=>null);
   const j=r?await r.json().catch(()=>({error:'HTTP '+r.status})):{error:GONE,gone:true};if(j.error)toast(j.error);return j}
 async function loadTools(){const m=await api('/api/tools');if(m.error)return $('#tools').innerHTML=whyNot(m.error);menu=m;
-  $('#screens').innerHTML=menu.screens.map((s,i)=>`<div class="cap" data-screen="${esc(s.id)}" role="button" tabindex="0" onclick="showScreen(${i})"><div class="cn">${esc(s.title)}</div><div class="cm">${esc(s.about)}</div></div>`).join('');
+  $('#screens').innerHTML=menu.screens.map((s,i)=>`<div class="cap" data-screen="${esc(s.id)}" title="open the forms of this screen" role="button" tabindex="0" onclick="showScreen(${i})"><div class="cn">${esc(s.title)}</div><div class="cm">${esc(s.about)}</div></div>`).join('');
   $('#files').innerHTML=menu.files.map(f=>`<option value="${esc(f)}">`).join('');renderTools()}
 function renderTools(){if(!menu)return;const w=$('#toolq').value.trim().toLowerCase();
   $('#tools').innerHTML=menu.groups.map((g,i)=>{const hits=g.commands.map((c,j)=>[c,j]).filter(([c])=>!w||`${c.command} ${c.help} ${c.fields.map(f=>f.name).join(' ')}`.toLowerCase().includes(w));
@@ -381,7 +387,7 @@ async function loadHawkeye(){const d=await api('/api/hawkeye');hk=d.error?null:d
 function hkMatrix(){if(!hk)return;hki=-1;hkc=null;renderHawkeyes();return showHawkeye()}
 function renderHawkeyes(){$('#hawkeyes').innerHTML=hk&&hk.chips.length?hk.chips.map((c,i)=>{
   const cells=hk.cells[c.id]||{}, n=Object.keys(cells).length, bad=Object.values(cells).filter(x=>x.problems&&x.problems.length).length;
-  return `<div class="cap ${i===hki?'sel':''}" role="button" tabindex="0" onclick="hki=${i};hkc=null;renderHawkeyes();showHawkeye()">
+  return `<div class="cap ${i===hki?'sel':''}" title="show the strategies of this chip" role="button" tabindex="0" onclick="hki=${i};hkc=null;renderHawkeyes();showHawkeye()">
   <div class="cn">${esc(c.id)}</div><div class="cm">${esc(c.name)}</div>
   <div><span class="tag">${n} cells</span>${bad?`<span class="tag hot">${bad} problems</span>`:''}</div></div>`}).join('')
   :'<div class="hx">Hawkeye matrix unavailable.</div>'}
@@ -414,7 +420,7 @@ async function showHawkeye(){const s=$('#stage');if(!hk)return;if(st.mode!=='idl
 function hkMatrixTable(){return `<div class="tw"><table><tr><th>chip \\ strategy</th>${hk.strategies.map(st2=>`<th>${esc(st2.id)}</th>`).join('')}</tr>
   ${hk.chips.map((c,i)=>`<tr><td>${esc(c.id)}</td>${hk.strategies.map((st2,j)=>{const cell=(hk.cells[c.id]||{})[st2.id];
     if(!cell)return'<td>–</td>';const bad=cell.problems&&cell.problems.length;
-    return `<td class="${bad?'hot':''}" style="cursor:pointer" role="button" tabindex="0" onclick="hkc={chip:hk.chips[${i}].id,strategy:hk.strategies[${j}].id};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
+    return `<td class="${bad?'hot':''}" style="cursor:pointer" title="show the kernels and the check of this cell, as coreglass hawkeye show does" role="button" tabindex="0" onclick="hkc={chip:hk.chips[${i}].id,strategy:hk.strategies[${j}].id};showHawkeye()">${esc(cell.status)}${bad?' !':''}</td>`}).join('')}</tr>`).join('')}</table></div>`}
 async function hawkeyeCheck(){const p=$('#hkpath')?.value?.trim();if(!hkc)return;if(!p)return toast('type the path of a receipt first');
   const r=await post(`/api/hawkeye/check?chip=${encodeURIComponent(hkc.chip)}&strategy=${encodeURIComponent(hkc.strategy)}&path=${encodeURIComponent(p)}`);
   const el=$('#hkresult');if(!el)return;if(r.error){el.innerHTML=`<div class="why">${esc(r.error)}</div>`;return}
@@ -452,7 +458,7 @@ document.addEventListener('keydown',e=>{
   else if(k==='l')live();else if(k==='r')run();else if(k==='m')mark();else if(k==='t')toggleTheme();else if(k==='h')loadHosts();
   else if(k==='x')loadXray();else if(k==='k')loadHawkeye().then(hkMatrix);
   else if(k==='f')$('.screen')?.requestFullscreen();else if(k==='b')buildFrames();else if(k==='Enter')replay();
-  else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();
+  else if(k===' '){e.preventDefault();pick()}else if(k==='c')compareNow();else if(k==='j')exportText('json');else if(k==='d')exportText('md');
   else if(k==='ArrowDown'){e.preventDefault();pickCap(ci+1)}else if(k==='ArrowUp'){e.preventDefault();pickCap(ci-1)}});
 if(sessionStorage.cgSplash||matchMedia('(prefers-reduced-motion: reduce)').matches)$('#splash').classList.add('gone');
 else{sessionStorage.cgSplash=1;setTimeout(()=>$('#splash').classList.add('gone'),1700)}

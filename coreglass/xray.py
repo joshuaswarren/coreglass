@@ -5749,6 +5749,9 @@ def load_report(path):
     except (OSError, ValueError):  # ValueError: no JSON, or bytes that are no text. `ingest` names such a file as skipped
         d = None
     if isinstance(d, dict) and d.get("schema") == REPORT_SCHEMA:
+        if not isinstance(d.get("attribution"), list):  # cut or edited: say so here, not as a KeyError where it is read
+            raise SystemExit(f"{p}: a saved xray report without its attribution rows "
+                             f"(`coreglass xray --validate {p}` checks it)")
         return d
     return ingest([p])
 

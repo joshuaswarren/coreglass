@@ -117,6 +117,21 @@ class MeasuredOnM1(unittest.TestCase):
         self.assertEqual(len(details), 5)
         self.assertIn("products of both signs overflow, which gives 0", details[0])
 
+    def test_a_sum_in_the_middle_of_two_fp16_numbers_may_be_either(self):
+        rows = verdicts(abp.check(self.doc))
+        self.assertEqual((rows["-1024, -1024, -1", 16], rows["-1024, -1024, -1", 20]), ("exact", "overflow"))
+        for out, kind in ((-2050, "exact"), (-2048, "exact"), (-2052, "unexplained"), (-2046, "unexplained")):
+            self.assertEqual(verdicts(abp.check(receipt(case([-1024, -1024, -1], [1, 1, 1], [(16, out)]))))["c", 16], kind)
+
+    def test_a_product_under_two_steps_may_be_dropped(self):
+        """1.125 steps of 2^-16. An M1 and an M2 Max drop it: the exponents of its factors add up to -17."""
+        def verdict(factor, out):
+            return verdicts(abp.check(receipt(case([factor], [1.5 * 2.0 ** -9], [(16, out)]))))["c", 16]
+
+        self.assertEqual(verdict(1.5 * 2.0 ** -8, 0), "rounded")
+        self.assertEqual(verdict(-1.5 * 2.0 ** -8, 0), "rounded")
+        self.assertEqual(verdict(1.5 * 2.0 ** -7, 0), "unexplained")  # 2.25 steps
+
     def test_a_0_without_overflow_on_both_sides_stays_unexplained(self):
         self.assertEqual(kinds(abp.check(receipt(case([2048, 1], [1, 1], [(20, 0), (4, 2048)])))), ["unexplained"])
 

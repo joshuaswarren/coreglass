@@ -59,6 +59,7 @@ It opens in its own window and drives everything from the keyboard.
 | `↑` `↓` then `enter` | pick a capture and replay it |
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
+| `e` / `j` / `d` | export the open view as an image / as JSON / as Markdown |
 | `t` | switch between the synthwave look and your current Omarchy theme |
 | `/` | find a command or option under **Tools** |
 
@@ -73,6 +74,12 @@ frees the machine that it reserved. The button then reads **Kill**, which ends t
 Captures and frames live in `~/.local/share/coreglass/`.
 `coreglass app --no-window --port 8777` serves the app to a browser instead. Open the address that it prints: the key after
 the `#` allows that window to run commands. Other users of the machine do not have the key.
+
+**Save output** under the result of a command writes what the command printed to a file, as `> FILE` does in a shell. The
+next form offers that file, so the JSON of `tco` goes into `tco-diff`. **JSON** and **Markdown** in the header write the
+open receipt or diff as `xray` prints it, and open the files of a comparison or of a capture with frames. When a command
+ends badly the page names the signal or the traceback, and a probe, live view or replay that fails keeps its reason and
+its log on the page.
 
 ## Quick start
 
@@ -1060,7 +1067,8 @@ ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional b
 | `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
 
 A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
-is not documented, so the command accepts the step on either side. On another chip than the M4 and M1, `ignored` and
+is not documented, so the command accepts the step on either side, and 0 for a product under two steps. An M1 and an M2 Max
+drop some of those. A sum in the middle of two fp16 numbers may be either: the two chips round it away from zero. On another chip than the M4 and M1, `ignored` and
 `unexplained` can also mean that its accumulator has other limits.
 
 It exits `1` on a finding and `2` on bad input.
@@ -1236,6 +1244,46 @@ longer works, and the export looks smaller than pruning made it. It reads header
 - `undeclared`: the tensors are there but the config says 0.
 - MODEL is a safetensors directory or a GGUF file. A model with missing shards is refused, because a missing head would
   prove nothing. That the head is present does not show that it works.
+
+Two more questions about the head of a GGUF file (Workbook #338). Both are in the app on the **MTP head** screen.
+
+`coreglass mtp-audit MODEL.gguf --url URL` tells whether the head of a local file is the one that is published at URL now,
+without a download and without hashing the file. It reads the published file with HTTP Range requests: the header, and
+the first 64 KiB of 8 tensors of the head block (`blk.40.*` in Qwen4-35B-A3B). All requests together get 1 second
+(`--budget-s`); when that is over the command stops with exit `2` and says how far it came.
+
+- The fingerprint covers the names, types and shapes of all head tensors and the sampled bytes. `stale`: the local head
+  has another fingerprint, and the finding names the tensors that differ. Bytes outside the samples are not read, so
+  equal fingerprints do not prove equal files.
+- Without MODEL, URL is the model: the checks above run on its header, and the fingerprint is printed. `--expect HEX`
+  makes another fingerprint a finding (`fingerprint`), from a local file or from URL. `--fingerprint` prints it for a
+  local file.
+- `--block N` names the head block when its tensors are not called `nextn` or `mtp`. `--samples` and `--sample-kib`
+  change what is sampled; two fingerprints compare only when both were made with the same values.
+- A file in parts (`-00001-of-00002.gguf`) is read part by part, from the server as from disk. A server that does not
+  answer Range requests with 206 is refused, so the file is never downloaded.
+
+`coreglass mtp-audit MODEL.gguf --server-cmd 'llama-server -m MODEL.gguf --cpu-moe --spec-type draft-mtp'` checks a
+llama-server command line against the head. The command does not run: the result is modeled from the options, by what
+llama.cpp documents in `docs/speculative.md` and what
+[discussion #33910](https://github.com/ggml-org/llama.cpp/discussions/33910) found for build b13024. The rules for the order
+of options, for variables and for types come from the source of that build.
+
+- `mtp-skipped`: the file has a head and the command has no `--spec-type draft-mtp`, so the server does not draft with
+  it.
+- `cpu-mtp`: `--cpu-moe`, `--n-cpu-moe N` or an `-ot` override keeps tensors of the head on the CPU while the head
+  drafts. `--cpu-moe` names no block, so it takes the head's experts too; `--n-cpu-moe N` does when N is past the head
+  block. The first override that matches a tensor wins, so `-ot 'blk\.40\.ffn_\w+=CUDA0'` helps only in front of
+  `--cpu-moe`. `--n-cpu-ffn N` does to the dense FFN tensors of a head what `--n-cpu-moe N` does to experts. With
+  `-md FILE` or `--spec-draft-hf REPO` the draft file is what drafts, and `--spec-draft-cpu-moe` is the option that is
+  flagged.
+- `mtp-missing`: the command asks for `draft-mtp`, the file has no head and no draft file is named. With `-hf` there is
+  a note instead, also for a file with a head: llama-server drafts with a head file of the repository when there is one.
+- Variables in front of the command (`LLAMA_ARG_CPU_MOE=1 llama-server ...`) count, and llama-server reads them before all
+  options: no `-ot` comes ahead of `LLAMA_ARG_CPU_MOE`. Variables that are set elsewhere are not seen.
+- Each `--spec-type` adds to the ones before it, and `--spec-default` adds `ngram-mod`, which is not the MTP head. With
+  `-md FILE` and no type, llama-server takes the type from that file, so the result is `unknown`.
+- The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes.
 
 ## Output
 
