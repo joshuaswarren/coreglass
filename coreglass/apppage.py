@@ -224,8 +224,9 @@ async function showXray(){const f=xrays[xi],s=$('#stage');if(!f||st.mode!=='idle
   ${xb&&xa?`<button class="primary" onclick="diffXray()">Diff ${esc(xb)} → ${esc(xa)}</button><input id="xgate" placeholder="ci-gate %" style="width:7em"><input id="xcgate" placeholder="counter-gate %" style="width:9em">`:''}</div>
   ${reportTables(r)}`}
 // The two gates of `xray --diff`: --ci-gate judges times and rates, --counter-gate registers, spills and occupancy per kernel.
-function xGates(){const g=$('#xgate')?.value.trim(),c=$('#xcgate')?.value.trim();
-  return (g?'&gate='+encodeURIComponent(g):'')+(c?'&counter_gate='+encodeURIComponent(c):'')}
+let xgates='';  // the boxes are gone once the diff is on the page, and its export needs the same gates
+function xGates(){if($('#xgate')){const g=$('#xgate').value.trim(),c=$('#xcgate').value.trim();
+  xgates=(g?'&gate='+encodeURIComponent(g):'')+(c?'&counter_gate='+encodeURIComponent(c):'')}return xgates}
 async function diffXray(){if(!xb||!xa)return;
   const u=`/api/xray/diff?before=${encodeURIComponent(xb)}&after=${encodeURIComponent(xa)}`+xGates();
   const d=await api(u);if(d.error)return toast(d.error);const s=$('#stage');screenKey='xdiff';
