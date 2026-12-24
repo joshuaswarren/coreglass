@@ -8,6 +8,7 @@ from pathlib import Path
 from . import model_stats
 
 SCHEMA = "coreglass/roofline/v1"
+DEFAULT_CONTEXT = 8192
 _PROFILES = Path(__file__).with_name("profiles")
 
 
@@ -88,18 +89,19 @@ def describe_model(report):
     profile = report["profile"]
     precision = profile.get("tensor_gemm_dtype")
     calibration = f"{precision} calibration" if precision else "calibration precision not specified"
+    window = " beyond the sliding windows" if any("window" in b for b in model.get("kv_banks") or []) else ""
     headline = (f"{profile['name']} ({calibration}) on {model.get('model') or Path(model['file']).name}: "
                 f"decode {decode['bound']} limit, {decode['tps_ceiling']:.4g} tok/s ceiling; "
                 f"prefill@{report['context']} {prefill['bound']} limit, {prefill['tps_ceiling']:.4g} tok/s")
     lines = [headline, f"{model['weight_bytes'] / 1e9:.3g} GB weights, {model['per_token_bytes'] / 1e9:.3g} GB/token"
-             + (f", KV {kv / 1e3:.4g} KB/token" if kv is not None else "")]
+             + (f", KV {kv / 1e3:.4g} KB/token{window}" if kv is not None else "")]
     if loop:
         lines.append(f"{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token")
     lines += [f"assumption: {line}" for line in model.get("assumptions") or []]
     return "\n".join(lines + [f"unmodeled: {line}" for line in model.get("unmodeled") or []])
 
 
-def model_bounds(profile, stats, context=8192):
+def model_bounds(profile, stats, context=DEFAULT_CONTEXT):
     """Roofline bounds derived from a model header, without a GPU.
 
     ``stats`` is a ``coreglass/model-stats/v1`` report (see model_stats.py):

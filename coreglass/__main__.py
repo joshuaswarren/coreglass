@@ -402,7 +402,7 @@ def _preflight_cmd(args):
     status = 0
     try:
         if args.command == "roofline":
-            context_given = args.context != args.parser.get_default("context")
+            context_given = args.context is not None
             if args.list:
                 if context_given or any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages,
                                                                 args.emit, args.model)):
@@ -416,7 +416,7 @@ def _preflight_cmd(args):
                 if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages)):
                     args.parser.error("--model replaces --flops/--bytes/--measured-ms/--stages")
                 stats = model_stats.model_stats(args.model)
-                report = roofline.model_bounds(profile, stats, context=args.context)
+                report = roofline.model_bounds(profile, stats, context=args.context if context_given else roofline.DEFAULT_CONTEXT)
                 message = roofline.describe_model(report)
             else:
                 if context_given:
@@ -1524,8 +1524,8 @@ def build_parser():
     roof.add_argument("--model", type=Path, help="GGUF file, safetensors model directory, GLM-5 config.json or "
                                                 "hf:OWNER/NAME for its config.json: derive the "
                                                 "decode/prefill memory-roofline from its header (zero-GPU)")
-    roof.add_argument("--context", type=int, default=8192,
-                      help="prompt length for the prefill bound and KV table (default %(default)s)")
+    roof.add_argument("--context", type=int,
+                      help=f"prompt length for the prefill bound and KV table (default {roofline.DEFAULT_CONTEXT})")
 
     ptx = sub.add_parser("verify-ptx", help="gate PTX on barriers, WGMMA ordering and spill risks; exit 1 on findings")
     ptx.add_argument("path", type=Path, help="PTX assembly with one or more .entry kernels")

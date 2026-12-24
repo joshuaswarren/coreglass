@@ -151,6 +151,7 @@ class Screens(unittest.TestCase):
         cards = [(c["command"], c["fields"]) for c in self.screens.get("model", [])]
         self.assertEqual(cards, [("roofline", ["--model", "--gpu", "--context"]),
                                  ("roofline", ["--gpu", "--flops", "--bytes", "--stages", "--measured-ms"]),
+                                 ("roofline", ["--list", "--json"]),
                                  ("xray", ["--context-meter", "--context", "--memory-gb"])])
 
     def test_the_k_slab_screen_is_there_when_xray_reads_a_k_slab_result(self):

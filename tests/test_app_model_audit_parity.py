@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -11,8 +12,12 @@ from pathlib import Path
 import test_gui_parity as gui
 import test_requant_audit as requant
 from test_app_cli_runs import GGUF
+from test_app_output import job, needs_node, page, shown, words
 from test_app_xray_cost import KSLAB
 from test_attunekv_integration import XrayReadsAMeasuredHandoff
+from test_model_kinds import bounds, meters
+
+from coreglass import roofline
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -103,3 +108,58 @@ class ModelAuditParity(unittest.TestCase):
         self.assertEqual((report["schema"], report["prov"]), ("coreglass/model-roofline/v1", "modeled"))
         self.assertTrue(report["decode"])
         self.assertTrue(report["prefill"])
+
+    def test_editable_calibration_path_and_list_work_through_the_runner(self):
+        with gui.served() as (app, port):
+            app.tools.folder.mkdir(parents=True, exist_ok=True)
+            (app.tools.folder / "local chip.json").write_text(json.dumps(
+                {"name": "Custom device", "F": 2e12, "BW": 1e11, "tau_graph": 0.001}))
+            by_key = self.matched(app, port, "roofline", {"--list": True, "--json": True}, ["--list", "--json"], 0)
+            self.assertEqual(set(by_key), set(roofline.profiles()))
+            self.assertEqual({p["vendor"] for p in by_key.values()}, {"amd", "apple", "intel", "nvidia"})
+            report = self.matched(app, port, "roofline",
+                                  {"--gpu": "local chip.json", "--flops": "1e9", "--bytes": "1e8",
+                                   "--stages": "2", "--measured-ms": "3", "--json": True},
+                                  ["--profile", "local chip.json", "--flops", "1e9", "--bytes", "1e8",
+                                   "--stages", "2", "--measured-ms", "3", "--json"], 0)
+            self.assertEqual((report["profile"]["name"], report["bound"], report["floor_ms"]), ("Custom device", "launch", 2))
+            self.assertEqual(report["speedup_ceiling"], 1.5)
+            for form, reason in (({"--list": True}, "--list takes only --json"),
+                                 ({"--gpu": "b60", "--flops": "1e12", "--bytes": "1e9"}, "--context only applies to --model")):
+                with self.subTest(form=form):
+                    given = {**form, "--context": "8192"}
+                    status, started = gui.call(port, "/api/tools/run", {"command": "roofline", "values": given},
+                                               {"X-Coreglass-Key": app.key})
+                    self.assertEqual(status, 200)
+                    done = self.finish(app, started["id"])
+                    self.assertEqual(done["code"], 2)
+                    self.assertIn(reason, done["errors"])
+
+
+@needs_node
+class RooflineBrowser(unittest.TestCase):
+    def test_model_and_kernel_cards_suggest_every_profile_without_restricting_the_input(self):
+        with gui.served() as (_, port):
+            _, catalog = gui.call(port, "/api/tools")
+        markup = page(f"""
+            menu={json.dumps(catalog)};
+            showScreen(menu.screens.findIndex(s=>s.id==='model'));
+            return find('#stage').innerHTML;
+        """)
+        selectors = re.findall(r'<input list="([^"]+)" data-f="--gpu"', markup)
+        # The two primary fields and the list card's advanced --gpu alternative.
+        self.assertEqual(len(set(selectors)), 3)
+        for selector in selectors:
+            (items,) = re.findall(rf'<datalist id="{re.escape(selector)}">(.*?)</datalist>', markup)
+            self.assertEqual(re.findall(r'<option value="([^"]+)">', items), roofline.profiles())
+        list_card = next(card for card in markup.split("</form>") if "Bundled roofline calibrations" in card)
+        self.assertIn('data-f="--list" checked', list_card)
+
+    def test_bounded_cache_is_not_mislabeled_as_uncaptured(self):
+        model = next(r for r in bounds() if r["model"]["kv_bytes_per_token"] == 0)
+        meter = next(r for r in meters() if r["kv_bytes_per_token"] == 0)
+        a, b = (words(text) for text in shown(job(command="roofline", json=model), job(command="xray", json=meter)))
+        self.assertIn("0 KB KV cache that a token adds beyond the sliding windows", a)
+        self.assertIn("KV cache by context", a)
+        self.assertIn("KV cache, bounded by the listed windows", b)
+        self.assertIn("last 128 tokens", b)

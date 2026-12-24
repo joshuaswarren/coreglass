@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from coreglass import roofline
+from test_app_output import printed
 
 
 class Roofline(unittest.TestCase):
@@ -69,6 +70,14 @@ class Roofline(unittest.TestCase):
         ):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"^{field}"):
                 call()
+
+    def test_explicit_context_is_not_ignored_when_it_equals_the_model_default(self):
+        for other in (("--list",), ("--gpu", "b60", "--flops", "1e12", "--bytes", "1e9")):
+            with self.subTest(other=other):
+                code, _, error = printed("roofline", *other, "--context", "8192")
+                self.assertEqual(code, 2)
+                self.assertIn("--list takes only --json" if other[0] == "--list" else "--context only applies to --model",
+                              error)
 
     def test_model_bounds_units(self):
         stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 9e9,

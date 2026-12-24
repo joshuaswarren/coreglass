@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import roofline
+
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
@@ -201,8 +203,16 @@ def catalog(parser):
     menu = [(group, [n for n in names if n in have]) for group, names in GROUPS.items()]
     menu.append(("Other", [n for n in have if n not in grouped]))
     return [{"group": group, "commands": [{"command": n, "help": about.get(n, ""), "stdin": n in READS_STDIN,
-                                           "fields": [field(k, a, _others(have[n], a)) for k, a in options(have[n]).items()]} for n in names]}
+                                           "fields": list(_fields(n, have[n]))} for n in names]}
             for group, names in menu if names]
+
+
+def _fields(command, parser):
+    for name, action in options(parser).items():
+        spec = field(name, action, _others(parser, action))
+        if command == "roofline" and name == "--gpu":
+            spec["suggestions"] = roofline.profiles()  # a calibration file is also a valid value
+        yield spec
 
 
 def _others(parser, action):
