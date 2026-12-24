@@ -18,7 +18,7 @@ import test_requant_audit as tra
 from coreglass import app_checks, app_screens, app_tools, attn_grad, batch_parity, requant_audit
 from coreglass.__main__ import build_parser
 
-COMMANDS = ["attn-grad", "batch-parity", "requant-audit"]
+COMMANDS = ["attn-grad", "batch-parity", "b-sweep", "requant-audit"]
 BAD = "<img src=x onerror=alert(1)>"
 BROKEN = ("NaN", "undefined", "Infinity", "null", "[object")
 
