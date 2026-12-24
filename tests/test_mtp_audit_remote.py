@@ -687,6 +687,28 @@ class AppTest(Case):
         self.assertIn("what the draft file asks for, which was not read: d.gguf", unread)
         self.assertNotIn("no MTP head", unread)
 
+    def test_a_partly_unknown_parent_size_says_no_size_on_both_sides(self):
+        """A parent of unknown bytes gives one None ratio while the other stays
+        measurable (a falsy parent byte count). The CLI used to drop the whole
+        'size against the parent' line, losing the measurable half; the page
+        renders each cell on its own ('no size' for the missing one). Both
+        sides now agree per value."""
+        report = json.loads(json.dumps(examples()[2]))
+        report["size"] = {"ratio": None, "ratio_without_mtp": None}
+        self.assertIn("size against the parent: no size, and no size with MTP left out on both sides",
+                      mtp_audit.describe(report))
+        (page,) = gui.rendered([report])
+        self.assertIn("no size", page)
+
+        mixed = json.loads(json.dumps(examples()[2]))
+        mixed["size"] = {"ratio": 0.5, "ratio_without_mtp": None}
+        text = mtp_audit.describe(mixed)
+        self.assertIn("size against the parent: 50.0%, and no size with MTP left out on both sides", text)
+        (mixed_page,) = gui.rendered([mixed])
+        self.assertIn("50.0%", mixed_page)
+        self.assertIn("no size", mixed_page)
+        self.assertNotIn("no size", mtp_audit.describe(examples()[2]))
+
     def test_the_card_runs_the_command_and_gets_its_report(self):
         """Through the app as a user does it: the form of the card, the command as its own process, the JSON back."""
         card = next(c for c in app_mtp.SCREENS[0]["cards"] if "--server-cmd" in c["fields"])
