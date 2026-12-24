@@ -62,11 +62,21 @@ SCREENS = [
           "fields": ["--context-meter", "--context", "--memory-gb"]}]},
 ]
 JS = r"""
+function evalPercent(rate){
+  if(rate==null)return 'not measured';
+  const pct=100*rate;
+  // Match Python's .1% ties-to-even: only .25 and .75 can be exact halfway
+  // tenths in binary. toFixed already rounds .75 up to the even tenth.
+  return (pct%1===0.25?`${Math.trunc(pct)}.2`:pct.toFixed(1))+'%';
+}
 RENDER['coreglass/eval']=r=>{
   const c=r.output_cap;
   if(!c)return plainResult(r);
-  const rate=c.at_cap_rate==null?'not measured':(100*c.at_cap_rate).toFixed(1)+'%';
-  const cost=c.stop_success_tokens_mean==null?'not measured':`${c.stop_success_tokens_mean} tokens (mean)`;
+  const rate=evalPercent(c.at_cap_rate);
+  const samples=c.stop_cost_runs==null?'':`${c.stop_cost_runs} of ${c.stop_runs} stop runs measured`;
+  const cost=c.stop_success_tokens_mean==null
+    ?(samples?`not measured (${samples})`:'not measured')
+    :`${c.stop_success_tokens_mean} tokens (mean${samples?`; ${samples}`:''})`;
   return factTable('Output cap',[
     ['At-cap rate',`${rate} (${c.at_cap} of ${c.decided} classified; ${c.runs} total runs)`],
     ['Stop-at-success cost',cost],

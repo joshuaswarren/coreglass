@@ -254,6 +254,7 @@ def _output_cap(runs):
                 stop_tokens.append(result["gen_tokens"] + result["prompt_tokens"])
     return {"runs": len(runs), "decided": decided, "at_cap": at_cap,
             "at_cap_rate": at_cap / decided if decided else None, "stop_runs": stop,
+            "stop_cost_runs": len(stop_tokens),
             "stop_success_tokens_mean": round(sum(stop_tokens) / len(stop_tokens), 1)
             if stop_tokens else None}
 
@@ -422,9 +423,13 @@ def summary_lines(receipt):
     if cap is not None:
         rate = "not measured" if cap["at_cap_rate"] is None else f"{cap['at_cap_rate']:.1%}"
         line = f"output cap: at-cap {cap['at_cap']} of {cap['decided']} ({rate})"
-        if cap["stop_success_tokens_mean"] is not None:
-            line += (f", stop-at-success cost {cap['stop_success_tokens_mean']:g} tok mean "
-                     f"over {cap['stop_runs']} stop runs")
+        mean = cap["stop_success_tokens_mean"]
+        cost_runs = cap.get("stop_cost_runs")  # older receipts did not record the sample size
+        if mean is not None or cost_runs is not None:
+            cost = "not measured" if mean is None else f"{mean:.1f}".removesuffix(".0") + " tok mean"
+            line += f", stop-at-success cost {cost}"
+            if cost_runs is not None:
+                line += f" ({cost_runs} of {cap['stop_runs']} stop runs measured)"
         lines.append(line)
     context = receipt.get("context_integrity")
     if context is not None:
