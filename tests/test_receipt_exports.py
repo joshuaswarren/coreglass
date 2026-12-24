@@ -43,6 +43,12 @@ FILES = {
     "t.metallib": tmn._metallib([tmn._wrapped_module(b"plain llvm code")]),
     "k.ptx": b".version 8.0\n.target sm_90\n.address_size 64\n.visible .entry k() {\n ret;\n}\n",
     "k.metal": b"kernel void k(device float *a [[buffer(0)]]) { a[0] = 1; }\n",
+    "regs.log": (b"ptxas info    : Compiling entry function 'gemm' for 'sm_89'\n"
+                 b"ptxas info    : Function properties for gemm\n"
+                 b"ptxas info    : Used 168 registers, 0 bytes smem\n"
+                 b"ptxas info    : 24 bytes stack frame, 8 bytes spill stores, 12 bytes spill loads\n"),
+    "spec.json": {"schema": "coreglass/spec-tau/v1", "prov": "measured", "plain_tokens": 1200, "plain_ms": 6000,
+                  "rounds": [{"offered": 4, "accepted": 4, "verify_ms": 12, "samples": 40}]},
     "texts.txt": b"one\n",
     "case.json": tga.base_case(),
     "search.json": trt.PlacementTest.search(0.05, 0.004, **trt.PlacementTest.GEOMETRY),
@@ -76,6 +82,8 @@ RUNS = (
     ("locate-error", {"reference": "trace.json", "candidate": "other.json", "--fail-on-regression": True}, 3),
     ("metal-nax", {"path": "t.metallib"}, 0),
     ("msl-lint", {"path": "k.metal", "-D": ["N=4"]}, 0),
+    ("reg-pressure", {"path": "regs.log"}, 1),
+    ("spec-tau", {"path": "spec.json"}, 0),
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),

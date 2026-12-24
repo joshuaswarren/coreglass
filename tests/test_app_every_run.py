@@ -104,6 +104,8 @@ def files(folder):
         "forge-a.json": tfp.M2_MAX, "forge-b.json": tfp.M5_MAX, "budget.json": tab.TOKEN_FLIP,
         "seed.json": {"seed_hex": "11" * 32}, "profile.json": tka._PROFILE, "nothing.json": {"kernels": [], "rows": []},
         "signed.json": kernel_attest.attest(tka._PROFILE, bytes.fromhex("11" * 32)),
+        "spec.json": {"schema": "coreglass/spec-tau/v1", "prov": "measured", "plain_tokens": 1200, "plain_ms": 6000,
+                      "rounds": [{"offered": 4, "accepted": 4, "verify_ms": 12, "samples": 40}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -181,6 +183,7 @@ RUNS = (
               "--metric-regex": r" (\d+)", "--better": "lower", **EMIT}, 0),
     ("abab", {"--samples": "loads.json", "--json": True}, 0),
     ("abab", {"--negative-control": True}, 0),
+    ("abab", {"--selftest": True}, 0),
     ("spc", {"path": "spc.json", "--baseline": "8", **EMIT}, 1),
     ("spc", {"--negative-control": True}, 0),
     ("race-audit", {"paths": ["loads.json"], "--threshold": "0.5", "--flip-budget": "0.25", **EMIT}, 0),
@@ -207,6 +210,8 @@ RUNS = (
     ("comm-trace", {"traces": ["tb4=clean.ptx"], "--json": True}, 2),
     # Kernels
     ("verify-ptx", {"path": "clean.ptx", "--ptxas-log": "ptxas.log", **EMIT}, 1),
+    ("reg-pressure", {"path": "ptxas.log", **EMIT}, 1),
+    ("spec-tau", {"path": "spec.json", **EMIT}, 0),
     ("msl-lint", {"path": "k.metal", "--threads": "64", "-D": ["N=2"], **EMIT}, 0),
     ("msl-lint", {"path": "nothing.json"}, 2),
     ("metal-nax", {"path": "k.metallib", **EMIT}, 0),

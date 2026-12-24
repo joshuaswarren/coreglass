@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, repeatability, residual_census, roofline, sharpness, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
@@ -49,7 +49,9 @@ def _repeat_cmd(args, parser, tool):
     if args.emit and not Path(args.emit).parent.is_dir():
         parser.error(f"--emit: no directory {Path(args.emit).parent}")
     try:
-        if args.negative_control:
+        if getattr(args, "selftest", False):
+            report = repeatability.abab_selftest()
+        elif args.negative_control:
             report = repeatability.negative_control(tool)
         elif tool == "spc":
             if not args.path:
@@ -1589,6 +1591,9 @@ def build_parser():
                     help="limit per run (default 600)")
     ba.add_argument("--samples", metavar="SAMPLES.json",
                     help="summarize recorded ABAB pairs instead of running commands")
+    ba.add_argument("--selftest", action="store_true",
+                    help="planted-error selftest (Workbook #355): write regressions into an honest seeded run and "
+                         "check that abab and race-audit still catch each one; exit 1 on a miss")
     ra = sub.add_parser("race-audit", help="does B's win over A hold across loads? Wilson 95%% win-rate "
                                            "interval and flip budget over ABAB receipts (Workbook #295); "
                                            "exit 1 unless B stably wins")
@@ -2135,6 +2140,22 @@ def build_parser():
     ags.add_argument("path", type=Path, metavar="LOG", help="stderr of the compile, offline or in a Vulkan app")
     ags.add_argument("--expect", type=_positive_int, metavar="N",
                      help="how many shaders must be in the log; a refused shader prints no line")
+    rp = sub.add_parser("reg-pressure", help="arch-aware register-pressure lint of a compiler log "
+                                             "(AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs, RADV_DEBUG=shaderstats, "
+                                             "ptxas -v), no GPU needed (Workbook #356); exit 1 on findings")
+    rp.add_argument("path", type=Path, metavar="LOG",
+                    help="stderr of the compile or the cuobjdump/ptxas resource dump")
+    st = sub.add_parser("spec-tau", help="speculative-decode report stratified by realized acceptance tau: "
+                                         "which acceptance bands pay, and whether the pooled mean hides a "
+                                         "losing band (Workbook #355); exit 1 on findings")
+    st.add_argument("path", type=Path, metavar="RECEIPT.json",
+                    help="a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/verify_ms, plus "
+                         "plain_tokens/plain_ms of the no-draft baseline")
+    for p_ in (rp, st):
+        p_.add_argument("--json", action="store_true", help="print the JSON receipt")
+        p_.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    rp.set_defaults(fn=lambda a: _emit_report(a, rp, lambda: reg_pressure.inspect(a.path), reg_pressure.describe))
+    st.set_defaults(fn=lambda a: _emit_report(a, st, lambda: spec_tau.inspect(a.path), spec_tau.describe))
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")
     cmt.add_argument("traces", nargs="+", metavar="LINK=FILE",
