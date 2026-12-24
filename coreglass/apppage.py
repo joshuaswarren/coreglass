@@ -351,11 +351,12 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name])).join('')}</div></details>`:''}
   ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${esc(opt.stdin||'')}</textarea></label>`:''}
   <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
+// Spaces at either end can be part of a quoted CLI argument, including a filename.
 function values(i){const box=$('#card'+i),out={};for(const f of cards[i].fields){const els=[...box.querySelectorAll('[data-f]')].filter(e=>e.dataset.f===f.name),e=els[0];
     if(f.kind==='flag')out[f.name]=e.checked;
-    else if(f.count){const v=els.map(x=>x.value.trim());if(v.some(Boolean))out[f.name]=v.filter(Boolean)}
-    else if(f.many)out[f.name]=e.value.split('\n').map(s=>s.trim()).filter(Boolean);
-    else out[f.name]=e.value.trim()}
+    else if(f.count){const v=els.map(x=>x.value).filter(Boolean);if(v.length)out[f.name]=v}
+    else if(f.many)out[f.name]=e.value.split('\n').filter(Boolean);
+    else out[f.name]=e.value}
   return out}
 async function runCard(i){const c=cards[i],j=await keyed('/api/tools/run',{command:c.command,values:values(i),stdin:$(`#card${i} .stdin`)?.value||''});if(!j.error){c.job=j.id;showJob(i,j);if(cards[i]===c)showEnd(i)}}
 // A key can run a form whose end is out of sight. The state and the result are below the buttons, so bring those into view.

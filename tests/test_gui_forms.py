@@ -146,6 +146,21 @@ class Forms(unittest.TestCase):
         self.assertEqual(lost_on_the_page(build_parser()), [], "The form in coreglass/apppage.py has no working control for these options")
 
     @needs_node
+    def test_paths_keep_the_spaces_that_are_part_of_the_filename(self):
+        parser = build_parser()
+        model = " model.gguf "
+        receipts = [" before.json", "after.json "]
+        cases = [("roofline", {"--model": model, "--gpu": "gb10"}),
+                 ("xray", {"--diff": receipts}),
+                 ("eval", {"paths": [receipts[0], "", " ", receipts[1]]})]
+        answers = on_the_page(parser, cases)["answers"]
+        roofline, diff, evaluation = [parser.parse_args(app_tools.argv(parser, command, answer["values"]))
+                                      for (command, _), answer in zip(cases, answers)]
+        self.assertEqual(str(roofline.model), model)
+        self.assertEqual(diff.diff, receipts)
+        self.assertEqual(evaluation.paths, [receipts[0], " ", receipts[1]])
+
+    @needs_node
     def test_a_card_of_a_screen_has_every_option_of_its_command(self):
         page = on_the_page(build_parser(), [])
         options = {c["command"]: sorted(f["name"] for f in c["fields"]) for g in page["menu"]["groups"] for c in g["commands"]}
