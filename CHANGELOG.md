@@ -228,6 +228,9 @@
   number of samples in `hard-strata` that is too large.
 - `hard-strata`, `mtp-audit`, `budget-cdf` and the other commands with `--emit`
   that share their code refuse to print `Infinity` or `NaN`, which is not JSON.
+- The contamination audit raises a `ValueError` for more records than its
+  limit of 100,000. It audited the first ones, and a clean result said nothing
+  about the rest.
 - A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
   form was scrolled down could be an empty page in the app. Each view opens at
   its top now.
