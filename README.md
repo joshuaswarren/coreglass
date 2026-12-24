@@ -416,6 +416,8 @@ reads. Its first cycle keeps the whole KV cache. A later cycle reads that cache 
 path to a `config.json` works too, and `roofline --model` and `fused-pass model` take the same names. Other model types
 are refused: their shapes are not known from the config.
 
+For a GGUF model that `gguf-split` wrote in parts, name any one of them. All parts are read, and a missing one is an error.
+
 `--json` prints the report dict (`coreglass/xray-report/v2`: `attribution`, `headroom`, `timeline`, `compile`,
 `flags`, `skipped`, `evidence` — an anti-fabrication envelope of `observations` / `inferences` / `unknowns` /
 `limitations`: raw receipt facts, modeled rows, things the parser saw but cannot interpret (unmodeled GPU/ANE
@@ -532,6 +534,9 @@ coreglass guard spec-ctx report.json         # Workbook #217
 coreglass guard staging-reset receipt.json   # Workbook #218
 coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
+
+A guard exits 0 when it is clean, 1 on a finding, and 2 when it cannot judge: a file that it cannot read, a receipt without
+the fields that it checks, or folders without a source file.
 
 - `guard recompiles` is the torch.compile integer-attribute recompile-storm detector. On `.py` source it
   flags `self.<attr> <cmp> <int>` inside `torch.compile`'d functions and `nn.Module` methods — dynamo

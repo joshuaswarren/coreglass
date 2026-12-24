@@ -262,6 +262,9 @@ def inspect(path=None):
         header = gguf_header(path)
         header_bits = {"file": str(path), "tensors": len(header["tensors"]),
                        "metadata_keys": len(header["metadata"])}
+        number, count = (header["metadata"].get(f"split.{k}") for k in ("no", "count"))
+        if type(number) is int and type(count) is int and count > 1:
+            header_bits["part"] = [number + 1, count]
         findings.extend(_qat_metadata(header))
         findings.extend(_nvfp4_embed_scale(header))
     return {"schema": SCHEMA, "file": str(path) if path else None, "header": header_bits,

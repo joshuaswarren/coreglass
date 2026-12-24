@@ -389,8 +389,10 @@ def _preflight_cmd(args):
     status = 0
     try:
         if args.command == "roofline":
+            context_given = args.context != args.parser.get_default("context")
             if args.list:
-                if any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages, args.emit)):
+                if context_given or any(v is not None for v in (args.flops, args.bytes, args.measured_ms, args.stages,
+                                                                args.emit, args.model)):
                     args.parser.error("--list takes only --json")
                 devices = {k: roofline.load_profile(k) for k in roofline.profiles()}
                 print(json.dumps(devices, indent=1) if args.json else
@@ -418,11 +420,13 @@ def _preflight_cmd(args):
                               gb, ptb, kv_s))
                 if loop := stats.get("loop"):
                     message += f"\n{loop['stored_layers']} stored layers, {loop['layer_passes']} layer passes for each token"
-                for line in stats.get("assumptions", []):
+                for line in report["model"].get("assumptions", []):
                     message += "\nassumption: " + line
-                for line in stats.get("unmodeled", []):
+                for line in report["model"].get("unmodeled", []):
                     message += "\nunmodeled: " + line
             else:
+                if context_given:
+                    args.parser.error("--context only applies to --model")
                 report = roofline.calculate(profile, args.flops, args.bytes, stages=args.stages,
                                             measured_ms=args.measured_ms)
                 chip = report["profile"]["name"]
@@ -459,7 +463,12 @@ def _preflight_cmd(args):
             lines = [f"{f.get('rule')}: {f['detail']}" for f in report["findings"]]
             canary = report["rmsnorm_canary"]
             lines.insert(0, canary["detail"])
-            message = "\n".join(lines) or "inspect-gguf: clean"
+            if header := report["header"]:
+                part, parts = header.get("part", (1, 1))
+                lines.append(f"{Path(header['file']).name}: {header['tensors']} tensors, {header['metadata_keys']} metadata "
+                             f"keys, {len(report['findings']) or 'no'} finding{'' if len(report['findings']) == 1 else 's'}"
+                             + (f"; part {part} of {parts}, the other parts were not read" if parts > 1 else ""))
+            message = "\n".join(lines)
             status = 0 if report["ok"] else 1
         elif args.command == "kv-cert-probe":
             report = kv_cert_probe.inspect(args.path)
@@ -566,7 +575,7 @@ def _preflight_cmd(args):
                 message = payload
         print(message)
     except (OSError, ValueError, OverflowError, RecursionError, model_stats.StatsError, gguf_inspect.InspectError,
-            float_audit.AuditError) as exc:  # RecursionError: JSON that is nested too deep to read
+            float_audit.AuditError, weights_audit.AuditError) as exc:  # RecursionError: JSON that is nested too deep to read
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -814,12 +823,46 @@ def _race_parsers(sub):
 
 _GUARD_JSON = "print the verdict and the findings as JSON"
 OBJECT_GUARDS = {"vulkan-ts", "gdn-split", "spark-sync", "affine-scale"}  # they read one JSON object. The others also take a list
+# Without one of these there is nothing to judge, and these guards said "clean". The others report it as a finding.
+GUARD_READS = {"dflash-copy": {"events"}, "moe-war": {"events"}, "vulkan-ts": {"query_pool_size", "queries", "timestamps"}}
 _HAWKEYE_CHIP = f"chip of the cell: {', '.join(hawkeye.chip_ids())}"
 _HAWKEYE_STRATEGY = f"strategy of the cell: {', '.join(hawkeye.strategy_ids())}"
 
 
+def _sources(paths, suffixes, parser):
+    """The files to scan: each file that is named, and those with one of `suffixes` in each folder."""
+    found = []
+    for p in map(Path, paths):
+        if p.is_dir():
+            found += [f for f in sorted(p.rglob("*")) if f.suffix in suffixes]
+        elif p.is_file():
+            found.append(p)
+        else:
+            parser.error(f"no such file: {p}")
+    if not found:  # "clean" would say that something was checked
+        parser.error(f"nothing to check: no {', '.join(suffixes)} file in {', '.join(map(str, paths))}")
+    return found
+
+
 def _guard_cmd(args, parser):
-    """coreglass guard <check> — Workbook #75/#76 integrity guards."""
+    """coreglass guard <check>: exit 1 is a finding, and exit 2 is a file that the guard cannot judge."""
+    try:
+        findings = _guard_findings(args, parser)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        parser.error(f"{args.path if 'path' in args else ', '.join(args.paths)}: not what guard {args.guard_cmd} reads "
+                     f"({type(exc).__name__}: {exc})")
+    if args.json:
+        print(json.dumps({"kind": args.guard_cmd, "ok": not findings,
+                          "findings": findings}, indent=1))
+    elif findings:
+        for f in findings:
+            print(f"FAIL {f}")
+    else:
+        print(f"{args.guard_cmd}: clean")
+    raise SystemExit(1 if findings else 0)
+
+
+def _guard_findings(args, parser):
     findings = []
     if args.guard_cmd == "recompiles":
         code_objects = []
@@ -850,16 +893,7 @@ def _guard_cmd(args, parser):
                            for r in code_objects]}
             Path(args.emit).write_text(json.dumps(receipt, indent=1))
     elif args.guard_cmd == "ptx":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._PTX_SRC_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._PTX_SRC_EXT, parser)
         records = []
         for f in scanned:
             text = f.read_text(errors="replace")
@@ -897,50 +931,25 @@ def _guard_cmd(args, parser):
             samples = d
         else:
             samples = [mac_thermal.parse_probe(text)]
+        if not any(s.get(key) not in (None, []) for s in samples if isinstance(s, dict) for key in mac_thermal.EVIDENCE):
+            parser.error(f"{args.path}: nothing to check: no sample has {', '.join(mac_thermal.EVIDENCE)}")
         findings += mac_thermal.analyze(samples)
     elif args.guard_cmd == "sycl-prof":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._SYCL_SRC_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._SYCL_SRC_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.sycl_profiling_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
     elif args.guard_cmd == "cuda-barrier":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._CUDA_BARRIER_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._CUDA_BARRIER_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.cuda_barrier_lint(text, str(f)):
                 findings.append(f"{rec['file']}:{rec['line']} {rec['rule']}: "
                                 f"{rec['detail']}")
     elif args.guard_cmd == "nan":
-        scanned = []
-        for p in args.paths:
-            path = Path(p)
-            if path.is_dir():
-                scanned += [f for f in sorted(path.rglob("*"))
-                            if f.suffix in guards._NAN_KERNEL_EXT]
-            elif path.is_file():
-                scanned.append(path)
-            else:
-                parser.error(f"no such file: {p}")
+        scanned = _sources(args.paths, guards._NAN_KERNEL_EXT, parser)
         for f in scanned:
             text = f.read_text(errors="replace")
             for rec in guards.nan_static_guard(text, str(f)):
@@ -969,6 +978,8 @@ def _guard_cmd(args, parser):
         if not isinstance(d, dict) and (not isinstance(d, list) or args.guard_cmd in OBJECT_GUARDS):
             parser.error(f"{args.path}: expected a JSON object{'' if args.guard_cmd in OBJECT_GUARDS else ' or list'}, "
                          f"got {type(d).__name__}")
+        if isinstance(d, dict) and (keys := GUARD_READS.get(args.guard_cmd)) and not keys & d.keys():
+            parser.error(f"{args.path}: nothing to check: it has no {' or '.join(sorted(keys))}")
         if args.guard_cmd == "iso":
             _ok, reasons = guards.iso_token_guard(d)
         elif args.guard_cmd == "spec-cliff":
@@ -1019,15 +1030,7 @@ def _guard_cmd(args, parser):
         else:
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
-    if args.json:
-        print(json.dumps({"kind": args.guard_cmd, "ok": not findings,
-                          "findings": findings}, indent=1))
-    elif findings:
-        for f in findings:
-            print(f"FAIL {f}")
-    else:
-        print(f"{args.guard_cmd}: clean")
-    raise SystemExit(1 if findings else 0)
+    return findings
 
 
 def _parity_cmd(args, parser):
@@ -1035,10 +1038,10 @@ def _parity_cmd(args, parser):
     try:
         report = parity.logprob_parity(args.generator, args.trainer,
                                        tol_nats=args.tol_nats)
-    except (OSError, KeyError, ValueError) as e:
+    except (OSError, KeyError, TypeError, ValueError) as e:
         parser.error(f"{e}")
     if args.json:
-        print(json.dumps(report, indent=1))
+        print(json.dumps(parity.strict(report), indent=1, allow_nan=False))
     elif report["ok"]:
         print(f"{args.parity_cmd}: parity")
     else:
@@ -1149,29 +1152,37 @@ def _export_cmd(args):
     print("\n".join(f"{k} {v}" for k, v in written.items()))
 
 
+def _parsed(kind, text):
+    """argparse would name the Python function that failed, not what it wanted."""
+    try:
+        return kind(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid {kind.__name__} value: {text!r}") from None
+
+
 def _positive_int(text):
-    n = int(text)
+    n = _parsed(int, text)
     if n < 1:
         raise argparse.ArgumentTypeError("must be >= 1")
     return n
 
 
 def _non_negative_int(text):
-    n = int(text)
+    n = _parsed(int, text)
     if n < 0:
         raise argparse.ArgumentTypeError("must be >= 0")
     return n
 
 
 def _positive_float(text):
-    value = float(text)
+    value = _parsed(float, text)
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError("must be a finite number > 0")
     return value
 
 
 def _non_negative_float(text):
-    value = float(text)
+    value = _parsed(float, text)
     if not math.isfinite(value) or value < 0:
         raise argparse.ArgumentTypeError("must be a finite number >= 0")
     return value
@@ -1212,8 +1223,6 @@ def _stream_rows(path, rate, bucket_s):
 
 def _tco_cmd(args):
     """Price one measured tok/s on a device and against the TCO refs."""
-    if args.tok_s <= 0:
-        args.parser.error("--tok-s must be positive")
     kw = {"amort_hours": args.amortization_hours, "usd_per_kwh": args.usd_per_kwh}
     refs = args.ref or list(tco.DEFAULT_REFS)
     receipt = tco.tco_receipt([tco.tco_row(args.tok_s, args.device, refs=refs, **kw)],
@@ -1703,7 +1712,7 @@ def build_parser():
 
     tc = sub.add_parser("tco", help="throughput-per-dollar: tokens/$ and the effective "
                                     "cluster-cost multiplier vs H100/GB300 for a device")
-    tc.add_argument("--tok-s", type=float, required=True,
+    tc.add_argument("--tok-s", type=_positive_float, required=True,
                     help="measured decode rate to price")
     tc.add_argument("--device", required=True, choices=tco.device_names(),
                     help="device the rate was measured on")
@@ -2120,7 +2129,7 @@ def build_parser():
     ags = sub.add_parser("agx-stats", help="registers, scratch and spills of every AGX shader in a compiler log "
                                            "(AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings")
     ags.add_argument("path", type=Path, metavar="LOG", help="stderr of the compile, offline or in a Vulkan app")
-    ags.add_argument("--expect", type=int, metavar="N",
+    ags.add_argument("--expect", type=_positive_int, metavar="N",
                      help="how many shaders must be in the log; a refused shader prints no line")
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")
@@ -2199,7 +2208,19 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    args.fn(args)
+    try:
+        args.fn(args)
+    except RecursionError:
+        why = "the input is nested too deep to read"
+    except OSError as exc:
+        if exc.filename is None:  # no file is at fault
+            raise
+        why = str(exc)
+    else:
+        return
+    # A traceback ends with exit 1, and from a check that means a finding.
+    print(f"coreglass: error: {why}", file=sys.stderr)
+    raise SystemExit(2)
 
 
 if __name__ == "__main__":

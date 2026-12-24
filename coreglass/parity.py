@@ -93,6 +93,10 @@ def logprob_parity(gen_records, ref_records,
             max_abs = math.inf
         deltas.append({"i": i, "step": _step(gen_records[i], i),
                        "gen": g, "ref": r, "delta": d})
+    odd = [d for d in deltas if not math.isfinite(d["delta"])]
+    if odd:
+        findings.append(f"{len(odd)} of {n} steps have a logprob that is not finite, the first at step {odd[0]['step']}: "
+                        f"generator {odd[0]['gen']}, trainer {odd[0]['ref']}")
     worst = sorted(deltas,
                    key=lambda d: abs(d["delta"]) if math.isfinite(d["delta"])
                                  else math.inf,
@@ -108,3 +112,12 @@ def logprob_parity(gen_records, ref_records,
         "worst": worst,
         "findings": findings,
     }
+
+
+def strict(value):
+    """The report for JSON, which has no NaN and no infinity: null in their place. A finding names them."""
+    if isinstance(value, dict):
+        return {k: strict(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strict(v) for v in value]
+    return None if isinstance(value, float) and not math.isfinite(value) else value

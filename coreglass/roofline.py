@@ -115,7 +115,15 @@ def model_bounds(profile, stats, context=8192):
     assumptions.append(
         "prefill FLOPs use 2×per_token_params×context only; self-attention "
         "O(context²) omitted — compute ceiling optimistic at long context on GQA models")
+    if (trained := stats.get("trained_context")) and context > trained:
+        assumptions.append(f"context {context:,} is more than the {trained:,} tokens that the model file names")
     model_block["assumptions"] = assumptions
+    if not stats.get("kv_banks") and stats.get("kv_bytes_per_token") is None:
+        dims = stats.get("dims") or {}
+        absent = [name for key, name in (("layers", "layers"), ("heads", "heads"), ("head_dim", "head size")) if not dims.get(key)]
+        if absent:
+            model_block["unmodeled"] = [*(model_block.get("unmodeled") or []),
+                                        f"KV cache: the header gives no {' or '.join(absent)}, so decode counts no KV traffic"]
     result = {
         "schema": MODEL_SCHEMA, "prov": "modeled",
         "profile": decode["profile"],

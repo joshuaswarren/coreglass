@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 from pathlib import Path
 
@@ -160,6 +161,45 @@ def gguf_header(path):
                 size *= 2
 
 
+_SPLIT_GGUF = re.compile(r"-\d{5}-of-(\d{5})\.gguf$")
+
+
+def _gguf_parts(path):
+    """The header of a GGUF file, or of all files when gguf-split wrote it in parts. The first part has the metadata.
+
+    One part alone has a share of the weights, and a limit from that share would be too high."""
+    path = Path(path)
+    header, name = gguf_header(path), _SPLIT_GGUF.search(path.name)
+    count = header["metadata"].get("split.count")
+    if type(count) is not int:
+        count = int(name[1]) if name else 1
+    if count < 2:
+        return header
+    if not name or int(name[1]) != count:
+        raise StatsError(f"{path.name} is one of {count} parts. The others are found by name, and this name does not end "
+                         f"in -00001-of-{count:05d}.gguf")
+    files = [path.with_name(f"{path.name[:name.start()]}-{i:05d}-of-{count:05d}.gguf") for i in range(1, count + 1)]
+    missing = [f.name for f in files if not f.is_file()]
+    if missing:
+        raise StatsError(f"{len(missing)} of {count} parts are missing ({missing[0]}); every part is needed to count "
+                         "the weights")
+    headers = [header if f.name == path.name else gguf_header(f) for f in files]
+    return {**headers[0], "tensors": [t for h in headers for t in h["tensors"]]}
+
+
+def _layer_heads(metadata, prefix, layers):
+    """(attention heads of all layers with a KV cache, KV heads of all layers) of a model whose layers differ, or None.
+
+    Such a file has a list in place of one number. A layer with 0 KV heads keeps no KV cache."""
+    heads, kv_heads = (metadata.get(f"{prefix}attention.{k}") for k in ("head_count", "head_count_kv"))
+    if not layers or not (isinstance(heads, list) or isinstance(kv_heads, list)):
+        return None
+    heads, kv_heads = (v if isinstance(v, list) else [v] * layers for v in (heads, heads if kv_heads is None else kv_heads))
+    if any(len(v) != layers or any(type(n) is not int or n < 0 for n in v) for v in (heads, kv_heads)):
+        return None
+    return sum(h for h, kv in zip(heads, kv_heads, strict=True) if kv), sum(kv_heads)
+
+
 def _find(keys, *sources):
     for source in sources:
         for k in keys:
@@ -247,6 +287,8 @@ def attention_flops(stats, context):
                    for b in stats["kv_banks"])
     dims = stats.get("dims") or {}
     heads, head_dim, layers = (dims.get(k) for k in ("heads", "head_dim", "layers"))
+    if head_dim and "heads_all_layers" in dims:
+        return 4 * dims["heads_all_layers"] * head_dim * context
     if not (heads and head_dim and layers):
         return 0
     return 4 * heads * head_dim * (layers - (stats.get("recurrent") or {}).get("layers", 0)) * context
@@ -279,7 +321,7 @@ def model_stats(path):
 
 
 def _gguf_stats(path):
-    header = gguf_header(path)
+    header = _gguf_parts(path)
     md = header["metadata"]
     arch = md.get("general.architecture")
     prefix = f"{arch}." if arch else ""
@@ -326,6 +368,8 @@ def _gguf_stats(path):
                 if t["name"] == "token_embd.weight"), None)
     if emb and len(emb["dims"]) == 2 and hidden and emb["dims"][0] == hidden:
         dims["vocab"] = emb["dims"][1]
+    if each := _layer_heads(md, prefix, dims["layers"]):
+        dims["heads_all_layers"], dims["kv_heads_all_layers"] = each
     # llama.cpp keeps the Gated DeltaNet shape in its ssm.* keys and holds both parts of the state as F32
     heads, inner = (md.get(f"{prefix}ssm.{k}") for k in ("time_step_rank", "inner_size"))
     hybrid = {"full_attention_interval": md.get(f"{prefix}full_attention_interval"), "mamba_ssm_dtype": "float32",
@@ -333,9 +377,11 @@ def _gguf_stats(path):
               "linear_key_head_dim": md.get(f"{prefix}ssm.state_size"),
               "linear_value_head_dim": inner // heads if inner and heads else None,
               "linear_conv_kernel_dim": md.get(f"{prefix}ssm.conv_kernel")}
-    return _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
-                   (body_elems, expert_elems, embed_elems), dims,
-                   md.get("general.name") or arch, unmodeled, _gated_delta(hybrid, dims["layers"], 4))
+    report = _report(path, "gguf", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
+                     (body_elems, expert_elems, embed_elems), dims,
+                     md.get("general.name") or arch, unmodeled, _gated_delta(hybrid, dims["layers"], 4))
+    report["trained_context"] = _find((f"{prefix}context_length",), md)
+    return report
 
 
 def _safetensors_stats(path):
@@ -349,7 +395,9 @@ def _safetensors_stats(path):
                                        f"{report['weight_bytes'] / 1e9:.1f} GB")
         return report
     if not shards:
-        raise StatsError(f"{root}: no .safetensors shards to read")
+        gguf = min((f.name for f in root.glob("*.gguf")), default=None)
+        raise StatsError(f"{root}: no .safetensors shards to read" + (
+            f"; for a GGUF model name the file, for example {root / gguf}" if gguf else ""))
     tensors, unmodeled = [], []
     elements = 0
     expert_bytes = body_bytes = embed_bytes = 0
@@ -383,9 +431,11 @@ def _safetensors_stats(path):
     label = None
     if cfg:
         label = cfg.get("model_type") or cfg.get("_name_or_path")
-    return _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
-                   (body_elems, expert_elems, embed_elems), dims, label, unmodeled,
-                   _gated_delta(text, dims["layers"]))
+    report = _report(path, "safetensors", tensors, elements, (body_bytes, expert_bytes, embed_bytes),
+                     (body_elems, expert_elems, embed_elems), dims, label, unmodeled,
+                     _gated_delta(text, dims["layers"]))
+    report["trained_context"] = _find(("max_position_embeddings",), text)
+    return report
 
 
 def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recurrent=None):
@@ -428,7 +478,7 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recu
             unmodeled.append("recurrent state size: the config names no linear_* dimensions")
     if layers and head_dim:
         # KV assumes an F16 cache (the common runtime default); 2 bytes per element.
-        kv = 2 * layers * (kv_heads or dims.get("heads") or 0) * head_dim * 2
+        kv = 2 * dims.get("kv_heads_all_layers", layers * (kv_heads or dims.get("heads") or 0)) * head_dim * 2
         if not kv:
             kv = None
         else:
