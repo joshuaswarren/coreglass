@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -107,6 +108,51 @@ class Runs(unittest.TestCase):
                             subprocess.run(["sh", "-c", typed("terminal", command).replace("{load}", "8b")], check=True, capture_output=True)
                             self.assertEqual(got, (folder / "terminal").read_text())
                             self.assertEqual(got.splitlines()[:5], ["7" if command == "abab" else "6", "first", "--at-the-margin", "--two", "q  r"])
+
+
+class Tilde(remote.Case):
+    """A command is typed in quotes in a shell, so its `~` stays. The form put the home folder of the machine of the app
+    there for `--server-cmd`: the receipt named that folder, and its user, where the receipt of a shell has `~`."""
+
+    TYPED = "~/llama.cpp/build/bin/llama-server -m ~/models/model.gguf --spec-type draft-mtp"
+
+    def test_no_option_that_takes_a_command_gets_the_home_folder(self):
+        parser = build_parser()
+        self.assertIn(("mtp-audit", "--server-cmd"), command_options())
+        with mock.patch.dict(os.environ, {"HOME": "/home/me"}):
+            for command, name in command_options():
+                with self.subTest(command=command, option=name):
+                    self.assertEqual(app_tools.argv(parser, command, {name: self.TYPED}), [*command.split(), f"{name}={self.TYPED}"])
+            # a file of the same form does get it, so the line above does not pass for want of a home folder
+            self.assertEqual(app_tools.argv(parser, "mtp-audit", {"path": "~/m.gguf"}), ["mtp-audit", "--", "/home/me/m.gguf"])
+
+    def test_the_fields_of_several_lines_are_those_that_keep_the_tilde(self):
+        """One list names the options that take a command. A new metavar in it has both, or neither."""
+        parser = build_parser()
+        with mock.patch.dict(os.environ, {"HOME": "/home/me"}):
+            for group in app_tools.catalog(parser):
+                for card in group["commands"]:
+                    for field in card["fields"]:
+                        if field["kind"] == "flag" or field["choices"]:
+                            continue
+                        value = ["~/x", "~/y"][:field["count"] or 1] if field["many"] else "~/x"
+                        words = " ".join(app_tools.argv(parser, card["command"], {field["name"]: value}))
+                        with self.subTest(command=card["command"], option=field["name"]):
+                            self.assertEqual("~/x" in words, field["lines"], words)
+
+    def test_the_receipt_of_the_app_has_the_command_as_it_was_typed(self):
+        values = {"path": str(self.local(remote.model())), "--server-cmd": self.TYPED, "--json": True}
+        with gui.served() as (app, port):
+            code, job = gui.call(port, "/api/tools/run", {"command": "mtp-audit", "values": values}, {"X-Coreglass-Key": app.key})
+            self.assertEqual(code, 200, job)
+            done = gui.Runner.finish(self, app, job["id"])
+        self.assertEqual((done["code"], done["errors"]), (0, ""), done)
+        self.assertEqual(shlex.split(job["line"])[1:], ["mtp-audit", f"--server-cmd={self.TYPED}", "--json", "--", values["path"]])
+        self.assertEqual(done["json"]["server"]["command"], self.TYPED)
+        shell = subprocess.run([sys.executable, "-m", "coreglass", "mtp-audit", values["path"], "--server-cmd", self.TYPED, "--json"],
+                               capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+        self.assertEqual((shell.returncode, shell.stderr), (0, ""))
+        self.assertEqual(done["json"], json.loads(shell.stdout))
 
 
 class ServerCommand(remote.Case):
