@@ -543,8 +543,10 @@ def _mlx_gpu_spans(records, meta, names, period):
     return spans, ordered, ends
 
 
-def _mlx_dispatches(spans, records):
-    """The timed dispatches of a GPU profile for matmul_rate, with the gap before each submission's first one."""
+def _mlx_dispatches(spans, records, names=(), tickless=()):
+    """The dispatches of a GPU profile for matmul_rate, with the gap before each submission's first one. A record
+    without its two ticks (the producer writes them only while the query pool and the counter allow) kept its
+    kernel, size and bindings: it is a dispatch with no measured time, not no dispatch."""
     found, last, end = [], None, None
     for (_, kernel, start, dur), r in zip(spans, records):
         if r.get("k") != "d":
@@ -554,6 +556,12 @@ def _mlx_dispatches(spans, records):
         binds = [b for b in r.get("b") or [] if isinstance(b, list) and len(b) == 3]
         found.append(matmul_rate.Dispatch(kernel, r.get("n") or 0, tuple(r.get(g) or 0 for g in ("gx", "gy", "gz")),
                                           binds, dur, gap))
+    for r in tickless:
+        e = r.get("e")
+        kernel = names[e] if isinstance(e, int) and 0 <= e < len(names) else f"kernel {e}"
+        binds = [b for b in r.get("b") or [] if isinstance(b, list) and len(b) == 3]
+        found.append(matmul_rate.Dispatch(kernel, r.get("n") or 0, tuple(r.get(g) or 0 for g in ("gx", "gy", "gz")),
+                                          binds, 0, None))
     return found
 
 
@@ -645,7 +653,7 @@ def _mlx_untimed(out, src, dispatches, top=5):
     if not rows:
         return
     count, first = sum(r["calls"] for r in rows), sum(d.ns <= 0 and d.gap_ns is not None for d in dispatches)
-    out["flags"].append(f"{count} of {len(dispatches)} dispatches start and end on the same tick, {first} of them the "
+    out["flags"].append(f"{count} of {len(dispatches)} dispatches have no measured time, {first} of them the "
                         "first of a submission: their time is missing from the kernel totals and the busy share")
     for r in rows[:top]:
         notes = []
@@ -774,7 +782,8 @@ def _mlx_gpu_profile(records, bad, path):
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
         out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
                                        "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
-    dispatches = _mlx_dispatches(spans, timed)
+    tickless = [r for r in records if r.get("k") == "d" and ("t0" not in r or "t1" not in r)]
+    dispatches = _mlx_dispatches(spans, timed, names, tickless)
     _mlx_matmul_rates(out, src, dispatches)
     _mlx_untimed(out, src, dispatches)
     _mlx_exl3(out, src, dispatches, meta.get("device"))

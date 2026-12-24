@@ -219,7 +219,7 @@ class Report(unittest.TestCase):
         other = one_row(2048, 6144, "QmmVecQ4ResNormBF16", ns=200_000)
         report = self.report([(1, 0, other), (1, 200, head._replace(ns=4_700_000)), (2, 9700, head._replace(ns=0)),
                               (2, 9700, other), (3, 14850, head._replace(ns=0)), (3, 14850, other)], "Apple M1 (G13G B1)")
-        flag = next(f for f in report["flags"] if "same tick" in f)
+        flag = next(f for f in report["flags"] if "no measured time" in f)
         self.assertIn("2 of 6 dispatches", flag)
         self.assertIn("2 of them the first of a submission", flag)
         (row,) = self.rows(report, "no measured time")
@@ -229,6 +229,28 @@ class Report(unittest.TestCase):
         self.assertIn("idle for 4.875 ms (median) before each, 9.750 ms in all", row["note"])
         # the calls without time do not raise the rate of the others
         self.assertTrue(all(r["value"] < 70 for r in self.rows(report, "decode weight reads")))
+
+    def test_a_dispatch_without_ticks_is_named_as_untimed(self):
+        """The producer writes t0/t1 only while the query pool and the counter allow; a dispatch without them is
+        untimed, not absent."""
+        d = one_row(2048, 6144, "QmmVecQ4ResNormBF16", ns=200_000)
+        gx, gy, gz = d.groups
+        rec = {"k": "d", "s": 2, "e": 0, "n": d.n, "gx": gx, "gy": gy, "gz": gz, "b": d.binds}
+        lines = [{"k": "meta", "device": "x", "period_ns": 1.0, "valid_bits": 64},
+                 {"k": "kn", "names": [d.kernel]},
+                 {"k": "d", "s": 1, "e": 0, "n": d.n, "gx": gx, "gy": gy, "gz": gz, "t0": 0, "t1": 200_000,
+                  "b": d.binds},
+                 rec]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gpu.ndjson"
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            report = xray.build_report([xray.parse(path)], [])
+        flag = next(f for f in report["flags"] if "no measured time" in f)
+        self.assertIn("1 of 2 dispatches", flag)
+        (row,) = self.rows(report, "no measured time")
+        self.assertEqual((row["value"], row["unit"]), (1, "dispatches"))
+        self.assertIn(d.kernel, row["label"])
+        self.assertIn("1 timed calls of the same size took 0.200 ms", row["note"])
 
     def test_time_without_a_rate_is_a_flag(self):
         report = self.report([(1, 0, matmul(63, 2560, 9728, "QmmPrefillCoopmatSG8BF16X32FullNLdsPadK64Swiglu"))])
