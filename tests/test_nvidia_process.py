@@ -16,6 +16,17 @@ bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 
 
+def run_until_capped(script, folder, ready):
+    """Run `script` until its time limit ends it, with a longer limit when it had not got to `ready` on a busy machine."""
+    for limit in (0.2, 2, 20):
+        out = folder / f"limit-{limit}"
+        out.mkdir()
+        result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, limit)
+        if ready(out):
+            break
+    return out, result
+
+
 class ProcessRetention(unittest.TestCase):
     def test_timeout_retains_both_raw_streams(self):
         with tempfile.TemporaryDirectory(prefix="coreglass-process-") as tmp:
@@ -24,7 +35,7 @@ class ProcessRetention(unittest.TestCase):
             script.write_text(
                 "import os,time\nos.write(1,b'partial\\xff\\r\\n')\nos.write(2,b'diagnostic\\xfe\\r')\ntime.sleep(30)\n"
             )
-            result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+            out, result = run_until_capped(script, out, lambda out: (out / "stderr.txt").stat().st_size)
             self.assertEqual(result["rc"], 124)
             self.assertTrue(result["retired"])
             self.assertEqual((out / "stdout.json").read_bytes(), b"partial\xff\r\n")
@@ -41,11 +52,12 @@ class ProcessRetention(unittest.TestCase):
                 "if pid==0:\n"
                 " signal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
                 " while True: time.sleep(.02)\n"
-                "open('descendant.pid','w').write(str(pid))\n"
+                "with open('new.pid','w') as f: f.write(str(pid))\n"
+                "os.rename('new.pid','descendant.pid')\n"
                 "while True: time.sleep(.02)\n"
             )
             try:
-                result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+                out, result = run_until_capped(script, out, lambda out: (out / "descendant.pid").exists())
                 self.assertEqual(result["rc"], 124)
                 self.assertTrue(result["retired"])
                 pid = int((out / "descendant.pid").read_text())
