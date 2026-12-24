@@ -110,7 +110,8 @@ class ThinkHeartbeat(unittest.TestCase):
 
     def test_a_periodic_refresh_counts_as_heartbeat_not_a_real_unclosed(self):
         r = train_health.think_closure({"texts": [
-            "<think>step one</think> mid <think>step two</think> tail <think>cut",
+            {"text": "<think>step one</think> mid <think>step two</think> tail <think>cut",
+             "finish_reason": "length"},
             "<think>one block that never closes",
             "<think>a</think><think>b</think> done",
         ]})
@@ -118,6 +119,18 @@ class ThinkHeartbeat(unittest.TestCase):
         self.assertEqual(r["unclosed_excluding_heartbeat"], 1)
         self.assertAlmostEqual(r["rate_excluding_heartbeat"], 1 / 3)
         self.assertAlmostEqual(r["rate"], 2 / 3)
+
+    def test_a_heartbeat_rhythm_that_was_not_cut_is_a_real_unclosed(self):
+        # only finish_reason "length" proves the sampler cut the text; "stop" ended
+        # on its own with an open tag, and a missing reason is unknown — both stay
+        # in the real unclosed count.
+        r = train_health.think_closure({"texts": [
+            {"text": "<think>a</think><think>b</think><think>c", "finish_reason": "stop"},
+            {"text": "<think>a</think><think>b</think><think>c"},
+            {"text": "<think>a</think><think>b</think><think>c", "finish_reason": "length"},
+        ]})
+        self.assertEqual((r["unclosed"], r["heartbeat"], r["unclosed_excluding_heartbeat"]),
+                         (3, 1, 2))
 
     def test_one_closed_pair_behind_the_trailing_open_is_a_plain_answer(self):
         r = train_health.think_closure({"texts": ["<think>a</think><think>b"]})
@@ -130,7 +143,8 @@ class ThinkHeartbeat(unittest.TestCase):
 
     def test_describe_reports_the_heartbeat_share(self):
         report = {"responses": train_health.think_closure({"texts": [
-            "<think>s1</think> x <think>s2</think> tail <think>cut"]})}
+            {"text": "<think>s1</think> x <think>s2</think> tail <think>cut",
+             "finish_reason": "length"}]})}
         text = train_health.describe(report)
         self.assertIn("1 of the unclosed are summarized-thinking heartbeats (WB #354)", text)
         self.assertIn("0.0% excluding them", text)

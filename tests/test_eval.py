@@ -401,7 +401,23 @@ class EvalReceiptAndSummary(unittest.TestCase):
         self.assertEqual((block["runs"], block["decided"], block["at_cap"]), (4, 4, 1))
         self.assertAlmostEqual(block["at_cap_rate"], .25)
         self.assertEqual(block["stop_runs"], 3)
-        self.assertAlmostEqual(block["stop_success_tokens_mean"], (138 + 78 + 90) / 3)
+        # the no-prompt_tokens run stays out of the mean — unknown is not zero
+        self.assertAlmostEqual(block["stop_success_tokens_mean"], (138 + 78) / 2)
+
+    def test_a_max_tokens_request_without_observed_generation_stays_undecided(self):
+        block = self.output_cap([
+            {"max_tokens": 256},                          # nothing observed: unknown
+            {"max_tokens": 256, "gen_tokens": 256},
+        ])["output_cap"]
+        self.assertEqual((block["decided"], block["at_cap"], block["stop_runs"]), (1, 1, 0))
+
+    def test_a_stop_run_without_prompt_tokens_stays_out_of_the_cost_mean(self):
+        block = self.output_cap([
+            {"finish_reason": "stop", "gen_tokens": 10},
+            {"finish_reason": "stop", "prompt_tokens": 450, "gen_tokens": 60},
+        ])["output_cap"]
+        self.assertEqual(block["stop_runs"], 2)
+        self.assertAlmostEqual(block["stop_success_tokens_mean"], 510)
 
     def test_a_cap_decided_from_max_tokens_when_the_step_records_no_finish_reason(self):
         block = self.output_cap([

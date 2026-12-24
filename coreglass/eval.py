@@ -228,18 +228,21 @@ def _output_cap(runs):
     A run is at-cap when its step recorded ``finish_reason == "length"`` — the engine
     cut the generation at the output token cap. A step that records no finish_reason
     but does record its requested ``max_tokens`` decides from ``gen_tokens >= max_tokens``
-    (a server that honoured the cap cut the answer there). Runs that record neither
-    stay out of the rate: unknown stays unknown, it is never normalized to clean.
+    (a server that honoured the cap cut the answer there) — only when ``gen_tokens``
+    was observed. Runs that record neither stay out of the rate: unknown stays
+    unknown, it is never normalized to clean.
 
     The stop-at-success cost is the mean prompt+generated tokens over the runs that
-    finished ``"stop"`` — what one probe answer that reached its natural end costs."""
+    finished ``"stop"`` and observed both counts — a missing prompt count stays
+    unknown too, it is never normalized to zero."""
     at_cap = stop = decided = 0
     stop_tokens = []
     for run in runs:
         result = run.get("result") or {}
         finish = result.get("finish_reason")
-        if finish is None and result.get("max_tokens") is not None:
-            finish = "length" if (result.get("gen_tokens") or 0) >= result["max_tokens"] else "stop"
+        if (finish is None and result.get("max_tokens") is not None
+                and result.get("gen_tokens") is not None):
+            finish = "length" if result["gen_tokens"] >= result["max_tokens"] else "stop"
         if not isinstance(finish, str):
             continue
         decided += 1
@@ -247,8 +250,8 @@ def _output_cap(runs):
             at_cap += 1
         elif finish == "stop":
             stop += 1
-            if result.get("gen_tokens") is not None:
-                stop_tokens.append(result["gen_tokens"] + (result.get("prompt_tokens") or 0))
+            if result.get("gen_tokens") is not None and result.get("prompt_tokens") is not None:
+                stop_tokens.append(result["gen_tokens"] + result["prompt_tokens"])
     return {"runs": len(runs), "decided": decided, "at_cap": at_cap,
             "at_cap_rate": at_cap / decided if decided else None, "stop_runs": stop,
             "stop_success_tokens_mean": round(sum(stop_tokens) / len(stop_tokens), 1)

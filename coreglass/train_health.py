@@ -144,7 +144,8 @@ def think_closure(doc):
             if tags[-1:] != ["</think>"]:
                 unclosed += 1
                 at_limit += row.get("finish_reason") == "length"
-                heartbeat += tags.count("</think>") >= HEARTBEAT_MIN_PAIRS
+                heartbeat += (tags.count("</think>") >= HEARTBEAT_MIN_PAIRS
+                              and row.get("finish_reason") == "length")
     real = unclosed - heartbeat
     return {"responses": len(rows), "thinking": thinking, "unclosed": unclosed, "unclosed_at_limit": at_limit,
             "heartbeat": heartbeat, "unclosed_excluding_heartbeat": real,
