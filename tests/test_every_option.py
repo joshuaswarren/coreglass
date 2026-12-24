@@ -10,6 +10,7 @@ import http.server
 import inspect
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -40,7 +41,7 @@ from test_ledger_and_build import write_capture
 from test_model_stats import QWEN_MD, make_gguf
 
 from coreglass import __main__ as cli
-from coreglass import app, doctor, ledger, live, remote, sharpness, theme
+from coreglass import app, doctor, ledger, live, model, remote, sharpness, theme
 from coreglass import eval as evaluator
 
 PARSER = cli.build_parser()  # it takes a while to build, and nothing changes it
@@ -285,13 +286,15 @@ class Files(InAFolder):
         self.addCleanup(hub.server_close)
         self.addCleanup(hub.shutdown)
         data = 8 + len(head)
-        for budget, tensors in ((size, 1), (2 * size, 2), (3 * size, 3)):
+        for budget, tensors, partly in ((size, 1, 0), (1.5 * size, 1.5, 1), (2 * size, 2, 0), (3 * size, 3, 0)):
             asked.clear()
             report = json.loads(run("xray", "--audit-range", f"http://127.0.0.1:{hub.server_address[1]}/m.safetensors",
                                     f"--range-max-mib={budget / 2**20}", "--json"))
             self.assertEqual(sum(last - first + 1 for first, last in asked if first >= data), tensors * size)
             left = [f["detail"] for f in report["probes"][0]["findings"] if f["kind"] == "tensors_not_read"]
-            self.assertEqual([detail.split(":")[0] for detail in left], [f"{3 - tensors} of 3 tensors were not read"] if tensors < 3 else [])
+            unread = 3 - math.ceil(tensors)
+            self.assertEqual([detail.split(":")[0] for detail in left],
+                             [f"of 3 tensors, {unread} were not read and {partly} only in part"] if tensors < 3 else [])
 
     def test_tco_diff(self):
         for name, speed in (("a.json", 40), ("b.json", 20)):
@@ -370,27 +373,37 @@ class Images(InAFolder):
         self.assertFalse(list(Path("plain/frames").glob("*.png")))
 
     def test_no_image_that_is_anonymized_names_its_host(self):
-        """The name was replaced in the JSON text of the bundle: "gpu" broke its keys, and "büro" was not found."""
+        """The name was replaced in the JSON text of the bundle: "gpu" broke its keys, and "büro" was not found. It can also
+        stand in a step, a rail, a cluster or the path of a model, in upper or lower case."""
         lines = Path("run.jsonl").read_text().splitlines()
-        meta = json.loads(lines[0])["meta"]
-        steps = Path("run.run.json").read_text()
+        plain, steps = json.loads(lines[0])["meta"], json.loads(Path("run.run.json").read_text())["steps"]
 
         def files(folder):
             return "\n".join(html.unescape(p.read_text()) for p in sorted(Path(folder).rglob("*")) if p.is_file())
 
-        for host in ("zq9-host", "büro-mac", "it's", "gpu", "lab", "m"):
-            with self.subTest(host):
-                name = f"{host}-20261224T000000Z"
-                write(f"{name}.jsonl", "\n".join([json.dumps({"meta": {**meta, "host": host, "kernel": f"7.1-{host}-ARCH"}}), *lines[1:]]))
-                write(f"{name}.run.json", steps)
-                specs = [f"{name}.jsonl#Q8 · mlx={label}" for label in ("before", "after")]
-                for command in (("build", f"{name}.jsonl"), ("compare", *specs)):
-                    run(*command, "--out", "named")
-                    run(*command, "--out", "hidden", "--anonymize")
-                    for secret in (name, f"7.1-{host}-ARCH", *([host] if len(host) > 3 else [])):
-                        for text in (secret, json.dumps(secret)[1:-1]):
-                            self.assertNotIn(text, files("hidden"), command[0])
-                    self.assertTrue(any(text in files("named") for text in (name, json.dumps(name)[1:-1])), command[0])
+        for host in ("Zq9-Host", "Büro-Mac", "it's", "gpu", "cpu", "ane", "lab", "m2", "m", "measured", "label", "power"):
+            forms = (host, host.lower(), f"x_{host}_y", f"{host}.local", f"/home/{host}/m.gguf", *([f"{host}2"] if len(host) > 3 else []))
+            for form in forms:
+                with self.subTest(host=host, form=form):
+                    name, kernel = f"{host}-20261224T000000Z", f"7.1-{host}-ARCH"
+                    clusters = [{**plain["clusters"][0], "label": f"P {form}"}, *plain["clusters"][1:]]
+                    write(f"{name}.jsonl", "\n".join([json.dumps({"meta": {**plain, "host": host, "kernel": kernel, "clusters": clusters,
+                                                                           "rails": [f"{form} heatpipe"]}}), *lines[1:]]))
+                    write(f"{name}.run.json", {"steps": [{**s, "label": f"{s['label']} {form}", **({"result": {**s["result"], "model": form}}
+                                                                                                if "result" in s else {})} for s in steps]})
+                    spec = f"{name}.jsonl#Q8 · mlx {form}"
+                    for command in (("build", f"{name}.jsonl"), ("compare", f"{spec}=before {form}", f"{spec}=after")):
+                        run(*command, "--out", "hidden", "--anonymize")
+                        found = files("hidden").lower()
+                        for secret in (name, kernel, f"/home/{host}/", f"{host}.local", *([host] if host in ("Zq9-Host", "Büro-Mac") else [])):
+                            for text in (secret.lower(), json.dumps(secret.lower())[1:-1]):
+                                self.assertNotIn(text, found, command[0])
+        run("build", f"{name}.jsonl", "--out", "named")
+        self.assertIn(name, files("named"))
+
+    def test_a_short_host_name_leaves_the_chip_and_the_numbers(self):
+        found = model.scrub({"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "m2 · m2max", "clocks": {"P m2": 1}, "m2": 3}, {"m2": "target"})
+        self.assertEqual(found, {"model": "MacBook Pro (M2 Max)", "prov": "m2", "label": "target · m2max", "clocks": {"P target": 1}, "m2": 3})
 
     def test_compare(self):
         words = ("compare", "run.jsonl#Q8 · mlx=before", "run.jsonl#Q8 · mlx=after")
@@ -402,6 +415,12 @@ class Images(InAFolder):
         self.assertEqual(json.loads(Path("cmp/compare.json").read_text())["baseline"], "before")
         run(*words, "--out", "plain")
         self.assertFalse(Path("plain/compare.png").exists())
+        for suffix in (".jsonl", ".run.json"):
+            write(f"other{suffix}", Path(f"run{suffix}").read_text())
+        for second, title in (("run", "Inference engines on Linux"), ("other", "Before and after")):
+            for hide in ((), ("--anonymize",)):
+                run(words[0], words[1], f"{second}.jsonl#Q8 · mlx=after", "--out", "two", *hide)
+                self.assertIn(title, Path("two/compare.svg").read_text(), (second, hide))
 
     def test_export(self):
         run("export", "--view=compare", "--names", "run.jsonl#Q8 · mlx=before,run.jsonl#Q8 · mlx=after", "--out", "a.png", "--scale=1.5", "--theme=omarchy")

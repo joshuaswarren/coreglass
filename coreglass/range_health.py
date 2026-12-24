@@ -325,7 +325,7 @@ def probe(
             ssm_layers += 1
     fetched = prefix
 
-    budget, unread = max_probe_bytes, 0
+    budget, readable, unread, partly = max_probe_bytes, 0, 0, 0
     for name, entry in tensors.items():
         dtype, shape = entry.get("dtype"), entry.get("shape", [])
         if dtype not in _DTYPE_SIZES or not shape:
@@ -338,6 +338,7 @@ def probe(
         row_bytes = width * element
         if row_bytes == 0 or row_count == 0:
             continue
+        readable += 1
         lowered = name.lower()
         step = max(1, row_count // MAX_ROW_PROBES_PER_TENSOR)
         sampled = list(range(0, row_count, step))[:MAX_ROW_PROBES_PER_TENSOR]
@@ -367,6 +368,7 @@ def probe(
         if not rows_bytes:
             unread += 1
             continue
+        partly += len(rows_bytes) < len(sampled)
         row_total = len(rows_bytes)
         flattened = b"".join(rows_bytes)
         try:
@@ -406,12 +408,12 @@ def probe(
                 {"kind": "decode_error", "tensor": name, "detail": str(exc)}
             )
 
-    if unread:
+    if unread or partly:
         findings.append(
             {
                 "kind": "tensors_not_read",
-                "detail": f"{unread} of {len(tensors)} tensors were not read: the budget of "
-                f"{max_probe_bytes / 2**20:g} MiB for this file was spent before them",
+                "detail": f"of {readable} tensors, {unread} were not read and {partly} only in part: the budget "
+                f"for this file is {max_probe_bytes / 2**20:g} MiB",
             }
         )
     report: dict[str, Any] = {

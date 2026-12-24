@@ -28,9 +28,10 @@ def parse_args(self, args=None, namespace=None):
     found = real(self, args, namespace)
     run = getattr(found, "fn", None)
     if self.prog == "coreglass" and callable(run):
+        values = {name: str(value) for name, value in vars(found).items()}
         def noted(*a, **k):
             with open(os.environ["COREGLASS_OPTION_TRACE"], "a", encoding="utf-8") as out:
-                out.write(json.dumps(given) + "\\n")
+                out.write(json.dumps([given, values]) + "\\n")
             return run(*a, **k)
         found.fn = noted
     return found
@@ -53,22 +54,27 @@ def run_tests(modules, folder, trace):
         return [line for lines in pool.map(run, filter(None, (modules[i::WORKERS] for i in range(WORKERS)))) for line in lines]
 
 
+def is_set(action, words, values):
+    """Does a command line set this option? A positional that may be left out counts when it has another value than without."""
+    if not action.option_strings:
+        return values.get(action.dest) not in (None, "None", "[]", str(action.default))
+    return any(word == name or word.startswith(f"{name}=" if name.startswith("--") else name)
+               for word in words for name in action.option_strings)
+
+
 def unset(lines):
-    """{command: options that no line sets, or None when it never ran}."""
+    """({command: options that no line sets, or None when it never ran}, the number of options)."""
     sys.path.insert(0, str(ROOT))
     from coreglass import app_tools
     from coreglass.__main__ import build_parser
 
     commands = {name: app_tools.options(parser) for name, parser in app_tools.leaves(build_parser())}
     seen = {}
-    for words in lines:
+    for words, values in lines:
         name = next((" ".join(words[:n]) for n in (2, 1) if " ".join(words[:n]) in commands), None)
         if name:
-            rest = words[len(name.split()):]
-            seen.setdefault(name, set()).update(
-                field for field, action in commands[name].items()
-                if not action.option_strings or any(w == s or w.startswith(f"{s}=" if s.startswith("--") else s)
-                                                    for w in rest for s in action.option_strings))
+            seen.setdefault(name, set()).update(field for field, action in commands[name].items()
+                                                if is_set(action, words[len(name.split()):], values))
     left = {name: sorted(fields.keys() - seen[name]) if name in seen else None for name, fields in commands.items()}
     return {name: options for name, options in left.items() if options or options is None}, sum(map(len, commands.values()))
 

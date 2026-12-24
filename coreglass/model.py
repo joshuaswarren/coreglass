@@ -51,6 +51,33 @@ def _identity(rec):
     return rec.get("id") or rec.get("op") or rec.get("label") if isinstance(rec, dict) else None
 
 
+LABELED = {"clocks", "rails"}  # maps of a bundle whose keys are labels from the capture
+CODED = {"schema", "prov", "lane", "component", "unit"}  # fields that Coreglass fills in itself
+
+
+def scrub(value, swaps):
+    """`value` with each name in `swaps` replaced in all its texts, in upper or lower case and inside longer words. A name of
+    up to three letters counts as a word of its own only: a host called "m" is no reason to change "measured", and one called
+    "m2" none to change "M2 Max"."""
+    ordered = sorted(filter(None, swaps), key=len, reverse=True)
+    if not ordered:
+        return value
+    names = re.compile("|".join(rf"((?i:{re.escape(name)}))" if len(name) > 3 else rf"((?<![^\W_]){re.escape(name)}(?![^\W_]))"
+                                for name in ordered))
+
+    def text(old):
+        return names.sub(lambda m: swaps[ordered[m.lastindex - 1]], old)
+
+    def clean(value, field=None):
+        if isinstance(value, dict):
+            return {text(key) if field in LABELED else key: v if key in CODED else clean(v, key) for key, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return text(value) if isinstance(value, str) else value
+
+    return clean(value)
+
+
 def anonymize(b):
     """Strip host names, kernel strings, and capture file names, for frames posted in public."""
     cap, host = b.get("capture") or {}, b.get("host", {})
@@ -59,20 +86,7 @@ def anonymize(b):
         chip = re.search(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b", cap.get("model", ""))
         swaps |= {cap["host"]: chip.group(0) if chip else "target", cap["src"]: "capture"}
         swaps |= {cap["kernel"]: ""} if cap.get("kernel") else {}
-    # As words: a host called "m" is no reason to change "measured", nor "gpu" the key `gpu_irq`.
-    names = [(re.compile(rf"(?<![^\W_]){re.escape(old)}(?![^\W_])"), new) for old, new in sorted(swaps.items(), key=lambda kv: -len(kv[0]))]
-
-    def clean(value):
-        if isinstance(value, dict):
-            return {key: v if key == "prov" else clean(v) for key, v in value.items()}
-        if isinstance(value, list):
-            return [clean(v) for v in value]
-        if isinstance(value, str):
-            for name, new in names:
-                value = name.sub(lambda _, new=new: new, value)
-        return value
-
-    return clean(b)
+    return scrub(b, swaps)
 
 
 def _check_prov(node, where="bundle"):
