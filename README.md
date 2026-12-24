@@ -1060,7 +1060,8 @@ ane-native on M4: 1 of 3 settings give the exact sum in every case (fractional b
 | `cannot-show` | every B of the sweep can give the exact sum, so an ignored setting would look the same |
 
 A loss at a B that you do not use is no finding: a sweep is there to show it. How a product between two steps is rounded
-is not documented, so the command accepts the step on either side. On another chip than the M4 and M1, `ignored` and
+is not documented, so the command accepts the step on either side, and 0 for a product under two steps. An M1 and an M2 Max
+drop some of those. A sum in the middle of two fp16 numbers may be either: the two chips round it away from zero. On another chip than the M4 and M1, `ignored` and
 `unexplained` can also mean that its accumulator has other limits.
 
 It exits `1` on a finding and `2` on bad input.
