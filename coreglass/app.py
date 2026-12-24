@@ -53,7 +53,7 @@ class App:
         return {"mode": self.mode, "target": self.target, "capture": self.capture, "log": self.log[-12:],
                 "error": self.error, "theme": self.theme_name, "palette": p["name"],
                 "samples": self.session.hub.count if self.session else 0,
-                "omarchy": theme.omarchy() is not None}
+                "omarchy": theme.omarchy() is not None, "runs": self.tools.runs()}
 
     def set_theme(self, name):
         self.theme_name = name if name in ("synthwave", "omarchy") else "synthwave"
@@ -163,13 +163,19 @@ class App:
         out = []
         for p in sorted((DATA / "captures").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             man = p.with_suffix(".run.json")
-            info = json.loads(man.read_text()) if man.exists() else {}
-            with p.open() as f:
+            with p.open(errors="replace") as f:
                 first = f.readline()
             if not first.startswith('{"meta"'):  # a run stopped before the sampler spoke; nothing to show
                 continue
-            meta = json.loads(first)["meta"]
             built = DATA / "out" / p.stem / "index.html"
+            try:
+                info = json.loads(man.read_text()) if man.exists() else {}
+                meta = json.loads(first)["meta"]
+            except ValueError:  # one damaged file must not take the whole list away
+                out.append({"name": p.name, "host": "?", "model": "", "seconds": 0, "steps": [], "kind": "damaged",
+                            "bytes": p.stat().st_size, "built": built.exists(),
+                            "when": datetime.fromtimestamp(p.stat().st_mtime).strftime("%b %d %H:%M")})
+                continue
             out.append({"name": p.name, "host": meta.get("host", "?"), "model": meta.get("model", ""),
                         "seconds": round(info.get("seconds", 0), 1), "steps": [s["label"] for s in info.get("steps", [])],
                         "kind": "run" if info else "live", "bytes": p.stat().st_size,
@@ -228,8 +234,9 @@ class App:
 
     def xray_ingest(self, src):
         """Copy an existing receipt file into the xray drop dir and relist.
-        Only files that parse to at least one attribution row are accepted -
-        the endpoint must not become an arbitrary file-copy primitive."""
+        Only files that parse to at least one row are accepted - the endpoint
+        must not become an arbitrary file-copy primitive. An ANE package or a
+        dispatch plan has compile and headroom rows and no attribution."""
         p = Path(src)
         if not p.is_file():
             raise SystemExit(f"no such file: {src}")
@@ -239,12 +246,12 @@ class App:
             raise
         except (ValueError, KeyError, OSError) as e:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
-        if not rep.get("attribution"):
+        if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
         dest = DATA / "xray" / p.name
         if p.resolve() != dest.resolve():
             shutil.copy2(p, dest)
-        return self.xray_receipts()
+        return {**self.xray_receipts(), "name": dest.name}
 
     def xray_report(self, name):
         """The normalized xray report for one receipt (coreglass/xray-report/v2)."""
@@ -365,6 +372,17 @@ def handler(app):
             # allow_nan=False fails loud if anything non-finite survives _jsonable.
             self.send_body(json.dumps(_jsonable(obj), allow_nan=False), "application/json", code)
 
+        def read(self, get):
+            """Send what `get` returns. A file that it cannot read is a message on the page: without an answer the page
+            waits for ever and gives no reason."""
+            try:
+                found = get()
+            except SystemExit as e:
+                return self.json({"error": str(e)}, 500)
+            except Exception as e:
+                return self.json({"error": f"{type(e).__name__}: {e}"}, 500)
+            self.json(found)
+
         def do_GET(self):
             url = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -389,11 +407,13 @@ def handler(app):
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
             if path == "/api/hosts":
-                return self.json(app.hosts())
+                return self.read(app.hosts)
             if path == "/api/captures":
-                return self.json(app.captures())
+                return self.read(app.captures)
             if path == "/api/phases":
-                return self.json(app.phases(q["name"]))
+                if q.get("name") is None:
+                    return self.json({"error": "missing query param: name"}, 400)
+                return self.read(lambda: app.phases(q["name"]))
             if path == "/api/xray":
                 return self.json(app.xray_receipts())
             if path == "/api/xray/report":

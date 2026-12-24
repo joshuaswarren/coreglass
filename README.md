@@ -62,7 +62,8 @@ It opens in its own window and drives everything from the keyboard.
 | `/` | find a command or option under **Tools** |
 
 **Tools** has a form for every command and every option of the CLI. It shows the command line that it runs, and results as
-tables. **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
+tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
+**Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
 the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
 
 Captures and frames live in `~/.local/share/coreglass/`.

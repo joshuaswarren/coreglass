@@ -66,8 +66,11 @@ def load_hosts():
     shows an empty host list. It probes this machine in place: no ssh, no
     password prompts, gpu_lock under /tmp."""
     if HOSTS_FILE.exists():
-        hosts = {name: {"name": name, **cfg}
-                 for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}
+        try:
+            hosts = {name: {"name": name, **cfg}
+                     for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}
+        except (ValueError, TypeError) as e:  # not TOML, or a value where a [target] table belongs
+            raise SystemExit(f"{HOSTS_FILE}: {e}") from e
     else:
         hosts = {}
     if not any(h.get("ssh") == "local" for h in hosts.values()):
@@ -626,6 +629,8 @@ def phases(capture):
     lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
     meta = next(m["meta"] for m in lines if "meta" in m)
     samples = [m for m in lines if "cpu" in m]
+    if not samples:
+        raise SystemExit(f"{Path(capture).name}: no samples, the recording ended before the first one")
     tokens = {m["tokens"]["label"]: m["tokens"]["t"] for m in lines if "tokens" in m}
     manifest = Path(capture).with_suffix(".run.json")
     steps = json.loads(manifest.read_text())["steps"] if manifest.exists() else []
