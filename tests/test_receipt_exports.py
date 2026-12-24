@@ -1,0 +1,217 @@
+"""Every command that writes a receipt: the text, --json and the file say the same and end alike.
+
+The app ticks --json and offers the option that writes the file. Each run here takes the arguments that the app makes from
+its form. A receipt is JSON that any program reads, so without NaN or Infinity, and a traceback is never an answer: it ends
+with exit 1, which means a finding. No test needs a GPU, a target or the network.
+"""
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import test_app_cli_runs as app_runs
+import test_budget_cdf as tbc
+import test_dead_scan as tds
+import test_forge_profile as tfp
+import test_fused_pass as tfu
+import test_gate as tga
+import test_kv_cert_probe as tkc
+import test_kvqsa_probe as tkq
+import test_metal_nax as tmn
+import test_mtp_audit as tma
+import test_prefix_cache_probe as tpc
+import test_race_timing_tools as trt
+import test_repeatability as tre
+import test_tco_diff as ttd
+import test_train_health as tth
+from test_model_stats import make_gguf
+from test_receipt_endings import ODD, changed, no_constant, places
+
+from coreglass import __main__ as cli
+from coreglass import app_tools, fused_pass
+
+WRITERS = ("--emit", "--out", "--save")
+RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
+FILES = {
+    "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
+    "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
+    "mtp.gguf": tma.gguf(tma.GgufTest.BLOCKS, {"glm4moe.nextn_predict_layers": 1}),
+    "t.metallib": tmn._metallib([tmn._wrapped_module(b"plain llvm code")]),
+    "k.ptx": b".version 8.0\n.target sm_90\n.address_size 64\n.visible .entry k() {\n ret;\n}\n",
+    "k.metal": b"kernel void k(device float *a [[buffer(0)]]) { a[0] = 1; }\n",
+    "texts.txt": b"one\n",
+    "case.json": tga.base_case(),
+    "search.json": trt.PlacementTest.search(0.05, 0.004, **trt.PlacementTest.GEOMETRY),
+    "alone.json": trt.DivergeTest.KERNEL,
+    "decode.json": trt.series(45.0, 0.0, 0.05),
+    "stages.json": trt.StageRepeatTest.doc(moe=([100.0, 101.0, 99.0], [140.0, 141.0, 139.0])),
+    "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
+    "cert.json": tkc.telemetry(tkc.LAYER27),
+    "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
+    "train.json": {"run": tth.RUN},
+    "race.json": RACE,
+    "series.json": tre.STEADY * 2,
+    "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
+    "forge.json": tfp.M2_MAX,
+    "old.json": ttd.receipt(ttd.FLEET),
+    "trace.json": [1.0, 2.0],
+    "other.json": [1.0, 3.0],
+    "attempts.json": tbc.doc(tbc.rows("s", "t1", [10, 20], [5, 6]), tbc.rows("s", "t2", [10, None], [5, 6])),
+    "digests.json": {"reference": ["a", "a"], "jitter": ["a"] * 30, "control_reference": "a", "control": ["a"] * 29 + ["b"]},
+}
+# (command, what is typed into its form, exit code). The options that no other test uses are here too.
+RUNS = (
+    ("inspect-quant", {"path": "clean.gguf"}, 0),
+    ("inspect-quant", {"path": "crushed.gguf"}, 1),
+    ("dead-scan", {"path": "dead.safetensors", "--near-rms": "0.001", "--near-fail-pct": "10"}, 1),
+    ("dead-scan", {"path": "dead.safetensors", "--fail-pct": "60"}, 0),
+    ("gate", {"case": "case.json"}, 0),
+    ("gate", {"case": "case.json", "--null-calibration": True}, 0),
+    ("verify-ptx", {"path": "k.ptx"}, 0),
+    ("locate-error", {"reference": "trace.json", "candidate": "other.json"}, 0),
+    ("locate-error", {"reference": "trace.json", "candidate": "other.json", "--fail-on-regression": True}, 3),
+    ("metal-nax", {"path": "t.metallib"}, 0),
+    ("msl-lint", {"path": "k.metal", "-D": ["N=4"]}, 0),
+    ("cache-place", {"path": "search.json"}, 1),
+    ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
+    ("stage-repeat", {"path": "stages.json"}, 0),
+    ("prefix-cache-probe", {"path": "prefix.json"}, 0),
+    ("kv-cert-probe", {"path": "cert.json"}, 1),
+    ("kvqsa-probe", {"path": "kvqsa.json"}, 1),
+    ("train-health", {"path": "train.json"}, 0),
+    ("spc", {"path": "series.json", "--baseline": "8"}, 0),
+    ("abab", {"--samples": "race.json"}, 0),
+    ("race-audit", {"paths": ["race.json"], "--flip-budget": "0.5"}, 0),
+    ("abba-stats", {"--trials": "9", "--sigma": "1", "--advantage": "9", "--alpha": "0.1"}, 0),
+    ("budget-cdf", {"path": "attempts.json"}, 0),
+    ("jitter-race", {"--samples": "digests.json"}, 0),
+    ("fused-pass report", {"sweeps": ["sweep.json"], "--ridge-pct": "5", "--free-pct": "3"}, 0),
+    ("fused-pass model", {"model": "clean.gguf", "--device": ["gb10"], "--drafts": "1-2", "--requests": "1", "--contexts": "1024",
+                          "--proposal": "4", "--curves": True, "--ridge-pct": "5", "--free-pct": "3"}, 0),
+    ("mtp-audit", {"path": "mtp.gguf"}, 1),
+    ("tco-diff", {"baseline": "old.json", "candidate": "old.json"}, 0),
+    ("sharpness", {"model": "none", "texts": "texts.txt"}, 2),  # it needs MLX and a model
+)
+ELSEWHERE = {"eval": "test_eval.py", "guard recompiles": "test_guard_endings.py", "guard ptx": "test_guard_endings.py",
+             "fused-pass run": "test_fused_pass.py"}
+
+
+class Forms(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.parser = cli.build_parser()
+        cls.enterClassContext(mock.patch.object(cli, "build_parser", return_value=cls.parser))  # it is slow to build
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.enterClassContext(contextlib.chdir(folder.name))
+        for name, content in FILES.items():
+            Path(name).write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        tds.write_safetensors(Path("dead.safetensors"), {"model.layers.0.mlp.weight": ("F32", [2, 2], [0.0, 0.0, 1.0, 2.0])})
+
+    def run_form(self, command, values):
+        """(exit code, standard output, standard error) of what the app runs for this form."""
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(app_tools.argv(self.parser, command, values))
+            except SystemExit as stop:
+                code = stop.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+
+class Exports(Forms):
+    def writer(self, command):
+        return next(name for name in app_tools.options(dict(app_tools.leaves(self.parser))[command]) if name in WRITERS)
+
+    def test_the_text_the_json_and_the_file_end_alike_and_say_the_same(self):
+        for command, values, code in RUNS:
+            with self.subTest(command=command, values=values):
+                ticked, writer = {**values, "--json": True}, self.writer(command)
+                (said, text, why), (ended, printed, _) = self.run_form(command, values), self.run_form(command, ticked)
+                self.assertEqual((said, ended), (code, code), why)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink("out.json")
+                wrote = self.run_form(command, {**ticked, writer: "out.json"})
+                self.assertEqual(wrote[0], code, wrote[2])
+                self.assertEqual(Path("out.json").exists(), code != 2)
+                if code == 2:
+                    continue
+                self.assertTrue(text.strip())
+                self.assertEqual(Path("out.json").read_text().strip(), printed.strip())
+                json.loads(printed, parse_constant=no_constant)
+                if writer == "--emit":  # it writes the receipt with the text too
+                    os.unlink("out.json")
+                    self.assertEqual(self.run_form(command, {**values, writer: "out.json"})[:2], (code, text))
+                    self.assertEqual(Path("out.json").read_text().strip(), printed.strip())
+
+    def test_a_file_that_cannot_be_written_is_the_reason_and_exit_2(self):
+        for command, values, code in RUNS:
+            if code == 2:
+                continue
+            with self.subTest(command=command, values=values):
+                ended, _, why = self.run_form(command, {**values, self.writer(command): "texts.txt/out.json"})
+                self.assertEqual(ended, 2)
+                self.assertRegex(why, r"coreglass.*: error: \S")
+
+    def test_every_command_that_writes_a_receipt_is_here(self):
+        writes = {command for command, sub in app_tools.leaves(self.parser)
+                  if {"--json"} <= app_tools.options(sub).keys() and app_tools.options(sub).keys() & set(WRITERS)}
+        here = {command for command, _, _ in (*RUNS, *app_runs.RUNS)}
+        self.assertEqual(sorted(writes - here - ELSEWHERE.keys()), [], "Add a run of it to RUNS")
+        self.assertEqual(sorted(ELSEWHERE.keys() & here), [])
+
+
+class OddValues(Forms):
+    """One field of a receipt holds something by mistake. The answer is a result or the reason, the same as text and as JSON."""
+    FORMS = (("gate", {"case": "case.json"}), ("gate", {"case": "case.json", "--null-calibration": True}),
+             ("forge-profile", {"profile": "forge.json"}), ("fused-pass report", {"sweeps": ["sweep.json"]}),
+             ("spc", {"path": "series.json"}), ("abab", {"--samples": "race.json"}), ("race-audit", {"paths": ["race.json"]}),
+             ("train-health", {"path": "train.json"}))
+
+    def test_the_text_and_the_json_end_alike_whatever_a_field_holds(self):
+        for command, values in self.FORMS:
+            with self.subTest(command=command, values=values):
+                place, name = next((k, v) for k, v in values.items() if v is not True)
+                name = name[0] if isinstance(name, list) else name
+                form = {**values, place: ["odd.json"] if isinstance(values[place], list) else "odd.json"}
+                for at in places(FILES[name]):
+                    for value in ODD:
+                        if at[-1] == "m" and isinstance(value, int) and value > fused_pass.M_MAX:
+                            continue  # tested below with a number that does no harm when the limit is gone
+                        self.ends_alike(command, form, changed(FILES[name], at, value), f"{at} = {str(value)[:12]}")
+
+    def ends_alike(self, command, form, doc, case):
+        Path("odd.json").write_text(json.dumps(doc))
+        try:
+            (code, _, why), (ended, printed, _) = self.run_form(command, form), self.run_form(command, {**form, "--json": True})
+        except Exception as exc:
+            raise AssertionError(f"{case}: a traceback") from exc
+        self.assertEqual(code, ended, f"{case}: {why}")
+        if code != 2:
+            json.loads(printed, parse_constant=no_constant)
+
+    def test_null_calibration_fails_the_check_of_a_bad_tensor_as_the_gate_does(self):
+        for at, value, reason in ((("accuracy", "reference"), {}, "accuracy.reference: dtype must be"),
+                                  (("kl", "reference", "shape"), None, "kl.reference: shape must be"),
+                                  (("batch", "batched", "shape"), [16, None], "batch.batched: shape must be"),
+                                  (("batch", "row"), "1", "batch.row must be a non-negative int")):
+            Path("odd.json").write_text(json.dumps(changed(FILES["case.json"], at, value)))
+            for null in (False, True):
+                with self.subTest(at=at, null=null):
+                    code, text, why = self.run_form("gate", {"case": "odd.json", "--null-calibration": null})
+                    self.assertEqual(code, 1, why)
+                    self.assertIn(reason, text)
+
+    def test_a_pass_with_more_drafts_than_there_can_be_is_refused(self):
+        """The report lists each M without a cell, and one typing error made it list a billion until the memory was full."""
+        for m, code in ((fused_pass.M_MAX, 1), (fused_pass.M_MAX + 1, 2)):
+            Path("odd.json").write_text(json.dumps(changed(FILES["sweep.json"], ("cells", 2, "m"), m)))
+            self.assertEqual(self.run_form("fused-pass report", {"sweeps": ["odd.json"]})[0], code)
+
+
+if __name__ == "__main__":
+    unittest.main()

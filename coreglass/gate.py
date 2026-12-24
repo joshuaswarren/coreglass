@@ -480,9 +480,12 @@ def batch_check(case):
 # driver
 # ---------------------------------------------------------------------------
 
-def _clone(t):
-    return {"dtype": t["dtype"], "shape": list(t["shape"]),
-            "data": list(t["data"])}
+def _readable(t):
+    """A checked copy of a tensor, or None. The check of its section says what is wrong with it."""
+    try:
+        return _tensor(t, "reference")
+    except ValueError:
+        return None
 
 
 def null_calibration(case, base=None):
@@ -501,21 +504,16 @@ def null_calibration(case, base=None):
     synthesized = []
     for name in ("accuracy", "kl"):
         sec = case.get(name)
-        if isinstance(sec, dict) and isinstance(sec.get("reference"), dict):
-            sec = dict(sec)
-            sec["candidate"] = _clone(sec["reference"])
-            case[name] = sec
+        reference = _readable(sec.get("reference")) if isinstance(sec, dict) else None
+        if reference:
+            case[name] = {**sec, "candidate": reference}
             synthesized.append(name)
     bsec = case.get("batch")
-    if isinstance(bsec, dict) and isinstance(bsec.get("batched"), dict):
-        batched = bsec["batched"]
-        shape = batched.get("shape") or []
-        row = bsec.get("row", 0)
-        rowlen = 1
-        for d in shape[1:]:
-            rowlen *= d
-        data = batched.get("data") or []
-        if shape and row * rowlen + rowlen <= len(data):
+    batched = _readable(bsec.get("batched")) if isinstance(bsec, dict) else None
+    if batched and isinstance(bsec.get("row", 0), int):
+        row, shape, data = bsec.get("row", 0), batched["shape"], batched["data"]
+        rowlen = len(data) // shape[0]
+        if row * rowlen + rowlen <= len(data):
             bsec = dict(bsec)
             bsec["single"] = {"dtype": batched["dtype"], "shape": shape[1:],
                               "data": list(data[row * rowlen:(row + 1) * rowlen])}

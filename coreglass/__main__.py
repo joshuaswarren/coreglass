@@ -75,9 +75,9 @@ def _repeat_cmd(args, parser, tool):
                 args.a, args.b, args.load, pairs=args.pairs, warmup=args.warmup,
                 metric=args.metric or ("metric" if args.metric_regex else "wall_s"),
                 regex=args.metric_regex, better=args.better or "lower", timeout=args.timeout)
-    except (OSError, ValueError) as exc:
+        out = json.dumps(report, indent=1, allow_nan=False)
+    except (OSError, ValueError, OverflowError) as exc:
         parser.error(str(exc))
-    out = json.dumps(report, indent=1)
     if args.emit:
         Path(args.emit).write_text(out + "\n", encoding="utf-8")
     print(out if args.json else repeatability.text(report))
@@ -549,13 +549,10 @@ def _preflight_cmd(args):
             message = locate_error.describe(report)
             if not report["ok"] and args.fail_on_regression:
                 status = 3
-        if args.json or args.emit:
-            payload = json.dumps(report, indent=1, allow_nan=False)
-            if args.emit:
-                args.emit.write_text(payload + "\n")
-            if args.json:
-                message = payload
-        print(message)
+        payload = json.dumps(report, indent=1, allow_nan=False)  # also for the text, which must end like --json
+        if args.emit:
+            args.emit.write_text(payload + "\n")
+        print(payload if args.json else message)
     except (OSError, ValueError, OverflowError, RecursionError, model_stats.StatsError, gguf_inspect.InspectError,
             float_audit.AuditError, weights_audit.AuditError) as exc:  # RecursionError: JSON that is nested too deep to read
         args.parser.error(str(exc))
@@ -1077,10 +1074,10 @@ def _forge_profile_cmd(args):
             report, render = forge_profile.compare(*profiles), forge_profile.render_markdown
         else:
             report, render = forge_profile.summarize(*profiles), forge_profile.render_summary
-        out = json.dumps(report, indent=1) if args.json else render(report)
-    except (OSError, ValueError, TypeError) as exc:
+        out, text = json.dumps(report, indent=1, allow_nan=False), render(report)
+    except (OSError, ValueError, TypeError, OverflowError) as exc:
         args.parser.error(f"forge-profile: {exc}")
-    print(out)
+    print(out if args.json else text)
 
 
 def _tco_diff_cmd(args, parser):
