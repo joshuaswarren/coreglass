@@ -4,6 +4,15 @@
 
 ### Added
 
+- `b-sweep` checks that a matmul gives one row the same number at every batch
+  size, and names the summation order over K that gave another one. It refuses
+  terms that hide a change of order, and `--probe K` makes terms that cancel.
+  In the app it is on the **Receipt checks** screen.
+- `ane-energy` reads the energy of the Neural Engine, CPU, GPU and DRAM of a Mac
+  from the IOReport counters of macOS, without root, for a window or for a
+  command. An engine without a counter is not captured, never 0. `--expect-ane`
+  makes work that used no ANE energy a finding. The app has an **Energy by
+  engine** screen for it.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
@@ -126,6 +135,13 @@
   `xray --context-meter` on a screen, **Speed and memory of a model**. The
   screen was hidden, although both commands work: it waited for a module that
   they do not need.
+- **Stop** in the Tools view of the app is now the Ctrl-C of a terminal. Before,
+  it ended the command with SIGTERM, so the command did none of the work that it
+  does after Ctrl-C: `live` did not print what it recorded, and `ledger run`
+  did not run `quiet_clear`, so the Mac that it reserved stayed reserved. A
+  command that is still running after 150 s is killed. The button reads
+  **Kill** while the command finishes, and ends it at once. When the app closes,
+  each running command gets 10 s.
 - `budget-cdf` no longer reports a sign flip for two equal token costs that
   differ only by float rounding, such as the means of 0.1 and 0.7 and of 0.4
   and 0.4.

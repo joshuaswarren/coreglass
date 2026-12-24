@@ -1,4 +1,5 @@
-"""The Receipt checks screen of the app: `attn-grad`, `batch-parity` and `requant-audit` (Workbooks #332 and #335).
+"""The Receipt checks screen of the app: `attn-grad`, `batch-parity`, `b-sweep` and `requant-audit` (Workbooks #332,
+#334 and #335).
 
 Each command gates a receipt and exits 1 on a finding, so each view starts with the verdict and the findings in words.
 The tables follow, with the rows that carry a finding marked.
@@ -14,8 +15,8 @@ that differ, and the command names it in the finding.
 
 SCREENS = [
     {"id": "checks", "title": "Receipt checks",
-     "about": "Three checks of what an engine wrote down: the attention backward pass, a mixed batch against solo runs, "
-              "and codes that were quantized twice. Each exits 1 when it finds something.",
+     "about": "Four checks of what an engine wrote down: the attention backward pass, a mixed batch against solo runs, "
+              "one row at every batch size, and codes that were quantized twice. Each exits 1 when it finds something.",
      "cards": [
          {"command": "attn-grad", "title": "Attention backward pass",
           "about": "Does the backward pass hold a full score matrix, and does a slice of a batch get the gradient that "
@@ -25,6 +26,10 @@ SCREENS = [
           "about": "Does each stream decode the same in a batch whose members change as it does alone? Token ids are "
                    "always gated. Logprobs are gated only with a tolerance.",
           "fields": ["path", "--tol-nats", "--json"]},
+         {"command": "b-sweep", "title": "One row at every batch size",
+          "about": "Does a matmul give a row the same number at every batch size, and which summation order gave another "
+                   "one? A number of terms prints a receipt to fill in, with terms that cancel.",
+          "fields": ["path", "--probe", "--dtype", "--json"]},
          {"command": "requant-audit", "title": "Codes that were quantized twice",
           "about": "Reads a receipt, a GGUF file, or a safetensors model with EXL3 tensors. An earlier copy of a model "
                    "file shows a rewrite at the same width, which nothing else does.",
@@ -32,7 +37,7 @@ SCREENS = [
 ]
 
 JS = r"""
-// -- receipt checks: attn-grad, batch-parity, requant-audit ------------------------------------------------------------
+// -- receipt checks: attn-grad, batch-parity, b-sweep, requant-audit ---------------------------------------------------
 const checkN=(n,noun)=>`${n} ${noun}${n===1?'':'s'}`;
 const checkG=v=>String(Number(Number(v).toPrecision(3)));
 function checkSize(n){let p=0,a=Math.abs(n);while(p<3&&a>=1024){a/=1024;p++}
@@ -85,6 +90,21 @@ RENDER['coreglass/batch-parity-report']=r=>{
     r.batches.flatMap(b=>b.streams.map(s=>[esc(b.id+(b.modes.length?` (${b.modes.join(', ')})`:'')),esc(s.id),esc(parityDifference(s.difference)),esc(s.solo),s.tokens_solo,s.tokens_batch,
       s.crossings.join,s.crossings.leave,s.crossings.entry?'yes':'no',s.crossings.from_alone,s.crossings.to_alone,change(s.max_abs_change)])),checkHot(2,['none']))
   +restView(r,['schema','prov','engine','tolerance_nats','streams','exact','solo_repeats','crossings','batch_sizes','drift','batches','findings','ok'])};
+
+const sweepOrders=o=>o.length?o.join(', '):'no order of the list';
+RENDER['coreglass/b-sweep-report']=r=>{
+  const sizes=r.cases.flatMap(c=>c.sizes.map(s=>[c,s]));
+  return checkTiles([[`${r.same} of ${r.rows}`,'rows give the number of batch size 1',r.same<r.rows||!r.rows],checkFound(r.findings.length)])
+  +checkFindings(r.findings)
+  +`<div class="sub">${esc(r.engine)} · batch sizes ${esc(r.batch_sizes.join(', ')||'none')} · ${esc(r.prov)}</div>`
+  +xTable('each batch size against batch size 1',['case','batch size','rows that differ','first row','its number','the order that gives it','largest finite change'],
+    sizes.map(([c,s])=>[esc(c.id),s.b,s.differ?`${s.differ} of ${s.b}`:'none',s.differ?s.first_row:'',s.differ?(s.value===null?'not finite':s.value):'',
+      s.differ?esc(sweepOrders(s.orders)):'',s.max_abs_change===null?'no finite number':checkG(s.max_abs_change)]),checkHot(2,['none']))
+  +xTable('the terms of each case. Cancellation: the sum of the sizes of the terms over the size of their sum',
+    ['case','K','arithmetic','number at batch size 1','the order that gives it','different sums','orders tried','cancellation','second runs at batch size 1'],
+    r.cases.map(c=>[esc(c.id),c.k,esc(c.dtype),c.reference,esc(sweepOrders(c.reference_orders)),c.sums,c.orders,
+      c.cancellation===null?'the terms add up to 0':checkG(c.cancellation)+'x',c.repeats||'none']),(row,j)=>j===5&&row[5]===1?'hot':'')
+  +restView(r,['schema','prov','engine','batch_sizes','rows','same','cases','findings','ok'])};
 
 const requantChance=l=>l>-2?checkG(10**l):`1e${Math.round(l)}`;
 const requantMarked=t=>t.lattice.caught||(t.comb&&(t.comb.empty||t.comb.uneven))?(t.declared?1:2):0;
