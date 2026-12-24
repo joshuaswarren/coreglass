@@ -285,6 +285,13 @@ def stand_ins():
             yield
 
 
+def shell(folder, *args, **options):
+    """The command as a user types it. It gets os.environ, as a run of the app does. By default a process inherits the
+    environment of C, where readline, which pytest imports, sets COLUMNS and Python does not see it."""
+    return subprocess.run([sys.executable, "-m", "coreglass", *args], cwd=folder, env=dict(os.environ), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=120, **options)
+
+
 def steady(text, folder):
     """Without what differs between two runs of one command: its folder, the time of day and how long it took."""
     for name in {str(folder), str(folder.resolve())}:
@@ -325,8 +332,7 @@ class Runs(unittest.TestCase):
                     self.fresh(there)
                     status, job = gui.call(port, "/api/tools/run", {"command": command, "values": values}, {KEY: app.key})
                     self.assertEqual(status, 200, job)
-                    shell = subprocess.run([sys.executable, "-m", "coreglass", *app_tools.argv(parser, command, values)], cwd=there,
-                                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False)
+                    typed_in = shell(there, *app_tools.argv(parser, command, values), check=False)
                     for _ in range(2400):
                         done = app.tools.status(job["id"])
                         if not done["running"]:
@@ -334,9 +340,9 @@ class Runs(unittest.TestCase):
                         time.sleep(0.05)
                     out = app.tools.jobs[job["id"]]["out"].read_text()
                     self.assertEqual((done["code"], steady(out, here), steady(done["errors"], here)),
-                                     (shell.returncode, steady(shell.stdout, there), steady(shell.stderr, there)))
-                    self.assertEqual(shell.returncode, code, shell.stderr[-600:])
-                    self.assertNotIn("Traceback", shell.stderr)
+                                     (typed_in.returncode, steady(typed_in.stdout, there), steady(typed_in.stderr, there)))
+                    self.assertEqual(typed_in.returncode, code, typed_in.stderr[-600:])
+                    self.assertNotIn("Traceback", typed_in.stderr)
                     made = written(there, self.before)
                     self.assertEqual(written(here, self.before), made)
                     self.assert_images(there, made, float(values.get("--scale", 2)))
@@ -361,8 +367,7 @@ class Runs(unittest.TestCase):
                 with self.subTest(command=command, values=values):
                     folder = Path(tmp, "png")
                     self.fresh(folder)
-                    subprocess.run([sys.executable, "-m", "coreglass", *app_tools.argv(build_parser(), command, values)], cwd=folder,
-                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
+                    shell(folder, *app_tools.argv(build_parser(), command, values), check=True)
                     self.assertTrue([n for n in written(folder, self.before) if n.endswith(".png")])
 
     def test_the_export_buttons_give_the_png_of_the_command(self):
@@ -383,8 +388,7 @@ class Runs(unittest.TestCase):
                     status, made = gui.call(port, f"/api/export?{query}&fmt=png")
                     self.assertEqual(status, 200, made)
                     options = [word.replace("DATA", str(appmod.DATA)) for word in line.split()]
-                    subprocess.run([sys.executable, "-m", "coreglass", "export", *options, "--out", "cli.png"], cwd=appmod.DATA,
-                                   capture_output=True, timeout=120, check=True)
+                    shell(appmod.DATA, "export", *options, "--out", "cli.png", check=True)
                     self.assertEqual(json.loads((appmod.DATA / made["png"].lstrip("/")).read_text()), json.loads((appmod.DATA / "cli.png").read_text()))
 
     def test_every_option_of_every_command_has_a_run(self):
