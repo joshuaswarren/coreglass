@@ -87,6 +87,9 @@ def views():
         "coreglass/budget-cdf": ([budget_cdf.analyze(tbc.FLIP)], budget_cdf.describe),
         "coreglass/b-sweep-report": ([b_sweep.check(tbs.same()),
                                       b_sweep.check(tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}]))], b_sweep.describe),
+        # `b-sweep --probe K` prints the receipt itself, and a receipt that a harness filled in has runs
+        "coreglass/b-sweep": ([b_sweep.probe(8), b_sweep.probe(16, "fp16"), tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}])],
+                              lambda receipt: json.dumps(receipt, indent=1)),
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
         "coreglass/mtp-audit": (tmr.examples(), mtp_audit.describe),
         "coreglass/model-roofline": (tmk.bounds(), roofline.describe_model),

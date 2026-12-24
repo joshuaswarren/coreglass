@@ -67,7 +67,8 @@ It opens in its own window and drives everything from the keyboard.
 tables. The commands that it ran are listed above the search, so you can close a form and come back to its result, or stop it.
 Without a `--port`, `live` and `run` get a port that the app does not hold, and `export --view live` shows the app that it is in.
 **Screens** put the main options of a few commands next to each other, by question: shader counters before and after,
-the three receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+the four receipt checks, or cost. **Types** next to X-Ray lists the receipts that `xray` reads.
+An option that takes a target offers the targets of the list on the left; an ssh alias can be typed as well.
 **Stop** on a running command is Ctrl-C: the command finishes its work, so `live` prints what it recorded and `ledger run`
 frees the machine that it reserved. The button then reads **Kill**, which ends the command at once.
 
@@ -82,6 +83,8 @@ ends badly the page names the signal or the traceback, and a probe, live view or
 its log on the page.
 
 ## Quick start
+
+Every command and option is listed in [docs/CLI.md](docs/CLI.md), generated from the same catalog the app's screens render.
 
 ```sh
 coreglass hosts                      # reachable? arch, model, load, GPU lock, MLX per target
@@ -957,7 +960,8 @@ that cancel show it.
 
 The receipt has the K terms of one output, and that output in each row of a batch whose rows all hold the same input.
 `coreglass b-sweep --probe 512` prints a receipt with such terms. Put them in the weights, use ones as the input, and
-add the outputs of the engine as `runs`. A second run at B=1 shows that the engine repeats itself.
+add the outputs of the engine as `runs`. A second run at B=1 shows that the engine repeats itself. In the app, the form
+shows that receipt with these steps, and **Save output** writes it to a file that the same form checks later.
 
 ```json
 {
@@ -1276,7 +1280,8 @@ the first 64 KiB of 8 tensors of the head block (`blk.40.*` in Qwen4-35B-A3B). A
 - A file in parts (`-00001-of-00002.gguf`) is read part by part, from the server as from disk. A server that does not
   answer Range requests with 206 is refused, so the file is never downloaded.
 - One second is short for a model with a large vocabulary. The header of a Qwen4-35B-A3B file has more than 8 MiB, and the
-  check took 2.4 to 23 s on two busy machines. Give `--budget-s 30` for such a file; the form in the app has that filled in.
+  check took 2.4 to 23 s on two busy machines. Give `--budget-s 30` for such a file; the two cards of the app that take
+  an address have that filled in.
 - The address of a file's page on Hugging Face (`/blob/`) is read as the address of the file (`/resolve/`).
 
 `coreglass mtp-audit MODEL.gguf --server-cmd 'llama-server -m MODEL.gguf --cpu-moe --spec-type draft-mtp'` checks a

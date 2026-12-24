@@ -31,8 +31,10 @@ SCREENS = [
          {"command": "mtp-audit", "title": "Does llama-server draft with it?",
           "about": "Checks a llama-server command line against the head of a .gguf file. Nothing runs. Without "
                    "--spec-type draft-mtp the head is not used, and --cpu-moe or --n-cpu-moe can keep its experts on the "
-                   "CPU.",
-          "fields": ["path", "--url", "--server-cmd", "--block", "--json"]}]},
+                   "CPU. With an address in place of a file, the head is read from the server, and the form allows 30 s "
+                   "for that, as the card above does.",
+          "values": {"--budget-s": "30"},
+          "fields": ["path", "--url", "--server-cmd", "--block", "--budget-s", "--json"]}]},
 ]
 
 JS = r"""

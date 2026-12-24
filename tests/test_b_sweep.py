@@ -217,6 +217,74 @@ class App(unittest.TestCase):
         self.assertEqual(tac.cells(page, "hot"), ["2 of 2", "4 of 4"])
         self.assertIn("4 lanes", tac.words(page))
 
+    # -- --probe prints a receipt, and no report ----------------------------------------------------------------------------
+
+    def test_the_probe_of_the_form_is_saved_filled_in_and_checked_without_a_shell(self):
+        """`coreglass b-sweep --probe 16 > r.json`, the outputs of an engine added, `coreglass b-sweep r.json`: in the app."""
+        with gui.served() as (app, port):
+            key = {"X-Coreglass-Key": app.key}
+
+            def run(**values):
+                code, job = gui.call(port, "/api/tools/run", {"command": "b-sweep", "values": {**values, "--json": True}}, key)
+                self.assertEqual(code, 200, job)
+                return self.finish(app, job["id"])
+
+            made = run(**{"--probe": "16", "--dtype": "fp16"})
+            self.assertEqual((made["code"], made["errors"], made["json"]), (0, "", b_sweep.probe(16, "fp16")))
+            code, saved = gui.call(port, f"/api/tools/save?id={made['id']}&name=r.json", {}, key)
+            self.assertEqual(code, 200, saved)
+            path = Path(saved["file"])
+            self.assertEqual(json.loads(path.read_text()), b_sweep.probe(16, "fp16"))
+            empty = run(path="r.json")
+            self.assertEqual(empty["code"], 2)
+            self.assertIn("engine", empty["errors"])  # what the view says is still to fill in
+            doc = json.loads(path.read_text())
+            (case,) = doc["cases"]
+            sums = b_sweep.order_sums(case["terms"], "fp16")
+            doc["engine"], case["runs"] = "toy", [{"b": 1, "out": [sums["first to last"]]}, {"b": 2, "out": [sums["first to last"], sums["in pairs"]]}]
+            path.write_text(json.dumps(doc))
+            done = run(path="r.json")
+            self.assertEqual((done["code"], [f["kind"] for f in done["json"]["findings"]]), (1, ["batch-size"]))
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+    def test_the_view_of_a_probe_says_that_no_engine_ran_and_what_to_fill_in(self):
+        doc = tac.json_copy(b_sweep.probe(12))
+        (page,) = gui.rendered([doc])
+        shown = tac.words(page)
+        tac.View.assert_calm(self, page)  # nothing was measured, so nothing is a finding
+        self.assertEqual(tac.tiles(page), [("12", "terms of one output, in fp32", False), ("0", "runs of an engine in the receipt", False)])
+        self.assertIn("coreglass/b-sweep/v1 · engine: not named yet", shown)
+        for said in ("no result: no engine ran", "Save output writes it to a file", "ones as the input of every row", "at batch size 1",
+                     'into "engine"', '{"b": 2, "out": [X, X]}', "leave --probe empty"):
+            self.assertIn(said, shown)
+        self.assertEqual(tac.cells(page)[:4], ["k12-fp32", "fp32", "12", "none"])
+        self.assertIn(", ".join(str(int(t)) for t in doc["cases"][0]["terms"]), shown)  # every term, in the order of the weights
+        for broken in tac.BROKEN:
+            self.assertNotIn(broken, shown)
+        self.assertNotIn('class="opts rest"', page)  # nothing of the receipt is left for "more from this report"
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+    def test_the_view_of_a_receipt_with_runs_counts_them_and_sends_it_to_the_check(self):
+        doc = tac.json_copy(receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}], id=tac.BAD, note="from a harness"))
+        doc["engine"], doc["made_by"] = tac.BAD, "a script"
+        (page,) = gui.rendered([doc])
+        shown = tac.words(page)
+        self.assertNotIn("<img", page)
+        self.assertEqual(tac.tiles(page)[1], ("2", "runs of an engine in the receipt", False))
+        self.assertIn(f"engine: {tac.BAD}", shown)
+        self.assertIn("2 runs in the receipt. To check them, give the file to this form as RECEIPT.json", shown)
+        self.assertNotIn("no engine ran", shown)
+        for kept in ("from a harness", "a script"):  # a key that this view does not know is shown, and not dropped
+            self.assertIn(kept, shown)
+        rest = page[page.index('class="opts rest"'):]
+        self.assertIn(">out<", rest)  # the outputs are in the receipt, and so on the page
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
+    def test_a_receipt_that_is_no_receipt_is_shown_and_does_not_break_the_page(self):
+        pages = gui.rendered([{"schema": b_sweep.SCHEMA}, {"schema": b_sweep.SCHEMA, "engine": 7, "cases": [None, {"id": 3, "terms": "x"}]}])
+        self.assertIn("0", tac.tiles(pages[0])[0])
+        self.assertIn("engine: 7", tac.words(pages[1]))
+
 
 if __name__ == "__main__":
     unittest.main()
