@@ -616,6 +616,12 @@
 - `xray --audit-weights` without `--json` ended with a traceback for a model whose
   embedding rows are all zero.
 - `export --view live` says that no app answers, and names `--app`.
+- `eval --stream` ended with a traceback, which exits 1 and so reads as a finding,
+  when a step receipt held a `token_unix` or a `mem_gb` that is not a list, or a
+  `mem_gb` sample that is not a `[unix_s, value]` pair. Those are exit 2 with the
+  reason now. A receipt whose stamps ask for more than 100,000 buckets — two
+  stamps a Hubble time apart, or a tiny `--bucket-s` — is refused the same way;
+  before, the process grew to tens of gigabytes instead of answering.
 
 ### Added
 
