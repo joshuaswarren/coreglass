@@ -390,7 +390,7 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
-    if report is not None and len(report["skipped"]) == len(args.paths):
+    if report is not None and args.paths and len(report["skipped"]) == len(args.paths):
         _nothing_read("xray", [f"{s['src']}: {s['error']}" for s in report["skipped"]])
 
 
@@ -1276,7 +1276,8 @@ def _eval_cmd(args):
     else:
         sys.stdout.write("\n".join(evaluator.summary_lines(out)) + "\n")
     if not out["nanoclimb"]["rows"] and not out.get("streaming"):
-        _nothing_read("eval", out["skipped"] or [f"{path}: no row to score" for path in args.paths])
+        _nothing_read("eval", out["skipped"] or [f"{path}: no row to score" for path in args.paths]
+                          or ["the probe scored no rows"])
 
 
 def build_parser():

@@ -39,6 +39,11 @@ class NothingRead(unittest.TestCase):
             (self.folder / name).write_bytes(data)
         (self.folder / "step.json").write_text(json.dumps(STEP))
 
+    def test_no_paths_is_a_usage_error_not_a_traceback(self):
+        for command in ("xray", "eval"):
+            code, _, err = shell(command)
+            self.assertEqual((code, "Traceback" in err), (2, False), err)
+
     def test_a_file_that_cannot_be_judged_is_exit_2_with_its_reason(self):
         for command in ("xray", "eval"):
             for name in (*BAD, "gone.json"):
