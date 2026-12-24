@@ -227,6 +227,13 @@ def kv_read_bytes(stats, context, rows=1):
                for b in stats["kv_banks"])
 
 
+def check_context(stats, context):
+    """Refuse more context than the model takes: a floor there would describe a run that cannot happen."""
+    most = stats.get("max_positions")
+    if most and context > most:
+        raise ValueError(f"context {context:,} is more than the {most:,} tokens the model takes")
+
+
 def attention_flops(stats, context):
     """FLOP of attention over the context for one row, apart from the projections, or 0 without the shape."""
     if stats.get("kv_banks"):

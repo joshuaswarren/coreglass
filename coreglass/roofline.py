@@ -79,8 +79,10 @@ def model_bounds(profile, stats, context=8192):
 
     ``stats`` is a ``coreglass/model-stats/v1`` report (see model_stats.py):
     per-token decode traffic and parameter count from the file's own header.
-    Decode models one generated token at ``context`` (weight traffic plus a
-    full KV-cache read of ``kv_bytes_per_token × context``). Prefill models
+    Decode models one generated token at ``context``: the weights, the KV cache
+    it reads, a read and a write of each recurrent state, and attention over
+    the context where the header gives its shape. These are the bytes and FLOP
+    of one row of ``fused-pass model``. Prefill models
     ``context`` prompt tokens amortizing the weight read across the batch.
     KV traffic assumes the F16 cache the stats report declares. Prefill FLOPs
     use ``2×params×context`` only; attention ``O(context²)`` is disclosed
@@ -88,22 +90,19 @@ def model_bounds(profile, stats, context=8192):
     """
     if not isinstance(stats, dict) or stats.get("schema") != model_stats.SCHEMA:
         raise ValueError(f"stats must be a {model_stats.SCHEMA} report")
-    name = profile.get("name") or profile.get("device_name") or profile.get("device")
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("profile requires a device name")
-    _positive(profile.get("F"), "F (FLOP/s)")
-    _positive(profile.get("BW"), "BW (bytes/s)")
     pt_bytes = float(_positive(stats.get("per_token_bytes"), "per_token_bytes"))
     pt_params = float(_positive(stats.get("per_token_params"), "per_token_params"))
     if stats.get("kv_bytes_per_token") is not None:
         _positive(stats["kv_bytes_per_token"], "kv_bytes_per_token", allow_zero=True)
     if type(context) is not int or context < 1:
         raise ValueError("context must be a positive integer")
+    model_stats.check_context(stats, context)
 
     kv_term = float(model_stats.kv_bytes(stats, context))
-    decode_bytes = pt_bytes + model_stats.kv_read_bytes(stats, context)
-    decode_flops = 2 * pt_params + (model_stats.attention_flops(stats, context) if stats.get("kv_banks") else 0)
-    decode = calculate(profile, decode_flops, decode_bytes)
+    state = (stats.get("recurrent") or {}).get("state_bytes") or 0
+    decode_bytes = pt_bytes + model_stats.kv_read_bytes(stats, context) + 2 * state
+    decode_flops = 2 * pt_params + model_stats.attention_flops(stats, context)
+    decode = calculate(profile, decode_flops, decode_bytes)  # this also refuses a profile that is no calibration
     prefill = calculate(profile, 2 * pt_params * context, pt_bytes + kv_term)
     model_block = {k: stats[k] for k in
                    ("file", "format", "model", "tensor_count", "elements",
@@ -111,6 +110,8 @@ def model_bounds(profile, stats, context=8192):
                     "kv_bytes_per_token", "kv_banks", "loop", "dims", "assumptions", "unmodeled")
                    if k in stats}
     assumptions = list(model_block.get("assumptions") or [])
+    if state:
+        assumptions.append("decode reads and writes each recurrent state once; prefill leaves the states out")
     assumptions.append(
         "prefill FLOPs use 2×per_token_params×context only; self-attention "
         "O(context²) omitted — compute ceiling optimistic at long context on GQA models")

@@ -294,6 +294,7 @@ def model_sweep(profile, stats, *, drafts=DRAFTS, requests=REQUESTS, contexts=CO
         unmodeled.append("attention over the context: the model file does not give its shape")
     cells = []
     for context in contexts:
+        model_stats.check_context(stats, context)
         attention = model_stats.attention_flops(stats, context)
         for b_req in requests:
             for m in drafts:
