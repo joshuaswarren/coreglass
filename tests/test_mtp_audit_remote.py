@@ -476,6 +476,10 @@ class ServerCommandTest(Case):
         report, kinds = self.lint("llama-server -hf org/model --spec-type draft-mtp", plain)
         self.assertEqual(kinds, [])
         self.assertIn("llama-server also looks in org/model for a head in a file of its own", report["notes"][-1])
+        report, kinds = self.lint("llama-server -hf org/model --cpu-moe --spec-type draft-mtp")  # a file with a head
+        self.assertEqual(kinds, ["cpu-mtp"])
+        self.assertIn("it drafts with that and not with this file", report["notes"][-1])
+        self.assertEqual(self.lint("llama-server -hf org/model --spec-type draft-mtp -md d.gguf")[0]["notes"][:-1], [])
 
     def test_what_the_command_says_beside_that(self):
         report, _ = self.lint("LLAMA_ARG_CPU_MOE=1 llama-server -m /models/other.gguf --spec-type draft-mtp -ot '(=CPU'")
