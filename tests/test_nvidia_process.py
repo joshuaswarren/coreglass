@@ -3,10 +3,13 @@
 import importlib.util
 import os
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nvidia"))
@@ -15,6 +18,22 @@ assert spec is not None and spec.loader is not None
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 
+HANG = 120  # seconds after which a program that should end has hung. Python alone can take 5 s to start on a busy machine.
+
+
+def timed_from(ready):
+    """`run_process` with a time limit that starts when the child has made the file `ready`.
+
+    The limit is 0.2 s, and a busy machine needs longer than that to start Python."""
+    class Child(subprocess.Popen):
+        def wait(self, timeout=None):
+            end = time.monotonic() + 60
+            while not ready.exists() and self.poll() is None and time.monotonic() < end:
+                time.sleep(0.01)
+            return super().wait(timeout)
+
+    return mock.patch.object(bench.subprocess, "Popen", Child)
+
 
 class ProcessRetention(unittest.TestCase):
     def test_timeout_retains_both_raw_streams(self):
@@ -22,9 +41,11 @@ class ProcessRetention(unittest.TestCase):
             out = Path(tmp)
             script = out / "child with spaces.py"
             script.write_text(
-                "import os,time\nos.write(1,b'partial\\xff\\r\\n')\nos.write(2,b'diagnostic\\xfe\\r')\ntime.sleep(30)\n"
+                "import os,time\nos.write(1,b'partial\\xff\\r\\n')\nos.write(2,b'diagnostic\\xfe\\r')\n"
+                "open('ready','w').close()\ntime.sleep(90)\n"
             )
-            result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+            with timed_from(out / "ready"):
+                result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
             self.assertEqual(result["rc"], 124)
             self.assertTrue(result["retired"])
             self.assertEqual((out / "stdout.json").read_bytes(), b"partial\xff\r\n")
@@ -37,15 +58,18 @@ class ProcessRetention(unittest.TestCase):
             script = out / "child.py"
             script.write_text(
                 "import os,signal,time\n"
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN)\n"  # before the fork: the descendant never dies of it
                 "pid=os.fork()\n"
                 "if pid==0:\n"
-                " signal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
                 " while True: time.sleep(.02)\n"
-                "open('descendant.pid','w').write(str(pid))\n"
+                "signal.signal(signal.SIGTERM,signal.SIG_DFL)\n"
+                "with open('pid','w') as f: f.write(str(pid))\n"
+                "os.rename('pid','descendant.pid')\n"  # so that the file is never there without the number
                 "while True: time.sleep(.02)\n"
             )
             try:
-                result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
+                with timed_from(out / "descendant.pid"):
+                    result = bench.run_process([sys.executable, str(script)], dict(os.environ), out, 0.2)
                 self.assertEqual(result["rc"], 124)
                 self.assertTrue(result["retired"])
                 pid = int((out / "descendant.pid").read_text())
@@ -66,7 +90,7 @@ class ProcessRetention(unittest.TestCase):
                 [sys.executable, "-c", "import os;os.write(1,b'OK\\xff\\r\\n');os.write(2,b'ERR\\xfe\\r')"],
                 dict(os.environ),
                 out,
-                2,
+                HANG,
             )
             self.assertEqual(result["rc"], 0)
             self.assertTrue(result["retired"])
@@ -96,7 +120,7 @@ class ProcessRetention(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                timeout=5,
+                timeout=HANG,
                 check=False,
             )
             self.assertEqual(result.returncode, 2, result.stderr)
@@ -190,12 +214,12 @@ class ProcessRetention(unittest.TestCase):
                 f"fd=case.held_turn_fd({str(lock)!r})\n"
                 "assert fd is not None\n"
                 "code='import os;print(os.fstat('+str(fd)+').st_ino)'\n"
-                f"result=case.run_process([sys.executable,'-c',code],dict(os.environ),pathlib.Path({tmp!r}),2,fd)\n"
+                f"result=case.run_process([sys.executable,'-c',code],dict(os.environ),pathlib.Path({tmp!r}),{HANG},fd)\n"
                 "assert result['rc']==0 and result['retired']\n"
                 f"assert int(pathlib.Path({str(directory / 'stdout.json')!r}).read_text())==os.fstat(fd).st_ino\n"
             )
             result = subprocess.run(
-                ["flock", str(lock), sys.executable, str(fixture)], capture_output=True, timeout=5, check=False
+                ["flock", str(lock), sys.executable, str(fixture)], capture_output=True, timeout=HANG, check=False
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -227,7 +251,7 @@ class ProcessRetention(unittest.TestCase):
             )
             result = subprocess.run(
                 ["bash", str(turn), str(lock), str(shim), sys.executable, str(fixture)],
-                capture_output=True, timeout=5, check=False,
+                capture_output=True, timeout=HANG, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 

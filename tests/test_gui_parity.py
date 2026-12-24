@@ -417,7 +417,8 @@ def call(port, path, body=None, headers=None):
 
 class Runner(unittest.TestCase):
     def finish(self, app, job):
-        for _ in range(600):
+        end = time.monotonic() + 120  # on a busy machine a command that takes a second has needed more than 30
+        while time.monotonic() < end:
             found = app.tools.status(job)
             if not found["running"]:
                 return found
