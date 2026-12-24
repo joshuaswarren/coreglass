@@ -223,6 +223,9 @@
   compared the engine with the bytes of one part.
 - `mtp-audit --server-cmd` knows `-dev none`, `--device none` and
   `LLAMA_ARG_DEVICE=none`. Nothing is on a GPU then, so `--cpu-moe` is no finding.
+- `xray` and `eval` end with 2 and the reason when nothing that they were given
+  could be judged, such as a receipt that was never written. They ended with 0,
+  so a gate passed. One file that is read is still enough for 0.
 - A guard says "clean" only when it checked something. `ptx`, `sycl-prof`,
   `cuda-barrier` and `nan` said it for folders without a source file, and
   `dflash-copy`, `moe-war`, `vulkan-ts` and `macos-thermal` for a receipt without

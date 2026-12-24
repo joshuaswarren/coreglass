@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock as mock
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -440,9 +440,13 @@ class EvalCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             junk = Path(d) / "junk.json"
             junk.write_text(json.dumps({"schema": "nope/v9"}))
-            text = self.eval_main(str(junk))
-            self.assertIn("skipped: ", text)
-            self.assertIn("nanoclimb -", text)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as ended:
+                main(["eval", str(junk)])
+            self.assertIn("skipped: ", out.getvalue())
+            self.assertIn("nanoclimb -", out.getvalue())
+            self.assertEqual(ended.exception.code, 2)
+            self.assertIn(f"nothing to report on. {junk}: ", err.getvalue())
 
 
 if __name__ == "__main__":
