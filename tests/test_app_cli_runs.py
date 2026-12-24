@@ -92,6 +92,38 @@ class Runs(unittest.TestCase):
             self.assertEqual(sorted(app_tools.options(commands[command]).keys() - used), [], f"Add a run of {command} with these")
 
 
+class RooflineReceipt(unittest.TestCase):
+    """A roofline receipt is the same JSON at the same path, whether the app or a shell ran the command."""
+
+    def test_the_receipt_path_and_structure_match_between_the_app_and_a_shell(self):
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+        runs = (({"--gpu": "gb10", "--flops": "1e12", "--bytes": "1e10", "--emit": "out.json"}, "coreglass/roofline/v1"),
+                ({"--gpu": "gb10", "--model": "m.gguf", "--emit": "out.json"}, "coreglass/model-roofline/v1"))
+        with gui.served() as (app, port), tempfile.TemporaryDirectory() as tmp:
+            for values, schema in runs:
+                with self.subTest(values=values):
+                    put(app.tools.folder)
+                    put(Path(tmp))
+                    status, job = gui.call(port, "/api/tools/run", {"command": "roofline", "values": values}, {KEY: app.key})
+                    self.assertEqual(status, 200, job)
+                    # the shell takes the command as a terminal gets it, not what the app built for it
+                    line = [sys.executable, "-m", "coreglass", "roofline", *(f"{k}={v}" for k, v in values.items())]
+                    shell = subprocess.run(line, cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                           timeout=60, check=False)
+                    for _ in range(600):
+                        done = app.tools.status(job["id"])
+                        if not done["running"]:
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual((done["code"], shell.returncode), (0, 0), done["errors"] or shell.stderr)
+                    paths = [app.tools.folder / "out.json", Path(tmp) / "out.json"]
+                    self.assertEqual([p.exists() for p in paths], [True, True],
+                                     "both runs write the receipt at the same path, out.json of the working folder")
+                    app_receipt, shell_receipt = [json.loads(p.read_text()) for p in paths]
+                    self.assertEqual(app_receipt["schema"], schema)
+                    self.assertEqual(app_receipt, shell_receipt)
+
+
 class Screens(unittest.TestCase):
     """A screen is hidden only when the CLI cannot do its work either."""
 
