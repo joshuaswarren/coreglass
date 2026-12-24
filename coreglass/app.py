@@ -342,7 +342,7 @@ class App:
     def hawkeye_check(self, chip, strategy, receipt):
         """Score a hawkeye-check receipt file against a cell."""
         chip, strategy = self._hawkeye_cell_args(chip, strategy)
-        p = Path(receipt)
+        p = Path(receipt).expanduser()  # typed into the page, where no shell knows what ~ is
         if not p.is_file():
             raise SystemExit(f"no such file: {receipt}")
         return hawkeye.check_cell(chip, strategy, p)

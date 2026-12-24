@@ -145,6 +145,16 @@
 
 ### Fixed
 
+- A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
+  form was scrolled down could be an empty page in the app. Each view opens at
+  its top now.
+- Ctrl+Enter, or Cmd+Enter, runs the form that you type in. Enter alone runs
+  nothing in a field of several lines, nor in a file field in WebKit. When the
+  result is out of sight, the app brings it into view.
+- With Python 3.11, the forms of `xray`, `race-audit`, `eval` and `hosts` marked
+  a list as needed that may be empty.
+- The path box of a Hawkeye cell takes a path that starts with `~/`.
+- The buttons at the top and the start page fit into a narrow window.
 - The X-Ray views of the app show all that the command prints. The table of a
   diff has the unit, the change of the share, the provenance and the note of
   each value, the headroom table has the factor and the headroom in percent,

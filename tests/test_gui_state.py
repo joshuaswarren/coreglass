@@ -87,12 +87,20 @@ class Shown(unittest.TestCase):
                 name = app_tools.name_of(action)
                 row = shown[command].rows[name]
                 hint = " ".join([row["hint"] or "", *(text for text, _, value in row["option"] if value == "")])
-                told = {"is needed": row["b"].endswith(" *") == bool(action.required) or " * or " in row["b"],
+                told = {"is needed": row["b"].endswith(" *") == (bool(action.required) and action.nargs != "*") or " * or " in row["b"],
                         "help": row["small"] == (action.help or "") % {**vars(action), "prog": "coreglass"},
                         "choices": [text for text, _, value in row["option"] if value != ""] == [str(c) for c in action.choices or ()],
                         "default": action.default in (None, False, []) or callable(action.default) or f"default {action.default}" in hint}
                 wrong += [f"{command} {name}: {what}" for what, right in told.items() if not right]
         self.assertEqual(wrong, [])
+
+    def test_a_list_that_may_be_empty_is_not_marked_as_needed(self):
+        """`xray --diff A B` needs no paths. Python 3.11 marks them as required in argparse, and newer versions do not."""
+        for nargs, marked in (("*", False), ("+", True), (None, True)):
+            action = argparse.ArgumentParser().add_argument("paths", nargs=nargs)
+            action.required = True
+            with self.subTest(nargs=nargs):
+                self.assertIs(app_tools.field("paths", action)["required"], marked)
 
     def test_the_search_finds_each_command_by_its_name_and_by_each_option(self):
         menu = {"groups": app_tools.catalog(build_parser()), "screens": [], "receipts": [], "files": []}
