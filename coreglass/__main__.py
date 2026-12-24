@@ -808,6 +808,17 @@ _GUARD_JSON = "print the verdict and the findings as JSON"
 OBJECT_GUARDS = {"vulkan-ts", "gdn-split", "spark-sync", "affine-scale"}  # they read one JSON object. The others also take a list
 # Without one of these there is nothing to judge, and these guards said "clean". The others report it as a finding.
 GUARD_READS = {"dflash-copy": {"events"}, "moe-war": {"events"}, "vulkan-ts": {"query_pool_size", "queries", "timestamps"}}
+def _hawkeye(command, *args):
+    """Exit 1 is a cell or a receipt with a problem, exit 2 one that cannot be judged."""
+    try:
+        code = command(*args)
+    except SystemExit as exc:
+        print(f"coreglass hawkeye: error: {exc}", file=sys.stderr)
+        code = 2
+    if code:
+        raise SystemExit(code)
+
+
 _HAWKEYE_CHIP = f"chip of the cell: {', '.join(hawkeye.chip_ids())}"
 _HAWKEYE_STRATEGY = f"strategy of the cell: {', '.join(hawkeye.strategy_ids())}"
 
@@ -1814,18 +1825,18 @@ def build_parser():
                                         "naive + optimized kernels, profiler checks, guides")
     hsub = hk.add_subparsers(dest="hawkeye_cmd", required=True)
     hsub.add_parser("list", help="chips x strategies coverage table").set_defaults(
-        fn=lambda a: hawkeye.list_cmd())
+        fn=lambda a: _hawkeye(hawkeye.list_cmd))
     hs = hsub.add_parser("show", help="one cell's config, check contract and guide")
     hs.add_argument("chip", help=_HAWKEYE_CHIP)
     hs.add_argument("strategy", help=_HAWKEYE_STRATEGY)
-    hs.set_defaults(fn=lambda a: hawkeye.show_cmd(a.chip, a.strategy))
+    hs.set_defaults(fn=lambda a: _hawkeye(hawkeye.show_cmd, a.chip, a.strategy))
     hsub.add_parser("validate", help="validate every cell's config.json and files").set_defaults(
-        fn=lambda a: hawkeye.validate_cmd())
+        fn=lambda a: _hawkeye(hawkeye.validate_cmd))
     hc = hsub.add_parser("check", help="score a hawkeye-check receipt against a cell")
     hc.add_argument("chip", help=_HAWKEYE_CHIP)
     hc.add_argument("strategy", help=_HAWKEYE_STRATEGY)
     hc.add_argument("receipt", help="hawkeye-check receipt JSON to score")
-    hc.set_defaults(fn=lambda a: hawkeye.check_cmd(a.chip, a.strategy, a.receipt))
+    hc.set_defaults(fn=lambda a: _hawkeye(hawkeye.check_cmd, a.chip, a.strategy, a.receipt))
 
     g = sub.add_parser("guard", help="Workbook integrity guards: torch.compile "
                                      "integer-attribute recompile storms, Iso-Token vs "
