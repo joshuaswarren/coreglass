@@ -1446,7 +1446,8 @@ def build_parser():
                         "64/96/128 GB UMA vram_fit with declared hybrid-SSM state; "
                         "coreglass/range-health/v1 JSON; exit 1 when a probe fails outright")
     x.add_argument("--range-max-mib", type=float, default=range_health.DEFAULT_MAX_PROBE_BYTES / 2**20,
-                   metavar="M", help="with --audit-range: per-tensor slice budget in MiB (default 4)")
+                   metavar="M", help="with --audit-range: MiB of tensor slices to read from each file (default 4). The "
+                                     "report says how many tensors were left out")
     x.add_argument("--metal-air-cert", metavar="FILE", nargs="+",
                    help="Metal AIR certification (Workbook #206, port of "
                         "SelfHostedSI/ZeroULP air_cert.py, Apache-2.0): .metal sources are "

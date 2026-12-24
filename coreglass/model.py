@@ -51,6 +51,38 @@ def _identity(rec):
     return rec.get("id") or rec.get("op") or rec.get("label") if isinstance(rec, dict) else None
 
 
+LABELED = {"clocks", "rails"}  # maps of a bundle whose keys are labels from the capture
+CODED = {"schema", "prov", "lane", "component", "unit"}  # fields that Coreglass fills in itself
+
+
+def scrub(value, swaps, coded=frozenset()):
+    """`value` with each name in `swaps` replaced in all its texts, in upper or lower case. A name that is a part of a longer
+    word stays: a host called "arch" is no reason to change "search". It counts next to a digit or a `_`, as in "arch2". A
+    name of up to three letters must match in case too, and does not count next to a digit: "m2" is not in "M2 Max". The
+    fields in `coded` are left alone, but not in the results of a step: those come from a program of the user."""
+    ordered = sorted(filter(None, swaps), key=len, reverse=True)
+    if not ordered:
+        return value
+    names = re.compile("|".join(rf"(?<![^\W\d_])((?i:{re.escape(name)}))(?![^\W\d_])" if len(name) > 3 else
+                                rf"(?<![^\W_])({re.escape(name)})(?![^\W_])" for name in ordered))
+
+    def text(old):
+        return names.sub(lambda m: swaps[ordered[m.lastindex - 1]], old)
+
+    def clean(value, field=None, keep=coded):
+        if field in keep:
+            return value
+        if field == "results":
+            keep = keep & {"prov"}  # a bundle with another word than ours there is refused, so it holds no name
+        if isinstance(value, dict):
+            return {text(key) if field in LABELED else key: clean(v, key, keep) for key, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, field, keep) for v in value]
+        return text(value) if isinstance(value, str) else value
+
+    return clean(value)
+
+
 def anonymize(b):
     """Strip host names, kernel strings, and capture file names, for frames posted in public."""
     cap, host = b.get("capture") or {}, b.get("host", {})
@@ -59,20 +91,7 @@ def anonymize(b):
         chip = re.search(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b", cap.get("model", ""))
         swaps |= {cap["host"]: chip.group(0) if chip else "target", cap["src"]: "capture"}
         swaps |= {cap["kernel"]: ""} if cap.get("kernel") else {}
-    longest_first = sorted(swaps.items(), key=lambda kv: -len(kv[0]))
-    ours = {"schema", "prov", "component", "lane"}  # one of a few words of this code, and the frames look them up
-
-    def strip(value):
-        if isinstance(value, dict):  # a host named "mac" is no part of the key "macos_ms", and one named "gpu" no component
-            return {k: v if k in ours else strip(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [strip(v) for v in value]
-        if isinstance(value, str):
-            for old, new in longest_first:
-                value = value.replace(old, new)
-        return value
-
-    return strip(b)
+    return scrub(b, swaps, CODED)
 
 
 def _check_prov(node, where="bundle"):

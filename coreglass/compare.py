@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from . import remote, theme, views
+from . import model, remote, theme, views
 from .views import panel, r, t
 
 METRICS = [("decode_tok_s", "Decode", "tok/s", max), ("ttft_ms", "Time to first token", "ms", min),
@@ -21,7 +21,7 @@ CHIP = re.compile(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b")
 
 def variants(specs, anonymize=False):
     """`capture.jsonl[#step][=label]` per spec. Without #step a capture adds every LLM result it has."""
-    out = []
+    out, numbers = [], {}
     for spec in specs:
         spec, _, label = spec.partition("=")
         path, _, step = spec.partition("#")
@@ -31,11 +31,16 @@ def variants(specs, anonymize=False):
         if not results:
             raise SystemExit(f"{path}: no LLM result{f' for step {step!r}' if step else ''}")
         chip_name = (CHIP.search(meta.get("model", "")) or [None])[0] or "target"
+        if anonymize:  # a step label or the path of a model can hold the name too
+            hidden = {Path(path).stem: "capture", meta.get("kernel", ""): "", run["host"]: chip_name}
+            results, label = model.scrub([results, label], hidden)
         for x in results:
             name = x["label"]
             out.append({**x, "variant": f"{label} · {name}" if label and len(results) > 1 else label or name,
                         "chip": chip_name, "host": chip_name if anonymize else run["host"],
-                        "kernel": "" if anonymize else meta.get("kernel", ""), "capture": Path(path).name})
+                        "kernel": "" if anonymize else meta.get("kernel", ""),
+                        # A capture is named after its host. The number still tells one run from two.
+                        "capture": f"capture {numbers.setdefault(path, len(numbers) + 1)}" if anonymize else Path(path).name})
     if not 2 <= len(out) <= 4:
         raise SystemExit(f"compare needs 2 to 4 variants; got {len(out)}")
     return out

@@ -216,6 +216,14 @@
 
 ### Fixed
 
+- `build --anonymize` left a host name in the frames when it has a letter outside
+  ASCII or a quote, or stood there in other upper or lower case, and ended in a
+  `KeyError` for a host called `gpu` or `lab`. `compare --anonymize` left it in
+  step labels, in the path of a model and in the file name of the capture. Look
+  at files that you posted before.
+- `xray --audit-range` says how many tensors it did not read, or only in part.
+  `--range-max-mib` is spent on the whole file, and what came after that was left
+  out without a word. The help called it a limit for each tensor.
 - `xray --audit-gguf`, `--weight-axes`, `--superblock-lint` and `requant-audit`
   read every part of a split GGUF. They judged the part that was named, so
   `--audit-gguf` said "OK" for a model with findings in another part, and
