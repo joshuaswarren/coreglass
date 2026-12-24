@@ -123,7 +123,8 @@ RECEIPTS = {
 COMING = set()
 
 MAX_OUTPUT = 4_000_000  # bytes of one output stream that the page gets
-_FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "log", "series", "model")
+_FILE_WORDS = ("file", "path", "receipt", "json", "gguf", "capture", "dir", "before", "after", "log", "series", "model",
+               "record", "replay", "generator", "trainer", "candidate")
 
 
 def leaves(parser, path=()):
