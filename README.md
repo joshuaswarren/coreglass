@@ -55,6 +55,7 @@ It opens in its own window and drives everything from the keyboard.
 | `1` to `9` | pick a target |
 | `l` / `r` | watch it live / run the probe (P cores, E cores, GPU matmul, LLM, ANE) |
 | `m` / `f` / `esc` | mark the timeline / full screen / stop |
+| `ctrl` + `enter` | run the form that you type in |
 | `↑` `↓` then `enter` | pick a capture and replay it |
 | `b` | build shareable frames from the capture |
 | `space` / `c` | mark a capture / share a comparison frame (marked captures, or this run's engines) |
