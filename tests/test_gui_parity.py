@@ -435,14 +435,22 @@ class Runner(unittest.TestCase):
         with served() as (app, port):
             key = {"X-Coreglass-Key": app.key}
             _, job = call(port, "/api/tools/run", {"command": "abab", "values": {"--a": "sleep 61.73", "--b": "sleep 61.73", "--load": ["x"]}}, key)
-            time.sleep(2)  # a command that refuses its options has ended by now
+            # On a busy machine Python takes seconds to start. A command that refuses its options ends, and that ends the wait.
+            self.wait(lambda: "sleep 61.73" in self.processes() or not app.tools.status(job["id"])["running"], 60)
             self.assertTrue(app.tools.status(job["id"])["running"], app.tools.status(job["id"]))
             self.assertIn("sleep 61.73", self.processes())
             code, stopped = call(port, f"/api/tools/stop?id={job['id']}", {}, key)
             self.assertEqual((code, stopped["running"]), (200, False))
             self.assertNotEqual(stopped["code"], 0)
-            time.sleep(0.2)
+            self.wait(lambda: "sleep 61.73" not in self.processes(), 10)
             self.assertNotIn("sleep 61.73", self.processes(), "the benchmark that the command started still runs")
+
+    @staticmethod
+    def wait(done, seconds):
+        """Return when `done()` holds, or after `seconds`. The test then states what it expects."""
+        end = time.monotonic() + seconds
+        while not done() and time.monotonic() < end:
+            time.sleep(0.1)
 
     @staticmethod
     def processes():
