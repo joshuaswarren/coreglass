@@ -84,6 +84,13 @@ def _repeat_cmd(args, parser, tool):
     raise SystemExit(0 if report.get("ok", True) else 1)
 
 
+def _nothing_read(command, skipped):
+    """End with 2 after the report: nothing that was given could be judged, and 0 would tell a gate that all is well."""
+    more = f" (and {len(skipped) - 1} more)" if len(skipped) > 1 else ""
+    print(f"coreglass {command}: error: nothing to report on. {skipped[0]}{more}", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def _xray_cmd(args, parser):
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
@@ -383,6 +390,8 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    if report is not None and len(report["skipped"]) == len(args.paths):
+        _nothing_read("xray", [f"{s['src']}: {s['error']}" for s in report["skipped"]])
 
 
 def _preflight_cmd(args):
@@ -1266,6 +1275,8 @@ def _eval_cmd(args):
         sys.stdout.write(json.dumps(out, indent=1) + "\n")
     else:
         sys.stdout.write("\n".join(evaluator.summary_lines(out)) + "\n")
+    if not out["nanoclimb"]["rows"] and not out.get("streaming"):
+        _nothing_read("eval", out["skipped"] or [f"{path}: no row to score" for path in args.paths])
 
 
 def build_parser():

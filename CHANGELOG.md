@@ -231,6 +231,9 @@
   compared the engine with the bytes of one part.
 - `mtp-audit --server-cmd` knows `-dev none`, `--device none` and
   `LLAMA_ARG_DEVICE=none`. Nothing is on a GPU then, so `--cpu-moe` is no finding.
+- `xray` and `eval` end with 2 and the reason when nothing that they were given
+  could be judged, such as a receipt that was never written. They ended with 0,
+  so a gate passed. One file that is read is still enough for 0.
 - `hawkeye check` printed FAIL and ended with 0, and so did `hawkeye validate`
   and `hawkeye list` with a problem. That is exit 1 now. A cell that does not
   exist, or a file that is no hawkeye-check receipt, is exit 2 with the reason.
