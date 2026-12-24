@@ -222,6 +222,39 @@ def _context_integrity(runs):
     return {"ok": ok, "reasons": reasons, **normalized}
 
 
+def _output_cap(runs):
+    """At-cap % and the stop-at-success token cost off a host run's results.
+
+    A run is at-cap when its step recorded ``finish_reason == "length"`` — the engine
+    cut the generation at the output token cap. A step that records no finish_reason
+    but does record its requested ``max_tokens`` decides from ``gen_tokens >= max_tokens``
+    (a server that honoured the cap cut the answer there). Runs that record neither
+    stay out of the rate: unknown stays unknown, it is never normalized to clean.
+
+    The stop-at-success cost is the mean prompt+generated tokens over the runs that
+    finished ``"stop"`` — what one probe answer that reached its natural end costs."""
+    at_cap = stop = decided = 0
+    stop_tokens = []
+    for run in runs:
+        result = run.get("result") or {}
+        finish = result.get("finish_reason")
+        if finish is None and result.get("max_tokens") is not None:
+            finish = "length" if (result.get("gen_tokens") or 0) >= result["max_tokens"] else "stop"
+        if not isinstance(finish, str):
+            continue
+        decided += 1
+        if finish == "length":
+            at_cap += 1
+        elif finish == "stop":
+            stop += 1
+            if result.get("gen_tokens") is not None:
+                stop_tokens.append(result["gen_tokens"] + (result.get("prompt_tokens") or 0))
+    return {"runs": len(runs), "decided": decided, "at_cap": at_cap,
+            "at_cap_rate": at_cap / decided if decided else None, "stop_runs": stop,
+            "stop_success_tokens_mean": round(sum(stop_tokens) / len(stop_tokens), 1)
+            if stop_tokens else None}
+
+
 ATTENTION_KLD_TOL_NATS = 0.05   # f32-attention yardstick: mean per-row KLD
 ATTENTION_MASS_TOL = 1e-3       # a probability row must sum to 1 within this
 
@@ -330,6 +363,12 @@ def eval_receipt(scored, stream=None, realtime_tok_s=10.0, bucket_s=streaming.BU
             if not context["ok"]:
                 out["flags"] = list(out.get("flags") or []) + [
                     f"context integrity: {reason}" for reason in context["reasons"]]
+        out["output_cap"] = _output_cap(runs)
+        if out["output_cap"]["decided"] and out["output_cap"]["at_cap"] == out["output_cap"]["decided"]:
+            cap = out["output_cap"]
+            out["flags"] = list(out.get("flags") or []) + [
+                (f"every scored run hit the output token cap ({cap['at_cap']} of {cap['decided']}): "
+                 "raise --gen-tokens, the probe measures truncation, not a full answer")]
     if tco_device is not None:
         refs = tco_refs or tco.DEFAULT_REFS
         tco_rows = []
@@ -376,6 +415,14 @@ def summary_lines(receipt):
             lines.append(f"tco {tco.summary_line(row)}")
         if not tco_block.get("rows"):
             lines.append("tco -")
+    cap = receipt.get("output_cap")
+    if cap is not None:
+        rate = "not measured" if cap["at_cap_rate"] is None else f"{cap['at_cap_rate']:.1%}"
+        line = f"output cap: at-cap {cap['at_cap']} of {cap['decided']} ({rate})"
+        if cap["stop_success_tokens_mean"] is not None:
+            line += (f", stop-at-success cost {cap['stop_success_tokens_mean']:g} tok mean "
+                     f"over {cap['stop_runs']} stop runs")
+        lines.append(line)
     context = receipt.get("context_integrity")
     if context is not None:
         lines.append("context: limit {} compaction {} injected {} ooc-before-submit {}".format(

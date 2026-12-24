@@ -78,6 +78,18 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 """
 
+# The same server with a final choice that carries a finish_reason, so the result line
+# can carry it to the eval summaries: "length" cuts at the output cap, "stop" ends the answer.
+FINISH_FIXTURE = {
+    reason: SERVE_FIXTURE.replace(
+        '''            if i == chunks - 1:
+                msg["usage"] = {"completion_tokens": n, "prompt_tokens": 18}''',
+        f'''            if i == chunks - 1:
+                msg["choices"].append({{"finish_reason": "{reason}"}})
+                msg["usage"] = {{"completion_tokens": n, "prompt_tokens": 18}}''')
+    for reason in ("length", "stop")
+}
+
 
 def model_dir(tmp, name="fixture-model"):
     d = Path(tmp) / name
@@ -113,6 +125,25 @@ class ServeStep(unittest.TestCase):
             self.assertEqual(res["weights_gb"], round(4096 / 1e9, 3))
             self.assertEqual(len(out["token_unix"]), 4)
             self.assertTrue(all(isinstance(t, float) for t in out["token_unix"]))
+
+    def test_the_result_carries_the_finish_reason_and_the_cap(self):
+        for reason in ("length", "stop"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                model = model_dir(tmp)
+                r = run_servestep(tmp, FINISH_FIXTURE[reason], model)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                res = json.loads(r.stdout.strip().splitlines()[-1])["coreglass_result"]
+                self.assertEqual(res["finish_reason"], reason)
+                self.assertEqual(res["max_tokens"], 7)
+
+    def test_a_server_without_finish_reason_leaves_the_field_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = model_dir(tmp)
+            r = run_servestep(tmp, SERVE_FIXTURE, model)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads(r.stdout.strip().splitlines()[-1])["coreglass_result"]
+            self.assertIsNone(res["finish_reason"])
+            self.assertEqual(res["max_tokens"], 7)
 
     def test_a_model_listing_without_the_dir_name_falls_back_to_default_model(self):
         fixture = SERVE_FIXTURE.replace('{"id": "fixture-model"}', '{"id": "other"}')

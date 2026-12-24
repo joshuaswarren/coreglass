@@ -105,6 +105,41 @@ class ThinkClosure(unittest.TestCase):
                 train_health.think_closure(bad)
 
 
+class ThinkHeartbeat(unittest.TestCase):
+    """WB #354: a summarized-thinking heartbeat cut by the sampler is not a template failure."""
+
+    def test_a_periodic_refresh_counts_as_heartbeat_not_a_real_unclosed(self):
+        r = train_health.think_closure({"texts": [
+            "<think>step one</think> mid <think>step two</think> tail <think>cut",
+            "<think>one block that never closes",
+            "<think>a</think><think>b</think> done",
+        ]})
+        self.assertEqual((r["thinking"], r["unclosed"], r["heartbeat"]), (3, 2, 1))
+        self.assertEqual(r["unclosed_excluding_heartbeat"], 1)
+        self.assertAlmostEqual(r["rate_excluding_heartbeat"], 1 / 3)
+        self.assertAlmostEqual(r["rate"], 2 / 3)
+
+    def test_one_closed_pair_behind_the_trailing_open_is_a_plain_answer(self):
+        r = train_health.think_closure({"texts": ["<think>a</think><think>b"]})
+        self.assertEqual((r["unclosed"], r["heartbeat"]), (1, 0))
+
+    def test_a_heartbeat_that_closes_is_not_unclosed_at_all(self):
+        r = train_health.think_closure({"texts": [
+            "<think>s1</think> x <think>s2</think> y <think>s3</think> z"]})
+        self.assertEqual((r["thinking"], r["unclosed"], r["heartbeat"]), (1, 0, 0))
+
+    def test_describe_reports_the_heartbeat_share(self):
+        report = {"responses": train_health.think_closure({"texts": [
+            "<think>s1</think> x <think>s2</think> tail <think>cut"]})}
+        text = train_health.describe(report)
+        self.assertIn("1 of the unclosed are summarized-thinking heartbeats (WB #354)", text)
+        self.assertIn("0.0% excluding them", text)
+
+    def test_describe_stays_quiet_without_heartbeats(self):
+        report = {"responses": train_health.think_closure({"texts": ["<think>never closes"]})}
+        self.assertNotIn("heartbeat", train_health.describe(report))
+
+
 class NoiseFloor(unittest.TestCase):
     def check(self, reference, candidate, better="higher"):
         r = train_health.noise_floor({"better": better, "reference": reference, "candidate": candidate})

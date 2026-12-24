@@ -4,6 +4,18 @@
 
 ### Added
 
+- `eval` reports the **at-cap rate** of the host's probe steps — the share the
+  engine cut at the output token cap (`finish_reason: length`, or `gen_tokens`
+  at the requested cap when the step records no finish reason) — and the
+  **stop-at-success token cost**, the mean prompt+generated tokens of the runs
+  that reached their natural end. servestep carries `finish_reason` and
+  `max_tokens` in its result line so the eval receipt can decide per run; runs
+  that record neither stay out of the rate, and a probe whose every run hit the
+  cap is flagged. The summary prints one `output cap:` line.
+- `train-health` separates summarized-thinking **heartbeats** (WB #354) from
+  real unclosed `<think>` responses: a text with two or more closed think pairs
+  behind a trailing open is a periodic segment refresh the sampler cut, not a
+  template failure, and the report shows the unclosed rate both ways.
 - The app has a **KV handoff** screen for `attunekv`, a card for the speed limit
   of one kernel (`roofline --flops --bytes --measured-ms`), and views of
   `roofline --model`, `xray --context-meter` and `attunekv` that open with the

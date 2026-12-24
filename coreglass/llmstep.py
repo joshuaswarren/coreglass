@@ -49,7 +49,9 @@ print(json.dumps({"coreglass_result": {
     "arch": cfg.get("model_type"),
     "load_s": round(load_s, 2), "prompt_tokens": last.prompt_tokens,
     "prefill_tok_s": round(last.prompt_tps, 1), "ttft_ms": round((stamps[0] - t) * 1000, 1),
-    "gen_tokens": last.generation_tokens, "decode_tok_s": round(last.generation_tps, 1),
+    "gen_tokens": last.generation_tokens, "max_tokens": n_gen,
+    # No finish_reason from the engine: eval decides at-cap from gen_tokens >= max_tokens.
+    "decode_tok_s": round(last.generation_tps, 1),
     "peak_mem_gb": round(last.peak_memory, 2), "weights_gb": round(weights / 1e9, 3),
     "tokens_sha": hashlib.sha256(",".join(map(str, tokens)).encode()).hexdigest()[:16]},
     "token_unix": [round(s, 4) for s in stamps], "mem_gb": mem_gb}), flush=True)
