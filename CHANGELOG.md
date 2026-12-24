@@ -35,6 +35,17 @@
   makes work that used no ANE energy a finding. It also reads how much the
   Neural Engine read and wrote, in DRAM and on the fabric. The app has an
   **Energy by engine** screen for it.
+- The export button of the app gives a PNG with its SVG beside it, as
+  `coreglass export` does. It gave the SVG only. Without Chrome or Chromium it
+  still does, and a PNG that fails says why.
+- A PNG of `coreglass export` has the shape of its SVG. It had that of one
+  frame: a short receipt was white below, and a run was cut after its first
+  frame. In the image of a run, PNG or SVG, each frame is in its place again.
+- In the app, each card, cell and link has a tooltip, the table of kernels says
+  how many it leaves out, and six more options that take a file suggest files:
+  `export --after`, `live --replay`, `--record`, `forge-profile CANDIDATE` and
+  both files of `parity logprob`.
+- The app serves only the exports in its `out` folder.
 - The app has a **Token budget** screen for `budget-cdf`. It draws the solve
   curves of both models and shows each sign flip above them, also a flip in the
   token costs, which has no row in the table.
@@ -187,6 +198,15 @@
 
 ### Fixed
 
+- The receipt checks end the same as text and with `--json`, which the app ticks.
+  `b-sweep` refused to print its finding as JSON when two outputs were too far
+  apart, and so did `ane-binary-point` for a reference that fp16 rounds by almost
+  nothing. `ane-energy` refuses a window that is too short to give a power.
+- JSON that is nested too deep to read is exit 2 with a message. It was a
+  traceback with exit 1, which a gate reads as a finding. The same holds for a
+  number of samples in `hard-strata` that is too large.
+- `hard-strata`, `mtp-audit`, `budget-cdf` and the other commands with `--emit`
+  that share their code refuse to print `Infinity` or `NaN`, which is not JSON.
 - A receipt, a diff, a capture or a Hawkeye cell that was opened after a long
   form was scrolled down could be an empty page in the app. Each view opens at
   its top now.

@@ -56,7 +56,7 @@ class App:
         return {"mode": self.mode, "target": self.target, "capture": self.capture, "log": self.log[-12:],
                 "error": self.error, "theme": self.theme_name, "palette": p["name"],
                 "samples": self.session.hub.count if self.session else 0,
-                "omarchy": theme.omarchy() is not None, "runs": self.tools.runs()}
+                "png": build.browser() is not None, "omarchy": theme.omarchy() is not None, "runs": self.tools.runs()}
 
     def set_theme(self, name):
         self.theme_name = name if name in ("synthwave", "omarchy") else "synthwave"
@@ -566,7 +566,7 @@ def handler(app):
                     return self.json({"error": f"missing query param: {e}"}, 400)
                 except (SystemExit, ValueError) as e:
                     return self.json({"error": str(e)}, 400)
-            if path.startswith("/out/"):
+            if path.startswith("/out/") and ".." not in Path(unquote(path)).parts:  # the folder above holds the key of the app
                 f = (DATA / unquote(path)[1:]).resolve()
                 if DATA.resolve() in f.parents and f.is_file():
                     kind = mimetypes.guess_type(f.name)[0] or "application/octet-stream"

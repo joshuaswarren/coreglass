@@ -565,8 +565,8 @@ def _preflight_cmd(args):
             if args.json:
                 message = payload
         print(message)
-    except (OSError, ValueError, OverflowError, model_stats.StatsError, gguf_inspect.InspectError,
-            float_audit.AuditError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError, model_stats.StatsError, gguf_inspect.InspectError,
+            float_audit.AuditError) as exc:  # RecursionError: JSON that is nested too deep to read
         args.parser.error(str(exc))
     if status:
         raise SystemExit(status)
@@ -589,9 +589,9 @@ def _emit_report(args, parser, make, describe):
         parser.error(f"--emit: {args.emit} is not a file path that can be written")
     try:
         report = make()
-    except (OSError, ValueError) as exc:  # LintError and JSONDecodeError are ValueErrors
+        out = json.dumps(report, indent=1, allow_nan=False)
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:  # LintError and JSONDecodeError are ValueErrors
         parser.error(str(exc))
-    out = json.dumps(report, indent=1)
     if args.emit:
         args.emit.write_text(out + "\n", encoding="utf-8")
     print(out if args.json else describe(report))
