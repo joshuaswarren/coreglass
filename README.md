@@ -679,6 +679,50 @@ coreglass race-audit abab.json
   reverses the load's winner. Ties count as half a win.
 
 `--negative-control` on any of the three runs known-bad inputs and one honest input, and exits `1` if one is misjudged.
+`abab --selftest` goes further (Workbook #355): it writes fresh errors into an honest seeded run — B-regressions of
+several magnitudes, one confined to a single load, and an equal-arm drift — and pushes each copy through the real
+`abab` and `race-audit` code. A detector change that silently stops catching a planted error fails the selftest.
+A planted regression that does not flip the ordering is expected to stay clean: the gate judges which arm won, not
+what B's numbers were.
+
+## Speculative-decode receipts
+
+`spec-tau` reports a speculative-decode run stratified by realized acceptance (Workbook #355): a pooled figure is
+pooled over very different rounds, and a band where drafting loses can hide under bands where it wins:
+
+```json
+{"schema": "coreglass/spec-tau/v1", "prov": "measured",
+ "plain_tokens": 1200, "plain_ms": 6000,
+ "rounds": [{"offered": 4, "accepted": 4, "draft_ms": 3, "verify_ms": 12, "samples": 40}]}
+```
+
+Each round names the drafts it offered, the tokens the target kept, and the time to draft and to verify; `samples` lets
+one row stand for repeated identical rounds. `draft_ms` is required, because without it a losing band can pass. Write
+`0` when the drafts are free or `verify_ms` already covers the whole round.
+`spec-tau` splits rounds into fixed acceptance bands (rejected/weak/good/near-perfect),
+reports committed tokens per ms of each band against `plain_tokens/plain_ms` of the no-draft arm, and exits `1` when
+a band loses to plain decode — doubly so when the pooled figure still claims a win (`mean-hides-loss`). A band
+without rounds is listed as `no rounds` and is not a finding. Without the plain arm the report notes that payment
+cannot be checked.
+
+## Register pressure across GPU architectures
+
+`reg-pressure` lints a compiler log's per-shader registers against the architecture's own occupancy model, no GPU
+needed (Workbook #356). It reads `AGX_MESA_DEBUG=shaderdb` (Apple/Asahi), `INTEL_DEBUG=cs` (Xe/Xe2),
+`RADV_DEBUG=shaderstats` (AMD GFX10.3+) and `ptxas -v`/`cuobjdump -res-usage` (NVIDIA) in one pass:
+
+```sh
+RADV_DEBUG=shaderstats ./my-app 2> compile.log
+coreglass reg-pressure compile.log
+```
+
+The checks are the hardware's own limits, not tunables: Intel's 128-GRF small/large-register line (grf > 128 halves
+the Vector Engine's 8 resident threads), RADV's 768 wave64-VGPRs per SIMD under its 16-wave cap, NVIDIA's 64 Ki
+registers per SM under the warp cap of the `sm_` in the log: 48 on `sm_86`, `sm_87`, `sm_89`, `sm_110`, `sm_120` and
+`sm_121`, 32 on `sm_75` and `sm_107`, and 64 on the others in NVIDIA's table. An `sm_` that is not in it is reported
+as `incomplete`. Any spill or scratch the compiler reports is a finding; registers that cost resident warps are named
+with the count they leave. On AGX there is no public occupancy table, so the command reports registers and flags only
+what the compiler itself spilled rather than inventing a threshold.
 
 ## Training and eval health
 

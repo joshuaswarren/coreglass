@@ -586,6 +586,16 @@ roofline floors from a model file, without a GPU
 | `--json` | flag | - | print the report as JSON |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `spec-tau`
+
+speculative-decode report stratified by realized acceptance tau: which acceptance bands pay, and whether the pooled mean hides a losing band (Workbook #355); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/draft_ms/verify_ms, plus plain_tokens/plain_ms of the no-draft baseline |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Kernels
 
 ### `verify-ptx`
@@ -730,6 +740,16 @@ does a matmul give a row the same number at every batch size, and which summatio
 | `--dtype` | choice | `-` | with --probe: arithmetic of the sum (default fp32); one of `fp32`, `fp16` |
 | `--json` | flag | - | print the report as JSON |
 
+### `reg-pressure`
+
+arch-aware register-pressure lint of a compiler log (AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs, RADV_DEBUG=shaderstats, ptxas -v), no GPU needed (Workbook #356); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | stderr of the compile or the cuobjdump/ptxas resource dump |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Repeat runs and statistics
 
 ### `abab`
@@ -748,6 +768,7 @@ run two commands A B A B ... on the same load and summarize the paired gains as 
 | `--better` | choice | `-` | direction of the metric (default lower for wall time; required with --metric-regex); one of `higher`, `lower` |
 | `--timeout` | number | `600.0` | limit per run (default 600) |
 | `--samples` | file | `-` | summarize recorded ABAB pairs instead of running commands |
+| `--selftest` | flag | - | planted-error selftest (Workbook #355): write regressions into an honest seeded run and check that abab and race-audit still catch each one; exit 1 on a miss |
 | `--negative-control` | flag | - | run the built-in known-bad and honest inputs; exit 1 if one is misjudged |
 | `--emit` | file | `-` | also write the JSON receipt |
 | `--json` | flag | - | print the JSON receipt |

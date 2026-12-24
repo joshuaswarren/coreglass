@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import os
+import random
 import re
 import shlex
 import signal
@@ -32,6 +33,7 @@ ABAB_SCHEMA = "coreglass/abab/v1"
 RACE_SCHEMA = "coreglass/race-audit/v1"
 DIVERGE_SCHEMA = "coreglass/race-diverge/v1"
 CONTROL_SCHEMA = "coreglass/negative-control/v1"
+SELFTEST_SCHEMA = "coreglass/abab-selftest/v1"
 
 D2 = 1.128  # mean moving range of two normal draws, in sigma
 D4 = 3.267  # upper 3-sigma limit of the moving range, in mean ranges
@@ -444,6 +446,96 @@ def negative_control(tool):
     return {"schema": CONTROL_SCHEMA, "tool": tool, "cases": cases, "ok": all(c["gate_caught"] for c in cases)}
 
 
+# --- planted-error selftest -----------------------------------------------
+
+def _with_b(doc, fn, only_load=None):
+    """The same receipt with B's numbers passed through `fn` (on `only_load`, or every load)."""
+    loads = []
+    for entry in doc["loads"]:
+        mutate = only_load is None or entry["load"] == only_load
+        loads.append({"load": entry["load"], "pairs": [[a, fn(b) if mutate else b]
+                                                       for a, b in entry["pairs"]]})
+    return {**doc, "loads": loads}
+
+
+def _race_kinds(report):
+    return sorted({f["kind"] for f in report["findings"]}) or ["ok"]
+
+
+def abab_selftest(seed=20261224):
+    """``coreglass/abab-selftest/v1``: plant errors in an honest run and check the gates find them (Workbook #355).
+
+    ``--negative-control`` replays fixed synthetic cases. This selftest instead takes a real-shaped honest
+    run — a seeded B that is genuinely 8% better with per-run noise — and writes fresh errors into it:
+    B-regressions at several magnitudes, one confined to a single load, and an equal-arm drift confound.
+    Each planted copy goes through the real ``abab`` and ``race_audit`` code, so a regression that a gate
+    change silently stopped catching fails here. The unplanted copy must stay clean in the same run.
+    """
+    rng = random.Random(seed)
+    loads = [{"load": f"load-{i}", "pairs": [[round(100.0 + rng.uniform(-2, 2), 3),
+                                              round(108.0 + rng.uniform(-2, 2), 3)]
+                                             for _ in range(8)]}
+             for i in range(4)]
+    honest = {"better": "higher", "metric": "tok_per_s", "loads": loads}
+
+    cases = []
+    race = race_audit([honest])
+    cases.append({"case": "honest run (no planted error)", "planted": None, "tool": "race-audit",
+                  "expected": "ok", "got": _race_kinds(race)})
+
+    for drop, where, expected in ((0.15, None, "rejected"), (0.20, "load-3", "rejected"),
+                                  (0.05, None, "ok")):
+        planted = _with_b(honest, lambda b, d=drop: round(b * (1 - d), 3), only_load=where)
+        scope = where or "every load"
+        r = race_audit([planted])
+        cases.append({"case": f"planted -{drop:.0%} B on {scope}", "planted": {"loss_pct": drop * 100,
+                                                                               "load": where},
+                      "tool": "race-audit", "expected": expected, "got": _race_kinds(r)})
+        a = abab(planted)
+        verdicts = sorted({row["verdict"] for row in a["loads"]})
+        # A planted regression that does not flip the ordering is expected to stay "b-better":
+        # the gate judges which arm won, not what B's numbers were before planting.
+        expected_abab = "b-worse" if expected == "rejected" else "b-better"
+        cases.append({"case": f"planted -{drop:.0%} B on {scope} (abab)", "planted": {"loss_pct": drop * 100,
+                                                                                      "load": where},
+                      "tool": "abab", "expected": expected_abab, "got": verdicts})
+        if expected == "ok":
+            # Clean means that no load says otherwise. A load too close to call is honest here.
+            cases[-1]["allowed"] = ["b-better", "noise"]
+
+    # Equal-arm drift: B's edge is real but tiny next to a +8%/run trend, so the paired
+    # comparison must say drift, not a win. A verdict of "b-better" here would be the gate
+    # crediting drift to the candidate.
+    drifted = {"better": "higher", "metric": "tok_per_s",
+               "loads": [{"load": entry["load"],
+                          "pairs": [[round(100.0 + 8 * i + rng.uniform(-0.5, 0.5), 3),
+                                     round(101.0 + 8 * i + rng.uniform(-0.5, 0.5), 3)]
+                                    for i, _ in enumerate(entry["pairs"])]}
+                         for entry in honest["loads"]]}
+    cases.append({"case": "planted equal-arm drift +8/run", "planted": {"drift_per_run": 8},
+                  "tool": "race-audit", "expected": "race", "got": _race_kinds(race_audit([drifted]))})
+    a = abab(drifted)
+    cases.append({"case": "planted equal-arm drift +8/run (abab)", "planted": {"drift_per_run": 8},
+                  "tool": "abab", "expected": "drift",
+                  "got": sorted({row["verdict"] for row in a["loads"]})})
+
+    for case in cases:
+        case["gate_caught"] = case["expected"] in case["got"] and set(case["got"]) <= set(case.get("allowed", case["got"]))
+    return {"schema": SELFTEST_SCHEMA, "tool": "abab", "seed": seed, "cases": cases,
+            "ok": all(c["gate_caught"] for c in cases)}
+
+
+def _selftest_text(r):
+    lines = [f"abab selftest (seed {r['seed']}): {'ok' if r['ok'] else 'FAILED'} — planted errors through "
+             f"the real abab and race-audit code"]
+    for c in r["cases"]:
+        planted = c["planted"] or {}
+        what = ", ".join(f"{k}={v}" for k, v in planted.items()) or "none"
+        lines.append(f"  {c['case']} [{c['tool']}, planted: {what}]: expected {c['expected']}, "
+                     f"got {', '.join(c['got'])}, gate_caught: {str(c['gate_caught']).lower()}")
+    return lines
+
+
 # --- text -----------------------------------------------------------------
 
 
@@ -507,7 +599,7 @@ def _control_text(r):
 def text(report):
     lines = {SPC_SCHEMA: _spc_text, ABAB_SCHEMA: _abab_text, RACE_SCHEMA: _race_text,
              DIVERGE_SCHEMA: _diverge_text,
-             CONTROL_SCHEMA: _control_text}[report["schema"]](report)
+             CONTROL_SCHEMA: _control_text, SELFTEST_SCHEMA: _selftest_text}[report["schema"]](report)
     if report.get("findings") == [] and report["schema"] != DIVERGE_SCHEMA:
         lines.append("  no findings")
     return "\n".join(lines)
