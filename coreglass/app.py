@@ -431,8 +431,9 @@ class _Missing(KeyError):
 
 
 def _answers(serve):
-    """`serve` with an answer for every failure. Without one the page waits, or says that the app does not answer, and the
-    reason is nowhere. The page gets the reason, and the output of the app gets the place."""
+    """`serve` with an answer for every failure that comes before its own answer began. Without one the page waits, or
+    says that the app does not answer, and the reason is nowhere. The page gets the reason, and the output of the app gets
+    the place. A failure after the answer began, as in the stream of `/events`, has the place only."""
     def answered(self, *args):
         try:
             return serve(self, *args)

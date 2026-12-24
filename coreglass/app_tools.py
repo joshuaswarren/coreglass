@@ -316,12 +316,14 @@ class Tools:
             while dest.exists():  # the numbers of the commands start again with the app
                 n += 1
                 dest = self.folder / f"{stem}-{job}-{n}.{kind}"
+        running = j["proc"].poll() is None  # asked before the copy: a command that ends during it left a part all the same
         try:
             shutil.copyfile(log, dest)
         except OSError as e:
+            if not log.is_file():  # a new command took the place of this one among the kept ones
+                raise ValueError(f"the output of this command is gone: {log}") from e
             raise ValueError(f"cannot write {dest}: {e.strerror or e}") from e
-        return {"id": job, "file": str(dest), "bytes": dest.stat().st_size, "replaced": replaced,
-                "running": j["proc"].poll() is None}
+        return {"id": job, "file": str(dest), "bytes": dest.stat().st_size, "replaced": replaced, "running": running}
 
     def status(self, job):
         """The state and output of a job. Output that is one JSON value comes as `json`, any other as `text`."""

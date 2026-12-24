@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_app as ta
+import test_app_stop as stopped
 from coreglass import app as appmod
 from coreglass import app_tools, apppage, theme, xray
 from coreglass.__main__ import build_parser, main
@@ -51,6 +52,17 @@ def done(tools, command, values, stdin=""):
             raise AssertionError(f"{command} did not end")
         time.sleep(0.05)
     return tools.status(job)
+
+
+def replay(tools):
+    """The job of a command that prints a line and then runs until it is stopped, on every machine: a replay that waits
+    for its second sample."""
+    (tools.folder / "in.jsonl").parent.mkdir(parents=True, exist_ok=True)
+    (tools.folder / "in.jsonl").write_text("".join(json.dumps(row) + "\n" for row in stopped.CAPTURE))
+    job = tools.start("live", {"host": "x", "--replay": "in.jsonl", "--headless": True})["id"]
+    if not stopped.wait(lambda: "live:" in tools.status(job).get("text", "")):
+        raise AssertionError(tools.status(job))
+    return job
 
 
 def call(port, path, method="GET", key=None, body=None):
@@ -143,6 +155,19 @@ class SavedOutput(unittest.TestCase):
             errors = tools.save(bad["id"], stream="err")
             self.assertEqual(Path(errors["file"]).name, "tco-2.log")
             self.assertIn("--device", Path(errors["file"]).read_text())
+
+    def test_a_file_of_a_command_that_still_runs_is_called_a_part(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = app_tools.Tools(Path(tmp) / "tools", build_parser())
+            try:
+                job = replay(tools)
+                self.assertTrue(tools.status(job)["running"])
+                part = tools.save(job, "part.txt")
+            finally:
+                tools.stop_all()
+            self.assertTrue(part["running"])
+            self.assertTrue(Path(part["file"]).read_text().startswith("live:"))
+            self.assertFalse(tools.save(job, "whole.txt")["running"])
 
     def test_the_ending_of_a_free_name_says_what_the_file_is(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +385,8 @@ class EveryFailureHasAnAnswer(unittest.TestCase):
         with served() as (a, data, port, _):
             first = done(a.tools, "tco", TCO)["id"]
             a.tools.jobs[first]["out"].unlink()
-            second = a.tools.start("live", {"host": "local", "--headless": True})["id"]
+            second = replay(a.tools)
+            self.assertTrue(a.tools.status(second)["running"])
             code, job = call(port, f"/api/tools/job?id={first}", key=a.key)
             self.assertEqual(code, 200, job)
             self.assertIn("the output of this command is gone", job["text"])
@@ -625,6 +651,12 @@ class AFailedSession(unittest.TestCase):
         self.assertNotIn('id="failed"', dismissed)
         self.assertNotIn('id="failed"', same)  # dismissed stays dismissed
         self.assertIn("14:09:03", anew)  # the same reason at another time is another failure
+
+    def test_a_dismissed_message_stays_away_when_the_page_is_loaded_again(self):
+        fail = self.FAIL % (json.dumps("no route to m1"), json.dumps(["14:05:03  no route to m1"]))
+        kept, = page(fail + "failDismiss();return [sessionStorage.cgFailGone]")
+        self.assertEqual(kept, "no route to m1\n14:05:03  no route to m1")
+        self.assertIn("failGone=sessionStorage.cgFailGone||''", apppage.render(theme.get("synthwave")))
 
     def test_no_message_without_a_failure_and_no_part_of_the_page_from_its_text(self):
         idle, bad = page("const seen=[];st={mode:'idle',target:null,error:null,log:[]};stage();seen.push(node('#stage').innerHTML);"

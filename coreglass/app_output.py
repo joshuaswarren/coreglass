@@ -66,10 +66,10 @@ around('showXray',()=>{const gate=document.querySelector('#xcgate');if(gate&&gat
 {const gates=xGates;xGates=function(){const base=gates(),box=document.querySelector('#xtop');
   if(box&&typeof box.value==='string'){const n=box.value.trim();xtop=n?'&top='+encodeURIComponent(n):''}return base+xtop}}
 // -- a session that failed: the reason and the log stay until the next one starts, or until they are dismissed ---------
-let failMode='',failGone='',failShown='';
+let failMode='',failGone=sessionStorage.cgFailGone||'',failShown='';  // dismissed stays dismissed when the page is loaded again
 // The log lines start with their time, so the same reason a second time is another failure.
 const failId=()=>st.error?[st.error,...(st.log||[])].join('\n'):'';
-function failDismiss(){failGone=failId();document.querySelector('#failed')?.remove?.()}
+function failDismiss(){failGone=sessionStorage.cgFailGone=failId();document.querySelector('#failed')?.remove?.()}
 function failShow(){const s=$('#stage'),id=failId(),at=document.querySelector('#failed');
   if(st.mode!=='idle'){failMode=st.mode;return at&&at.remove&&at.remove()}
   if(!id||id===failGone)return at&&at.remove&&at.remove();
