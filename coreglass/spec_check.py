@@ -88,7 +88,9 @@ def _address(value):
     if _whole(value):
         return value
     if isinstance(value, str) and re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value):
-        return int(value, 0)
+        # int(text, 0) refuses a decimal written with leading zeros ("010") — that is
+        # still a decimal text, not an invalid one
+        return int(value, 16) if value.lower().startswith("0x") else int(value)
     return None
 
 
@@ -282,13 +284,15 @@ def _representable_judge(inv, obs):
         return ["numbers: expected a list of numbers, not empty"]
     problems = []
     for i, number in enumerate(numbers):
-        if type(number) is int or math.isfinite(number):  # math.isfinite raises on a whole number too large for a float
-            try:
-                kept = struct.unpack(">f", struct.pack(">f", float(number)))[0] == number
-            except OverflowError:
-                kept = False
-            if not kept or _stored(float(number), "f32") & 0xFFFF:
-                problems.append(f"numbers[{i}]: {number!r} is not a bf16 number")
+        # every value is judged by the bits nearest-even gives it: an infinity
+        # holds (bf16 encodes one), nan does not (nan never equals its own
+        # packing), and an int too large for a float is no bf16 number
+        try:
+            kept = struct.unpack(">f", struct.pack(">f", float(number)))[0] == number
+        except OverflowError:
+            kept = False
+        if not kept or _stored(float(number), "f32") & 0xFFFF:
+            problems.append(f"numbers[{i}]: {number!r} is not a bf16 number")
     return problems
 
 
