@@ -252,10 +252,14 @@ def iso_token_guard(claim: dict) -> tuple[bool, list[str]]:
     iso_token = toks[0] == toks[1]
 
     def wall_s(arm):
-        if isinstance(arm.get("wall_s"), (int, float)) and not isinstance(arm["wall_s"], bool) and arm["wall_s"] > 0:
-            return float(arm["wall_s"])
-        if isinstance(arm.get("wall_ms"), (int, float)) and not isinstance(arm["wall_ms"], bool) and arm["wall_ms"] > 0:
-            return float(arm["wall_ms"]) / 1000.0
+        for key, scale in (("wall_s", 1.0), ("wall_ms", 1000.0)):
+            v = arm.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                try:
+                    s = float(v) / scale
+                except OverflowError:
+                    return None
+                return s if math.isfinite(s) else None
         return None
 
     walls = [wall_s(a) for _n, a in arms]

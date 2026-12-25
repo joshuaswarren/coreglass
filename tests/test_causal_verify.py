@@ -187,6 +187,7 @@ class CausalVerification(unittest.TestCase):
         self.assertEqual(report["trailers"][-1]["mode"], "strict")
         self.assertEqual(report["trailers"][-1]["commit"], head)
 
+
     def test_strict_then_exempt_downgrade_fails_before_running(self):
         self.commit("Declare strict\n\nCausal-Mode: strict")
         self.commit("Ordinary intervening commit")

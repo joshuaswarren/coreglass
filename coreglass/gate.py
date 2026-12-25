@@ -56,6 +56,8 @@ import re
 import struct
 from pathlib import Path
 
+from . import bench_gates
+
 # xray is imported lazily inside _resource_rows: xray.py imports this module
 # for the gate-report receipt kind, and a top-level import here would cycle.
 
@@ -146,27 +148,24 @@ def _rows(t):
 # check 1: static — LOCAL:0 zero spill + SMEM ceiling
 # ---------------------------------------------------------------------------
 
-_CUOBJ_FUNCTION = re.compile(r"Function\s+(\S+)\s*:")
 _CUOBJ_FIELD = re.compile(r"\b(REG|LOCAL|SHARED|STACK)\s*:\s*(\d+)")
 
 
 def _cuobjdump_rows(text):
-    """cuobjdump --dump-resource-usage table: `Function name:` then REG/LOCAL/SHARED/STACK."""
-    rows = []
-    cur = None
-    for line in text.splitlines():
-        m = _CUOBJ_FUNCTION.search(line)
-        if m and "Function properties" not in line:
-            cur = {"name": m.group(1)}
-            rows.append(cur)
+    """cuobjdump resource rows, including named kernels with missing fields."""
+    rows = {}
+    for _, scope, line in bench_gates.cuobjdump_resource_lines(text):
+        if scope is None:
             continue
-        if cur is None:
+        if line is None:
+            rows[scope] = {"name": scope[1]}
             continue
+        row = rows[scope]
         for field, num in _CUOBJ_FIELD.findall(line):
             key = {"REG": "registers", "LOCAL": "local", "SHARED": "smem",
                    "STACK": "stack"}[field]
-            cur[key] = max(cur.get(key, 0), int(num))
-    return [r for r in rows if any(k in r for k in ("registers", "local", "smem", "stack"))]
+            row[key] = max(row.get(key, 0), int(num))
+    return list(rows.values())
 
 
 def _metal_analyze_row(d):

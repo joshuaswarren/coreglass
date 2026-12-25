@@ -4,6 +4,14 @@
 
 ### Added
 
+- Air-gapped mode: `COREGLASS_AIR_GAPPED=1` (or true/yes/on) refuses Coreglass's outbound HTTP
+  calls before any bytes move. The Hugging Face forensics audit, the range-health and mtp-audit
+  remote probes and an export from a remote app URL fail fast with `airgap.AirGapBlocked`, and the
+  CLI refuses with a clean message instead of a traceback. A redirect is a request for its target,
+  so the guarded fetches route through an opener whose redirects obey the guard too, and that
+  opener uses no proxy, because a proxy is an outbound hop. Loopback addresses (127.0.0.0/8, ::1,
+  the name localhost) are the machine talking to itself and stay allowed, so the dashboard's own
+  state check and a locally served engine keep working.
 - `memory-pareto` checks an evaluation of agent memory systems (Workbook
   #357). A question that gets credit with an empty memory tests the answer
   model and not the memory: it is left out of the QA, and more of them than
@@ -287,6 +295,10 @@
 
 ### Fixed
 
+- The degeneration gate of an `llmprobe` receipt judges each arm on its own text
+  and names the arm in its flag. The completions of both arms were pooled and the
+  empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`
+  from the baseline's text, beside a verdict that it was faster.
 - `xray --diff --counter-gate` judges every compute encoder of an Xcode counter
   CSV. The report kept the rows of the first 12 only, so a regression in encoder
   13 exited 0, and an encoder added at the front pushed the 12th out. Import a

@@ -72,6 +72,7 @@ class Runs(unittest.TestCase):
 
     COMMANDS = {("abab", "--a", "--b"): {"--load": ["8b"], "--pairs": "5", "--warmup": "0"},
                 ("jitter-race", "--cmd", "--control"): {"--runs": "2"},
+                ("causal-verify", "--cmd"): {"base": "HEAD", "--red-contains": "r", "--green-contains": "g"},
                 ("fused-pass run", "--cmd"): {"--device": "d", "--model": "m", "--out": "sweep.json", "--passes": "1", "--drafts": "1",
                                               "--requests": "1", "--contexts": "1024"},
                 ("ane-energy", "--run"): {"--host": "mac", "--seconds": "0.1"}}
