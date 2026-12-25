@@ -172,6 +172,14 @@ def test_one_bad_observation_among_good_ones_is_the_only_violation(tmp_path):
     ("RND-ANE-ACCUMULATOR", {"b": 3, "sum": 0}, "b is 3; a whole number from 4 to 31"),
     ("RND-ANE-ACCUMULATOR", {"b": 31, "sum": -1}, "reaches 2^0"),
     ("RND-ANE-ACCUMULATOR", {"b": 8}, "sum: not measured"),
+    # a whole number too large for a float is out of bound, and not a file that cannot be read
+    ("RND-BF16-LOW-BITS-CLEAR", {"numbers": [1.0, 10 ** 400]}, "numbers[1]: 1" + "0" * 400 + " is not a bf16 number"),
+    ("GPU-SMEM-BUDGET", {"values": {"smem_bytes": 10 ** 400}}, "smem_bytes is a whole number of 1329 bits; max 49152"),
+    ("ANE-TM-HEADROOM", {"values": {"elapsed_us": 10 ** 400, "tm_timeout_ms": 1000}},
+     "elapsed_us is a whole number of 1329 bits, more than 750 x tm_timeout_ms (1000)"),
+    ("RND-ANE-ACCUMULATOR", {"b": 8, "sum": 10 ** 400}, "a sum of a whole number of 1329 bits reaches 2^23"),
+    ("NUM-ULP-ACCURACY", {"dtype": "f32", "candidate": [10 ** 400], "reference": [1.0]}, "too large for f32"),
+    ("GPU-OCC-NVIDIA", {"class": "sm_120", "registers": 10 ** 400}, "leave 0 of 48 resident"),
 ])
 def test_what_was_not_measured_or_is_malformed_is_a_violation_and_never_zero(tmp_path, ident, observation, words):
     report = judged(tmp_path, {"invariant": ident, **observation})
@@ -307,6 +315,25 @@ def test_a_pack_that_contradicts_itself_or_the_code_is_a_violation(tmp_path, fil
     assert [v["kind"] for v in report["violations"]] == kinds, report["violations"]
     assert all(words in v["detail"] for v in report["violations"]), report["violations"]
     assert report["invariants"] == (24 if kinds[0] == "drift" else 23)
+
+
+def test_an_offset_listed_twice_is_forbidden_for_the_ops_of_both_entries(tmp_path):
+    def split(inv):
+        inv["offsets"] = [{"offset": "0x1010000", "ops": ["read"]}, {"offset": "0x1010000", "ops": ["write"]}]
+
+    folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", split)
+    for op in ("read", "write"):
+        report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS", "accesses": [{"offset": "0x1010000", "op": op}]},
+                        specs=folder)
+        assert [v["detail"] for v in report["violations"]] == [f"accesses[0]: a {op} of engine + 0x1010000"]
+
+
+def test_the_count_of_a_pack_is_of_the_invariants_that_were_accepted(tmp_path):
+    report = spec_check.check(changed(tmp_path, "gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason")))
+    assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
+        ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8)]
+    assert report["invariants"] == 23
+    assert "23 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
 
 
 def test_evidence_for_an_invariant_that_is_wrong_is_not_judged(tmp_path):
