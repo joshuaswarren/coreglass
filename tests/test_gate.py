@@ -422,5 +422,60 @@ class XrayIngestTests(unittest.TestCase):
         self.assertEqual(units["gate static"], "ok")
 
 
+class HugeIntOverflowTests(unittest.TestCase):
+    """A JSON int too large for a float (10**400) must fail the check with a
+    readable detail, not escape as a raw OverflowError past the ValueError
+    handlers every check installs (the checks catch ValueError only)."""
+
+    def test_tensor_rejects_huge_int_as_value_error(self):
+        with self.assertRaises(ValueError):
+            gate._tensor({"dtype": "f32", "shape": [1], "data": [10**400]}, "t")
+
+    def test_accuracy_fails_closed(self):
+        case = base_case(accuracy={"candidate": tensor("f32", [1], [10**400]),
+                                   "reference": tensor("f32", [1], [1.0])})
+        report = gate.gate(case)
+        check = report["checks"]["accuracy"]
+        self.assertFalse(report["ok"])
+        self.assertFalse(check["ok"])
+        self.assertIn("does not fit a float", check["detail"])
+
+    def test_kl_fails_closed(self):
+        case = base_case(kl={"candidate": tensor("f32", [2], [10**400, 0.0]),
+                             "reference": tensor("f32", [2], [0.0, 0.0])})
+        report = gate.gate(case)
+        check = report["checks"]["kl"]
+        self.assertFalse(check["ok"])
+        self.assertIn("does not fit a float", check["detail"])
+
+    def test_batch_fails_closed(self):
+        case = base_case(batch={"single": tensor("f32", [2], [1.0, 2.0]),
+                                "batched": tensor("f32", [1, 2], [10**400, 2.0]),
+                                "row": 0})
+        report = gate.gate(case)
+        check = report["checks"]["batch"]
+        self.assertFalse(check["ok"])
+        self.assertIn("does not fit a float", check["detail"])
+
+    def test_determinism_fails_closed(self):
+        case = base_case(determinism=[tensor("f32", [1], [10**400]),
+                                      tensor("f32", [1], [10**400])])
+        report = gate.gate(case)
+        check = report["checks"]["determinism"]
+        self.assertFalse(check["ok"])
+        self.assertIn("does not fit a float", check["detail"])
+
+    def test_run_via_file_fails_closed_not_crash(self):
+        # the CLI path: gate.run must return a FAIL report, never raise
+        import json as _json
+        case = base_case(accuracy={"candidate": tensor("f32", [1], [10**400]),
+                                   "reference": tensor("f32", [1], [1.0])})
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "case.json"
+            path.write_text(_json.dumps(case))
+            report = gate.run(str(path))
+        self.assertFalse(report["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
