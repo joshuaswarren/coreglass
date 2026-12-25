@@ -74,7 +74,8 @@ GUARDS = {
     "macos-thermal": ({"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 100}]},
                       {"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 0}]},
                       {"--abort-at": "2"}),
-    "slc-rotation": ({"weight_buffer_rotation": {"buffers": 8, "weight_bytes": 12582912}},
+    "slc-rotation": ({"weight_buffer_rotation": {"buffers": 8, "weight_bytes": 12582912,
+                                                 "slc_bytes": 33554432}},
                      {"decode_tok_s": 120.0},
                      {"--weight-bytes": "12582912", "--buffers": "8", "--slc-bytes": "33554432"}),
 }
@@ -131,6 +132,18 @@ class Guards(InAFolder):
                     self.assertEqual((said, ended), (code, code), text)
                     self.assertEqual((report["kind"], report["ok"]), (name, code == 0))
                     self.assertEqual(text, "".join(f"FAIL {f}\n" for f in report["findings"]) or f"{name}: clean\n")
+
+    def test_an_slc_plan_without_the_slc_size_says_unknown(self):
+        # plan mode fails closed like the gate: an unknown SLC size can never
+        # be shown defeated (w71 #261)
+        said, text, _ = run("guard", "slc-rotation", "--weight-bytes", "1024")
+        self.assertEqual(said, 1)
+        self.assertIn("defeats the SLC: unknown", text)
+        ended, printed, _ = run("guard", "slc-rotation", "--weight-bytes", "1024", "--json")
+        report = json.loads(printed)
+        self.assertEqual(ended, 1)
+        self.assertFalse(report["ok"])
+        self.assertIn("unknown", report["findings"][0])
 
     def test_an_option_decides(self):
         file = write(GUARDS["recompiles"][1], "")

@@ -1,9 +1,17 @@
 """Workbook #224: macOS silent-throttle guard — pmset/PMU/CLPC parse + analyze."""
+import datetime
 import subprocess
 import unittest
 from unittest import mock
 
 from coreglass import ledger, mac_thermal
+
+
+def stamp_ago(**ago):
+    """A pmset-style stamp `ago` before wall-clock now (the ledger path calls
+    the guard with the real clock, so its fixtures must be dated live)."""
+    return (datetime.datetime.now() - datetime.timedelta(**ago)).strftime(
+        "%m/%d/%y %H:%M:%S")
 
 PROBE_TEXT = """CGT_BEGIN
 thermal_pressure=0
@@ -62,6 +70,12 @@ class ParseProbe(unittest.TestCase):
     def test_probe_reads_adapter_wattage_from_pmset_adapter(self):
         self.assertIn("pmset -g adapter", mac_thermal.PROBE)
         self.assertNotIn("pmset -g ac ", mac_thermal.PROBE)
+
+    def test_probe_prints_the_macs_date(self):
+        self.assertIn("date '+%m/%d/%Y %H:%M:%S'", mac_thermal.PROBE)
+        s = mac_thermal.parse_probe(
+            "CGT_BEGIN\nprobe_time=12/25/2026 03:40:00\nthermal_pressure=0\nCGT_END")
+        self.assertEqual(s["probe_time"], "12/25/2026 03:40:00")
 
     def test_non_probe_text_is_unknown_not_clean(self):
         self.assertEqual(mac_thermal.parse_probe('{"coreglass_result": {}}'), {})
@@ -173,7 +187,14 @@ class ThermalGuard(unittest.TestCase):
     def test_state_index_thermlog_history_carries_the_state(self):
         s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
         self.assertEqual(s["thermlog"][0].get("thermal_state"), "serious")
-        self.assertEqual(mac_thermal.state_index(s), 2)
+        # the fixture stamp is 12/21/26 09:58:12 — judge it against a `now`
+        # two minutes later so it is inside the run window
+        now = datetime.datetime(2026, 12, 21, 10, 0, 12)
+        self.assertEqual(mac_thermal.state_index(s, now=now), 2)
+        # two days later the row is stale history: the state falls back to
+        # the live pressure reading (0 -> nominal), not the ancient event
+        self.assertEqual(mac_thermal.state_index(
+            s, now=now + datetime.timedelta(days=2)), 0)
 
     def test_serious_state_aborts(self):
         g = mac_thermal.thermal_guard([{"thermal_state": "serious"}])
@@ -222,7 +243,116 @@ class ThermalGuard(unittest.TestCase):
 
     def test_thermlog_serious_aborts_the_next_rep(self):
         s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
+        now = datetime.datetime(2026, 12, 21, 10, 0, 12)
+        self.assertTrue(mac_thermal.thermal_guard([s], now=now)["abort"])
+
+    # post-#257 w71 findings: the guard missed a fresh "Serious" (it read the
+    # FIRST state row in the tail, not the worst) and stopped on a "Serious"
+    # from two days ago (no freshness window on pmset history).
+
+    def test_a_fresh_serious_later_in_the_tail_aborts(self):
+        # w71 (a): an earlier state row must not mask a later serious one —
+        # the first-row read returned the older "fair" and missed the abort
+        rows = [
+            {"stamp": "12/21/26 09:40:00", "thermal_state": "fair"},
+            {"stamp": "12/21/26 09:58:12", "thermal_state": "serious"},
+        ]
+        now = datetime.datetime(2026, 12, 21, 10, 0, 12)
+        self.assertEqual(mac_thermal.state_index({"thermlog": rows}, now=now), 2)
+        g = mac_thermal.thermal_guard([{"thermlog": rows}], now=now)
+        self.assertTrue(g["abort"])
+        self.assertEqual(g["max_state"], 2)
+
+    def test_a_stale_serious_from_days_ago_does_not_abort(self):
+        # w71 (b): a "Serious" two days back in `pmset -g thermlog` history is
+        # a recovered event, not the run's state — flag it, never abort on it
+        s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
+        now = datetime.datetime(2026, 12, 23, 9, 58, 12)
+        g = mac_thermal.thermal_guard([s], now=now)
+        self.assertFalse(g["abort"])
+        self.assertTrue(g["ok"])
+        self.assertEqual(g["verdict"], "flagged")
+        self.assertEqual(g["max_state"], 0)  # pressure 0 still says nominal
+        self.assertTrue(any("older than" in f and "history" in f for f in g["flags"]))
+
+    def test_the_window_edge_counts_and_just_outside_does_not(self):
+        row = lambda stamp: {"thermlog": [{"stamp": stamp, "thermal_state": "serious"}]}
+        now = datetime.datetime(2026, 12, 21, 10, 0, 12)
+        edge = now - datetime.timedelta(seconds=mac_thermal.THERMLOG_WINDOW_S)
+        inside = mac_thermal.thermal_guard(
+            [row(edge.strftime("%m/%d/%y %H:%M:%S"))], now=now)
+        outside = mac_thermal.thermal_guard(
+            [row((edge - datetime.timedelta(seconds=1)).strftime("%m/%d/%y %H:%M:%S"))],
+            now=now)
+        self.assertTrue(inside["abort"])
+        self.assertFalse(outside["abort"])
+        self.assertTrue(any("older than" in f for f in outside["flags"]))
+
+    def test_an_undatable_state_row_is_flagged_never_an_abort(self):
+        rows = [{"stamp": "not a date", "thermal_state": "critical"},
+                {"stamp": "99/99/9999 99:99:99", "thermal_state": "serious"}]
+        g = mac_thermal.thermal_guard([{"thermlog": rows}])
+        self.assertFalse(g["abort"])
+        self.assertTrue(any("undatable" in f for f in g["flags"]))
+        self.assertIsNone(g["max_state"])
+
+    def test_stale_nominal_and_fair_rows_are_quiet_history(self):
+        # w71 #261: pmset keeps days of rows — flagging a benign stale one
+        # would mark nearly every clean daily reference noisy.
+        now = datetime.datetime(2026, 12, 25, 12, 0, 0)
+        old = (now - datetime.timedelta(days=2)).strftime("%m/%d/%y %H:%M:%S")
+        rows = [{"stamp": old, "thermal_state": "nominal"},
+                {"stamp": old, "thermal_state": "fair"}]
+        g = mac_thermal.thermal_guard([{"thermlog": rows, "thermal_pressure": 0}],
+                                    now=now)
+        self.assertEqual((g["verdict"], g["flags"]), ("clear", []))
+
+    def test_an_undatable_benign_row_is_quiet_too(self):
+        rows = [{"stamp": "not a date", "thermal_state": "nominal"},
+                {"stamp": "not a date", "thermal_state": "fair"}]
+        g = mac_thermal.thermal_guard([{"thermlog": rows, "thermal_pressure": 0}])
+        self.assertEqual((g["verdict"], g["flags"]), ("clear", []))
+
+    def test_stale_serious_and_critical_rows_still_flag(self):
+        now = datetime.datetime(2026, 12, 25, 12, 0, 0)
+        old = (now - datetime.timedelta(days=2)).strftime("%m/%d/%y %H:%M:%S")
+        rows = [{"stamp": old, "thermal_state": "serious"},
+                {"stamp": old, "thermal_state": "critical"}]
+        g = mac_thermal.thermal_guard([{"thermlog": rows, "thermal_pressure": 0}],
+                                    now=now)
+        self.assertFalse(g["abort"])
+        self.assertEqual(g["verdict"], "flagged")
+        self.assertTrue(any("serious/critical" in f and "history" in f
+                            for f in g["flags"]))
+
+    def test_probe_time_anchors_the_window_to_the_macs_clock(self):
+        # w71: the machine that runs the ledger is not the Mac — with the Mac's
+        # clock 2 h behind, a "Serious" it logged 5 min before the probe must
+        # still abort. The probe prints the Mac's date so the window anchors
+        # there, which also repairs saved captures.
+        mac_now = datetime.datetime.now() - datetime.timedelta(hours=2)
+        s = {"probe_time": mac_now.strftime("%m/%d/%Y %H:%M:%S"),
+             "thermlog": [{"stamp": (mac_now - datetime.timedelta(minutes=5))
+                           .strftime("%m/%d/%y %H:%M:%S"),
+                           "thermal_state": "serious"}]}
         self.assertTrue(mac_thermal.thermal_guard([s])["abort"])
+        self.assertEqual(mac_thermal.state_index(s), 2)
+
+    def test_an_explicit_now_beats_probe_time(self):
+        mac_now = datetime.datetime.now() - datetime.timedelta(hours=2)
+        s = {"probe_time": mac_now.strftime("%m/%d/%Y %H:%M:%S"),
+             "thermlog": [{"stamp": (mac_now - datetime.timedelta(minutes=5))
+                           .strftime("%m/%d/%y %H:%M:%S"),
+                           "thermal_state": "serious"}]}
+        # 3 h after the stamp the row is stale — probe_time alone would abort.
+        g = mac_thermal.thermal_guard([s], now=mac_now + datetime.timedelta(hours=3))
+        self.assertFalse(g["abort"])
+
+    def test_a_bad_window_is_refused(self):
+        with self.assertRaises(ValueError):
+            mac_thermal.thermal_guard([], thermlog_window_s=0)
+        with self.assertRaises(ValueError):
+            mac_thermal.thermal_guard([], thermlog_window_s=-60.0)
 
 
 class LedgerHook(unittest.TestCase):
@@ -262,21 +392,33 @@ class LedgerHook(unittest.TestCase):
         self.assertNotIn("throttle_findings", row)
         self.assertNotIn("noisy", row)
 
+    def test_an_old_nominal_row_leaves_the_clean_row_quiet(self):
+        # w71 #261: pmset's history is days deep — a clean probe showing an old
+        # "Nominal" row is still a clean baseline, never noisy.
+        probe = ("CGT_BEGIN\nthermal_pressure=0\nCPU_Scheduler_Limit=100\n"
+                 "CPU_Speed_Limit=100\n"
+                 f"thermlog: {stamp_ago(days=2)} 100 10 100 Nominal\n"
+                 "power_source=AC Power\nac_watts=140\nCGT_END")
+        row = self.measure(probe)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reps"], 1)
+        self.assertNotIn("throttle_findings", row)
+        self.assertNotIn("noisy", row)
+
     def test_unreadable_probe_is_not_a_clean_pass_but_not_a_flag(self):
         row = self.measure("ssh failure: Connection refused")
         self.assertIsNotNone(row)
         self.assertNotIn("throttle_findings", row)
 
     # a live probe carries the state in the thermlog tail, not a key=value line:
-    # pmset's history shows the "Serious" row even after the instant reading recovers
-    PROBE_SERIOUS = """CGT_BEGIN
-thermal_pressure=0
-CPU_Scheduler_Limit=100
-CPU_Speed_Limit=100
-thermlog: 12/21/26 09:58:12 70 10 70 Serious
-power_source=AC Power
-ac_watts=140
-CGT_END"""
+    # pmset's history shows the "Serious" row even after the instant reading recovers.
+    # The stamp must land inside the guard's run window, so it is dated live.
+    @staticmethod
+    def probe_serious(**ago):
+        return ("CGT_BEGIN\nthermal_pressure=0\nCPU_Scheduler_Limit=100\n"
+                "CPU_Speed_Limit=100\n"
+                f"thermlog: {stamp_ago(**{'minutes': 2, **ago})} 70 10 70 Serious\n"
+                "power_source=AC Power\nac_watts=140\nCGT_END")
 
     def test_serious_thermal_state_aborts_the_rep(self):
         calls = []
@@ -284,7 +426,7 @@ CGT_END"""
         def ssh(host, cmd, stdin="", timeout=120, text=True):
             calls.append((cmd, stdin))
             if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, self.PROBE_SERIOUS, "")
+                return subprocess.CompletedProcess(cmd, 0, self.probe_serious(), "")
             return subprocess.CompletedProcess(cmd, 0, self.OK, "")
         with mock.patch.object(ledger.remote, "ssh", ssh):
             row = ledger.measure_macos({**self.CFG, "reps": 1}, self.REF, lambda m: None)
@@ -296,8 +438,21 @@ CGT_END"""
         self.assertEqual(row["reps"], 0)
         self.assertIn("every rep aborted on thermal state", row["contaminated"])
 
+    def test_a_stale_serious_in_history_does_not_abort_the_rep(self):
+        # w71 (b) end to end: a two-day-old "Serious" row is recovered history,
+        # so the rep runs — the guard only flags the stale tail, never stops on it
+        def ssh(host, cmd, stdin="", timeout=120, text=True):
+            if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, self.probe_serious(days=2), "")
+            return subprocess.CompletedProcess(cmd, 0, self.OK, "")
+        with mock.patch.object(ledger.remote, "ssh", ssh):
+            row = ledger.measure_macos({**self.CFG, "reps": 1}, self.REF, lambda m: None)
+        self.assertIsNotNone(row)
+        self.assertNotIn("skipped_thermal", row)
+        self.assertEqual(row["reps"], 1)
+
     def test_mixed_thermal_abort_keeps_the_clean_rep(self):
-        probes = [self.PROBE_SERIOUS, PROBE_TEXT]
+        probes = [self.probe_serious(), PROBE_TEXT]
 
         def ssh(host, cmd, stdin="", timeout=120, text=True):
             if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
@@ -315,7 +470,7 @@ CGT_END"""
 
         def ssh(host, cmd, stdin="", timeout=120, text=True):
             if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, self.PROBE_SERIOUS, "")
+                return subprocess.CompletedProcess(cmd, 0, self.probe_serious(), "")
             return subprocess.CompletedProcess(cmd, 0, self.OK, "")
         with mock.patch.object(ledger.remote, "ssh", ssh):
             row = ledger.measure_macos({**self.CFG, "reps": 1}, ref, lambda m: None)
