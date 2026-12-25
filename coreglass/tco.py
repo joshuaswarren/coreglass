@@ -206,7 +206,14 @@ def _side(tok_s, device, **kw):
 
 def compare(tok_s_before, device_before, tok_s_after, device_after, **kw):
     """Two measured rates, each priced on its own device. `multiplier` is tokens
-    per dollar after / before: above 1, the after side is cheaper per token."""
+    per dollar after / before: above 1, the after side is cheaper per token.
+    A rate that cannot be priced (zero, negative, non-finite, not a number)
+    raises ValueError: compare has no unpriced shape to yield, and dividing
+    anyway would crash on zero or fabricate a NaN verdict on poison."""
+    for label, tok_s in (("before", tok_s_before), ("after", tok_s_after)):
+        if isinstance(tok_s, bool) or not isinstance(tok_s, (int, float)) \
+                or not math.isfinite(tok_s) or tok_s <= 0:
+            raise ValueError(f"{label} tok/s must be a finite positive number, got {tok_s!r}")
     rate = tok_s_after / tok_s_before
     value = (tokens_per_dollar(tok_s_after, device_after, **kw)
              / tokens_per_dollar(tok_s_before, device_before, **kw))

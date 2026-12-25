@@ -138,5 +138,29 @@ class Cli(unittest.TestCase):
             main(["tco", "--tok-s", "0", "--device", "apple_m2"])
 
 
+class CompareRefusesUnpricedRates(unittest.TestCase):
+    """compare has no unpriced shape to yield (tco_row gives None fields): a
+    rate it cannot price is a named refusal, never a ZeroDivisionError
+    traceback and never a NaN-poisoned verdict."""
+
+    def test_a_zero_before_rate_is_a_named_refusal(self):
+        with self.assertRaisesRegex(ValueError, "before tok/s must be a finite positive number"):
+            tco.compare(0.0, "apple_m2", 5.0, "apple_m2")
+
+    def test_a_nan_after_rate_is_a_named_refusal_not_a_nan_verdict(self):
+        with self.assertRaisesRegex(ValueError, "after tok/s must be a finite positive number"):
+            tco.compare(5.0, "apple_m2", float("nan"), "apple_m2")
+
+    def test_negative_and_non_numeric_rates_are_named_refusals(self):
+        for before, after in ((-1.0, 5.0), ("fast", 5.0), (True, 5.0)):
+            with self.assertRaisesRegex(ValueError, "must be a finite positive number"):
+                tco.compare(before, "apple_m2", after, "apple_m2")
+
+    def test_a_healthy_pair_still_compares(self):
+        out = tco.compare(100.0, "apple_m2", 200.0, "apple_m2")
+        self.assertEqual(out["multiplier"], 1.0)
+        self.assertIn("faster", out["reading"])
+
+
 if __name__ == "__main__":
     unittest.main()
