@@ -2130,20 +2130,20 @@ def _pick_speedup(stats):
     return stats.get("geom_speedup_pct") if sp is None else sp
 
 
-def _llmprobe_completion_texts(d):
-    texts: list[str] = []
-    gs = d.get("generation_samples")
-    if isinstance(gs, dict):
-        for arm in gs.values():
-            if isinstance(arm, list):
-                texts.extend(str(x) for x in arm if x)
-    elif isinstance(gs, list):
-        texts.extend(str(x) for x in gs if x)
-    for key in ("baseline_completions", "candidate_completions"):
-        arm = d.get(key)
-        if isinstance(arm, list):
-            texts.extend(str(x) for x in arm if x)
-    return texts
+def _llmprobe_completions(d):
+    """{arm: its completion texts}. The probe pairs two arms, so one that the receipt has no text of is
+    there with none. A plain list names no arm, and is a group of its own."""
+    samples = d.get("generation_samples")
+    arms = {"baseline": [], "candidate": []}
+    named = list(samples.items()) if isinstance(samples, dict) else []
+    named += [(arm, d.get(f"{arm}_completions")) for arm in ("baseline", "candidate")]
+    for arm, texts in named:
+        if isinstance(texts, list):
+            arms.setdefault(arm, []).extend(str(x or "") for x in texts)
+    if isinstance(samples, list):
+        unnamed = {"samples": [str(x or "") for x in samples]}
+        return {**arms, **unnamed} if any(arms.values()) else unnamed
+    return arms
 
 
 def _attach_dally_tax(out, d, src):
@@ -2204,11 +2204,12 @@ def _cuda_llmprobe(d, path):
             note=f"verdict {d.get('status')}; holm_significant={p_st.get('holm_significant')}"))
     _attach_dally_tax(out, d, src)
     if d.get("degeneration_check", True):
-        deg_ok, deg_reasons = bench_gates.degeneration_gate(_llmprobe_completion_texts(d))
-        out["meta"]["degeneration_ok"] = deg_ok
-        if not deg_ok:
-            for reason in deg_reasons[:6]:
-                out["flags"].append(f"degeneration gate: {reason}")
+        # Each arm on its own: good text from the baseline says nothing about what the candidate wrote.
+        reasons = [f"{arm}: {reason}" for arm, texts in _llmprobe_completions(d).items()
+                   for reason in bench_gates.degeneration_gate(texts)[1][:6]]
+        out["meta"]["degeneration_ok"] = not reasons
+        if reasons:
+            out["flags"].extend(f"degeneration gate: {reason}" for reason in reasons)
             if d.get("ok") and d.get("primary_metric") == "decode_tok_s":
                 out["flags"].append(
                     "degeneration gate: decode tok/s claim is not trustworthy until outputs pass")
