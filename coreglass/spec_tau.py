@@ -84,6 +84,13 @@ def _parse(doc):
         # Each round commits its accepted drafts plus the anchor token the target was
         # certain of. `committed` lets a producer that already accounts differently override.
         committed = _int(entry.get("committed", accepted + 1), f"{where} committed", least=1)
+        # A round cannot commit fewer tokens than it accepted, nor more than the drafts
+        # it was offered plus the one token the target was certain of — a committed
+        # outside that range is a fabricated count, and an inflated one would let a
+        # losing band report the win this report exists to check.
+        if committed < accepted or committed > offered + 1:
+            raise SpecTauError(f"{where}: committed {committed} is impossible for a round "
+                               f"that offered {offered} and accepted {accepted}")
         rounds.append({"offered": offered, "accepted": accepted, "ms": draft_ms + verify_ms,
                        "samples": samples, "committed": committed,
                        "tau": accepted / offered})
