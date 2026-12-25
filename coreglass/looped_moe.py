@@ -3,14 +3,15 @@
 A loop win is only real when both sides are measured the same way. Three checks, all fail-closed
 (a bad input is a named refusal, never a guessed verdict):
 
-1. **Graph-baseline comparison guard.** A graph-captured accelerated-static-dispatch (ASD)
-   candidate compared against a single-run-pipelined ungraphed (SRP) baseline reads as a win
-   that is baseline inflation: graph capture removes launch overhead the baseline still pays.
-   The regimes must match, and only ``asd``/``srp`` are known names - anything else is refused.
-2. **Prefill amortization accounting.** The loop reuses one prefill across ``loop_count``
-   generated tokens, so the prefill cost per token is ``prefill_s / (prompt_tokens * loop_count)``.
-   The report prices both sides that way instead of quoting a bare decode rate that hides the
-   prefill.
+1. **Graph-baseline comparison guard.** An ASD candidate against an SRP baseline is flagged:
+   the regimes differ, so execution overhead may differ between the sides and the delta is
+   not attributable to the loop count alone. Only ``asd``/``srp`` are known names - anything
+   else is refused.
+2. **Prefill amortization accounting.** The prompt prefill is priced per prompt token
+   (``prefill_s / prompt_tokens``), the loop-count runs are priced at their decode rate, and
+   both sides carry both numbers so a bare decode rate cannot hide the prefill. (No generated-
+   token count exists in the schema, so the loop count is NOT used as one; loop_count is the
+   number of loop executions recorded in the receipt.)
 3. **Loop-count NLL monotonicity.** NLL recorded at loop counts ``1..K`` (consecutive, no gaps)
    must be monotonically non-increasing: a loop count that makes the loss worse is a named
    finding, and a single recorded count is unmeasurable rather than silently fine.
@@ -32,8 +33,8 @@ SCHEMA = "coreglass/looped-moe/v1"
 # `coreglass xray` looped-moe route; the compare command above is new.
 
 REGIMES = ("asd", "srp")
-REGIME_NAMES = {"asd": "ASD (graph-captured accelerated static dispatch)",
-                "srp": "SRP (single-run pipelined, ungraphed)"}
+REGIME_NAMES = {"asd": "ASD", "srp": "SRP"}  # expansions intentionally not asserted:
+                # the workbook entry never landed, so no expansion is invented here
 EXPECTED = ('expected {"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name": NAME, '
             '"execution": "asd"|"srp", "prefill_s": S, "decode_s_per_token": R, "loop_count": K, '
             '"nll_by_loop": {1: nll, ...} (candidate)}')
@@ -103,15 +104,15 @@ def _nll(by_loop, where):
 
 
 def amortized_prefill(run, prompt_tokens):
-    """Prefill seconds per generated token once the loop count is accounted for."""
-    return run["prefill_s"] / (prompt_tokens * run["loop_count"])
+    """Prefill seconds per prompt token: the prefill runs once per prompt."""
+    return run["prefill_s"] / prompt_tokens
 
 
 def _priced(run, prompt_tokens):
-    amortized = amortized_prefill(run, prompt_tokens)
+    prefill = amortized_prefill(run, prompt_tokens)
     return {"name": run["name"], "execution": run["execution"],
-            "prefill_s_per_token_amortized": round(amortized, 9),
-            "effective_s_per_token": round(run["decode_s_per_token"] + amortized, 9)}
+            "prefill_s_per_prompt_token": round(prefill, 9),
+            "decode_s_per_token": run["decode_s_per_token"]}
 
 
 def _monotonicity(nll_by_loop):
@@ -146,9 +147,9 @@ def inspect(path):
     if baseline["execution"] != candidate["execution"]:
         findings.append(
             f"execution regimes differ: candidate {REGIME_NAMES[candidate['execution']]} vs baseline "
-            f"{REGIME_NAMES[baseline['execution']]} - graph capture removes launch overhead the "
-            "baseline still pays, so the delta is baseline inflation, not a loop win; re-measure the "
-            "baseline under the candidate's regime")
+            f"{REGIME_NAMES[baseline['execution']]} - the regimes differ, so execution overhead may "
+            "differ between the sides and the delta is not attributable to the loop count alone; "
+            "re-measure the baseline under the candidate's regime")
     nll_findings = _monotonicity(candidate["nll_by_loop"])
     findings.extend(nll_findings)
     return {
@@ -169,14 +170,14 @@ def describe(report):
     for arm in ("baseline", "candidate"):
         side = report[arm]
         lines.append(f"{side['name']} [{REGIME_NAMES[side['execution']]}]: "
-                     f"prefill amortized {side['prefill_s_per_token_amortized']:.9f} s/tok, "
-                     f"effective {side['effective_s_per_token']:.9f} s/tok")
+                     f"prefill {side['prefill_s_per_prompt_token']:.9f} s/prompt-tok, "
+                     f"decode {side['decode_s_per_token']:.9f} s/tok")
     nll = " ".join(f"{k}:{v:.4f}" for k, v in report["nll_by_loop"].items())
     lines.append(f"NLL by loop count: {nll} ({report['nll_monotonicity']})")
     for finding in report["findings"]:
         lines.append(f"FINDING: {finding}")
     if report["ok"]:
-        lines.append("no findings: regimes match, prefill amortized, NLL non-increasing")
+        lines.append("no findings: regimes match, prefill priced, NLL non-increasing")
     return "\n".join(lines)
 
 

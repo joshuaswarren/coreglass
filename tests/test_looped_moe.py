@@ -37,14 +37,15 @@ class LoopedMoe(unittest.TestCase):
         r = self.inspect(doc())
         self.assertTrue(r["ok"])
         self.assertEqual(r["nll_monotonicity"], "non-increasing")
-        # prefill 0.4 s over 512 tokens x 4 loops = 0.4 / 2048 per token
-        self.assertEqual(r["candidate"]["prefill_s_per_token_amortized"], round(0.4 / 2048, 9))
-        self.assertEqual(r["baseline"]["prefill_s_per_token_amortized"], round(0.4 / 512, 9))
+        # the prefill runs once per prompt: priced per prompt token, no loop divisor
+        self.assertEqual(r["candidate"]["prefill_s_per_prompt_token"], round(0.4 / 512, 9))
+        self.assertEqual(r["baseline"]["prefill_s_per_prompt_token"], round(0.4 / 512, 9))
+        self.assertEqual(r["candidate"]["decode_s_per_token"], 0.006)
 
     def test_an_asd_candidate_against_an_srp_baseline_is_baseline_inflation(self):
         r = self.inspect(doc(baseline={"execution": "srp"}))
         self.assertFalse(r["ok"])
-        self.assertIn("baseline inflation", r["findings"][0])
+        self.assertIn("regimes differ", r["findings"][0])
         self.assertIn("re-measure the baseline", r["findings"][0])
 
     def test_an_unknown_execution_regime_is_a_named_refusal(self):
