@@ -222,7 +222,7 @@ model a GPU throughput ceiling and latency floor without a GPU
 | `--stages` | number | `-` | serial stages, for profiles with tau_graph in seconds |
 | `--measured-ms` | number | `-` | compare an observed latency against the modeled floor |
 | `--model` | file | `-` | GGUF file, safetensors model directory, GLM-5 config.json or hf:OWNER/NAME for its config.json: derive the decode/prefill memory-roofline from its header (zero-GPU) |
-| `--context` | number | `8192` | prompt length for the prefill bound and KV table (default 8192) |
+| `--context` | number | `-` | prompt length for the prefill bound and KV table (default 8192) |
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 

@@ -30,6 +30,8 @@ class Rows(HTMLParser):
         has = dict(attrs)
         if tag == "label":
             self.row = {"b": "", "small": "", "aliases": "", "choices": "", "option": [], "textarea": "", "hint": None, "filled": []}
+        if tag == "option" and (self.row is None or self.row.get("tag") != "select"):
+            return  # A datalist suggests values for an editable input; it does not restrict choices.
         if tag in ("b", "small", "option", "textarea") and self.row is not None:
             self.at = has.get("class", tag) if tag == "small" else tag
         if tag == "option" and self.row is not None and self.row["option"] is not None:
