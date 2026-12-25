@@ -123,7 +123,13 @@ def _exact(text):
     """A number written as a hexadecimal float, which has no rounding of its own."""
     if not isinstance(text, str) or not re.fullmatch(r"-?0x[0-9a-f]+(\.[0-9a-f]+)?p[+-]?\d+", text.lower()):
         return None
-    return float.fromhex(text)
+    try:
+        return float.fromhex(text)
+    except OverflowError:
+        # the literal is well formed but past a double's range; it is still a
+        # real number, and nearest-even stores it as a signed infinity in
+        # every judged format, all of them narrower than a double
+        return -math.inf if text.startswith("-") else math.inf
 
 
 def _values(obs, names):
@@ -310,9 +316,13 @@ def _fixed_point_judge(inv, obs):
         return [f"b is {b!r}; a whole number from {inv['b_min']} to {inv['b_max']}"]
     if not _number(total):
         return ["sum: not measured"]
-    top = Fraction(2) ** (inv["overflow_exponent"] - b)
-    return [f"a sum of {_show(total)} reaches 2^{inv['overflow_exponent'] - b}, where B={b} overflows"] \
-        if abs(Fraction(total)) >= top else []
+    e = inv["overflow_exponent"] - b
+    n, d = abs(Fraction(total)).numerator, abs(Fraction(total)).denominator
+    # |total| >= 2**e decided by shifting the bounded operand, never by
+    # materializing 2**e itself: the spec's overflow_exponent is any whole
+    # number, and an exponent beyond reach crashes or hangs the check
+    overflows = (n >> e) >= d if e >= 0 else n > (q := d >> -e) or n == q and d != q << -e
+    return [f"a sum of {_show(total)} reaches 2^{e}, where B={b} overflows"] if overflows else []
 
 
 def _by_class(inv, key, name):
