@@ -224,11 +224,15 @@ def _src(path):
 
 
 def _finite(v):
-    """A real number that is neither NaN nor infinity. An int is always finite, and math.isfinite
-    would raise OverflowError on one past the float range, so it only runs on floats."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and (
-        isinstance(v, int) or math.isfinite(v)
-    )
+    """A real number that is neither NaN nor infinity and fits in a float. An int one past the
+    float range would raise OverflowError in math.isfinite and then OverflowError again at the
+    first division, so anything that does not fit is refused here, at the gate."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _us_to_ms(us):

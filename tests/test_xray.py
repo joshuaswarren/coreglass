@@ -3395,6 +3395,39 @@ class CudaXrayNonFiniteFailClosed(unittest.TestCase):
         self.assertAlmostEqual(rec["attribution"][0]["share"], 0.61)
         self.assertTrue(any("GPU idle 12.0%" in f for f in rec["flags"]))
 
+    def test_1e999_share_refused_end_to_end(self):
+        # 1e999 parses to float infinity. On main the row kept the value and its
+        # share computed inf%; through this PR the share is refused (the row itself
+        # stays, value 1.0 ms measured), and parse lists the row under unknowns.
+        raw = ('{"schema": "cuda-xray-trace-analysis/1", "hotspots": ['
+               '{"short_name": "fa", "total_us": 1000.0, "calls": 3, '
+               '"app_e2e_share_pct": 1e999, "source_matches": {"matched": true}}], '
+               '"host_gap_pct": 9.0}')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "trace.json"
+            p.write_text(raw)
+            rec = xray.parse(p)
+        row = rec["attribution"][0]
+        self.assertNotIn("share", row)  # refused share, not inf%
+        self.assertEqual(row["value"], 1.0)  # the measured ms stands
+        self.assertTrue(any("GPU idle 9.0%" in f for f in rec["flags"]))
+
+    def test_401_digit_whole_number_refused_end_to_end(self):
+        # A JSON whole number too large for a float raised OverflowError in math.isfinite
+        # (and would have raised again at the first division). _finite refuses it at the
+        # gate: parse drops the row and names it under evidence.unknowns, no traceback.
+        big = "1" + "0" * 400
+        raw = ('{"schema": "cuda-xray-profile/1", "kind": "profile", "ok": true, '
+               '"timeline": {"top_kernels": [{"name": "fa", "total_us": ' + big + ', '
+               '"calls": 2, "avg_us": 600.0}]}}')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "profile.json"
+            p.write_text(raw)
+            rec = xray.parse(p)
+        self.assertEqual(rec.get("attribution"), [])
+        unknowns = json.dumps(rec.get("evidence", {}).get("unknowns", []))
+        self.assertIn("no value in the receipt", unknowns)
+
 
 if __name__ == "__main__":
     unittest.main()
