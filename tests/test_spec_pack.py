@@ -317,6 +317,25 @@ def test_a_pack_that_contradicts_itself_or_the_code_is_a_violation(tmp_path, fil
     assert report["invariants"] == (24 if kinds[0] == "drift" else 23)
 
 
+def test_representable_flags_nan_but_keeps_the_infinities(tmp_path):
+    # bf16 encodes +-inf (bits 0x7f80/0xff80, low halves clear) so the shipped
+    # case keeps it; nan is no bf16 number and was silently passed before
+    held = judged(tmp_path, {"invariant": "RND-BF16-LOW-BITS-CLEAR",
+                             "numbers": [float("inf"), float("-inf"), 2.0 ** -133, -0.0]})
+    assert held["violations"] == [] and held["observations"][0]["ok"] is True
+    flagged = judged(tmp_path, {"invariant": "RND-BF16-LOW-BITS-CLEAR", "numbers": [1.0, float("nan")]})
+    assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
+        ("evidence", "numbers[1]: nan is not a bf16 number")]
+
+
+def test_a_leading_zero_text_address_is_decimal_not_a_crash(tmp_path):
+    # int("010", 0) raises; a decimal written with padding is still decimal 10
+    report = judged(tmp_path, {"invariant": "RND-F32-NEAREST-EVEN",
+                               "input": "0x1.0p+0", "bits": "010"})
+    assert [(v["kind"], v["detail"]) for v in report["violations"]] == [
+        ("evidence", "0x1.0p+0 was stored as 0x0000000a; nearest-even gives 0x3f800000")]
+
+
 def test_an_offset_listed_twice_is_forbidden_for_the_ops_of_both_entries(tmp_path):
     def split(inv):
         inv["offsets"] = [{"offset": "0x1010000", "ops": ["read"]}, {"offset": "0x1010000", "ops": ["write"]}]
