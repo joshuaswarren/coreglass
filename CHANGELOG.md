@@ -4,6 +4,18 @@
 
 ### Added
 
+- `specs/ane-hardware.json`, a fourth pack in the spec pack: the ANE hardware
+  address facts per chip pinned exactly (26 invariants) — the engine-node
+  unit address each omarchy-ane device-tree overlay creates (incl. the Ultra
+  die-1 nodes), the ADT `engine` and `ane` register-window bases from the
+  SoC JSON receipts, and the engine base a data-only overlay carries in
+  `ane-reg`. Every invariant is `prov: documented` with the omarchy-ane
+  commit and file it was frozen from. joshuaswarren/omarchy-ane gates its
+  `packaging/dt/**` and `data/ane-soc/**` changes on this pack in CI
+  (`coreglass check-specs evidence.json --specs …` against the evidence its
+  tools/coreglass_hw_claims.py extracts), so an address cannot drift in
+  either repo silently. The shipped-pack counts in `tests/test_spec_pack.py`
+  grow 24 → 50 and every new invariant has its hold/violation case.
 - `memory-pareto` checks an evaluation of agent memory systems (Workbook
   #357). A question that gets credit with an empty memory tests the answer
   model and not the memory: it is left out of the QA, and more of them than
