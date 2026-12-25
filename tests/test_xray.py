@@ -3328,8 +3328,9 @@ class V03ParityAndIR(unittest.TestCase):
 
 class FloatRangeGate(unittest.TestCase):
     """A JSON whole number past the float range is refused, never a crash:
-    math.isfinite raises OverflowError on it, and so does float() on its
-    plain-decimal text form (the same family as #267/#338)."""
+    math.isfinite raises OverflowError on it, and float() of its
+    plain-decimal text form yields inf, refused by the isfinite check
+    (the same family as #267/#338)."""
 
     def test_finite_and_positive_refuse_huge_whole_numbers(self):
         huge = 10 ** 400

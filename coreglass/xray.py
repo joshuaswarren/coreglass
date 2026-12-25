@@ -1049,9 +1049,8 @@ def _ane_call_rows(text):
     for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines)):
         try:
             exec_ms = float(m.group(5))
-        except (ValueError, OverflowError):  # float("9"*400) raises OverflowError;
-            # float("1e999") is the one that only ever yields inf, and the
-            # isfinite check below refuses it
+        except ValueError:  # float(text) only ever raises ValueError: text that
+            # is merely huge becomes inf and is refused by the isfinite check below
             exec_ms = math.nan
         if not math.isfinite(exec_ms) or exec_ms < 0:  # "None", "nan", "inf": the run printed no usable exec time
             missing += 1
