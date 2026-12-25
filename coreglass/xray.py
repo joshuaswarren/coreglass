@@ -224,7 +224,13 @@ def _src(path):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A number we can judge: real, not bool, finite, and inside the float range.
+    A JSON whole number past the float range would raise OverflowError inside
+    math.isfinite (and again at the first division), so it is refused here."""
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _us_to_ms(us):
@@ -529,15 +535,19 @@ def _mlx_gpu_spans(records, meta, names, period):
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
-    timed = [r for r in records if r.get("k") == "d" and "t0" in r and "t1" in r]
+    timed = [r for r in records if r.get("k") == "d" and _finite(r.get("t0")) and _finite(r.get("t1"))
+             and _finite(r.get("s", 0))]
     chain_ends = any(key in (meta.get("device") or "").lower() for key in ("apple", "honeykrisp"))
     if not timed:  # buffer-level mode: one span per command buffer
-        timed, chain_ends = [r for r in records if r.get("k") == "b" and "t0" in r and "t1" in r], False
+        timed, chain_ends = [r for r in records if r.get("k") == "b" and _finite(r.get("t0"))
+                             and _finite(r.get("t1")) and _finite(r.get("s", 0))], False
     subs = {}
     for r in timed:
         subs.setdefault(r.get("s", 0), []).append(r)
     ordered = [r for sid in sorted(subs) for r in subs[sid]]
-    ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])], int(meta.get("valid_bits") or 64))
+    bits = meta.get("valid_bits")
+    ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])],
+                    int(bits) if _finite(bits) else 64)
     spans, prev, ends = [], (None, None), {}
     for r, t0, t1 in zip(ordered, ticks[0::2], ticks[1::2]):
         ends[r.get("s", 0)] = max(ends.get(r.get("s", 0), 0), t1 * period)
@@ -691,13 +701,21 @@ def _host_bounds(records):
     completes the encoder's newest submission). A late join only widens the bound, it never moves it."""
     start, out = {}, {}
     for r in records:
-        if r.get("k") == "q" and r.get("queue_t0"):
-            start[r.get("s")] = r["queue_t0"]
-        elif r.get("k") == "s" and "t" in r:
-            start.setdefault(r.get("s"), r["t"] - (r.get("dur") or 0))
+        sid = r.get("s")
+        if not isinstance(sid, (str, int, float, bool, type(None))):
+            continue  # an unhashable submission id cannot key a bound
+        if r.get("k") == "q" and _finite(r.get("queue_t0")):
+            start[sid] = r["queue_t0"]
+        elif r.get("k") == "s" and _finite(r.get("t")):
+            dur = r.get("dur")
+            start.setdefault(sid, r["t"] - (dur if _finite(dur) else 0))
     for r in records:
-        if r.get("k") == "j" and r.get("s") in start and "t" in r:
-            out.setdefault(r["s"], (start[r["s"]], r["t"] + (r.get("wait") or 0)))
+        sid = r.get("s")
+        if not isinstance(sid, (str, int, float, bool, type(None))):
+            continue
+        if r.get("k") == "j" and _finite(r.get("t")) and sid in start:
+            wait = r.get("wait")
+            out.setdefault(sid, (start[sid], r["t"] + (wait if _finite(wait) else 0)))
     return out
 
 
@@ -760,15 +778,16 @@ def _mlx_gpu_profile(records, bad, path):
         k = r.get("k")
         if k in _MLX_HOST:
             key, label = _MLX_HOST[k]
-            host[label] = host.get(label, 0) + (r.get(key) or 0)
-        elif k == "d" and r.get("h"):
+            if _finite(r.get(key)):
+                host[label] = host.get(label, 0) + r[key]
+        elif k == "d" and _finite(r.get("h")):
             record.append(r["h"])
         if k == "end":
             end = r
         elif k == "cal":
             floor = r.get("floor_ns")
     out = _spans_record("omarchy-mlx", "gpu-profile", src, spans)
-    host_wall = end["t"] - meta["host_t0"] if "t" in end and "host_t0" in meta else 0
+    host_wall = end["t"] - meta["host_t0"] if _finite(end.get("t")) and _finite(meta.get("host_t0")) else 0
     for label, ns in host.items():
         if ns:
             # Each host cost is summed over the window's records, so on a short or
@@ -789,7 +808,7 @@ def _mlx_gpu_profile(records, bad, path):
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
         out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
                                        "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
-    tickless = [r for r in records if r.get("k") == "d" and ("t0" not in r or "t1" not in r)]
+    tickless = [r for r in records if r.get("k") == "d" and not (_finite(r.get("t0")) and _finite(r.get("t1")))]
     dispatches = _mlx_dispatches(spans, timed, names, tickless)
     _mlx_matmul_rates(out, src, dispatches)
     _mlx_untimed(out, src, dispatches)
@@ -826,14 +845,21 @@ def _sushi_timeline(records, bad, path):
     dispatches = 0
     counter_meta = 0
     dropped = 0
+    badrec = 0
     capped = {}
     for r in records:
         if "ts_ns" not in r or not r.get("event"):
             continue
         meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
         kernel = meta.get("kernel") if r["event"] == "gpu.dispatch" else None
+        dur = r.get("dur_ns")
+        # a record whose declared numbers are not numbers skips like a torn
+        # line — it must not forfeit the whole trace to "parser failed"
+        if not _finite(r["ts_ns"]) or (dur is not None and not _finite(dur)):
+            badrec += 1
+            continue
         spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
-                      int(r.get("dur_ns") or 0)))
+                      int(dur or 0)))
         d = meta.get("dropped_dispatches")
         if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
             dropped += d
@@ -867,6 +893,8 @@ def _sushi_timeline(records, bad, path):
         out["flags"].append(f"{dropped} dispatch counter records dropped: per-kernel totals undercount")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if badrec:
+        out["flags"].append(f"{badrec} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -874,25 +902,44 @@ def _chrome_trace(events, path):
     """Chrome / Perfetto Trace Event JSON: complete (X) spans and begin/end (B/E) pairs, in microseconds. A track
     is the event's process name, else its category, else its pid."""
     procs, raw, stack = {}, [], {}
+    malformed = 0
     for e in events:
         if not isinstance(e, dict):
             continue
-        ph, key = e.get("ph"), (e.get("pid"), e.get("tid"))
+        # pid/tid only pair B with E: repr keeps them hashable whatever the
+        # receipt carries, and never mis-pairs two values
+        ph, key = e.get("ph"), (repr(e.get("pid")), repr(e.get("tid")))
         if ph == "M" and e.get("name") == "process_name":
-            procs[e.get("pid")] = (e.get("args") or {}).get("name")
-        elif ph == "X" and "ts" in e:
-            raw.append((e, e["ts"], e.get("dur") or 0))
-        elif ph == "B" and "ts" in e:
-            stack.setdefault(key, []).append(e)
-        elif ph == "E" and "ts" in e and stack.get(key):
-            begin = stack[key].pop()
-            raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
-    spans = [(str(procs.get(e.get("pid")) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
+            args = e.get("args")
+            procs[key[0]] = args.get("name") if isinstance(args, dict) else None
+        elif ph == "X":
+            if _finite(e.get("ts")):
+                raw.append((e, e["ts"], e["dur"] if _finite(e.get("dur")) else 0))
+            else:
+                malformed += 1
+        elif ph == "B":
+            # a begin we could not time still holds its level on the stack
+            # (None): its own E must close that level, not the span beneath it
+            stack.setdefault(key, []).append(e if _finite(e.get("ts")) else None)
+            if not _finite(e.get("ts")):
+                malformed += 1
+        elif ph == "E":
+            if stack.get(key):
+                begin = stack[key].pop()
+                if begin is None:
+                    pass  # a dropped begin's own end: the pair is gone
+                elif _finite(e.get("ts")):
+                    raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+                else:
+                    malformed += 1
+    spans = [(str(procs.get(repr(e.get("pid"))) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
               ts * 1e3, dur * 1e3) for e, ts, dur in raw]
     out = _spans_record("chrome-trace", "trace-events", _src(path), spans)
     unclosed = sum(len(v) for v in stack.values())
     if unclosed:
         out["flags"].append(f"{unclosed} begin events without an end: those spans are not counted")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -905,15 +952,20 @@ def _vulkan_trace(d, path):
     Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
     src = _src(path)
     spans = []
+    malformed = 0
     for s in _dicts(d.get("spans")):
-        if "ts_ns" in s and "dur_ns" in s:
+        if "ts_ns" in s and "dur_ns" in s and _finite(s["ts_ns"]) and _finite(s["dur_ns"]):
             spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
                           int(s["ts_ns"]), int(s["dur_ns"])))
+        else:
+            malformed += 1
     out = _spans_record("vulkan", "timeline", src, spans)
     out["meta"] = {"device": d.get("device"), "layer": d.get("layer"), "api_version": d.get("api_version")}
     drops = d.get("dropped_spans")
     if drops:
         out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -924,12 +976,17 @@ def _vulkan_compile(d, path):
     out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
     rows = _dicts(d.get("pipelines"))
-    total_ms = sum(float(p.get("compile_ms") or 0) for p in rows)
+
+    def compile_ms(p):
+        # a pipeline row whose compile_ms is no number timed nothing
+        return float(p["compile_ms"]) if _finite(p.get("compile_ms")) else 0.0
+
+    total_ms = sum(compile_ms(p) for p in rows)
     hits = sum(1 for p in rows if p.get("cache_hit"))
     per_stage = {}
-    for p in sorted(rows, key=lambda p: -float(p.get("compile_ms") or 0)):
+    for p in sorted(rows, key=lambda p: -compile_ms(p)):
         stage = str(p.get("stage") or "shader")
-        ms = float(p.get("compile_ms") or 0)
+        ms = compile_ms(p)
         per_stage.setdefault(stage, [0.0, 0])
         per_stage[stage][0] += ms
         per_stage[stage][1] += 1
@@ -946,6 +1003,9 @@ def _vulkan_compile(d, path):
                                      prov="modeled", note="share of pipeline compiles served from the cache"))
     else:
         out["flags"].append("no pipeline rows in the receipt")
+    bad_ms = sum(1 for p in rows if not _finite(p.get("compile_ms")))
+    if bad_ms:
+        out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
     out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
                    "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
     return out
