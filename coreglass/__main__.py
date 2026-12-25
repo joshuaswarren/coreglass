@@ -1077,10 +1077,15 @@ def _slc_gate(args, parser):
 def _slc_plan(args):
     plan = bench_gates.slc_rotation_plan(args.weight_bytes, buffers=args.buffers,
                                          slc_bytes=args.slc_bytes)
-    ok = bool(plan["defeats_slc"])
+    # Fail closed like the gate: an unknown SLC size can never be shown
+    # defeated, so it is not ok and the plan says "unknown" (w71 #261).
+    unknown = plan["exceeds_slc"] is None
+    ok = bool(plan["defeats_slc"]) and not unknown
     if args.json:
         finding = None
-        if not ok:
+        if unknown:
+            finding = "the SLC size is unknown — pass --slc-bytes; an unknown SLC size can never be shown defeated"
+        elif not ok:
             finding = (f"the rotation does not defeat the SLC: {plan['buffers']} x "
                        f"{plan['weight_bytes']:g} B = {plan['total_bytes']:g} B"
                        + (f" <= SLC {plan['slc_bytes']:g} B"
@@ -1093,10 +1098,15 @@ def _slc_plan(args):
               f"= {plan['total_bytes']:g} B rotated footprint")
         print("SLC: " + (f"{plan['slc_bytes']:g} B" if plan["slc_bytes"] is not None
                          else "unknown — pass --slc-bytes for the exceeds-SLC check"))
-        print(f"defeats the SLC: pass i reads buffer i % {plan['buffers']} — "
-              "cold-DRAM bandwidth, not SLC bandwidth" if ok else
-              "does NOT defeat the SLC — deepen the rotation (>= 8 buffers) "
-              "or grow the buffers")
+        if unknown:
+            print("defeats the SLC: unknown — pass --slc-bytes; an unknown SLC "
+                  "size can never be shown defeated")
+        elif ok:
+            print(f"defeats the SLC: pass i reads buffer i % {plan['buffers']} — "
+                  "cold-DRAM bandwidth, not SLC bandwidth")
+        else:
+            print("does NOT defeat the SLC — deepen the rotation (>= 8 buffers) "
+                  "or grow the buffers")
     raise SystemExit(0 if ok else 1)
 
 

@@ -133,6 +133,18 @@ class Guards(InAFolder):
                     self.assertEqual((report["kind"], report["ok"]), (name, code == 0))
                     self.assertEqual(text, "".join(f"FAIL {f}\n" for f in report["findings"]) or f"{name}: clean\n")
 
+    def test_an_slc_plan_without_the_slc_size_says_unknown(self):
+        # plan mode fails closed like the gate: an unknown SLC size can never
+        # be shown defeated (w71 #261)
+        said, text, _ = run("guard", "slc-rotation", "--weight-bytes", "1024")
+        self.assertEqual(said, 1)
+        self.assertIn("defeats the SLC: unknown", text)
+        ended, printed, _ = run("guard", "slc-rotation", "--weight-bytes", "1024", "--json")
+        report = json.loads(printed)
+        self.assertEqual(ended, 1)
+        self.assertFalse(report["ok"])
+        self.assertIn("unknown", report["findings"][0])
+
     def test_an_option_decides(self):
         file = write(GUARDS["recompiles"][1], "")
         self.assertEqual([run("guard", "recompiles", f"--limit={n}", file)[0] for n in (3, 4)], [1, 0])
