@@ -1616,7 +1616,7 @@ def _stall_rows(out, ks, name, src, used, alt=None):
     # ranking (-nan compares False), so a NaN row could land dominant and the
     # `>= 25.0` flag would silently fail open on it
     stalls = [s for s in ks.get("top_stalls") or []
-              if isinstance(s, dict) and _finite(s.get("value"))]
+              if isinstance(s, dict) and (type(s.get("value")) is int or _finite(s.get("value")))]
     pct = [s for s in stalls if s.get("unit") == "%"]
     if pct:
         stalls = pct  # one stable unit so --diff sees a real change, not a unit flip
@@ -1660,11 +1660,12 @@ def _cuda_profile(d, path):
         out["attribution"].append(_att("gpu", m.get("name") or "memory op", _us_to_ms(m.get("total_us")),
                                        "ms", src, share=round(share / 100.0, 4) if _finite(share) else None,
                                        note=f"{m.get('calls')} calls"))
-    if tl.get("wall_span_us") and _finite(tl.get("wall_span_us")):
+    wall = tl.get("wall_span_us")
+    if isinstance(wall, (int, float)) and not isinstance(wall, bool) and wall:
         busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
         out["timeline"].append({"track": "gpu", "label": None,
                                 "spans": kernel_counters.total(*(k.get("calls") for k in kernels)),
-                                "busy_ms": busy_ms, "wall_ms": _us_to_ms(tl["wall_span_us"]),
+                                "busy_ms": busy_ms, "wall_ms": _us_to_ms(wall),
                                 "busy_pct": tl.get("gpu_busy_pct") if busy_ms is not None else None,
                                 "median_us": None, "p99_us": None, "prov": "measured", "src": src})
         if tl.get("gpu_busy_pct") is not None:
@@ -1690,8 +1691,9 @@ def _cuda_profile(d, path):
                 bits.append(f"L1 hit {k['l1_hit_pct']}%")
             if _finite(k.get("l2_hit_pct")):
                 bits.append(f"L2 hit {k['l2_hit_pct']}%")
-            if _finite(k.get("dram_bytes")):
-                bits.append(_bytes_note(k["dram_bytes"]))
+            dram = k.get("dram_bytes")
+            if isinstance(dram, (int, float)) and not isinstance(dram, bool):
+                bits.append(_bytes_note(dram))
             out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
                                          note="; ".join(bits) or None))
         roof = k.get("roofline") if isinstance(k.get("roofline"), dict) else {}
@@ -3604,7 +3606,7 @@ def _decode_ab(path, runs):
                     if over > slow.get(id(run), (0,))[0]:
                         slow[id(run)] = (over, run, f"{prompt} took {_g(t)} ms per token, {100 * over:.1f}% over the fastest")
             for _, run, text in slow.values():
-                state = [text.format(v) for text, v in (("load {}", _g(run.load)), ("chip at {} C", _g(run.die))) if v is not None]
+                state = [text.format(_g(v)) for text, v in (("load {}", run.load), ("chip at {} C", run.die)) if v is not None]
                 out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: slowed: {text} of its arm"
                                     + (f" (at the start: {', '.join(state)})" if state else ""))
             counts = [run.trace[letter] for run, letter in members if letter in run.trace]
