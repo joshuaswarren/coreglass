@@ -240,7 +240,7 @@ def parse_xctrace(path):
 # Xcode counter CSV
 # ---------------------------------------------------------------------------
 
-MAX_ENCODERS = 12
+MAX_ENCODERS = 12  # how many get their readings spelled out; every encoder is filed, because --diff judges the rows
 
 
 def is_xcode_csv(text):
@@ -275,10 +275,11 @@ def parse_xcode_csv(text):
     if other:
         flags.append(f"{other} encoder(s) without kernel occupancy left out")
     if len(scopes) > MAX_ENCODERS:
-        flags.append(f"first {MAX_ENCODERS} of {len(scopes)} compute encoders shown")
+        flags.append(f"readings cover the first {MAX_ENCODERS} of {len(scopes)} compute encoders; "
+                     "the rows and --diff cover them all")
     if not scopes:
         flags.append("no compute encoder with counters in the export")
-    return {"tool": "xcode", "scopes": scopes[:MAX_ENCODERS],
+    return {"tool": "xcode", "scopes": scopes,
             "meta": {"compute_encoders": len(scopes)}, "flags": flags}
 
 
@@ -451,8 +452,10 @@ def compare(before, after):
 
 
 def compare_markdown(scopes):
-    lines = []
-    for s in scopes:
+    lines, more = [], len(scopes) - MAX_ENCODERS
+    if more > 0:  # the largest regressions first; `rows` opens with the worst counter of its scope
+        scopes = sorted(scopes, key=lambda s: (s["rows"][0]["change"] != "worse", -abs(s["rows"][0]["delta"])))
+    for s in scopes[:MAX_ENCODERS]:
         title = "Metal counters" + (f": {s['scope']}" if s["scope"] else "")
         lines += ["", f"## {title.replace('|', '/')}", "", f"limit: {s['shift']}", "",
                   "| counter | before | after | delta | change |", "|---|---|---|---|---|"]
@@ -465,4 +468,6 @@ def compare_markdown(scopes):
         flat = len(s["rows"]) - len(moved)
         if flat:
             lines.append(f"| {flat} counter(s) moved less than {FLAT:g} | | | | flat |")
+    if more > 0:
+        lines += ["", f"{more} more scope(s) compared: leave out --compare to list them all"]
     return lines

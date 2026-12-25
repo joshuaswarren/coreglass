@@ -2959,7 +2959,7 @@ def _metal_counters(found, path):
     src = _src(path)
     out = {"tool": found["tool"], "kind": metal_counters.KIND, "attribution": [], "headroom": [],
            "flags": list(found["flags"]), "meta": found["meta"]}
-    for scope in found["scopes"]:
+    for i, scope in enumerate(found["scopes"]):
         prefix = f"{scope['name']}: " if scope["name"] else ""
         values = {key: stat["value"] for key, stat in scope["counters"].items()}
         for key, (label, unit) in metal_counters.LABELS.items():
@@ -2974,6 +2974,8 @@ def _metal_counters(found, path):
                 notes.append(f"range {stat['min']:.4g} to {stat['max']:.4g}")
             row = _att("gpu", prefix + label, round(stat["value"], 3), unit, src, note="; ".join(notes) or None)
             out["attribution"].append({**row, "counter": key, "scope": scope["name"]})
+        if i >= metal_counters.MAX_ENCODERS:
+            continue
         nax = values.get(metal_counters.NAX_UTIL)
         if nax is not None and nax >= metal_counters.NAX_IDLE:
             out["headroom"].append(_head(f"{prefix}Neural Accelerator Utilization", round(nax, 3), 100.0, "%", src,
