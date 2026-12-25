@@ -157,6 +157,35 @@ class TestGdpDrift:
             dory2.check_gdp_drift(dict(_picture("single", 4), tokens=4.5),
                                   _picture("chunked", 4))
 
+    def test_nonfinite_tolerance_cannot_veto_every_finding(self):
+        # abs(a - b) > tolerance is always False for a NaN or infinite
+        # tolerance: without validation every disagreement audits clean.
+        single = _picture("single", FLAT, 0.5, 0.25)
+        chunked = _picture("chunked", FLAT, 0.9, 0.45)
+        for bad in (float("nan"), float("inf"), float("-inf"), -0.5,
+                    "wide", True, None):
+            with pytest.raises(dory2.DoryError, match="tolerance"):
+                dory2.check_gdp_drift(single, chunked, tolerance=bad)
+        report = dory2.check_gdp_drift(single, chunked)
+        assert [f["rule"] for f in report["findings"]][:2] == \
+            [dory2.RULE_CHUNKED_MISMATCH] * 2
+
+    def test_zero_tolerance_demands_exact_agreement(self):
+        single = dict(_picture("single", 2, 1e-9, 1e-9), diffs=[0.0, 1e-9])
+        chunked = dict(_picture("chunked", 2, 0.0, 0.0), diffs=[0.0, 0.0])
+        report = dory2.check_gdp_drift(single, chunked, tolerance=0.0,
+                                       required_tokens=None)
+        rules = [f["rule"] for f in report["findings"]]
+        assert dory2.RULE_CHUNKED_MISMATCH in rules
+        assert dory2.RULE_TOKEN_MISMATCH in rules
+
+    def test_required_tokens_is_none_or_a_positive_int(self):
+        pictures = (_picture("single", 4), _picture("chunked", 4))
+        # 0 does not quietly mean "no coverage check" - pass None for that
+        for bad in (0, -1, 4.5, True, "128k"):
+            with pytest.raises(dory2.DoryError, match="required_tokens"):
+                dory2.check_gdp_drift(*pictures, required_tokens=bad)
+
 
 # --- Dory 2.0 prefix-cache salt isolation -------------------------------------
 
