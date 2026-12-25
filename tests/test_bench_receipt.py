@@ -116,8 +116,10 @@ class Audit(unittest.TestCase):
         doc = receipt(cell("a", 0.6, 0.8), gone)
         doc["page_cache"] = True
         report = bench_receipt.check(doc)
-        self.assertAlmostEqual(report["average"], 0.7)
-        self.assertEqual(kinds(report), ["tampered", "tampered", "no-average"])
+        self.assertIsNone(report["average"])
+        # cell a's clean runs show an unexplained gain under page_cache=True,
+        # so the warm-drift suspicion fires alongside the tamper findings
+        self.assertEqual(kinds(report), ["tampered", "tampered", "page-cache", "no-average"])
 
     def test_one_kept_run_has_no_drift_to_compare(self):
         doc = receipt(cell("a", 1.0, 2.0, audit=CLEAR))
@@ -125,7 +127,7 @@ class Audit(unittest.TestCase):
         doc["cells"][0]["runs"][1]["audit"] = {**FLAGGED, "review": "confirmed", "reviewer": "lab"}
         report = bench_receipt.check(doc)
         self.assertNotIn("page-cache", kinds(report))
-        self.assertEqual(kinds(report), ["tampered"])
+        self.assertEqual(kinds(report), ["tampered", "spread-not-measured"])
 
     def test_warm_drift_suspicion_flags_a_gain_nothing_else_explains(self):
         doc = receipt(cell("a", 1.0, 1.2))
