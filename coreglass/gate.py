@@ -90,10 +90,15 @@ def _tensor(obj, where):
         nelems *= d
     if len(data) != nelems:
         raise ValueError(f"{where}: data has {len(data)} elements, shape {shape} needs {nelems}")
+    out = []
     for i, v in enumerate(data):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ValueError(f"{where}: data[{i}] is not a number")
-    return {"dtype": dtype, "shape": list(shape), "data": [float(v) for v in data]}
+        try:
+            out.append(float(v))
+        except OverflowError:
+            raise ValueError(f"{where}: data[{i}] = {v} does not fit a float") from None
+    return {"dtype": dtype, "shape": list(shape), "data": out}
 
 
 def _bits(value, dtype):
