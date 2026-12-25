@@ -11,6 +11,7 @@ samples into findings; anything unreadable stays an explicit unknown — never
 a fabricated zero, per the anti-fabrication rule.
 """
 
+import datetime
 import re
 
 from . import remote
@@ -57,12 +58,64 @@ _STATE_ALIASES = {"nominal": STATE_NOMINAL, "normal": STATE_NOMINAL,
                   "fair": STATE_FAIR, "elevated": STATE_FAIR,
                   "serious": STATE_SERIOUS,
                   "critical": STATE_CRITICAL}
+# A thermlog state row only counts when it belongs to the active run window:
+# pmset's history reaches back days, and a long-recovered "Serious" must
+# neither stop a fresh rep nor hide a newer one (post-#257 w71 finding).
+THERMLOG_WINDOW_S = 3600.0
+_STAMP_FMTS = ("%m/%d/%y %H:%M:%S", "%m/%d/%Y %H:%M:%S")
 
 
 def _state_from_text(text):
     if isinstance(text, str):
         return _STATE_ALIASES.get(text.strip().lower())
     return None
+
+
+def _stamp_time(stamp):
+    """pmset's local 'MM/DD/YY(YY) HH:MM:SS' -> datetime, or None when the
+    stamp cannot be dated — undated evidence is never fresh evidence."""
+    if not isinstance(stamp, str):
+        return None
+    for fmt in _STAMP_FMTS:
+        try:
+            return datetime.datetime.strptime(stamp.strip(), fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def _row_state(row):
+    if not isinstance(row, dict):
+        return None
+    state = row.get("thermal_state")
+    idx = _state_from_text(state) if isinstance(state, str) else state
+    return idx if type(idx) is int and 0 <= idx <= 3 else None
+
+
+def _thermlog_states(rows, *, now=None, window_s=THERMLOG_WINDOW_S):
+    """State-named tail rows split into (fresh, dropped): a row is fresh when
+    its stamp is within `window_s` before `now` (wall clock by default;
+    slightly future stamps count, clock skew is not a reason to lose them).
+    Everything else is dropped as "stale" or, when the stamp cannot be
+    parsed, "undated" — neither is fresh evidence."""
+    if now is None:
+        now = datetime.datetime.now()
+    elif not isinstance(now, datetime.datetime):
+        now = datetime.datetime.fromtimestamp(now)
+    cutoff = now - datetime.timedelta(seconds=window_s)
+    fresh, dropped = [], []
+    for row in rows or []:
+        idx = _row_state(row)
+        if idx is None:
+            continue
+        stamp = _stamp_time(row.get("stamp"))
+        if stamp is None:
+            dropped.append("undated")
+        elif stamp >= cutoff:
+            fresh.append(idx)
+        else:
+            dropped.append("stale")
+    return fresh, dropped
 
 
 def parse_thermlog(text) -> list[dict]:
@@ -86,12 +139,14 @@ def parse_thermlog(text) -> list[dict]:
     return rows
 
 
-def state_index(sample):
+def state_index(sample, *, now=None, thermlog_window_s=THERMLOG_WINDOW_S):
     """The sample's thermal state as 0-3 on the NSProcessInfo scale, or None
-    when unknown. An explicit state (text or 0-3 integer) wins; the numeric
-    kern.thermalPressureLevel maps only its nominal band (<= 30) — above the
-    band the state is genuinely elevated-but-ungraded, and a guessed grade
-    would be a fabricated number."""
+    when unknown. An explicit state (text or 0-3 integer) wins; of the
+    thermlog tail only rows inside the run window count, and the worst fresh
+    state is the sample's state — an earlier nominal/fair entry must not
+    mask a later serious one. The numeric kern.thermalPressureLevel maps
+    only its nominal band (<= 30) — above the band the state is genuinely
+    elevated-but-ungraded, and a guessed grade would be a fabricated number."""
     if not isinstance(sample, dict):
         return None
     st = sample.get("thermal_state")
@@ -101,18 +156,18 @@ def state_index(sample):
         named = int(st)
     if named is not None:
         return named
-    for row in sample.get("thermlog") or []:
-        named = row.get("thermal_state") if isinstance(row, dict) else None
-        named = _state_from_text(named) if isinstance(named, str) else named
-        if named is not None:
-            return named
+    fresh, _ = _thermlog_states(sample.get("thermlog"), now=now,
+                                window_s=thermlog_window_s)
+    if fresh:
+        return max(fresh)
     p = sample.get("thermal_pressure")
     if isinstance(p, (int, float)) and not isinstance(p, bool):
         return STATE_NOMINAL if p <= NOMINAL_PRESSURE_MAX else None
     return None
 
 
-def thermal_guard(samples, *, abort_at=STATE_SERIOUS):
+def thermal_guard(samples, *, abort_at=STATE_SERIOUS,
+                  thermlog_window_s=THERMLOG_WINDOW_S, now=None):
     """The pre-rep abort guard for benchmark runs (Workbook #359): a rep that
     starts under a serious/critical thermal state is already throttled, so it
     must be aborted, never recorded — the quench `thermal >= 2` rule.
@@ -122,17 +177,35 @@ def thermal_guard(samples, *, abort_at=STATE_SERIOUS):
     state or an above-nominal-band pressure of unknown grade flags without
     aborting (verdict="flagged"); an unknown state neither aborts nor passes
     clean — it is unknown evidence, not a clean run. Thermlog history rows
-    count too: a mid-run "Serious" in the tail aborts the next rep even when
-    the instant reading already recovered."""
+    count too — a mid-run "Serious" in the tail aborts the next rep even
+    when the instant reading already recovered — but only rows stamped
+    inside the last `thermlog_window_s` seconds before `now` (wall clock by
+    default): an ancient "Serious" is history and only flags, as does a
+    state row whose stamp cannot be dated."""
     if isinstance(abort_at, bool) or not isinstance(abort_at, int) or not 0 <= abort_at <= 3:
         raise ValueError("abort_at must be 0-3 on the NSProcessInfo thermal scale")
+    if not isinstance(thermlog_window_s, (int, float)) or isinstance(thermlog_window_s, bool) \
+            or thermlog_window_s <= 0:
+        raise ValueError("thermlog_window_s must be a positive number of seconds")
     reasons: list[str] = []
     flags: list[str] = []
     max_state = None
     for i, s in enumerate(samples):
         if not isinstance(s, dict):
             continue
-        st = state_index(s)
+        _, dropped = _thermlog_states(s.get("thermlog"), now=now,
+                                      window_s=thermlog_window_s)
+        stale, undated = dropped.count("stale"), dropped.count("undated")
+        if stale:
+            flags.append(
+                f"thermal [{i}]: {stale} thermlog state row{'s' if stale != 1 else ''} "
+                f"older than the {thermlog_window_s:g}s run window — history, not "
+                "fresh evidence")
+        if undated:
+            flags.append(
+                f"thermal [{i}]: {undated} thermlog state row{'s' if undated != 1 else ''} "
+                "with an undatable stamp — undated evidence is never fresh")
+        st = state_index(s, now=now, thermlog_window_s=thermlog_window_s)
         if st is None:
             p = s.get("thermal_pressure")
             if isinstance(p, (int, float)) and not isinstance(p, bool) and p > NOMINAL_PRESSURE_MAX:
