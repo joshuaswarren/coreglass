@@ -6046,16 +6046,22 @@ def _metal_alarm(kind, a, b, note, *, direction="regression"):
             "prov": a.get("prov") or (b or {}).get("prov"), "note": note}
 
 
-def _diff_alarms(bmap, amap):
-    """Metal compile-shape alarms over the full folded row maps (never
-    truncated by --top): new spill observations or measured growth, a PSO
-    thread-cap drop, a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
-    tag their delta row below so the gate sees the regression they name."""
+def _diff_alarms(before_groups, after_groups):
+    """Metal compile-shape alarms over individual observations, before --top.
+
+    A PSO's thread cap, spill count, code size or SRAM reservation is not the
+    sum of the same metric across receipts. Only judge keys with one after
+    row and at most one before row; the diff still displays aggregate deltas.
+    """
     alarms = []
-    for key, a in amap.items():
+    for key, after_rows in after_groups.items():
+        before_rows = before_groups.get(key, ())
+        if len(after_rows) != 1 or len(before_rows) > 1:
+            continue
+        a = after_rows[0]
         if a.get("tool_name") != METAL_TOOL and not str(a.get("tool") or "").startswith(METAL_TOOL + ":"):
             continue
-        b = bmap.get(key)
+        b = before_rows[0] if before_rows else None
         label = str(a.get("label"))
         av, bv = a.get("value"), (b or {}).get("value")
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
@@ -6113,6 +6119,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
 
     bmap, amap = _diff_groups(before, after)
     tco_block = _diff_tco(bmap, amap, devices, tco_kw or {}, top)
+    alarms = _diff_alarms(bmap, amap)
     bmap = {k: _diff_fold(v) for k, v in bmap.items()}
     amap = {k: _diff_fold(v) for k, v in amap.items()}
 
@@ -6151,7 +6158,6 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     # delta row as the regression it names (so the gate trips on the shape),
     # and every alarm — including one on a `new` row, which has no baseline to
     # gate a percent against — is listed in the diff's `alarms` block.
-    alarms = _diff_alarms(bmap, amap)
     deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
     for al in alarms:
         for r in deltas:
