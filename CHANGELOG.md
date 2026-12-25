@@ -295,6 +295,11 @@
 
 ### Fixed
 
+- A power or temperature sensor that refuses a read is left out of the sample.
+  The sampler wrote 0 W or 0 °C, which pulled down the phase power, the energy
+  per token and the idle power that `ledger` checks before it counts a rep.
+  amdgpu refuses these reads while the card is suspended. Captures recorded
+  before this keep their zeros.
 - The degeneration gate of an `llmprobe` receipt judges each arm on its own text
   and names the arm in its flag. The completions of both arms were pooled and the
   empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`
