@@ -294,13 +294,34 @@ def parse_probe(text) -> dict:
 
 
 def _nominal(sample) -> bool:
-    """The OS calls the thermal state nominal: explicit text, or pressure in
-    the nominal band. Absent state is NOT nominal — it is unknown."""
+    """The OS calls the thermal state nominal: explicit text or the 0-3
+    integer form `state_index` accepts, or pressure in the nominal band.
+    Absent state is NOT nominal — it is unknown."""
     state = sample.get("thermal_state")
     if isinstance(state, str):
         return state.strip().lower() in ("nominal", "normal", "0")
+    if isinstance(state, (int, float)) and not isinstance(state, bool) \
+            and float(state).is_integer() and 0 <= state <= 3:
+        return int(state) == STATE_NOMINAL
     p = sample.get("thermal_pressure")
     return isinstance(p, (int, float)) and not isinstance(p, bool) and p <= NOMINAL_PRESSURE_MAX
+
+
+def _state_label(sample) -> str:
+    """What a throttle finding names as the thermal evidence: a captured
+    thermal_state first (text or the 0-3 integer form `state_index`
+    accepts — a captured non-nominal state is never "not captured"), then
+    the raw pressure band, else an explicit not-captured."""
+    state = sample.get("thermal_state")
+    if isinstance(state, str) and state.strip():
+        return state.strip().lower()
+    if isinstance(state, (int, float)) and not isinstance(state, bool) \
+            and float(state).is_integer() and 0 <= state <= 3:
+        return THERMAL_STATES[int(state)]
+    p = sample.get("thermal_pressure")
+    if isinstance(p, (int, float)) and not isinstance(p, bool):
+        return f"pressure {p:g}"
+    return "thermal state not captured"
 
 
 def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_RATIO,
@@ -322,10 +343,8 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
                     "thermal state — CLPC pulled the limit without telling "
                     "the thermal level")
             else:
-                p = s.get("thermal_pressure")
-                state = (f"pressure {p:g}" if isinstance(p, (int, float))
-                         else "thermal state not captured")
-                findings.append(f"PMU throttle [{i}]: {k}={v:g}% ({state})")
+                findings.append(
+                    f"PMU throttle [{i}]: {k}={v:g}% ({_state_label(s)})")
         for row in s.get("thermlog") or []:
             hit = next(
                 ((k, row[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
