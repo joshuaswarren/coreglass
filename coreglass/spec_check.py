@@ -60,7 +60,15 @@ class _Unjudged(Exception):
 
 def _number(value):
     """A finite JSON number. A boolean is not one."""
-    return type(value) in (int, float) and math.isfinite(value)
+    return type(value) is int or type(value) is float and math.isfinite(value)
+
+
+def _show(value):
+    """A number for a message. A whole number too large for a float is given by its size."""
+    try:
+        return f"{value:g}"
+    except OverflowError:
+        return f"a whole number of {value.bit_length()} bits"
 
 
 def _whole(value, least=0):
@@ -166,7 +174,7 @@ def _limits_judge(inv, obs):
         for bound, limit in bounds.items():
             fails = {"min": value < limit, "max": value > limit, "above": value <= limit, "below": value >= limit}[bound]
             if fails:
-                problems.append(f"{name} is {value:g}; {bound} {limit:g}")
+                problems.append(f"{name} is {_show(value)}; {bound} {_show(limit)}")
     return problems
 
 
@@ -183,10 +191,10 @@ def _relation_judge(inv, obs):
         return problems
     left, right = Fraction(values[inv["left"]]), Fraction(values[inv["right"]])
     if right <= 0:
-        return [f"{inv['right']} is {values[inv['right']]:g}; a ratio needs it above 0"]
+        return [f"{inv['right']} is {_show(values[inv['right']])}; a ratio needs it above 0"]
     if left > Fraction(inv["max_ratio"]) * right:
-        return [f"{inv['left']} is {values[inv['left']]:g}, more than {inv['max_ratio']:g} x {inv['right']} "
-                f"({values[inv['right']]:g})"]
+        return [f"{inv['left']} is {_show(values[inv['left']])}, more than {inv['max_ratio']:g} x {inv['right']} "
+                f"({_show(values[inv['right']])})"]
     return []
 
 
@@ -274,12 +282,12 @@ def _representable_judge(inv, obs):
         return ["numbers: expected a list of numbers, not empty"]
     problems = []
     for i, number in enumerate(numbers):
-        if math.isfinite(number):
+        if type(number) is int or math.isfinite(number):  # math.isfinite raises on a whole number too large for a float
             try:
-                kept = struct.unpack(">f", struct.pack(">f", number))[0] == number
+                kept = struct.unpack(">f", struct.pack(">f", float(number)))[0] == number
             except OverflowError:
                 kept = False
-            if not kept or _stored(number, "f32") & 0xFFFF:
+            if not kept or _stored(float(number), "f32") & 0xFFFF:
                 problems.append(f"numbers[{i}]: {number!r} is not a bf16 number")
     return problems
 
@@ -299,7 +307,7 @@ def _fixed_point_judge(inv, obs):
     if not _number(total):
         return ["sum: not measured"]
     top = Fraction(2) ** (inv["overflow_exponent"] - b)
-    return [f"a sum of {total:g} reaches 2^{inv['overflow_exponent'] - b}, where B={b} overflows"] \
+    return [f"a sum of {_show(total)} reaches 2^{inv['overflow_exponent'] - b}, where B={b} overflows"] \
         if abs(Fraction(total)) >= top else []
 
 
@@ -435,7 +443,9 @@ def _forbidden_judge(inv, obs):
     accesses = obs.get("accesses")
     if not isinstance(accesses, list):
         return ["accesses: expected the list of {offset, op} that were made; it can be empty"]
-    banned = {_address(entry["offset"]): entry["ops"] for entry in inv["offsets"]}
+    banned = {}
+    for entry in inv["offsets"]:  # one offset can be listed twice, with an op in each entry
+        banned.setdefault(_address(entry["offset"]), set()).update(entry["ops"])
     problems = []
     for i, access in enumerate(accesses):
         offset = _address(access.get("offset")) if isinstance(access, dict) else None
@@ -546,7 +556,7 @@ def load_pack(folder):
             continue
         if set(doc) - {"schema", "pack", "title", "invariants"}:
             wrong("pack", name, f"unknown fields: {', '.join(sorted(set(doc) - {'schema', 'pack', 'title', 'invariants'}))}")
-        packs.append({"file": name, "pack": doc["pack"], "invariants": len(rows)})
+        packs.append({"file": name, "pack": doc["pack"], "invariants": 0})  # counted as each one is accepted
         for i, inv in enumerate(rows):
             where = f"{name}: invariants[{i}]"
             if not isinstance(inv, dict) or not isinstance(inv.get("id"), str) or not _ID.fullmatch(inv["id"]):
@@ -576,6 +586,7 @@ def load_pack(folder):
                 wrong(found, where, detail, ident)
             if all(found == "drift" for found, _ in tied):  # the invariant is well formed, whatever the code says
                 invariants[ident] = {"file": name, "spec": inv}
+                packs[-1]["invariants"] += 1
     return invariants, violations, packs
 
 
