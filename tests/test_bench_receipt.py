@@ -109,6 +109,42 @@ class Audit(unittest.TestCase):
         self.assertEqual((report["average"], report["stdev"]), (None, None))
         self.assertEqual(kinds(report), ["tampered", "no-average"])
 
+    def test_a_cell_losing_every_run_does_not_crash_the_cache_check(self):
+        # cache honesty counts tampered runs, but scores_by_cell only keeps the
+        # counted ones - indexing [0] on an all-tampered cell used to IndexError
+        gone = cell("b", 0.9, 1.0, audit={**FLAGGED, "review": "confirmed", "reviewer": "lab"})
+        doc = receipt(cell("a", 0.6, 0.8), gone)
+        doc["page_cache"] = True
+        report = bench_receipt.check(doc)
+        self.assertIsNone(report["average"])
+        # cell a's clean runs show an unexplained gain under page_cache=True,
+        # so the warm-drift suspicion fires alongside the tamper findings
+        self.assertEqual(kinds(report), ["tampered", "tampered", "page-cache", "no-average"])
+
+    def test_one_kept_run_has_no_drift_to_compare(self):
+        doc = receipt(cell("a", 1.0, 2.0, audit=CLEAR))
+        doc["page_cache"] = True
+        doc["cells"][0]["runs"][1]["audit"] = {**FLAGGED, "review": "confirmed", "reviewer": "lab"}
+        report = bench_receipt.check(doc)
+        self.assertNotIn("page-cache", kinds(report))
+        self.assertEqual(kinds(report), ["tampered", "spread-not-measured"])
+
+    def test_warm_drift_suspicion_flags_a_gain_nothing_else_explains(self):
+        doc = receipt(cell("a", 1.0, 1.2))
+        doc["page_cache"] = True
+        report = bench_receipt.check(doc)
+        self.assertEqual(kinds(report), ["page-cache"])
+        self.assertEqual(report["audit"], "needs-review")
+        self.assertFalse(report["ok"])
+
+    def test_mixed_cache_declarations_are_always_an_artefact(self):
+        runs = [{"id": f"r{i}", "score": s, "audit": CLEAR} for i, s in enumerate((0.6, 0.8))]
+        runs[0]["cache"] = {"f_nocache": True}
+        doc = receipt({"id": "a", "runs": runs})
+        doc["page_cache"] = True
+        report = bench_receipt.check(doc)
+        self.assertIn("page-cache", kinds(report))
+
 
 class Cli(unittest.TestCase):
     def run_cli(self, doc, *argv):
