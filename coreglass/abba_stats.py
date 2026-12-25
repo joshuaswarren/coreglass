@@ -37,14 +37,16 @@ def stats(trials, sigma=None, advantage=None, alpha=DEFAULT_ALPHA):
     """`coreglass/abba-stats/v1` for a best-of-N ABBA pick."""
     if not isinstance(trials, int) or isinstance(trials, bool) or trials < 2:
         raise ValueError("--trials must be an integer >= 2")
-    if not (isinstance(alpha, (int, float)) and 0 < alpha < 1):
+    if isinstance(alpha, bool) or not (isinstance(alpha, (int, float)) and 0 < alpha < 1):
         raise ValueError("--alpha must be in (0, 1)")
-    if sigma is not None and not (isinstance(sigma, (int, float)) and 0 < sigma < math.inf):
+    if sigma is not None and (isinstance(sigma, bool) or not isinstance(sigma, (int, float))
+                              or not 0 < sigma < math.inf):
         raise ValueError("--sigma must be positive, and a finite number")
     if advantage is not None and sigma is None:
         raise ValueError("--advantage needs --sigma (same units)")
     # No number is below the bar when it is NaN, so a gap that is no number would pass as a win.
-    if advantage is not None and not (isinstance(advantage, (int, float)) and math.isfinite(advantage)):
+    if advantage is not None and (isinstance(advantage, bool) or not isinstance(advantage, (int, float))
+                                  or not math.isfinite(advantage)):
         raise ValueError("--advantage must be a finite number")
 
     comparisons = trials - 1  # best arm vs every other arm
