@@ -3427,6 +3427,28 @@ class V03ParityAndIR(unittest.TestCase):
         self.assertIn("rmsnorm_fused", md)
         self.assertIn("dp4a.s32.s32", md)
 
+class FloatRangeGate(unittest.TestCase):
+    """A JSON whole number past the float range is refused, never a crash:
+    math.isfinite raises OverflowError on it, and float() of its
+    plain-decimal text form yields inf, refused by the isfinite check
+    (the same family as #267/#338)."""
+
+    def test_finite_and_positive_refuse_huge_whole_numbers(self):
+        huge = 10 ** 400
+        self.assertFalse(xray._finite(huge))
+        self.assertIsNone(xray._positive(huge))
+        self.assertIsNone(xray._tok_s_rate({"unit": "tok/s", "value": huge}))
+        # finite controls still judge
+        self.assertTrue(xray._finite(1.5))
+        self.assertEqual(xray._positive(2.0), 2.0)
+        self.assertEqual(xray._tok_s_rate({"unit": "tok/s", "value": 3.0}), 3.0)
+
+    def test_an_ane_call_row_with_a_huge_plain_decimal_exec_is_missing(self):
+        calls, missing, lines = xray._ane_call_rows(
+            "gemm\t1\t2\t10\t" + "9" * 400 + "\ngemm\t2\t3\t10\t5.0\n")
+        self.assertEqual((len(calls), missing, lines), (1, 1, 2))
+        self.assertEqual(calls[0][3], 5.0)  # the good row stands
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -275,7 +275,10 @@ def _dicts(value):
 
 def _positive(v):
     """A measured rate, size or duration only counts as a finite number above zero."""
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+    try:
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+    except OverflowError:
+        return None
 
 
 def _share01(v):
@@ -1103,7 +1106,8 @@ def _ane_call_rows(text):
     for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines)):
         try:
             exec_ms = float(m.group(5))
-        except ValueError:
+        except ValueError:  # float(text) only ever raises ValueError: text that
+            # is merely huge becomes inf and is refused by the isfinite check below
             exec_ms = math.nan
         if not math.isfinite(exec_ms) or exec_ms < 0:  # "None", "nan", "inf": the run printed no usable exec time
             missing += 1
@@ -5671,7 +5675,10 @@ def _tok_s_rate(row):
     if row.get("unit") != "tok/s":
         return None
     value = row.get("value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    try:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+    except OverflowError:
         return None
     return value if value > 0 else None
 
