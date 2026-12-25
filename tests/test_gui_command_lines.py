@@ -50,7 +50,9 @@ class Form(unittest.TestCase):
         for (command, name), page in zip(options, pages, strict=True):
             with self.subTest(command=command, option=name):
                 field = re.search(rf'<(\w+) data-f="{re.escape(name)}"[^>]*>([^<]*)', page)
-                self.assertEqual((field[1], field[2]), ("textarea", typed))
+                # The HTML parser discards the first LF after a textarea opening tag; read the value the browser holds.
+                text = field[2][1:] if field[2].startswith("\n") else field[2]
+                self.assertEqual((field[1], text), ("textarea", typed))
 
     def test_the_command_line_below_the_form_keeps_its_lines(self):
         """It is there to be copied into a terminal."""
