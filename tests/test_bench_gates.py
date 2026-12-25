@@ -157,9 +157,29 @@ class SlcRotation(unittest.TestCase):
                        {"weight_bytes": 1024, "buffers": 1}, {"weight_bytes": 1024, "buffers": True},
                        {"weight_bytes": 1024, "slc_bytes": 0},
                        {"weight_bytes": 1024, "slc_bytes": float("nan")},
-                       {"weight_bytes": 1024, "slc_bytes": float("inf")}):
+                       {"weight_bytes": 1024, "slc_bytes": float("inf")},
+                       {"weight_bytes": 10 ** 400},
+                       {"weight_bytes": 1024, "slc_bytes": 10 ** 400}):
             with self.assertRaises(ValueError):
                 bench_gates.slc_rotation_plan(**kwargs)
+
+    def test_a_huge_json_integer_refuses_by_name_not_overflowerror(self):
+        # json.loads admits arbitrary-precision integers, and math.isfinite
+        # raises OverflowError (not False) on one too large for a float: a
+        # 10**400 weight_bytes crashed the plan and the gate with a traceback
+        # instead of the named refusal the module contracts to give.
+        with self.assertRaises(ValueError):
+            bench_gates.slc_rotation_plan(10 ** 400)
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 10 ** 400, "slc_bytes": 32 * self.MIB}})
+        self.assertFalse(ok)
+        self.assertTrue(any("positive finite number" in r for r in reasons),
+                        f"huge weight_bytes: no finite-size reason in {reasons}")
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 12 * self.MIB, "slc_bytes": 10 ** 400}})
+        self.assertFalse(ok)
+        self.assertTrue(any("positive finite number" in r for r in reasons),
+                        f"huge slc_bytes: no finite-size reason in {reasons}")
 
     def test_rotation_index_wraps_and_rejects_negatives(self):
         self.assertEqual([bench_gates.rotation_index(i) for i in range(10)],
