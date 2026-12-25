@@ -3,6 +3,7 @@ tax, Workbook #359 SLC hot-cache rotation)."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 
@@ -112,13 +113,15 @@ def slc_rotation_plan(weight_bytes, *, buffers=SLC_ROTATION_BUFFERS, slc_bytes=N
     never a fabricated comparison. `defeats_slc` is True only when the
     rotation is deep enough (>= 8 buffers) AND, when the SLC size is known,
     the rotated footprint is larger than the SLC."""
-    if isinstance(weight_bytes, bool) or not isinstance(weight_bytes, (int, float)) or weight_bytes <= 0:
-        raise ValueError("slc_rotation_plan expects a positive weight_bytes")
+    if isinstance(weight_bytes, bool) or not isinstance(weight_bytes, (int, float)) \
+            or not math.isfinite(weight_bytes) or weight_bytes <= 0:
+        raise ValueError("slc_rotation_plan expects a positive finite weight_bytes")
     if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2:
         raise ValueError("the rotation needs at least 2 weight buffers")
     if slc_bytes is not None and (isinstance(slc_bytes, bool)
-                                  or not isinstance(slc_bytes, (int, float)) or slc_bytes <= 0):
-        raise ValueError("slc_bytes must be a positive number or None")
+                                  or not isinstance(slc_bytes, (int, float))
+                                  or not math.isfinite(slc_bytes) or slc_bytes <= 0):
+        raise ValueError("slc_bytes must be a positive finite number or None")
     total = weight_bytes * buffers
     exceeds = None if slc_bytes is None else total > slc_bytes
     return {"buffers": buffers, "weight_bytes": weight_bytes, "total_bytes": total,
@@ -151,13 +154,22 @@ def _one_rotation_block(block, where) -> list[str]:
         reasons.append(f"{where}: rotation of {buffers} weight buffer(s) is too shallow "
                        f"to defeat the SLC — use >= {SLC_ROTATION_BUFFERS}")
     weight = block.get("weight_bytes")
-    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight <= 0:
-        reasons.append(f"{where}: weight_buffer_rotation.weight_bytes must be a positive number")
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) \
+            or not math.isfinite(weight) or weight <= 0:
+        reasons.append(f"{where}: weight_buffer_rotation.weight_bytes must be a positive finite number")
     slc = block.get("slc_bytes")
-    if slc is not None and (isinstance(slc, bool) or not isinstance(slc, (int, float)) or slc <= 0):
-        reasons.append(f"{where}: weight_buffer_rotation.slc_bytes must be a positive number or absent")
-    elif buffers is not None and not isinstance(buffers, bool) and isinstance(weight, (int, float)) \
-            and weight > 0 and isinstance(slc, (int, float)) and buffers * weight <= slc:
+    if slc is None:
+        # Fail closed: without the SLC size nothing shows the rotated
+        # footprint actually leaves the cache (post-#257 w71: 8 x 1 KiB
+        # buffers passed with the SLC size missing).
+        reasons.append(f"{where}: weight_buffer_rotation.slc_bytes is required — "
+                       "an unknown SLC size can never be shown defeated")
+    elif isinstance(slc, bool) or not isinstance(slc, (int, float)) \
+            or not math.isfinite(slc) or slc <= 0:
+        reasons.append(f"{where}: weight_buffer_rotation.slc_bytes must be a positive finite number")
+    elif (isinstance(buffers, int) and not isinstance(buffers, bool)
+          and isinstance(weight, (int, float)) and not isinstance(weight, bool)
+          and math.isfinite(weight) and weight > 0 and buffers * weight <= slc):
         reasons.append(f"{where}: rotated footprint {buffers} x {weight:g} B = {buffers * weight:g} B "
                        f"still fits the declared SLC ({slc:g} B) — the passes after the first "
                        "measure SLC bandwidth, not DRAM")
@@ -170,7 +182,8 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
     declaration is a hot-cache illusion risk, never a clean pass. The
     declaration is one object or a non-empty list of them (one per swept
     kernel, quench `tuning.c` style), at the top level or once per entry of
-    `runs`/`benchmarks`."""
+    `runs`/`benchmarks`. `slc_bytes` is required in each block: the gate
+    cannot prove a rotation defeats an SLC whose size was never declared."""
     reasons: list[str] = []
     if isinstance(doc, list):
         docs = doc
@@ -189,7 +202,7 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
             reasons.append(
                 f"{where}: no weight_buffer_rotation declaration — a repeated-pass "
                 "weight benchmark can run SLC-resident and report cache "
-                "bandwidth as tok/s (declare {buffers, weight_bytes[, slc_bytes]})")
+                "bandwidth as tok/s (declare {buffers, weight_bytes, slc_bytes})")
         elif isinstance(block, list):
             if not block:
                 reasons.append(f"{where}: weight_buffer_rotation is an empty list")
@@ -200,7 +213,6 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
-_CU_LOCAL = re.compile(r"^\s*LOCAL\s*:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 _CU_LOCAL = re.compile(r"^\s*LOCAL\s*:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 

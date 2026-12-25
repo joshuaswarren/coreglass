@@ -642,8 +642,8 @@ the fields that it checks, or folders without a source file.
 - `guard slc-rotation` is the #359 hot-cache guard (quench transfer): a decode
   microbenchmark that re-reads one weight buffer every pass runs SLC-resident
   and reports cache bandwidth as tok/s. A receipt must declare
-  `weight_buffer_rotation` (`buffers` ≥ 8, `weight_bytes`, optional
-  `slc_bytes`) whose rotated footprint exceeds the SLC, or it fails closed.
+  `weight_buffer_rotation` (`buffers` ≥ 8, `weight_bytes`, `slc_bytes`)
+  whose rotated footprint exceeds the SLC, or it fails closed.
   With `--weight-bytes B [--buffers N] [--slc-bytes S]` it plans the rotation
   instead of gating a receipt.
 - `guard macos-thermal` also runs the #359 pre-rep abort guard: a sample in the

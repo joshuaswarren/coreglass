@@ -152,8 +152,12 @@ class SlcRotation(unittest.TestCase):
 
     def test_plan_rejects_garbage(self):
         for kwargs in ({"weight_bytes": 0}, {"weight_bytes": -1}, {"weight_bytes": True},
+                       {"weight_bytes": float("nan")}, {"weight_bytes": float("inf")},
+                       {"weight_bytes": float("-inf")},
                        {"weight_bytes": 1024, "buffers": 1}, {"weight_bytes": 1024, "buffers": True},
-                       {"weight_bytes": 1024, "slc_bytes": 0}):
+                       {"weight_bytes": 1024, "slc_bytes": 0},
+                       {"weight_bytes": 1024, "slc_bytes": float("nan")},
+                       {"weight_bytes": 1024, "slc_bytes": float("inf")}):
             with self.assertRaises(ValueError):
                 bench_gates.slc_rotation_plan(**kwargs)
 
@@ -191,19 +195,39 @@ class SlcRotation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("still fits the declared SLC" in r for r in reasons))
 
+    def test_gate_fails_closed_when_the_slc_size_is_unknown(self):
+        # post-#257 w71: 8 x 1 KiB buffers passed with the SLC size missing —
+        # an unknown cache can never be shown defeated
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 1024}})
+        self.assertFalse(ok)
+        self.assertTrue(any("slc_bytes is required" in r for r in reasons))
+
+    def test_gate_rejects_non_finite_sizes(self):
+        for field, bad in (("weight_bytes", float("nan")), ("weight_bytes", float("inf")),
+                           ("weight_bytes", float("-inf")), ("slc_bytes", float("nan")),
+                           ("slc_bytes", float("inf")), ("slc_bytes", float("-inf"))):
+            block = {"buffers": 8, "weight_bytes": 12 * self.MIB, "slc_bytes": 32 * self.MIB,
+                     field: bad}
+            ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": block})
+            self.assertFalse(ok, f"{field}={bad} passed the gate")
+            self.assertTrue(any("finite" in r for r in reasons),
+                            f"{field}={bad}: no finite-size reason in {reasons}")
+
     def test_gate_accepts_a_per_kernel_sweep_list(self):
         doc = {"weight_buffer_rotation": [
-            {"buffers": 8, "weight_bytes": 3 * self.MIB},
-            {"buffers": 8, "weight_bytes": 5 * self.MIB}]}
+            {"buffers": 8, "weight_bytes": 3 * self.MIB, "slc_bytes": 8 * self.MIB},
+            {"buffers": 8, "weight_bytes": 5 * self.MIB, "slc_bytes": 8 * self.MIB}]}
         ok, reasons = bench_gates.slc_rotation_gate(doc)
         self.assertTrue(ok)
         ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": [
-            {"buffers": 8, "weight_bytes": 3 * self.MIB}, {}]})
+            {"buffers": 8, "weight_bytes": 3 * self.MIB, "slc_bytes": 8 * self.MIB}, {}]})
         self.assertFalse(ok)
         self.assertTrue(any("[1]" in r for r in reasons))
 
     def test_gate_checks_every_run_of_a_multi_run_receipt(self):
-        good = {"weight_buffer_rotation": {"buffers": 8, "weight_bytes": 12 * self.MIB}}
+        good = {"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 12 * self.MIB, "slc_bytes": 32 * self.MIB}}
         ok, _ = bench_gates.slc_rotation_gate({"runs": [good, good]})
         self.assertTrue(ok)
         ok, reasons = bench_gates.slc_rotation_gate({"runs": [good, {"label": "hot"}]})
