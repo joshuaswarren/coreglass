@@ -260,6 +260,8 @@ def ingest(root=None, host_profile_dir=None, gemv_dir=None, ane_dir=None,
     if ane_dir:
         if ane_macos_ms is None:
             raise SystemExit("--ane needs --ane-macos-ms: a Linux latency is only a gap next to its macOS pair")
+        if not math.isfinite(ane_macos_ms) or ane_macos_ms <= 0:
+            raise SystemExit("--ane-macos-ms must be a measured time above 0 ms")
         bundle.update(ane_run(Path(ane_dir).resolve(), root, ane_macos_ms, ane_label, ane_host, ane_id))
         bundle["sources"].append(str(Path(ane_dir).resolve().relative_to(root)))
     return bundle
