@@ -59,6 +59,21 @@ FILES = {
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
     "train.json": {"run": tth.RUN},
+    # a looped-moe receipt that passes every gate (regimes match, NLL non-increasing)
+    "loops.json": {"baseline": {"name": "dense-base", "execution": "asd", "prefill_s": 0.4,
+                                "decode_s_per_token": 0.01, "loop_count": 1},
+                   "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
+                                 "decode_s_per_token": 0.006, "loop_count": 4,
+                                 "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
+                   "prompt_tokens": 512},
+    # the regime guard fires: the SRP baseline against an ASD candidate is
+    # baseline inflation, so the receipt has findings and the exit is 1
+    "loops-mismatch.json": {"baseline": {"name": "dense-base", "execution": "srp", "prefill_s": 0.4,
+                                         "decode_s_per_token": 0.01, "loop_count": 1},
+                            "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
+                                          "decode_s_per_token": 0.006, "loop_count": 4,
+                                          "nll_by_loop": {"1": 3.0, "2": 2.5}},
+                            "prompt_tokens": 512},
     "race.json": RACE,
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
@@ -87,6 +102,8 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
+    ("looped-moe", {"runs": "loops.json"}, 0),
+    ("looped-moe", {"runs": "loops-mismatch.json"}, 1),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.
