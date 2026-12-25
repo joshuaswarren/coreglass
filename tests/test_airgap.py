@@ -43,9 +43,11 @@ class _RedirectServer:
 
     def __init__(self):
         outer = self
+        outer.requests = 0
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                outer.requests += 1
                 if self.path == "/out":
                     self.send_response(302)
                     self.send_header("Location", "http://192.0.2.1/")  # TEST-NET-1: never routable
@@ -107,7 +109,7 @@ class Guard(unittest.TestCase):
     def test_a_loopback_request_stays_allowed_in_air_gapped_mode(self):
         with env("1"):
             for url in ("http://127.0.0.1:8777/api/state", "http://localhost:8777/api/state",
-                        "http://[::1]:8777/api/state", "http://app.localhost:8777/api/state"):
+                        "http://[::1]:8777/api/state"):
                 airgap.guard(url)
 
     def test_a_public_name_is_outbound_even_before_dns_answers(self):
@@ -122,6 +124,8 @@ class Guard(unittest.TestCase):
     def test_qualified_and_mapped_loopback_names_stay_allowed(self):
         self.assertTrue(airgap.is_loopback("http://LOCALHOST./x"))
         self.assertTrue(airgap.is_loopback("http://[::ffff:127.0.0.1]/x"))
+        # a *.localhost name is not: whether it resolves locally is the resolver's choice
+        self.assertFalse(airgap.is_loopback("http://app.localhost/x"))
 
     def test_a_spelling_that_is_not_an_ip_literal_fails_closed(self):
         self.assertFalse(airgap.is_loopback("http://127.000.0.1/"))
@@ -146,6 +150,15 @@ class Redirects(unittest.TestCase):
                 with airgap.open(f"http://127.0.0.1:{server.port}/jump") as response:
                     self.assertEqual(response.status, 200)
             self.assertTrue(urlopen.called)
+
+    def test_a_proxy_variable_cannot_carry_an_allowed_request_out(self):
+        with _RedirectServer() as app_server, _RedirectServer() as proxy, env("1"):
+            with patch.dict("os.environ", {"http_proxy": f"http://127.0.0.1:{proxy.port}",
+                                           "https_proxy": f"http://127.0.0.1:{proxy.port}",
+                                           "no_proxy": ""}):
+                with airgap.open(f"http://127.0.0.1:{app_server.port}/ok") as response:
+                    self.assertEqual(response.status, 200)  # direct to the app, not through the proxy
+            self.assertEqual(proxy.requests, 0, "the proxy must not have seen the request")
 
 
 class Surfaces(unittest.TestCase):

@@ -4,17 +4,17 @@
 leaves it off) refuses every HTTP address that leaves the machine:
 `airgap.guard(url)` raises `AirGapBlocked` before the request is made, so a
 probe, audit or export fetch cannot move a byte. Loopback addresses
-(127.0.0.0/8, ::1, and localhost names) are the machine talking to itself —
+(127.0.0.0/8, ::1, and the name localhost) are the machine talking to itself —
 the dashboard's own /api/state check, a locally spawned engine — and stay
-allowed.
-
-A redirect is a request for its target, so the guarded fetches go through
-`airgap.open`: an opener whose redirects obey the guard too, while mode-off
-keeps the plain urlopen path exactly as before.
+allowed, and the guarded requests use no proxy: a proxy is an outbound hop,
+so `airgap.open` builds its opener without urllib's ProxyHandler, while
+mode-off keeps the plain urlopen path exactly as before. A redirect is a
+request for its target: the opener's redirects obey the guard too.
 
 The guard sits in the Coreglass process, at the top of each fetch function:
 `hf_forensics._get_json`, `range_health.http_fetch_range`,
-`mtp_audit._Remote.get` and `export.live_state`. `servestep.py` runs on the
+`mtp_audit._Remote.get`, `export.live_state` and the app's own
+`already_running` check. `servestep.py` runs on the
 target as its own process; its live endpoint is a hosts.toml choice, not a
 Coreglass call.
 """
@@ -39,13 +39,13 @@ def enabled() -> bool:
 
 
 def is_loopback(url: str) -> bool:
-    """True when the URL's host is this machine: a loopback IP or a localhost name."""
+    """True when the URL's host is this machine: a loopback IP or the name localhost."""
     host = urllib.parse.urlsplit(url).hostname  # lowercase, without the brackets of [::1]
     if not host:
         return False
     host = host.rstrip(".")  # the fully qualified "localhost." is still localhost
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
+    if host == "localhost":
+        return True  # *.localhost is not: whether it resolves locally is the resolver's choice
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -69,7 +69,9 @@ class _RedirectGuard(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_OPENER = urllib.request.build_opener(_RedirectGuard())
+# No ProxyHandler: a proxy is an outbound hop, and the opener only ever sees
+# requests the guard has allowed, which are loopback.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectGuard())
 
 
 def open(request, timeout=None):

@@ -46,8 +46,9 @@ A built-in `local` target ("This machine") is always present unless your file de
 On a machine with no outbound network, set `COREGLASS_AIR_GAPPED=1` (or true/yes/on): every HTTP
 address that leaves the machine is refused before any bytes move — the Hugging Face forensics
 audit, the range-health and mtp-audit remote probes and an export from a remote app URL all fail
-fast with a clean message, and a redirect to an outbound address is refused the same way. Loopback
-stays allowed, so the dashboard's own state check and a locally served engine keep working.
+fast with a clean message, a redirect to an outbound address is refused the same way, and the
+requests it still allows use no proxy, because a proxy is an outbound hop. Loopback stays allowed,
+so the dashboard's own state check and a locally served engine keep working.
 
 ## The app
 
