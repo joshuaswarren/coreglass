@@ -171,6 +171,19 @@ class Guards(InAFolder):
                 self.assertEqual(code, 2)
                 self.assertIn("nested too deep" if file == "deep.json" else f"{file}: not what guard {name} reads", why)
 
+    def test_a_bad_clock_still_prices_the_throttle(self):
+        """A malformed clock value is unknown evidence, and the sample's real
+        speed-limit drop is still a finding: the command exits 1 instead of
+        crashing on the clock line or counting the sample as clean."""
+        Path("probe.txt").write_text(
+            "CGT_BEGIN\n"
+            'clock:"gpu_clock_hz"=1.2.3\n'
+            "cpu_speed_limit=60\n"
+            "CGT_END\n")
+        code, _, why = run("guard", "macos-thermal", "probe.txt")
+        self.assertEqual(code, 1)
+        self.assertIn("cpu_speed_limit=60", why)
+
     def test_nothing_to_check_is_not_clean(self):
         Path("docs").mkdir()
         Path("docs/readme.md").write_text("no source")
