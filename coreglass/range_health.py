@@ -19,6 +19,8 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from . import airgap
+
 RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
 
 DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # of all tensor slices of one file, and the longest header
@@ -44,10 +46,13 @@ Fetch = Callable[[str, int, int], bytes]
 
 
 def http_fetch_range(url: str, start: int, end: int) -> bytes:
-    """Fetch exactly bytes [start, end] with an HTTP Range request (zero-download contract)."""
+    """Fetch exactly bytes [start, end] with an HTTP Range request (zero-download contract).
+
+    Refused up front in air-gapped mode (`coreglass.airgap`), before the request is made."""
+    airgap.guard(url)
     request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
     want = end - start + 1
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with airgap.open(request, timeout=60) as response:
         if response.status != 206:
             # a 200 answer here would have downloaded the whole file
             raise RangeUnsupported(
@@ -352,6 +357,8 @@ def probe(
                 )
             except RangeUnsupported:
                 raise
+            except airgap.AirGapBlocked:
+                raise  # a refusal is not a probe finding: air-gapped mode refuses the whole run
             except Exception as exc:  # noqa: BLE001 — a failed row fetch is a probe finding, and ends the probe: ok is False
                 return {
                     "schema": RANGE_HEALTH_SCHEMA,
@@ -437,6 +444,8 @@ def run(
     for url in urls:
         try:
             reports.append(probe(url, max_probe_bytes=max_probe_bytes))
+        # AirGapBlocked (a RuntimeError) passes through on purpose: air-gapped mode refuses the
+        # probe instead of reporting it as one failed URL among others.
         except (OSError, ValueError, json.JSONDecodeError, RangeUnsupported) as exc:
             reports.append(
                 {

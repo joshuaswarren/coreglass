@@ -57,7 +57,11 @@ def _commit_policy(sha, message, git_trailers):
     declared = Counter()
     for line in message.splitlines():
         if _CAUSAL_LINE.match(line):
-            key = line.partition(":")[0].lower()
+            # git's trailer parser trims the token, so "Causal-mode : strict"
+            # is a real trailer %(trailers:only,unfold) already normalizes:
+            # the raw scan must strip the token the same way or it rejects a
+            # declaration git itself accepted.
+            key = line.partition(":")[0].strip().lower()
             if key not in _TRAILER_KEYS or ":" not in line:
                 raise ValueError(f"{sha}: malformed causal trailer: {line!r}")
             declared[key] += 1

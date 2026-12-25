@@ -33,8 +33,10 @@ Three static checks over a model repo (Workbook #199):
    the surgery rewrote — flag the colliding layers.
 
 The HTTP surface is one function, ``client(url) -> parsed JSON``; the
-default implementation is a urllib GET with a bounded body. Tests pass a
-fixture-map client, so no unit test performs network I/O.
+default implementation is a urllib GET with a bounded body that consults
+``coreglass.airgap`` first, so ``COREGLASS_AIR_GAPPED=1`` refuses the audit
+before any bytes move. Tests pass a fixture-map client, so no unit test
+performs network I/O.
 
 Report schema: ``coreglass/hf-forensics/v1``.
 """
@@ -45,6 +47,8 @@ import json
 import re
 import urllib.error
 import urllib.request
+
+from . import airgap
 
 AUDIT_SCHEMA = "coreglass/hf-forensics/v1"
 HF_API = "https://huggingface.co"
@@ -89,10 +93,11 @@ class ForensicsError(Exception):
 
 
 def _get_json(url, timeout=20):
-    """Default client: one bounded urllib GET -> parsed JSON."""
+    """Default client: one bounded urllib GET -> parsed JSON; refused up front in air-gapped mode."""
+    airgap.guard(url)
     req = urllib.request.Request(url, headers={"User-Agent": "coreglass-hf-forensics"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with airgap.open(req, timeout=timeout) as resp:
             body = resp.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         raise ForensicsError(f"{url}: HTTP {exc.code}") from exc
