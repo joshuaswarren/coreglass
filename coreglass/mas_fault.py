@@ -214,9 +214,10 @@ def analyze(doc, miss=None, prov="measured"):
         raise ValueError("miss: must be more than 0 and at most 1")
     floor = Fraction(str(miss))
     agents, edges, tools, tfinal, steps, final = _parse(doc)
-    last_step = {}
+    last_step, first_step = {}, {}
     for s in steps:
         last_step[s["agent"]] = s["pos"]
+        first_step.setdefault(s["agent"], s["pos"])
     edge_keys = {(e["from"], e["to"]) for e in edges}
 
     def candidate(layer, kind, pos, where, detail):
@@ -236,18 +237,22 @@ def analyze(doc, miss=None, prov="measured"):
         runs = [(s["pos"], h) for s in steps if s["agent"] == e["from"] for h in s["handoffs"] if h["to"] == e["to"]]
         if runs:
             pos, h = runs[-1]
-            missing = [k for k in e["requires"] if k not in h["context"]]
+            missing = [k for k in e["requires"] if h["context"].get(k) is None]
         else:
-            pos, missing = last_step.get(e["from"], len(steps)), list(e["requires"])
+            # a sender that never ran cannot hand off: the fault precedes the receiver's first step, not the run's end
+            pos = last_step.get(e["from"], first_step.get(e["to"], len(steps)))
+            missing = list(e["requires"])
         d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
-        fired = bool(e["requires"]) and d >= floor
+        fired = not runs or (bool(e["requires"]) and d >= floor)
         edge_rows.append({"from": e["from"], "to": e["to"], "requires": list(e["requires"]),
                           "missing": missing, "d_miss": float(d), "deliveries": len(runs), "fired": fired})
         if fired:
+            base = (f"handoff {e['from']}->{e['to']} carries a d_e^miss of {float(d):.3f} "
+                    f"({len(missing)} of {len(e['requires'])} required keys: {', '.join(missing[:3])}"
+                    f"{'...' if len(missing) > 3 else ''})") if e["requires"] \
+                else f"handoff {e['from']}->{e['to']} is declared"
             c = candidate("K", "missing-context", pos, f"{e['from']}->{e['to']}",
-                          f"handoff {e['from']}->{e['to']} carries a d_e^miss of {float(d):.3f} "
-                          f"({len(missing)} of {len(e['requires'])} required keys: {', '.join(missing[:3])}"
-                          f"{'...' if len(missing) > 3 else ''})" + ("; the edge never fired" if not runs else ""))
+                          base + ("; the edge never fired" if not runs else ""))
             add(c)
             k_bad.append((e, c))
     # K: a handoff on an edge the task never declared is out-of-contract, whichever way it looks.
@@ -258,15 +263,18 @@ def analyze(doc, miss=None, prov="measured"):
                               f"step {s['pos']} hands {len(h['context'])} keys {s['agent']}->{h['to']}, an edge "
                               "the task never declares"))
     # F: calls the tool contract does not admit are malformed; admitted calls that errored are tool errors.
+    # `"tools": []` is a contract that admits nothing; no `tools` key is no contract at all.
+    has_contract = doc["task"].get("tools") is not None
     declared = set(tools)
     for s in steps:
         for call in s["tools"]:
-            missing = [k for k in tools.get(call["name"], ()) if k not in call["args"]]
-            if (declared and call["name"] not in declared) or missing:
-                what = f"tool {call['name']!r} is not in the task's contract" if declared and call["name"] not in declared \
+            missing = [k for k in tools.get(call["name"], ()) if call["args"].get(k) is None]
+            undeclared = has_contract and call["name"] not in declared
+            if undeclared or missing:
+                what = f"tool {call['name']!r} is not in the task's contract" if undeclared \
                     else f"{call['name']} call is missing arg(s): {', '.join(missing)}"
                 add(candidate("F", "malformed-call", s["pos"], f"step {s['pos']}", f"step {s['pos']}: {what}"))
-            elif call["ok"] is False:
+            elif call["ok"] is False or call["error"]:
                 add(candidate("F", "tool-error", s["pos"], f"step {s['pos']}",
                               f"step {s['pos']}: {call['name']} errored{': ' + call['error'] if call['error'] else ''}"))
     # Y^m: a step's own contract.
@@ -280,6 +288,10 @@ def analyze(doc, miss=None, prov="measured"):
     # Y: the final answer. `ok: false` while its expectation is met is a contradiction, not evidence.
     failed, y_conflict = False, False
     if final is not None:
+        if tfinal is not None and final["agent"] != tfinal["agent"]:
+            add(candidate("Y", "wrong-answerer", len(steps), "final",
+                          f"final answer came from {final['agent']}, but the task assigns it to {tfinal['agent']}"))
+            failed = True
         expect = (tfinal or {}).get("expect")
         met = _met(expect, final["output"]) if expect is not None else None
         if expect is not None and not met:
@@ -293,6 +305,10 @@ def analyze(doc, miss=None, prov="measured"):
             elif met is None:
                 add(candidate("Y", "final-failed", len(steps), "final",
                               f"final answer of {final['agent']} is marked failed"))
+    elif tfinal is not None:
+        add(candidate("Y", "final-missing", len(steps), "final",
+                      f"the run ended without a final answer, but the task expects one from {tfinal['agent']}"))
+        failed = True
     # Duplicate-signal safeguard: a signal a missing-context handoff already explains is a symptom.
     for c in list(candidates):
         if c["kind"] in ("step-contract", "step-failed", "tool-error") and any(
@@ -314,7 +330,7 @@ def analyze(doc, miss=None, prov="measured"):
 
     ATTRIBUTION = {"missing-context": "P", "undeclared-edge": "X", "malformed-call": "X",
                    "tool-error": "A", "step-contract": "A", "step-failed": "A",
-                   "final-mismatch": "A", "final-failed": "A"}
+                   "wrong-answerer": "X", "final-mismatch": "A", "final-failed": "A", "final-missing": "A"}
     attribution = ATTRIBUTION[primary["kind"]] if primary else ("U" if failed or y_conflict or unexplained else None)
 
     findings = []

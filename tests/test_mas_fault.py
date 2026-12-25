@@ -9,10 +9,10 @@ from coreglass import mas_fault
 from coreglass.__main__ import build_parser
 
 
-def doc(steps=(), edges=(), final=None, task_final=None, tools=()):
+def doc(steps=(), edges=(), final=None, task_final=None, tools=None):
     return {"task": {"agents": ["planner", "coder", "reviewer"],
                      "handoffs": [dict(e) for e in edges],
-                     **({"tools": [dict(t) for t in tools]} if tools else {}),
+                     **({"tools": [dict(t) for t in tools]} if tools is not None else {}),
                      **({"final": dict(task_final)} if task_final else {})},
             "trace": {"steps": [dict(s) for s in steps],
                       **({"final": dict(final)} if final else {})}}
@@ -121,6 +121,65 @@ class ChannelsTest(unittest.TestCase):
             final={"agent": "reviewer", "output": "x", "ok": False}))
         self.assertEqual(report["attribution"], "A")
         self.assertEqual(report["primary"]["kind"], "final-failed")
+
+    def test_a_run_without_a_final_is_a_fault(self):
+        for trace_final in (None, "null"):
+            document = doc(steps=[{"agent": "reviewer", "output": "x"}],
+                           task_final={"agent": "reviewer", "expect": "answer"})
+            if trace_final == "null":
+                document["trace"]["final"] = None
+            report = mas_fault.analyze(document)
+            self.assertFalse(report["ok"], trace_final)
+            self.assertTrue(report["failed"], trace_final)
+            self.assertEqual(report["primary"]["kind"], "final-missing", trace_final)
+            self.assertEqual(report["attribution"], "A", trace_final)
+
+    def test_an_error_text_counts_as_a_failed_call(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x",
+                    "tools": [{"name": "search", "args": {"q": "y"}, "error": "timeout"}]}],
+            tools=[{"name": "search", "required_args": ["q"]}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "tool-error")
+
+    def test_a_never_fired_edge_is_a_fault_without_required_keys(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan"}],
+            edges=[{"from": "planner", "to": "coder"}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertIn("never fired", report["primary"]["detail"])
+
+    def test_a_sender_that_never_ran_is_still_the_protocol(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x", "ok": False}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertEqual([c["kind"] for c in report["suppressed"]], ["step-failed"])
+
+    def test_an_empty_tool_contract_admits_no_calls(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x",
+                    "tools": [{"name": "rm", "args": {}, "ok": True}]}],
+            tools=[]))
+        self.assertEqual(report["attribution"], "X")
+        self.assertEqual(report["primary"]["kind"], "malformed-call")
+
+    def test_the_final_must_come_from_the_named_agent(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x"}],
+            task_final={"agent": "reviewer", "expect": "answer"},
+            final={"agent": "coder", "output": "answer", "ok": True}))
+        self.assertEqual(report["attribution"], "X")
+        self.assertEqual(report["primary"]["kind"], "wrong-answerer")
+
+    def test_a_null_required_key_is_missing(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan",
+                    "handoff": {"to": "coder", "context": {"spec": None}}}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "P")
 
 
 class SafeguardsTest(unittest.TestCase):
