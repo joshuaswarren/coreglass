@@ -409,6 +409,16 @@ class TestAsyncRlPaperMath(unittest.TestCase):
                 assert out.stdout == ""
                 assert json.loads(out.stderr) == {"schema": balance.SCHEMA, "error": str(error.exception)}
 
+    def test_gdp_diff_whole_number_past_the_float_range_is_a_dory_error(self):
+        # _float's isfinite ran only on floats, so a JSON whole number one past
+        # the float range passed validation and OverflowErrored later at the
+        # first float conversion — the CLI reported an unreadable receipt
+        # instead of this malformed-row error.
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
+            dory2.gdp_drift_single([10 ** 400, 1.0])
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
+            dory2.gdp_drift_chunked([10 ** 400, 1.0], 2)
+
     def test_cli_exit_codes_and_errors(self):
         tmp_path = self.tmp()
         clean = tmp_path / "clean.json"
