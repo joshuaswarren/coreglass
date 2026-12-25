@@ -177,13 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         receipt = json.loads(Path(args.profile).read_text())
+        if not isinstance(receipt, dict):
+            raise BalanceError("profile must be a JSON object")
         report = profile(_field(receipt, "steps", "profile"),
                          rollout_concurrency=args.rollout_concurrency,
                          batch_groups=args.batch_groups,
                          queue_depth=args.queue_depth,
                          hook_overhead=args.hook_overhead,
                          max_staleness=args.max_staleness)
-    except BalanceError as error:
+    except (OSError, ValueError) as error:  # BalanceError, unreadable or non-JSON input
         print(json.dumps({"schema": SCHEMA, "error": str(error)}), file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2, sort_keys=True))

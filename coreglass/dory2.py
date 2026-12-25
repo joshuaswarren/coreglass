@@ -301,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         receipt = json.loads(Path(args.receipt).read_text())
+        if not isinstance(receipt, dict):
+            raise DoryError("receipt must be a JSON object")
         if args.kind == "gdp":
             for key in ("single", "chunked"):
                 _field(receipt, key, f"{args.kind} receipt")
@@ -308,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
                                      tolerance=args.tolerance)
         else:
             report = validate_prefix_salts(receipt)
-    except DoryError as error:
+    except (OSError, ValueError) as error:  # DoryError, unreadable or non-JSON input
         print(json.dumps({"schema": GDP_SCHEMA if args.kind == "gdp" else SALT_SCHEMA,
                           "error": str(error)}), file=sys.stderr)
         return 2
