@@ -357,6 +357,8 @@ def probe(
                 )
             except RangeUnsupported:
                 raise
+            except airgap.AirGapBlocked:
+                raise  # a refusal is not a probe finding: air-gapped mode refuses the whole run
             except Exception as exc:  # noqa: BLE001 — a failed row fetch is a probe finding, and ends the probe: ok is False
                 return {
                     "schema": RANGE_HEALTH_SCHEMA,

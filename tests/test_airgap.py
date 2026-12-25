@@ -1,7 +1,9 @@
 """Air-gapped mode: `COREGLASS_AIR_GAPPED=1` refuses Coreglass's outbound HTTP calls before any bytes move."""
 
 import io
+import json
 import os
+import struct
 import threading
 import unittest
 import urllib.request
@@ -163,6 +165,23 @@ class Surfaces(unittest.TestCase):
         with env("1"), no_network():
             with self.assertRaises(airgap.AirGapBlocked):
                 range_health.run("https://weights.example/m.safetensors")
+
+    def test_a_refusal_at_a_row_fetch_refuses_the_whole_range_health_probe(self):
+        header = {"blk.0.h.0.weight": {"dtype": "F32", "shape": [2, 3], "data_offsets": [0, 24]}}
+        body = json.dumps(header, separators=(",", ":")).encode()
+        blob = struct.pack("<Q", len(body)) + body + struct.pack("<6f", 1, 2, 3, 4, 5, 6)
+        calls = {"n": 0}
+
+        def fetch(url, start, end):
+            calls["n"] += 1
+            if calls["n"] <= 2:  # the container head and the header JSON succeed
+                return blob[start:end + 1]
+            raise airgap.AirGapBlocked("outbound HTTP request refused in air-gapped mode")
+
+        with env("1"):
+            with self.assertRaises(airgap.AirGapBlocked):  # not folded into a row_fetch_failed finding
+                range_health.probe("https://weights.example/m.safetensors", fetch=fetch)
+        self.assertGreater(calls["n"], 2, "the refusal must happen after the header, at a row fetch")
 
     def test_the_mtp_audit_remote_reader_refuses_without_any_network_io(self):
         with env("1"), no_network():
