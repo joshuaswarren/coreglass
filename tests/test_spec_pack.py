@@ -372,6 +372,27 @@ def test_a_leading_zero_text_address_is_decimal_not_a_crash(tmp_path):
         ("evidence", "0x1.0p+0 was stored as 0x0000000a; nearest-even gives 0x3f800000")]
 
 
+def test_a_hex_float_too_large_for_a_float_is_an_infinity_not_a_crash(tmp_path):
+    # 0x1p1024 overflows float.fromhex; it is still a number — an infinity —
+    # so the bits it stores as are judged, not the file errored out of the check
+    held = judged(tmp_path, {"invariant": "RND-F16-NEAREST-EVEN", "input": "0x1p1024", "bits": "0x7c00"})
+    assert held["violations"] == [] and held["observations"][0]["ok"] is True
+    flagged = judged(tmp_path, {"invariant": "RND-F16-NEAREST-EVEN", "input": "-0x1p9999", "bits": "0x7c00"})
+    assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
+        ("evidence", "-0x1p9999 was stored as 0x7c00; nearest-even gives 0xfc00")]
+
+
+def test_a_pack_vector_with_an_overflowing_input_is_judged_on_its_bits(tmp_path):
+    # changed() copies the pack once per tmp root, so the second judgement gets its own
+    def bits(bits_value):
+        return lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": bits_value})
+    held = spec_check.check(changed(tmp_path / "held", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x7c00")))
+    assert held["violations"] == [] and held["invariants"] == 24
+    flagged = spec_check.check(changed(tmp_path / "flagged", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x3c00")))
+    assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
+        ("pack", "vectors[0]: 0x1p1024 is stored as 0x7c00, not 0x3c00")]
+
+
 def test_an_offset_listed_twice_is_forbidden_for_the_ops_of_both_entries(tmp_path):
     def split(inv):
         inv["offsets"] = [{"offset": "0x1010000", "ops": ["read"]}, {"offset": "0x1010000", "ops": ["write"]}]

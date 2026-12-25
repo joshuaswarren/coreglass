@@ -128,7 +128,8 @@ def _exact(text):
     except OverflowError:
         # the literal is well formed but past a double's range; it is still a
         # real number, and nearest-even stores it as a signed infinity in
-        # every judged format, all of them narrower than a double
+        # every judged format, all of them narrower than a double — without
+        # this the file errors out of the check instead of being judged
         return -math.inf if text.startswith("-") else math.inf
 
 
