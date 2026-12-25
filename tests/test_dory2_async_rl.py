@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import pathlib
 import subprocess
 import sys
-
-import pytest
+import tempfile
+import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,6 +26,19 @@ dory2 = importlib.import_module("coreglass.dory2")
 balance = importlib.import_module("coreglass.async_rl_balance")
 
 FLAT = dory2.DEFAULT_CONTEXT_TOKENS
+
+
+class approx:
+    """`value == approx(expected)` holds within one part in a million: the tolerance these comparisons had from pytest."""
+
+    def __init__(self, expected):
+        self.expected = expected
+
+    def __eq__(self, value):
+        return math.isclose(value, self.expected, rel_tol=1e-6, abs_tol=1e-12)
+
+    def __repr__(self):
+        return f"approx({self.expected!r})"
 
 
 def _flat_diffs(n):
@@ -39,7 +53,7 @@ def _picture(schedule, tokens, max_diff=0.0, mean_diff=0.0):
 # --- Dory 2.0 GDP drift -------------------------------------------------------
 
 
-class TestGdpDrift:
+class TestGdpDrift(unittest.TestCase):
     def test_agreeing_schedules_are_clean(self):
         report = dory2.check_gdp_drift(
             _picture("single", FLAT), _picture("chunked", FLAT, 0.0, 0.0))
@@ -100,18 +114,18 @@ class TestGdpDrift:
         assert report["findings"] == []
 
     def test_chunk_must_divide_the_span(self):
-        with pytest.raises(dory2.DoryError, match="divisible"):
+        with self.assertRaisesRegex(dory2.DoryError, "divisible"):
             dory2.gdp_drift_chunked(_flat_diffs(10), chunk=3)
 
     def test_schedule_labels_are_validated(self):
         single = _picture("chunked", FLAT)
-        with pytest.raises(dory2.DoryError, match="single picture"):
+        with self.assertRaisesRegex(dory2.DoryError, "single picture"):
             dory2.check_gdp_drift(single, _picture("chunked", FLAT))
 
     def test_nonfinite_diffs_are_refused(self):
-        with pytest.raises(dory2.DoryError, match="finite"):
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
             dory2.gdp_drift_single([float("nan")])
-        with pytest.raises(dory2.DoryError, match="finite"):
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
             dory2.gdp_drift_chunked([float("inf")], 1)
 
     def test_nonfinite_tolerance_cannot_pass_a_drift(self):
@@ -120,16 +134,15 @@ class TestGdpDrift:
         single = _picture("single", 4, 0.5, 0.25)
         chunked = _picture("chunked", 4, 0.9, 0.45)
         for bad in (float("nan"), float("inf"), -1.0, True):
-            with pytest.raises(dory2.DoryError, match="tolerance"):
+            with self.assertRaisesRegex(dory2.DoryError, "tolerance"):
                 dory2.check_gdp_drift(single, chunked, tolerance=bad,
                                       required_tokens=None)
 
     def test_missing_picture_keys_are_structured_not_keyerror(self):
         # Fix 5: a missing key names itself in a DoryError, never a KeyError.
-        with pytest.raises(dory2.DoryError, match="missing required key 'tokens'"):
+        with self.assertRaisesRegex(dory2.DoryError, "missing required key 'tokens'"):
             dory2.check_gdp_drift({"schedule": "single"}, _picture("chunked", FLAT))
-        with pytest.raises(dory2.DoryError,
-                           match="missing required key 'max_abs_diff'"):
+        with self.assertRaisesRegex(dory2.DoryError, "missing required key 'max_abs_diff'"):
             dory2.check_gdp_drift({"schedule": "single", "tokens": FLAT},
                                   _picture("chunked", FLAT))
 
@@ -138,22 +151,22 @@ class TestGdpDrift:
         # or NaN entry, or a length short of the declared span must be a
         # DoryError (CLI exit 2), never a TypeError traceback.
         good_chunked = dict(_picture("chunked", 4), diffs=[0.0] * 4)
-        with pytest.raises(dory2.DoryError, match="finite"):
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
             dory2.check_gdp_drift(dict(_picture("single", 4), diffs=["x"] * 4),
                                   good_chunked)
-        with pytest.raises(dory2.DoryError, match="finite"):
+        with self.assertRaisesRegex(dory2.DoryError, "finite"):
             dory2.check_gdp_drift(
                 dict(_picture("single", 4), diffs=[0.0, float("nan"), 0.0, 0.0]),
                 good_chunked)
-        with pytest.raises(dory2.DoryError, match="must be a list"):
+        with self.assertRaisesRegex(dory2.DoryError, "must be a list"):
             dory2.check_gdp_drift(dict(_picture("single", 4), diffs={"0": 0.0}),
                                   good_chunked)
-        with pytest.raises(dory2.DoryError, match="covers 2 tokens but declares 4"):
+        with self.assertRaisesRegex(dory2.DoryError, "covers 2 tokens but declares 4"):
             dory2.check_gdp_drift(dict(_picture("single", 4), diffs=[0.0, 0.0]),
                                   good_chunked)
 
     def test_non_integer_tokens_are_structured_not_typeerror(self):
-        with pytest.raises(dory2.DoryError, match="integer"):
+        with self.assertRaisesRegex(dory2.DoryError, "integer"):
             dory2.check_gdp_drift(dict(_picture("single", 4), tokens=4.5),
                                   _picture("chunked", 4))
 
@@ -161,7 +174,7 @@ class TestGdpDrift:
 # --- Dory 2.0 prefix-cache salt isolation -------------------------------------
 
 
-class TestPrefixSaltIsolation:
+class TestPrefixSaltIsolation(unittest.TestCase):
     def test_salts_differ_per_depth(self):
         salts = {d: dory2.salt_for_depth("base", d) for d in range(1, 13)}
         assert len(set(salts.values())) == 12
@@ -230,9 +243,9 @@ class TestPrefixSaltIsolation:
         assert collision["depths"] == [1, 2]
 
     def test_malformed_receipts(self):
-        with pytest.raises(dory2.DoryError):
+        with self.assertRaises(dory2.DoryError):
             dory2.validate_prefix_salts({"base_salt": "b", "depths": [1], "salts": []})
-        with pytest.raises(dory2.DoryError, match="replay"):
+        with self.assertRaisesRegex(dory2.DoryError, "replay"):
             dory2.validate_prefix_salts({"base_salt": "b", "depths": [1],
                                          "salts": {"1": dory2.salt_for_depth("b", 1)},
                                          "replays": ["nope"]})
@@ -241,9 +254,15 @@ class TestPrefixSaltIsolation:
 # --- WB #361 Async RL: paper math, Eq. 3 staleness ------------------------------
 
 
-class TestAsyncRlPaperMath:
+class TestAsyncRlPaperMath(unittest.TestCase):
     def _steps(self, n=12, train=1.0, rollout=1.0):
         return [{"train_step": train, "rollout_step": rollout} for _ in range(n)]
+
+    def tmp(self):
+        """A new empty folder that goes when the test is over."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return pathlib.Path(folder.name)
 
     def test_cb_are_concurrency_and_batch_counts_not_compute_bytes(self):
         # Fix 6: C/B are rollout concurrency and batch group counts.
@@ -260,7 +279,7 @@ class TestAsyncRlPaperMath:
         steps = self._steps(3) + [{"train_step": 2.0, "rollout_step": 1.0}] + self._steps(8)
         report = balance.profile(steps, rollout_concurrency=1, batch_groups=1,
                                  queue_depth=0)
-        assert report["balance_point"] == pytest.approx((3 * 1 + 2 + 8 * 1) / 12)
+        assert report["balance_point"] == approx((3 * 1 + 2 + 8 * 1) / 12)
         assert report["per_step"][3]["bottleneck"] == "train"
         assert report["per_step"][3]["step_time"] == 2.0
         assert report["per_step"][0]["bottleneck"] == "train"  # tie -> train
@@ -272,7 +291,7 @@ class TestAsyncRlPaperMath:
         # pipeline step): h=1, C=4, Q=6 -> 1 + 4 + 6 = 11.
         report = balance.profile(self._steps(), rollout_concurrency=4,
                                  batch_groups=2, queue_depth=6, hook_overhead=1.0)
-        assert report["staleness_exact"] == pytest.approx(11.0)
+        assert report["staleness_exact"] == approx(11.0)
         assert report["staleness_steps"] == 11
         assert report["findings"] == []
         assert report["staleness_formula"].startswith("h + C/lambda + Q/lambda")
@@ -285,11 +304,11 @@ class TestAsyncRlPaperMath:
         slow = balance.profile([{"train_step": 2.0, "rollout_step": 2.0}] * 12,
                                rollout_concurrency=4, batch_groups=2,
                                queue_depth=6, hook_overhead=1.0)
-        assert slow["staleness_exact"] == pytest.approx(11.0)
+        assert slow["staleness_exact"] == approx(11.0)
         assert slow["staleness_steps"] == 11
         # wall-clock lag is the step count times the step time, kept apart
         # from the step count itself.
-        assert slow["wall_clock_estimate"] == pytest.approx(22.0)
+        assert slow["wall_clock_estimate"] == approx(22.0)
 
     def test_staleness_is_a_step_count_never_seconds(self):
         # Fix 2: the report carries no seconds figure under the step-count
@@ -297,9 +316,9 @@ class TestAsyncRlPaperMath:
         report = balance.profile(self._steps(), rollout_concurrency=4,
                                  batch_groups=2, queue_depth=6, hook_overhead=1.0)
         assert "staleness_seconds" not in report
-        assert report["staleness_exact"] == pytest.approx(11.0)  # steps
+        assert report["staleness_exact"] == approx(11.0)  # steps
         assert "wall_clock_estimate" in report
-        assert report["wall_clock_estimate"] == pytest.approx(11.0)  # 1s steps
+        assert report["wall_clock_estimate"] == approx(11.0)  # 1s steps
 
     def test_no_floor_before_the_ceiling_comparison(self):
         # Fix 3: 12.97 must fail a ceiling of 12; flooring first would hide it.
@@ -307,7 +326,7 @@ class TestAsyncRlPaperMath:
         report = balance.profile(steps, rollout_concurrency=2, batch_groups=2,
                                  queue_depth=10, hook_overhead=0.97,
                                  max_staleness=12)
-        assert report["staleness_exact"] == pytest.approx(12.97)
+        assert report["staleness_exact"] == approx(12.97)
         assert report["staleness_steps"] == 12  # floored only for the report
         assert [f["rule"] for f in report["findings"]] == [balance.RULE_OVER_STALE]
 
@@ -315,17 +334,15 @@ class TestAsyncRlPaperMath:
         report = balance.profile(self._steps(), rollout_concurrency=2,
                                  batch_groups=2, queue_depth=10,
                                  hook_overhead=0.0, max_staleness=12)
-        assert report["staleness_exact"] == pytest.approx(12.0)
+        assert report["staleness_exact"] == approx(12.0)
         assert report["findings"] == []
 
     def test_missing_keys_are_structured_not_keyerror(self):
         # Fix 5: missing profile keys name themselves in a BalanceError.
-        with pytest.raises(balance.BalanceError,
-                           match="steps\\[0\\] missing required key 'rollout_step'"):
+        with self.assertRaisesRegex(balance.BalanceError, "steps\\[0\\] missing required key 'rollout_step'"):
             balance.profile([{"train_step": 1.0}], rollout_concurrency=1,
                             batch_groups=1, queue_depth=0)
-        with pytest.raises(balance.BalanceError,
-                           match="missing required key 'steps'"):
+        with self.assertRaisesRegex(balance.BalanceError, "missing required key 'steps'"):
             balance.profile({}, rollout_concurrency=1, batch_groups=1, queue_depth=0)
 
     def test_mean_remains_finite_when_sum_would_overflow(self):
@@ -334,34 +351,37 @@ class TestAsyncRlPaperMath:
         report = balance.profile(steps, rollout_concurrency=1, batch_groups=1,
                                  queue_depth=0)
         assert report["findings"] == []
-        assert report["step_time"] == pytest.approx(1.3e308)
+        assert report["step_time"] == approx(1.3e308)
         assert report["wall_clock_estimate"] == report["step_time"]
 
-    @pytest.mark.parametrize(("timing", "c", "b", "q", "field"), [
-        pytest.param(1, 1, 1e-310, 0, "cb_ratio", id="ratio-overflow"),
-        pytest.param(1, 1e308, 1, 1e308, "staleness_exact", id="staleness-overflow"),
-        pytest.param(1e308, 2, 1, 0, "wall_clock_estimate", id="wall-clock-overflow"),
-        pytest.param(10**400, 1, 1, 0, "steps[0].train_step", id="huge-integer"),
-    ])
-    def test_unrepresentable_values_fail_closed(self, tmp_path, timing, c, b, q, field):
-        steps = [{"train_step": timing, "rollout_step": 1}]
-        with pytest.raises(balance.BalanceError) as error:
-            balance.profile(steps, rollout_concurrency=c, batch_groups=b, queue_depth=q)
-        assert field in str(error.value)
-        assert "finite" in str(error.value)
+    def test_unrepresentable_values_fail_closed(self):
+        for case, timing, c, b, q, field in [
+            ("ratio-overflow", 1, 1, 1e-310, 0, "cb_ratio"),
+            ("staleness-overflow", 1, 1e308, 1, 1e308, "staleness_exact"),
+            ("wall-clock-overflow", 1e308, 2, 1, 0, "wall_clock_estimate"),
+            ("huge-integer", 10**400, 1, 1, 0, "steps[0].train_step"),
+        ]:
+            with self.subTest(case):
+                tmp_path = self.tmp()
+                steps = [{"train_step": timing, "rollout_step": 1}]
+                with self.assertRaises(balance.BalanceError) as error:
+                    balance.profile(steps, rollout_concurrency=c, batch_groups=b, queue_depth=q)
+                assert field in str(error.exception)
+                assert "finite" in str(error.exception)
 
-        path = tmp_path / "overflow.json"
-        path.write_text(json.dumps({"steps": steps}))
-        out = subprocess.run(
-            [sys.executable, "-m", "coreglass.async_rl_balance", str(path),
-             "--rollout-concurrency", str(c), "--batch-groups", str(b),
-             "--queue-depth", str(q)],
-            capture_output=True, text=True, cwd=str(ROOT), check=False)
-        assert out.returncode == 2
-        assert out.stdout == ""
-        assert json.loads(out.stderr) == {"schema": balance.SCHEMA, "error": str(error.value)}
+                path = tmp_path / "overflow.json"
+                path.write_text(json.dumps({"steps": steps}))
+                out = subprocess.run(
+                    [sys.executable, "-m", "coreglass.async_rl_balance", str(path),
+                     "--rollout-concurrency", str(c), "--batch-groups", str(b),
+                     "--queue-depth", str(q)],
+                    capture_output=True, text=True, cwd=str(ROOT), check=False)
+                assert out.returncode == 2
+                assert out.stdout == ""
+                assert json.loads(out.stderr) == {"schema": balance.SCHEMA, "error": str(error.exception)}
 
-    def test_cli_exit_codes_and_errors(self, tmp_path):
+    def test_cli_exit_codes_and_errors(self):
+        tmp_path = self.tmp()
         clean = tmp_path / "clean.json"
         clean.write_text(json.dumps({"steps": self._steps()}))
         out = subprocess.run(
@@ -370,7 +390,7 @@ class TestAsyncRlPaperMath:
              "--queue-depth", "6", "--hook-overhead", "1.0"],
             capture_output=True, text=True, cwd=str(ROOT), check=False)
         assert out.returncode == 0
-        assert json.loads(out.stdout)["staleness_exact"] == pytest.approx(11.0)
+        assert json.loads(out.stdout)["staleness_exact"] == approx(11.0)
 
         stale = tmp_path / "stale.json"
         stale.write_text(json.dumps({"steps": self._steps()}))
@@ -407,7 +427,8 @@ class TestAsyncRlPaperMath:
             assert '"error"' in out.stderr
             assert "Traceback" not in out.stderr
 
-    def test_dory_cli_exit_codes(self, tmp_path):
+    def test_dory_cli_exit_codes(self):
+        tmp_path = self.tmp()
         good = tmp_path / "gdp.json"
         good.write_text(json.dumps({
             "single": _picture("single", 3), "chunked": _picture("chunked", 3)}))
@@ -445,3 +466,7 @@ class TestAsyncRlPaperMath:
             assert out.returncode == 2, (name, out.returncode, out.stderr)
             assert '"error"' in out.stderr
             assert "Traceback" not in out.stderr
+
+
+if __name__ == "__main__":
+    unittest.main()
