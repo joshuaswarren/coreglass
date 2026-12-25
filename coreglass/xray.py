@@ -1343,7 +1343,7 @@ def _cuda_ptxas_sass_text(text, path):
     kernels = cuda_resources(text)
     local_ok, local_reasons = bench_gates.cuobjdump_local_zero_gate(text)
     if not kernels:
-        if local_reasons:
+        if local_ok is not None:
             out = {"tool": "cuda-xray", "kind": "cuobjdump-resource", "attribution": [],
                    "headroom": [], "flags": list(local_reasons), "meta": {"local_ok": local_ok},
                    "timeline": [], "compile": []}
@@ -1448,10 +1448,9 @@ def _cuda_ptxas_sass_text(text, path):
         out["compile"].append(_comp("gpu", "ptxas compile time", round(compile_ms_total, 3),
                                     "ms", src))
     out["compile"].append(_comp("gpu", "kernels with resource stats", len(kernels), "kernels", src))
-    for reason in local_reasons:
-        out["flags"].append(reason)
-    if local_reasons:
-        out["meta"]["local_ok"] = False
+    out["flags"].extend(local_reasons)
+    if local_ok is not None:
+        out["meta"]["local_ok"] = local_ok
     if any(static_fail.values()):
         out["meta"]["static_check_failures"] = static_fail
     return out
