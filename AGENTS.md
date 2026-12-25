@@ -21,12 +21,48 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Capture while running steps on a target | `coreglass run <target>` (built-in probe) or `--step 'LABEL=CMD'`, `--gpu-step 'LABEL=CMD'` |
 | Per-phase means of a run (acceptance check) | `coreglass phases captures/<file>.jsonl` (add `--json` for machines) |
 | Replay a capture in the dashboard | `coreglass live x --replay captures/<file>.jsonl --speed 4` |
+| Model header -> decode/prefill memory roofline (zero-GPU) | `coreglass roofline --model <gguf-or-safetensors-dir> --gpu <calibration> --context N` |
+| Header-only quant check (<2s): crushed bookends, IQ4_XS attn, BF16 lm_head | `coreglass inspect-quant <gguf-or-model-dir>` (exit 1 on findings) |
+| GGUF QAT/metadata, RMSNorm canary, NVFP4 embed scale (header-only) | `coreglass inspect-gguf [FILE.gguf]` |
+| Per-layer KV certificate fallback-rate + warm/priming break-even probe, 10b-K/6b-V tile bytes | `coreglass kv-cert-probe <telemetry.json>` (exit 1 on findings) |
+| Which imported KV rows a receiver should recompute and keep (AttuneKV), and what the eviction costs | `coreglass attunekv event.json` or `--demo SEED` (`--recompute B`, `--retention RHO`, `--sweep`; exit 1 on findings) |
 | Parse lab receipts | `coreglass ingest-lab --root <artifacts dir> -o bundles/local/lab.json` |
-| One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
+| One-command profiler summary | `coreglass xray <receipt> [...]` (cuda/metal/cpu-xray, AGX/Xe shaderdb, Vulkan pipeline statistics from llama.cpp or Fossilize, omarchy-mlx census and GPU profile streams, Chrome traces, ane-run timings, mil-hwxc plans, hawkeye-check receipts; see README "X-ray receipts") |
+| Does this model and context fit in memory? | `coreglass xray --context-meter MODEL --context 32768` (`--memory-gb N` for another machine; `hf:zai-org/GLM-5.4` needs only the config) |
+| Swarm-scaling eval + stream quality | `coreglass eval <receipt> [...]` (`--host NAME` isolated probe, `--stream FILE` RTF/VRAM counters; see README "Eval receipts") |
 | Hawkeye kernel matrix | `coreglass hawkeye list/show/validate/check` — 10 strategies x 5 chips under `coreglass/hawkeye/matrix/`; see README "Hawkeye matrix" |
 | Render frames + summary | `coreglass build reference captures/<file>.jsonl -o out/x --png` (`reference` = bundled measurements) |
 | Same, safe to post publicly | add `--anonymize` |
 | Shareable comparison frame (engines, versions, before/after) | `coreglass compare 'captures/<a>.jsonl#STEP=LABEL' ... --png --anonymize` |
+| Throughput-per-dollar TCO regression diff between two receipts | `coreglass tco-diff baseline.json candidate.json` (`--json`, `--fail-on-regression PCT`); reads price lists and the JSON of `tco`, `eval --device`, `xray --device` |
+| Did a build use more registers, spill, or lose occupancy (Vulkan, Metal, CUDA) | `coreglass xray --diff before after --compare --counter-gate 5` (exit 3 when worse) |
+| tok/s and tokens per dollar of two runs, also on different devices | `coreglass xray --diff before.json after.json --device BEFORE --device AFTER --compare` |
+| Noise threshold and stability of repeat runs (I-MR chart, Western Electric rules 1-4) | `coreglass spc series.json` (`--baseline N`; exit 1 on findings) |
+| Interleaved A/B benchmark on the same load | `coreglass abab --a CMD --b CMD --load NAME --emit abab.json` (on a shared machine, hold `gpu_lock` around the whole command) |
+| Does a kernel or config win hold across loads? | `coreglass race-audit abab.json [...]` (exit 1 unless B stably wins on 4+ loads) |
+| Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
+| Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
+| Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
+| Does the attention backward pass hold a full score matrix, and does a batch slice get the gradient its copy gets? | `coreglass attn-grad receipt.json` (`--tol X` allows X times the copy's largest gradient; exit 1 on findings, also when the lengths are too short to tell or no view starts past 0) |
+| Does each stream decode the same in a mixed batch as alone, across joins and leaves? | `coreglass batch-parity receipt.json` (`--tol-nats X` gates logprobs; exit 1 on findings, also when no join or no leave was crossed) |
+| Does a matmul give one row the same number at every batch size, and which summation order gave another one? | `coreglass b-sweep receipt.json` (`--probe K` prints a receipt to fill in, with K terms that cancel; exit 1 on findings, also when the terms hide the order) |
+| Energy of the ANE, CPU, GPU and DRAM of a Mac on macOS, without root | `coreglass ane-energy --host HOST --run 'CMD' --save receipt.json` (`--expect-ane`: exit 1 when the ANE used nothing; `coreglass ane-energy receipt.json` reads it again) |
+| Were quantized codes written twice with no record? | `coreglass requant-audit receipt.json` (codes and a checkpoint ledger), `coreglass requant-audit model.gguf --resident-bytes N` (Q8_0, Q4_K, IQ4_XS and IQ4_NL tensors), `coreglass requant-audit exl3-dir` (EXL3 bits against their labels), or either with `--before earlier-copy` (exit 1 on findings) |
+| Read a capture's GPU counters from a program | `coreglass gpu-rpc captures/<file>.jsonl` (JSON-RPC 2.0 on stdin/stdout; start with `block.inspect`) |
+| Metal source: threadgroup memory reused without a barrier, or too much of it | `coreglass msl-lint FILE.metal` (`--threads N`, `-D NAME=VALUE`; exit 1 on errors) |
+| matmul2d operand types (int8 to int32) and tile shapes in a metallib | `coreglass metal-nax FILE.metallib` |
+| Which `ANEBinaryPoint` settings give a matmul its exact sum, and does the engine apply the setting? | `coreglass ane-binary-point receipt.json` (`--use B` is the setting of your program; exit 1 on findings) |
+| Does a kernel's isolated win show in the whole decode? | `coreglass race-diverge kernel.json decode.json --share F` (two `abab` receipts) |
+| Cost of one GPU stage from runs that repeat it 5 times | `coreglass stage-repeat stages.json` |
+| Buffer placement against L2/SLC sets; L2 eviction policies in ncu output or PTX | `coreglass cache-place FILE` (`.json`, `.csv`, `.ptx`) |
+| How many drafts can one self-speculative verify-and-draft pass carry (M, requests, context)? | `coreglass fused-pass report SWEEP.json` (`run --cmd CMD --out SWEEP.json` measures one, `model MODEL --device GPU` gives floors without a GPU) |
+| Attempts solved within a token budget, and does the task subset change who leads? | `coreglass budget-cdf attempts.json` (`--budget TOKENS`; exit 1 on findings) |
+| Does a compressed model's mean score hide a loss on hard reasoning? | `coreglass hard-strata scores.json` (`--floor F`; exit 1 on findings) |
+| Is a memory system worth its tokens, and do the questions need the memory at all? | `coreglass memory-pareto eval.json` (`--candidate SYSTEM`, `--max-leaks N`; exit 1 on findings) |
+| Did an export drop the MTP head? (headers only) | `coreglass mtp-audit <model-dir or file.gguf> --parent <original>` (exit 1 on findings) |
+| Is the MTP head of a local GGUF the published one? (Range requests, 1 s) | `coreglass mtp-audit file.gguf --url <https address of the .gguf>` (`--expect HEX` pins a fingerprint; exit 1 on findings, 2 when the server is too slow) |
+| Does a llama-server command draft with the MTP head, and from the GPU? | `coreglass mtp-audit file.gguf --server-cmd 'llama-server ...'` (not run; flags a missing `--spec-type draft-mtp` and `--cpu-moe`/`--n-cpu-moe`/`--n-cpu-ffn` over the head block) |
+| Find a missing barrier with random thread delays | `coreglass jitter-race --cmd CMD --control CMD_WITHOUT_BARRIER` |
 | Tests | `python3 -m unittest discover -s tests` |
 
 Targets come from `~/.config/coreglass/hosts.toml` (format: `hosts.example.toml`). Each entry has
@@ -58,6 +94,13 @@ still missing.
   committed images are built with `--anonymize`.
 - To light up per-engine busy time, a driver exports `agx_stats` or `ane_stats` per the
   "Producer contract" in `docs/DESIGN.md`. The sampler and frames already read it.
+- The app has everything that the CLI has. Put a new command in `GROUPS` and a new receipt type in `RECEIPTS`, both in
+  `coreglass/app_tools.py`. `tests/test_gui_parity.py` fails without that. Do not add exceptions to it.
+- Give each new option a `help=`. The Tools form shows it under the control. Give each new button and input outside the
+  forms a `title`. `tests/test_gui_help.py` fails without either.
+- The page shows what the command prints. Give a new receipt type an example in `tests/fixtures/receipts`, and a new view in
+  `RENDER` a report in `views` of `tests/test_gui_output.py`. That test finds each field that the text shows and the view
+  does not.
 
 ## Review and merge rule (2026-10-10)
 

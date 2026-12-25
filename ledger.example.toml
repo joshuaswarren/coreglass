@@ -49,3 +49,6 @@ ssh = "me@mac"
 chip = "M2 Max"
 base = "/Users/me/.local/share/coreglass"
 venv = "venv"
+# thermal_guard = true       # probe power/thermal state around each rep (Workbook #224) — a rep whose
+#                            # NSProcessInfo state is serious/critical is aborted, never recorded (#359)
+# thermal_abort_at = 2       # the abort threshold on the 0-3 state scale (0 nominal, 1 fair, 2 serious, 3 critical)

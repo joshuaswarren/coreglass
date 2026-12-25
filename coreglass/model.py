@@ -23,9 +23,13 @@ def load(parts):
     """
     merged = {"schema": SCHEMA}
     for src in parts:
-        part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
-        if part.get("schema") != SCHEMA:
-            raise ValueError(f"{src if not isinstance(src, dict) else 'bundle'}: schema is {part.get('schema')!r}")
+        name = "bundle" if isinstance(src, dict) else src
+        try:
+            part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
+        except ValueError as exc:
+            raise ValueError(f"{name}: not a bundle: {exc}") from None
+        if not isinstance(part, dict) or part.get("schema") != SCHEMA:
+            raise ValueError(f"{name}: not a bundle: its schema is not {SCHEMA}")
         for key, value in part.items():
             if key in LIST_KEYS:
                 old = merged.setdefault(key, [])
@@ -47,6 +51,38 @@ def _identity(rec):
     return rec.get("id") or rec.get("op") or rec.get("label") if isinstance(rec, dict) else None
 
 
+LABELED = {"clocks", "rails"}  # maps of a bundle whose keys are labels from the capture
+CODED = {"schema", "prov", "lane", "component", "unit"}  # fields that Coreglass fills in itself
+
+
+def scrub(value, swaps, coded=frozenset()):
+    """`value` with each name in `swaps` replaced in all its texts, in upper or lower case. A name that is a part of a longer
+    word stays: a host called "arch" is no reason to change "search". It counts next to a digit or a `_`, as in "arch2". A
+    name of up to three letters must match in case too, and does not count next to a digit: "m2" is not in "M2 Max". The
+    fields in `coded` are left alone, but not in the results of a step: those come from a program of the user."""
+    ordered = sorted(filter(None, swaps), key=len, reverse=True)
+    if not ordered:
+        return value
+    names = re.compile("|".join(rf"(?<![^\W\d_])((?i:{re.escape(name)}))(?![^\W\d_])" if len(name) > 3 else
+                                rf"(?<![^\W_])({re.escape(name)})(?![^\W_])" for name in ordered))
+
+    def text(old):
+        return names.sub(lambda m: swaps[ordered[m.lastindex - 1]], old)
+
+    def clean(value, field=None, keep=coded):
+        if field in keep:
+            return value
+        if field == "results":
+            keep = keep & {"prov"}  # a bundle with another word than ours there is refused, so it holds no name
+        if isinstance(value, dict):
+            return {text(key) if field in LABELED else key: clean(v, key, keep) for key, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, field, keep) for v in value]
+        return text(value) if isinstance(value, str) else value
+
+    return clean(value)
+
+
 def anonymize(b):
     """Strip host names, kernel strings, and capture file names, for frames posted in public."""
     cap, host = b.get("capture") or {}, b.get("host", {})
@@ -55,10 +91,7 @@ def anonymize(b):
         chip = re.search(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b", cap.get("model", ""))
         swaps |= {cap["host"]: chip.group(0) if chip else "target", cap["src"]: "capture"}
         swaps |= {cap["kernel"]: ""} if cap.get("kernel") else {}
-    text = json.dumps(b)
-    for old, new in sorted(swaps.items(), key=lambda kv: -len(kv[0])):
-        text = text.replace(old, new)
-    return json.loads(text)
+    return scrub(b, swaps, CODED)
 
 
 def _check_prov(node, where="bundle"):

@@ -1,0 +1,115 @@
+{"programs":[{"outputs":[{"logicalBytes":1024,"index":4,"name":"product","shape":[1,512],"nchw":[1,512,1,1,64,64],"allocationBytes":32768,"dtype":"float16"}],"constantOffset":640,"inputs":[{"logicalBytes":1024,"index":5,"name":"x","shape":[1,512],"nchw":[1,512,1,1,64,64],"allocationBytes":32768,"dtype":"float16"}],"operation":"matmul","file":"program-0.anec","constantBytes":524288,"scratchBytes":0,"taskDescriptors":1,"encoder":"h13-source-qualified","bytes":529024,"constantInputs":{}}],
+  "artifactFormat": "anec",
+  "bytes": 529024,
+  "constantBytes": 524288,
+  "constantInputs": {
+  },
+  "constantOffset": 640,
+  "dispatchPlan": [
+    0
+  ],
+  "encoder": "h13-source-qualified",
+  "file": "program-0.anec",
+  "inputs": [
+    {
+      "allocationBytes": 32768,
+      "dtype": "float16",
+      "index": 5,
+      "logicalBytes": 1024,
+      "name": "x",
+      "nchw": [
+        1,
+        512,
+        1,
+        1,
+        64,
+        64
+      ],
+      "shape": [
+        1,
+        512
+      ]
+    }
+  ],
+  "intermediates": [
+  ],
+  "logicalResults": [
+    {
+      "conversion": "identity",
+      "dtype": "float16",
+      "name": "product",
+      "physical": {
+        "elementCount": 512,
+        "elementOffset": 0,
+        "tensor": "product"
+      },
+      "shape": [
+        1,
+        512
+      ]
+    }
+  ],
+  "operation": "matmul",
+  "outputs": [
+    {
+      "allocationBytes": 32768,
+      "dtype": "float16",
+      "index": 4,
+      "logicalBytes": 1024,
+      "name": "product",
+      "nchw": [
+        1,
+        512,
+        1,
+        1,
+        64,
+        64
+      ],
+      "shape": [
+        1,
+        512
+      ]
+    }
+  ],
+  "physicalOutputs": [
+    {
+      "dtype": "float16",
+      "logicalBytes": 1024,
+      "shape": [
+        1,
+        512
+      ],
+      "tensor": "product"
+    }
+  ],
+  "schema": "mil-hwxc.h13-anec-package.v2",
+  "scratchBytes": 0,
+  "target": "H13",
+  "taskDescriptors": 1,
+  "tensors": {
+    "product": {
+      "logicalBytes": 1024,
+      "role": "output",
+      "shape": [
+        1,
+        512
+      ]
+    },
+    "w": {
+      "logicalBytes": 524288,
+      "role": "constant",
+      "shape": [
+        512,
+        512
+      ]
+    },
+    "x": {
+      "logicalBytes": 1024,
+      "role": "input",
+      "shape": [
+        1,
+        512
+      ]
+    }
+  }
+}

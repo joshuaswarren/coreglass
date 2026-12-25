@@ -143,7 +143,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 | `irq{name}` | `/proc/interrupts` | events/s on the GPU firmware mailbox (`<gpu base + 0x8000>.mbox-recv`) and any ANE line |
 | `psi`, `mem_gb` | `/proc/pressure/*`, `/proc/meminfo` | pressure and free memory |
 | `sys` | `/proc/stat`, `/proc/vmstat`, `/proc/diskstats` | context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk read/write MB/s |
-| `eng{gpu,ane}` | `agx_stats`, `ane_stats` | driver busy fraction and jobs/s (see "Producer contract") |
+| `eng{name}` | `agx_stats`, `ane_stats` | driver busy fraction and jobs/s per device, keyed `gpu0`/`ane0`/`ane1`/… by sysfs device index (see "Producer contract") |
 | `gpu{card}` | DRM sysfs (`gpu_busy_percent`, `mem_info_vram_*`) for amdgpu/xe/i915/nouveau; `nvidia-smi` gauges refreshed ~1 Hz | per-eGPU busy %, VRAM, temp, power, SM clock |
 | `proc` | the pid in `/tmp/coreglass-watch.pid`; `/proc/<pid>/stat`, `task/*/schedstat` | the workload's CPU cores busy and run-queue wait, top threads, faults/s, RSS |
 
@@ -198,8 +198,16 @@ token. Workload CPU time was 14.4 ms per token.
 `coreglass` with no arguments runs the app server (`app.run`). It is a local standard-library HTTP server and one
 page of plain JavaScript (`apppage.py`), with no build step. The window opens through
 `omarchy-launch-webapp`, then `chromium --app`, then the default browser.
+The Tools view is made from the argparse parser of the CLI (`app_tools.py`), so a new option has a control at once. It starts
+each command as a process of its own. Stop sends that process and its group SIGINT, as Ctrl-C in a terminal does, and kills
+it and all that it started after 150 s or a second Stop. The dedicated screens are plain data (`app_screens.py`). `tests/test_gui_parity.py`
+fails when a command, an option or a receipt type is missing in the app, and CI runs it on every pull request.
 The `coreglass install` command writes a `.desktop` entry and the icon, so the app shows in the
 launcher.
+What a shell does for the CLI is in `app_output.py`: a result as a file (`Tools.save`, the `> FILE` of a shell) and words
+for the way a command ended. Its script is put around functions of the page. The server
+answers every request, also one that fails inside the app: the page gets the reason, and the output of the app gets the
+traceback.
 
 | Route | Purpose |
 |---|---|
@@ -354,6 +362,9 @@ Each driver exports one read-only sysfs file (mode 0444, no root needed) on its 
 | GPU | `/sys/class/drm/card*/device/agx_stats` (the card bound to the linux-aurora GPU driver) | linux-aurora GPU driver |
 | ANE | `/sys/class/accel/accel*/device/ane_stats` | omarchy-ane |
 
+The sampler reads every match, not just the first: `card0` samples as `gpu0`, `accel0`/`accel1` as
+`ane0`/`ane1`, so a dual-ANE host reports both engines.
+
 Format: one `key value` pair per line, ASCII, integers only. Unknown keys are allowed and passed
 through. Coreglass reads these keys:
 
@@ -364,11 +375,20 @@ through. Coreglass reads these keys:
 | `pstate` | gauge | current performance state index (GPU) |
 | `power_mw` | gauge | firmware average power in milliwatts, if the firmware reports it |
 | `util1` .. `util4` | gauge | raw firmware `Utilization` fields, unscaled, until their meaning is validated |
+| `gpu_ane_overlap_pct` | gauge | percent of the sampled window where GPU and ANE were both executing work, 0-100; written by whichever engine can see both timelines |
+| `host_fence_stall_ms` | cumulative u64 | milliseconds the host blocked on engine fences since boot (the pipeline-bubble total; rate = delta / dt) |
+| `transient_ane_bank_mib` | gauge | MiB of SRAM bank space the ANE pipeline currently holds for transient intermediates |
+| `prefix_block_granularity` | gauge | KV prefix-cache block granularity the ANE pipeline was compiled for, in driver-defined units |
+| `dvfs_level` | gauge | clock level the ANE driver currently asks the power manager for; -1 when it holds none, which is also what an idle, powered-down ANE reads |
+| `boost_held` | gauge | 1 while the ANE driver holds its CPU-cluster boost |
 
 Cumulative counters never reset while the device is bound. A reader at any rate computes
 `busy = Δbusy_ns / Δt` and `jobs/s = Δjobs / Δt` without missing work between reads. The ring-buffer
 timeline for item 1 of each engine goes in debugfs lines
-`seq submit_ns start_ns end_ns tasks rc`, newest submission first, for per-submission views;
+`seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest submission first, for per-submission views.
+A driver may append columns, never insert or reorder them; xray skips the ones it does not know when the
+header names the ring. omarchy-ane's `aux` is the clock level it held at submit + 1, and 0 when it held none;
+xray then reports exec time per level.
 omarchy-ane registers the ANE ring at `/sys/kernel/debug/ane/ane_timeline` (die 0) or
 `/sys/kernel/debug/<device>/ane_timeline`. `doctor` may describe a remote target and debugfs is
 root-only (0700), so it inspects neither: the capture command it prints lets the root shell on the
@@ -446,7 +466,11 @@ profiler receipts the fleet's `*-xray` tools emit and prints one bottleneck-attr
 summary (`coreglass/xray-report/v2`; see README "X-ray receipts" for the receipt table). Timeline traces
 (omarchy-mlx GPU profile streams, `sushi.timeline.v1`, Chrome traces) decode to one span shape (track, name,
 start, duration); one aggregator turns spans into a `timeline` row per track, attribution rows per span name,
-and a busy-share headroom row for device tracks. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
+and a busy-share headroom row for device tracks. `matmul_rate.py` adds the FLOP rate of prefill matmuls and the weight
+bandwidth of decode matmuls to omarchy-mlx profiles. The profile records no shapes, so it derives every shape that the
+element count, the workgroup counts, the allocator-rounded buffer sizes and the decode calls on the same weights allow.
+The row holds the lowest rate, with the highest in `at_most`. `--diff` calls such a row better or worse only when both
+sides know the shape equally well or the ranges do not overlap. Per-call latency receipts (ane-run, mil-hwxc benchmark) and
 compile statistics (mil-hwxc plan, shaderdb) land in the same `timeline` and `compile` sections. `--summary [N]`
 adds the ranked bottleneck view (`coreglass/xray-summary/v1`): top attribution shares, largest headroom factors,
 and busiest device tracks, each tagged with the receipt that produced it. It does not go through
@@ -454,9 +478,45 @@ and busiest device tracks, each tagged with the receipt that produced it. It doe
 three provenance tags: `tool` keeps its v2 value (the `tool:kind` flavor on attribution and headroom rows, the
 bare name on timeline and compile rows), `tool_name` is the bare tool name (`cuda-xray`, `metal-xray`) for
 grouping, and `tool_kind` is the receipt flavor (`cuda-xray:analyze`, `metal-xray:stream-xray`) for uniform
-filtering across all row types. The rules are
+filtering across all row types. The report's `evidence`
+block is the anti-fabrication envelope: `observations` are raw receipt facts (ANE op names print verbatim —
+their semantics are not modeled), `inferences` are the `prov: modeled` rows, `unknowns` are things a parser saw
+but cannot interpret (every SASS mnemonic outside the LDL/STL/BAR model prints verbatim, and a kernel with no
+dump-sass section is "analysis not run", never zero instructions), and `limitations` name truncation bounds and
+skipped receipts. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
+
+`coreglass xray --validate REPORT.json` (`coreglass/xray_schema.py`, `coreglass/xray-schema/v1`) checks that
+shape mechanically instead of trusting it: a saved report goes through the report contract, anything else that
+parses as a receipt goes through the per-receipt one. It reports `{path, severity, message}` findings at the
+offending JSON path and exits 1 on any `error` (warnings never fail). Errors are structural — a missing section,
+a wrong type, a `prov` outside `measured|modeled|replay|demo|reflection`, a `share` outside `[0, 1]`, a row whose
+`src` is missing from `sources`, an `evidence.inferences` entry the report did not mark `prov: modeled`, busy
+time past its own window. Warnings are advisory: an attribution key one receipt emits twice, a report with no
+rows. The three target parsers (`cuda-xray analyze`, `metal-xray analyze`, `cpu-xray` live receipt) are held to
+it by `tests/test_xray_counters.py`, which also pins the counters each producer emits and this parser had been
+dropping — the SASS census and the occupancy cliff (cuda-xray), the loop/CFG shape and per-iteration byte
+volumes (metal-xray), the latency ladder and the `static_score` provenance of a source scan (cpu-xray).
+
+## Eval receipts (`coreglass eval`)
+
+`coreglass eval` (`coreglass/eval.py`) scores roofline distance and stream quality for dynamic swarm scaling
+(`coreglass/eval/v1`). Every scored row is `y` against `y_star` with a signed `distance = y - y_star` and a
+`sense`: roofline receipts (`coreglass/roofline/v1`) contribute cost rows (`y` = `measured_ms`, `y_star` =
+`floor_ms`), X-ray reports contribute share rows (headroom `value` vs `ceiling`), so a negative share distance
+is unspent budget, not a regression. `NANOCLIMB_SCORE` is the documented aggregate:
+`100 * mean(clamp(y*/y, 0, 1))` for cost rows and `y/y*` for share rows. It is a repo baseline — the workbook's
+named research dossiers are not in `docs/research/dossiers/` yet; a later dossier supersedes it in the open,
+with the per-row distances kept either way.
+
+`--host NAME` reuses the run path's isolation (preflight, blockers, `gpu_lock`) to run the target's configured
+LLM probe steps and scores each run with `coreglass/streaming/v1` (`coreglass/streaming.py`): minute buckets of
+token stamps (`--bucket-s`, default 60 s; a token exactly on an edge starts the next bucket and an idle minute
+stays an empty row), `rtf = gap * R` per bucket (`--realtime-tok-s`, default 10 tok/s; nearest-rank p50/p95 by
+the same quantile rule as xray), overall RTF over the whole stream, and VRAM drift counters against the first
+sample of llmstep's per-token `mem_gb` series (empty when the MLX build lacks the metal counters).
+Unrecognized receipts land in `skipped` with a reason, and the score of zero rows is `null`, never zero.
 
 ## Shareable output
 

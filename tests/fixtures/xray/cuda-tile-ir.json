@@ -1,0 +1,29 @@
+{
+  "schema": "cuda-xray-tile-ir/1",
+  "cubin": "safe_gemm_sol.cubin",
+  "producer": "cutile",
+  "target_archs": ["sm_120", "sm_121"],
+  "compile_ms": 412.3,
+  "kernels": [
+    {
+      "name": "gemm_sol_kernel", "short_name": "gemm_sol", "arch": "sm_120",
+      "tile_ir": true, "tile_shape": {"m": 128, "n": 128, "k": 64},
+      "registers": 168, "spill_stores": 0, "spill_loads": 0,
+      "local_mem_bytes": 0, "smem_bytes": 98304,
+      "sass_instrs": 1402, "sass_local_ops": 0, "barriers": 1
+    },
+    {
+      "name": "gemm_sol_kernel", "short_name": "gemm_sol", "arch": "sm_121",
+      "tile_ir": true, "tile_shape": {"m": 128, "n": 128, "k": 64},
+      "registers": 172, "spill_stores": 0, "spill_loads": 0,
+      "local_mem_bytes": 0, "smem_bytes": 98304,
+      "sass_instrs": 1410, "sass_local_ops": 0, "barriers": 1
+    },
+    {
+      "name": "gemm_tail_kernel", "short_name": "gemm_tail", "arch": "sm_120",
+      "tile_ir": false,
+      "registers": 96, "spill_stores": 8, "spill_loads": 12,
+      "local_mem_bytes": 64, "smem_bytes": 0
+    }
+  ]
+}

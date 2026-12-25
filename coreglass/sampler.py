@@ -436,8 +436,14 @@ def darwin_gpu_refresher(model="", period=1.0):
 
 
 def engines():
-    """Driver busy-time files (docs/DESIGN.md "Producer contract"), when the drivers export them."""
-    return {name: hits[0] for name, pat in ENGINE_FILES.items() if (hits := sorted(glob.glob(pat)))}
+    """Driver busy-time files (docs/DESIGN.md "Producer contract"), one key per device."""
+    out = {}
+    for name, pat in ENGINE_FILES.items():
+        for p in sorted(glob.glob(pat)):
+            dev = os.path.basename(os.path.dirname(os.path.dirname(p)))
+            m = re.search(r"(\d+)$", dev)
+            out[f"{name}{m.group(1) if m else dev}"] = p
+    return out
 
 
 def read_kv(path):
@@ -451,11 +457,13 @@ def read_kv(path):
 
 def engine_delta(prev, cur, dt):
     """busy fraction and jobs/s from cumulative counters; gauges pass through."""
-    out = {k: v for k, v in cur.items() if k not in ("busy_ns", "jobs")}
+    out = {k: v for k, v in cur.items() if k not in ("busy_ns", "jobs", "host_fence_stall_ms")}
     if "busy_ns" in cur and "busy_ns" in prev:
         out["busy"] = round(min(max((cur["busy_ns"] - prev["busy_ns"]) / 1e9 / dt, 0.0), 1.0), 3)
     if "jobs" in cur and "jobs" in prev:
         out["jobs_s"] = round((cur["jobs"] - prev["jobs"]) / dt, 1)
+    if "host_fence_stall_ms" in cur and "host_fence_stall_ms" in prev:
+        out["host_fence_stall_ms_s"] = round(max(cur["host_fence_stall_ms"] - prev["host_fence_stall_ms"], 0) / dt, 2)
     return out
 
 

@@ -1,0 +1,10 @@
+{
+ "schema": "coreglass/dally-tax/1",
+ "dally": {
+  "n_layers": 32,
+  "hidden_size": 4096,
+  "batch": 1,
+  "seq_len": 1,
+  "bytes_per_activation": 2
+ }
+}

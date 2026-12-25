@@ -1,0 +1,225 @@
+"""Per-kernel compiler counters for `coreglass xray --diff`: did this build use more
+registers, spill, or lose occupancy, kernel by kernel?
+
+Every xray parser that reads a compiler's per-kernel statistics files them here under
+one vocabulary, next to its display rows: Mesa shader stats (RADV, Honeykrisp AGX,
+Intel Xe) for Vulkan, metal-xray's AIR profile for Metal, and cuda-xray and ptxas
+output for CUDA. A display row shows whichever number matters most, so its unit
+changes when a kernel starts to spill; these counters never change meaning.
+
+These are static numbers from the compiler. `metal_counters` holds the ones the GPU
+measures while it runs. A counter a receipt does not carry stays absent, never zero.
+"""
+
+import math
+
+# counter -> (label, unit, the direction that is worse: 1 up, -1 down, 0 neither).
+# Size and memory-layout counters are reported but not judged: unrolling a loop adds
+# instructions on purpose, and a larger tile uses more shared memory on purpose.
+COUNTERS = {
+    "registers": ("Registers", "registers", 1),
+    "spill_ops": ("Spills and fills", "ops", 1),
+    "spill_bytes": ("Spilled bytes", "B", 1),
+    "spilled_registers": ("Spilled registers", "registers", 1),
+    "scratch_bytes": ("Scratch memory", "B", 1),
+    "local_bytes": ("Local memory", "B", 1),
+    "local_ops": ("Local memory instructions", "ops", 1),
+    "occupancy": ("Theoretical occupancy", "%", -1),
+    "max_waves": ("Max waves", "waves", -1),
+    "max_threads": ("Max threads", "threads", -1),
+    "max_warps": ("Max warps", "warps", -1),
+    "cycles": ("Estimated cycles", "cycles", 1),
+    "latency": ("Estimated latency", "cycles", 1),
+    "inverse_throughput": ("Estimated inverse throughput", "cycles", 1),
+    "scalar_registers": ("Scalar registers", "registers", 0),
+    "instructions": ("Instructions", "instrs", 0),
+    "code_bytes": ("Code size", "B", 0),
+    "shared_bytes": ("Shared or threadgroup memory", "B", 0),
+    "barriers": ("Barriers", "barriers", 0),
+}
+
+
+def _number(value):
+    return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) else None)
+
+
+def total(*values):
+    """The sum of the values that are there, or None when none is."""
+    present = [v for v in map(_number, values) if v is not None]
+    return sum(present) if present else None
+
+
+def kernel(name, src, ident=None, **counters):
+    """One kernel's counters as a list of zero or one record, ready to extend a receipt's
+    `kernels`. `ident` names the kernel more exactly than `name` does (a mangled name, a
+    source hash); it is tried first when two reports are paired."""
+    counters = {key: value for key, value in counters.items() if _number(value) is not None}
+    if not counters:
+        return []
+    return [{"kernel": str(name), **({"ident": str(ident)} if ident else {}), "src": src, "counters": counters}]
+
+
+def shader(row, src):
+    """The counters of one shader-stats row (`xray.parse_shaderdb_text`, `pipeline_stats.parse`)."""
+    f, isa = row["fields"], row.get("isa", "agx")
+    counters = {"scratch_bytes": f.get("scratch"), "instructions": f.get("instrs", f.get("instructions")),
+                "code_bytes": f.get("code_size"), "cycles": f.get("cycles"), "latency": f.get("latency"),
+                "inverse_throughput": f.get("inv_throughput"),
+                "shared_bytes": f.get("lds", f.get("workgroup_memory_size"))}
+    if isa == "amd":
+        counters.update(registers=f.get("vgprs"), scalar_registers=f.get("sgprs"), max_waves=f.get("max_waves"),
+                        spilled_registers=total(f.get("spilled_vgprs"), f.get("spilled_sgprs")))
+    else:
+        counters.update(registers=f.get("grf") if isa == "intel" else f.get("gprs", f.get("registers")),
+                        spill_ops=total(f.get("spills"), f.get("fills")))
+    if isa == "agx":
+        counters["max_threads"] = f.get("threads")
+    elif isa == "intel":  # the thread count follows from the register mode
+        counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
+    elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
+        counters["max_warps"] = f.get("max_warps")
+    return kernel(row["stage"], src, ident=row.get("source_blake3"), **counters)
+
+
+# ---------------------------------------------------------------------------
+# Diff
+# ---------------------------------------------------------------------------
+
+def _pair(before, after, name):
+    """Pair two lists of kernels that share `name(kernel)`: (pairs, rest of before, rest of after).
+
+    Several kernels can share a name (Mesa names none of them, and templates share a short one).
+    Those are paired by equal counters first, and the rest in capture order, but only when both
+    sides have equally many left: with one added or removed there is no telling which is which."""
+    groups = {}
+    for side, kernels in enumerate((before, after)):
+        for k in kernels:
+            groups.setdefault(name(k), ([], []))[side].append(k)
+    pairs, rest = [], ([], [])
+    for key, (b, a) in groups.items():
+        how = "name" if len(b) == len(a) == 1 else "order"
+        if key is not None and how == "order":
+            for k in list(b):
+                same = next((x for x in a if x["counters"] == k["counters"]), None)
+                if same is not None:
+                    pairs.append((k, same, how))
+                    b.remove(k)
+                    a.remove(same)
+        if key is not None and len(b) == len(a):
+            pairs += [(x, y, how) for x, y in zip(b, a)]
+        else:
+            rest[0].extend(b)
+            rest[1].extend(a)
+    return pairs, *rest
+
+
+def _pairs(before, after):
+    pairs = []
+    for name in (lambda k: (k.get("tool_kind"), k["ident"]) if k.get("ident") else None,
+                 lambda k: (k.get("tool_kind"), k["kernel"])):
+        found, before, after = _pair(before, after, name)
+        pairs += found
+    # one kernel per side from the same tool is a before and after of it, whatever it is called now
+    if not pairs and len(before) == len(after) == 1 and before[0].get("tool_kind") == after[0].get("tool_kind"):
+        return [(before[0], after[0], "only kernel")], [], []
+    return pairs, before, after
+
+
+def worse_by(row):
+    """How far a `worse` row moved, for a gate: percent of its before value, or points for a
+    counter that is a percentage. From zero it is infinite. None for any other row."""
+    if row.get("change") != "worse":
+        return None
+    if row["unit"] == "%":
+        return abs(row["delta"])
+    return math.inf if row["before"] == 0 else 100.0 * abs(row["delta"]) / abs(row["before"])
+
+
+def _shared_counters(b, a):
+    """The known counters with finite measurements on both sides of a kernel match."""
+    for key in COUNTERS:
+        old, new = _number(b["counters"].get(key)), _number(a["counters"].get(key))
+        if old is not None and new is not None:
+            yield key, old, new
+
+
+def _rows(b, a, how, shared):
+    name = b["kernel"] if b["kernel"] == a["kernel"] else f"{b['kernel']} -> {a['kernel']}"
+    for key, old, new in shared:
+        if old == new:
+            continue
+        label, unit, bad = COUNTERS[key]
+        delta = new - old
+        yield {"tool_kind": a.get("tool_kind"), "kernel": name, "paired_by": how, "counter": key, "label": label,
+               "unit": unit, "before": old, "after": new, "delta": round(delta, 3),
+               "delta_pct": round(100.0 * delta / old, 2) if old and unit != "%" else None,
+               "change": "changed" if not bad else "worse" if delta * bad > 0 else "better"}
+
+
+def compare(before, after, top=10):
+    """The counters that moved between two reports, worst first, or None when neither has any.
+    `top` bounds the lists; `gate_worst` and the counts cover every kernel."""
+    b_all, a_all = before.get("kernels") or [], after.get("kernels") or []
+    if not b_all and not a_all:
+        return None
+    pairs, b_rest, a_rest = _pairs(b_all, a_all)
+    rows = []
+    still = in_order = no_shared = 0
+    for b, a, how in pairs:
+        shared = list(_shared_counters(b, a))
+        if not shared:
+            # A name match is not a measurement. For example, ptxas can
+            # report registers while a SASS-only dump has instruction counts.
+            no_shared += 1
+            continue
+        moved = list(_rows(b, a, how, shared))
+        rows += moved
+        still += not moved
+        in_order += how == "order"
+    rows.sort(key=lambda r: ({"worse": 0, "better": 1, "changed": 2}[r["change"]], -(worse_by(r) or 0),
+                             r["kernel"]))
+    return {"compared": len(pairs) - no_shared, "unchanged": still,
+            "no_shared_counters": no_shared, "in_order": in_order,
+            "worse": sum(r["change"] == "worse" for r in rows), "better": sum(r["change"] == "better" for r in rows),
+            "moved": len(rows), "rows": rows[:top],
+            "gate_worst": rows[0] if rows and rows[0]["change"] == "worse" else None,
+            "only_before": len(b_rest), "only_after": len(a_rest),
+            "unpaired": {"before": [k["kernel"] for k in b_rest[:top]], "after": [k["kernel"] for k in a_rest[:top]]}}
+
+
+def _value(value, unit):
+    return f"{value:g}%" if unit == "%" else f"{value:,}"
+
+
+def compare_markdown(block):
+    if not block:
+        return []
+
+    def count(n, what="kernel"):
+        return f"{n} {what}{'' if n == 1 else 's'}"
+
+    lines = ["", "## Kernel counters", "",
+             (f"{count(block['compared'])} compared, {block['unchanged']} unchanged; "
+              f"{count(block['worse'], 'counter')} worse, {block['better']} better.")]
+    if block["rows"]:
+        lines += ["", "| kernel | counter | before | after | delta | change |", "|---|---|---|---|---|---|"]
+        for r in block["rows"]:
+            pct = f" ({r['delta_pct']:+g}%)" if r["delta_pct"] is not None else ""
+            delta = f"{r['delta']:+g} points" if r["unit"] == "%" else f"{r['delta']:+,} {r['unit']}{pct}"
+            lines.append(f"| {r['kernel'].replace('|', '/')} | {r['label']} | {_value(r['before'], r['unit'])} | "
+                         f"{_value(r['after'], r['unit'])} | {delta} | {r['change']} |")
+    if block["moved"] > len(block["rows"]):
+        lines += ["", f"{block['moved'] - len(block['rows'])} more counters moved (--top)."]
+    if block["in_order"]:
+        lines += ["", (f"{count(block['in_order'])} share a name with others and were paired in capture order: "
+                       "capture both sides with the same workload.")]
+    if no_shared := block.get("no_shared_counters"):
+        lines += ["", f"Not compared: {count(no_shared, 'matched kernel')} with no shared numeric counters."]
+
+    if block["only_before"] or block["only_after"]:
+        names = [f"{side}: {', '.join(n.replace('|', '/') for n in block['unpaired'][side])}"
+                 for side in ("before", "after") if block["unpaired"][side]]
+        lines += ["", (f"Not compared: {count(block['only_before'])} only in before, {block['only_after']} only in "
+                       f"after ({'; '.join(names)}).")]
+    return lines

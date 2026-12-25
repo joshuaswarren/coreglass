@@ -1,0 +1,106 @@
+{
+ "device": "Apple M5 Ultra",
+ "frame": {
+  "GPU time": "530.2064 ms",
+  "Consistent state": "yes",
+  "Cores": "1 sampled / 80 total"
+ },
+ "shader": {
+  "Stage": "compute",
+  "Temp registers": "126",
+  "Uniform registers": "92",
+  "Spilled bytes": "352"
+ },
+ "counters": {
+  "neural_accelerator--neural_accelerator_limiter": {
+   "average": 82.44,
+   "unit": "Percentage of Peak Neural Accelerator Performance",
+   "min": 0,
+   "max": 91.98
+  },
+  "neural_accelerator--neural_accelerator_utilization": {
+   "average": 80.88,
+   "unit": "Percentage of Peak Neural Accelerator Performance",
+   "min": 0,
+   "max": 90.59
+  },
+  "occupancy--kernel_occupancy": {
+   "average": 17.09,
+   "unit": "Percentage of Shader Core Resources",
+   "min": 0.05,
+   "max": 23.32
+  },
+  "occupancy_manager--occupancy_manager_target": {
+   "average": 18.32,
+   "unit": "% Shader Core Resources",
+   "min": 1.55,
+   "max": 93.27
+  },
+  "occupancy_target_influences--register_pressure_influence": {
+   "average": 0,
+   "unit": "Percentage Influence on Occupancy",
+   "min": 0,
+   "max": 0
+  },
+  "occupancy_target_influences--l1_cache_pressure_influence": {
+   "average": 0,
+   "unit": "Percentage Influence on Occupancy",
+   "min": 0,
+   "max": 0
+  },
+  "occupancy_target_influences--memory_request_stalls_influence": {
+   "average": 0.82,
+   "unit": "Percentage Influence on Occupancy",
+   "min": 0,
+   "max": 100
+  },
+  "simd_groups_inflight_per_core--compute_simd_groups_inflight": {
+   "average": 16.41,
+   "unit": "SIMD Groups",
+   "min": 0.05,
+   "max": 22.39
+  },
+  "l1_residency--l1_register_residency": {
+   "average": 32.53,
+   "unit": "% L1 Capacity",
+   "min": 0,
+   "max": 86.06
+  },
+  "l1_read_bandwidth--register_l1_read_bandwidth": {
+   "average": 21.24,
+   "unit": "GiB/s",
+   "min": 0,
+   "max": 256.25
+  },
+  "instruction_throughput--instruction_throughput_limiter": {
+   "average": 72.91,
+   "unit": "Percentage of Peak Performance",
+   "min": 0.21,
+   "max": 75.45
+  },
+  "integer_and_conditional--integer_and_conditional_limiter": {
+   "average": 28.77,
+   "unit": "Percentage of Peak Integer and Conditional Performance",
+   "min": 0.16,
+   "max": 30.62
+  },
+  "integer_and_conditional--integer_and_conditional_utilization": {
+   "average": 19.67,
+   "unit": "Percentage of Peak Integer and Conditional Performance",
+   "min": 0.1,
+   "max": 21.93
+  },
+  "f32--f32_limiter": {
+   "average": 23.52,
+   "unit": "Percentage of Peak Performance",
+   "min": 0.07,
+   "max": 26.38
+  },
+  "f32--f32_utilization": {
+   "average": 9.86,
+   "unit": "Percentage of Peak F32 Performance",
+   "min": 0.05,
+   "max": 11.56
+  }
+ }
+}

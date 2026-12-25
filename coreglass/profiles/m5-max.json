@@ -1,0 +1,12 @@
+{
+  "name": "Apple M5 Max",
+  "vendor": "apple",
+  "tensor_gemm_dtype": "bf16",
+  "F": 65e12,
+  "BW": 560e9,
+  "prov": "replay",
+  "calibration": "40-core GPU on macOS. NAX BF16 matmul2d and an 8 GB read probe, not the 614 GB/s specification.",
+  "sources": [
+    "https://github.com/YuhuanStudio/Yunshu/blob/cd70d93ee7e81f9385c7eb72e984a4aa2eadd490/docs/guides/M5MAX_HARDWARE.md"
+  ]
+}

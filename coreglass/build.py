@@ -1,6 +1,7 @@
 """Render bundles + captures to an output folder: index.html, frames/*.svg|png, summary.{json,md}."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,13 +17,20 @@ def browser():
 
 
 def shoot(svg, png, scale):
+    """Draw an SVG file as a PNG of the same shape. A frame is 1600×900. The image of a receipt is as tall as its rows, and
+    that of a run as its frames: a window of one frame would cut it off, or leave the rest white."""
     chrome = browser()
     if not chrome:
         raise SystemExit("PNG export needs Chrome or Chromium on PATH")
-    subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                    f"--force-device-scale-factor={scale}", f"--window-size={views.W},{views.H}",
-                    f"--screenshot={png}", Path(svg).resolve().as_uri()],
-                   check=True, capture_output=True, timeout=60)
+    box = re.search(r'viewBox="0 0 (\d+) (\d+)"', Path(svg).read_text(encoding="utf-8"))  # the first one is of the whole image
+    w, h = box.groups() if box else (views.W, views.H)
+    try:
+        subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                        f"--force-device-scale-factor={scale}", f"--window-size={w},{h}",
+                        f"--screenshot={png}", Path(svg).resolve().as_uri()],
+                       check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SystemExit(f"{chrome} drew no PNG: {e}") from e
 
 
 def resolve(item):
@@ -32,8 +40,16 @@ def resolve(item):
     return ingest.capture(item) if str(item).endswith(".jsonl") else item
 
 
+def load(items):
+    """The bundle of these captures and bundle files. A file that is neither ends with the reason."""
+    try:
+        return model.load([resolve(i) for i in items])
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
 def build(inputs, out, demo=False, png=False, scale=2.0, anonymize=False, theme_name="synthwave"):
-    bundle = model.load([resolve(i) for i in inputs])
+    bundle = load(inputs)
     if anonymize:
         bundle = model.anonymize(bundle)
     summary = model.summary(bundle)

@@ -1,0 +1,54 @@
+{
+ "schema": "coreglass/gate/v1",
+ "name": "unit",
+ "ok": false,
+ "checks": {
+  "static": {
+   "ok": false,
+   "detail": "1 kernel(s) from cuda ptxas/SASS; budget 49152 B smem",
+   "violations": [
+    "_Z3barv [sm_90]: spill (spill stores+loads=384 B)"
+   ],
+   "kernels": 1,
+   "source": "cuda ptxas/SASS",
+   "smem_budget": 49152
+  },
+  "accuracy": {
+   "ok": true,
+   "max_ulp": 0,
+   "argmax": -1,
+   "elements": 4,
+   "bound": 1,
+   "detail": "max 0 ULP at flat index -1 (bound 1)",
+   "check": "accuracy"
+  },
+  "determinism": {
+   "ok": true,
+   "runs": 5,
+   "mismatched_runs": [],
+   "elements": 4,
+   "detail": "5 runs bitwise identical"
+  },
+  "kl": {
+   "ok": true,
+   "check": "kl",
+   "top_k": 20,
+   "rows": 1,
+   "max_kl": 0.0,
+   "mean_kl": 0.0,
+   "bound": 0.01,
+   "detail": "max forward-KL 0 over top-20 (1 rows, bound 0.01)"
+  },
+  "batch": {
+   "ok": true,
+   "check": "batch",
+   "row": 0,
+   "batch_size": 16,
+   "max_ulp": 0,
+   "argmax": -1,
+   "elements": 4,
+   "bound": 1,
+   "detail": "c=1 vs c=16 row 0: max 0 ULP (bound 1)"
+  }
+ }
+}

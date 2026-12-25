@@ -192,6 +192,121 @@ class Parse(unittest.TestCase):
         self.assertTrue(any("verify-sync applicable" in f for f in rec["flags"]))
         self.assertTrue(any("mbarrier-tma-ring" in f for f in rec["flags"]))
 
+    def test_cuda_tile_ir_missing_target_arch_flagged(self):
+        receipt = {
+            "schema": "cuda-xray-tile-ir/1",
+            "cubin": "k.cubin",
+            "target_archs": ["sm_120", "sm_121"],
+            "kernels": [
+                {"name": "gemm", "arch": "sm_120", "tile_ir": True,
+                 "registers": 64, "spill_stores": 0, "spill_loads": 0,
+                 "sass_instrs": 100},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tileir.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "tile-ir")
+        self.assertTrue(any("sm_121" in f and "no cubin entry" in f
+                            for f in rec["flags"]))
+        h = rec["headroom"][0]
+        self.assertEqual((h["value"], h["ceiling"]), (1, 1))
+        self.assertEqual(h["headroom_pct"], 0.0)
+
+    def test_cuda_tile_ir_empty_kernels_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "tileir.json",
+                      {"schema": "cuda-xray-tile-ir/1", "cubin": "empty.cubin"})
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "tile-ir")
+        self.assertTrue(any("no kernels" in f for f in rec["flags"]))
+        self.assertEqual(rec["headroom"], [])
+
+    def test_cuda_safe_kernel_fail_flags_and_verdict_order(self):
+        receipt = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120",
+            "verdict": "FAIL",
+            "gates": {
+                "zero_spill": {"ok": False, "spill_stores": 24,
+                               "spill_loads": 8, "local_mem_bytes": 128},
+                "cublaslt_parity": {"ok": False, "max_abs_err": 0.4,
+                                    "abs_tol": 0.01, "mismatches": 512},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "safe.json", receipt)
+            rec = xray.parse(p)
+        self.assertEqual(rec["kind"], "safe-kernel")
+        self.assertEqual(rec["meta"]["verdict"], "FAIL")
+        # the verdict flag leads; per-gate failures follow
+        self.assertTrue(rec["flags"][0].startswith("safe-kernel verdict FAIL"))
+        self.assertTrue(any("zero_spill FAIL" in f and "32 B" in f
+                            for f in rec["flags"]))
+        self.assertTrue(any("cublaslt_parity FAIL" in f and "512" in f
+                            for f in rec["flags"]))
+        att = {a["label"]: a["value"] for a in rec["attribution"]}
+        self.assertEqual(att["spill bytes"], 32)
+        self.assertEqual(att["cuBLASLt parity max_abs_err"], 0.4)
+
+    def test_cuda_safe_kernel_verdict_derived_fail_closed(self):
+        # no explicit verdict: derived from gate evidence only
+        base = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120",
+            "gates": {
+                "zero_spill": {"spill_stores": 0, "spill_loads": 0,
+                               "local_mem_bytes": 0},
+                "cublaslt_parity": {"max_abs_err": 0.002, "abs_tol": 0.01,
+                                    "mismatches": 0},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "a.json", base))
+        self.assertEqual(rec["meta"]["verdict"], "PASS")
+        self.assertTrue(rec["meta"]["zero_spill_ok"])
+        self.assertTrue(rec["meta"]["cublaslt_parity_ok"])
+        # a spill makes the same receipt a FAIL with no declared verdict
+        failing = json.loads(json.dumps(base))
+        failing["gates"]["zero_spill"]["spill_stores"] = 4
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "b.json", failing))
+        self.assertEqual(rec["meta"]["verdict"], "FAIL")
+        # parity evidence present but inconclusive: never upgrades to PASS
+        inconclusive = json.loads(json.dumps(base))
+        inconclusive["gates"]["cublaslt_parity"] = {"reference": "cublasLt"}
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "c.json", inconclusive))
+        self.assertIsNone(rec["meta"]["cublaslt_parity_ok"])
+        self.assertNotEqual(rec["meta"]["verdict"], "PASS")
+
+    def test_cuda_safe_kernel_no_gates_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "safe.json",
+                      {"schema": "cuda-xray-safe-kernel/1", "kernel": "k",
+                       "verdict": "PASS"})
+            rec = xray.parse(p)
+        self.assertTrue(any("no gates" in f and "unverified" in f
+                            for f in rec["flags"]))
+        # even a declared PASS keeps the unverified flag visible
+        self.assertEqual(rec["meta"]["verdict"], "PASS")
+
+    def test_cuda_safe_kernel_tolerated_mismatches_noted(self):
+        receipt = {
+            "schema": "cuda-xray-safe-kernel/1",
+            "kernel": "safe_gemm", "arch": "sm_120", "verdict": "PASS",
+            "gates": {
+                "zero_spill": {"ok": True, "spill_stores": 0,
+                               "spill_loads": 0, "local_mem_bytes": 0},
+                "cublaslt_parity": {"ok": True, "max_abs_err": 0.008,
+                                    "abs_tol": 0.01, "mismatches": 3},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "safe.json", receipt))
+        self.assertTrue(any("3 tolerated mismatch" in f for f in rec["flags"]))
+        self.assertFalse(any("verdict FAIL" in f for f in rec["flags"]))
+
     def test_metal_analyze_regime_split_and_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "metal.json", METAL_ANALYZE)
@@ -214,6 +329,40 @@ class Parse(unittest.TestCase):
         amdahl = [h for h in rec["headroom"] if "Amdahl" in h["label"]]
         self.assertEqual(len(amdahl), 2)
         self.assertEqual(amdahl[0]["prov"], "modeled")
+
+    def test_cpu_xray_memory_probe_that_is_no_object_is_flagged(self):
+        # a probe that crashed into a text, a number or a list used to crash the whole parse
+        # with AttributeError; now it is flagged and its rows are simply absent.
+        for bad in (["not", "a", "dict"], "62.4 GB/s", 62.4):
+            doc = dict(CPU_XRAY, memory_probe=bad)
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", doc))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertTrue(any("memory probe" in f for f in rec["flags"]))
+
+    def test_cpu_xray_memory_probe_absent_stays_silent(self):
+        # a receipt without a memory_probe at all says nothing about one
+        probe = dict(CPU_XRAY["memory_probe"])
+        del probe["stream_read_gbs"]
+        doc = dict(CPU_XRAY, memory_probe=probe)
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "cpu.json", doc))
+        self.assertNotIn("memory probe", " ".join(rec["flags"]))
+
+    def test_shaderdb_lines_with_a_name_in_front(self):
+        """Scripts of omarchy-mlx receipts write these. The name is the shader's, so --diff can match it."""
+        agx = "CS shader: {} instrs, {} alu, 4292 code size, {} gprs, 78 uniforms, 0 scratch, 1024 threads, 9 loops, 0:0 spills:fills"
+        xe = "CS SIMD16 shader: 1234 instructions. 2 loops. 5678 cycles. 0:0 spills:fills, 17 sends. GRF registers: 96."
+        rows = xray.parse_shaderdb_text("\n".join([
+            "-- lse_base: " + agx.format(630, 410, 49), "-- arg2_chunk " + agx.format(479, 363, 77), "shaderdb nt k4s8 " + agx.format(594, 410, 155),
+            "-- xe one: " + xe, agx.format(100, 90, 20), "MESA: info: " + agx.format(1, 1, 1), "-- a note about the CS shader"]), "x.log")
+        self.assertEqual([(r["stage"], r["isa"], r["fields"].get("gprs")) for r in rows],
+                         [("lse_base", "agx", 49), ("arg2_chunk", "agx", 77), ("nt k4s8", "agx", 155), ("xe one", "intel", None), ("CS", "agx", 20)])
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = (xray.ingest([write(tmp, f"{n}.log", f"-- lse_base: {agx.format(i, 410, g)}\n-- lse_comb: {agx.format(174, 72, 17)}\n")])
+                             for n, i, g in (("a", 630, 49), ("b", 600, 71)))
+            text = json.dumps(xray.diff(before, after))
+        self.assertIn("lse_base", text)
 
     def test_shaderdb_spills_and_gprs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -566,6 +715,101 @@ class Timelines(unittest.TestCase):
         self.assertEqual(row(rec["attribution"], "ssd.read")["component"], "ssd")
         self.assertEqual([h["label"] for h in rec["headroom"]], ["gpu busy in the trace window"])
 
+    def test_sushi_timeline_mtl4_counter_meta_clean(self):
+        # Metal 4 MTL4CounterHeap dispatches carry tg/grid dims + pso caps + live FCs.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "grid": [8192, 1, 1], "tg": [256, 1, 1],
+                      "pso_max_threads": 1024, "pso_tg_bytes": 16384, "fc_ints": {"0": 7}}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 3000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "grid": [8192, 1, 1], "tg": [256, 1, 1],
+                      "pso_max_threads": 1024, "pso_tg_bytes": 16384, "fc_ints": {"0": 7}}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["counter_meta_dispatches"]), (2, 2))
+        self.assertEqual(rec["flags"], [])
+
+    def test_sushi_timeline_threadgroup_over_pso_cap_flags(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "big_tg", "tg": [512, 2, 1], "pso_max_threads": 512}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertTrue(any("pipeline caps the threadgroup" in f and "big_tg" in f
+                            for f in rec["flags"]), rec["flags"])
+
+    def test_sushi_timeline_dropped_counter_records_flag(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.pass",
+             "meta": {"dropped_dispatches": 3}},
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "tg": [256, 1, 1], "pso_max_threads": 1024}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertTrue(any("3 dispatch counter records dropped" in f for f in rec["flags"]),
+                        rec["flags"])
+
+    def test_sushi_timeline_pass_does_not_double_count_its_dispatches(self):
+        # A Metal 4 gpu.pass encloses its dispatches on the same lane.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 1000, "dur_ns": 2000, "lane": "gpu", "event": "gpu.pass", "meta": {"phase": 1}},
+            {"v": 1, "ts_ns": 1100, "dur_ns": 1200, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": 2300, "dur_ns": 600, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "norm"}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 1000, "lane": "gpu", "event": "gpu.pass", "meta": {"phase": 2}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual({a["label"]: (a["value"], a["share"]) for a in rec["attribution"]},
+                         {"gemm": (0.0012, 0.4), "norm": (0.0006, 0.2),
+                          # 100 ns before and 100 ns after the dispatches, then a whole pass without one
+                          "gpu.pass outside dispatches": (0.0002, 0.0667), "gpu.pass": (0.001, 0.3333)})
+        (gpu,) = rec["timeline"]
+        self.assertEqual((gpu["busy_ms"], gpu["wall_ms"]), (0.003, 0.004))
+
+    def test_perfetto_export_pass_does_not_double_count_either(self):
+        # metal-xray exports passes and dispatches as two threads of one GPU process, in microseconds.
+        rec = parsed({"traceEvents": [
+            {"ph": "M", "pid": 1, "tid": 0, "name": "process_name", "args": {"name": "GPU"}},
+            {"ph": "X", "pid": 1, "tid": 1, "name": "gpu.pass", "cat": "gpu", "ts": 0.0, "dur": 2000.0},
+            {"ph": "X", "pid": 1, "tid": 2, "name": "gemm", "cat": "gpu", "ts": 50.0, "dur": 1200.0},
+            {"ph": "X", "pid": 1, "tid": 2, "name": "gemm", "cat": "gpu", "ts": 1300.0, "dur": 600.0}]},
+            "m4.pftrace.json")
+        self.assertEqual({a["label"]: a["share"] for a in rec["attribution"]},
+                         {"gemm": 0.9, "gpu.pass outside dispatches": 0.1})
+        self.assertEqual(rec["timeline"][0]["busy_ms"], 2.0)
+
+    def test_stream_report_tells_kernel_variants_apart(self):
+        kernels = [{"name": "tiered", "seconds": 0.0012, "samples": 1, "share": 0.6, "fc_values": {"2": True, "0": 2}},
+                   {"name": "tiered", "seconds": 0.0006, "samples": 1, "share": 0.3, "fc_values": {"2": False, "0": 4}},
+                   {"name": "norm", "seconds": 0.0002, "samples": 1, "share": 0.1, "fc_values": {"0": 1}}]
+        rec = parsed({"kind": "stream_xray", "metal4_kernels": kernels}, "report.json")
+        self.assertEqual([a["label"] for a in rec["attribution"] if a["label"].startswith("metal4")],
+                         ["metal4 kernel tiered [0=2, 2=True]", "metal4 kernel tiered [0=4, 2=False]",
+                          "metal4 kernel norm"])
+
+    def test_sushi_timeline_passes_alone_are_unchanged(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 2000, "lane": "gpu", "event": "gpu.pass"},
+            {"v": 1, "ts_ns": 500, "dur_ns": 100, "lane": "cpu", "event": "gpu.dispatch", "meta": {"kernel": "other lane"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual(row(rec["attribution"], "gpu.pass")["value"], 0.002)
+
+    def test_sushi_timeline_gpu_waits_are_shown_but_not_busy(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 5000, "lane": "gpu", "event": "gpu.wait_slab"},
+            {"v": 1, "ts_ns": 9000, "dur_ns": 1000, "lane": "gpu", "event": "gpu.idle"})
+        rec = parsed(text, "timeline.jsonl")
+        (gpu,) = rec["timeline"]
+        self.assertEqual((gpu["busy_ms"], gpu["wall_ms"], gpu["busy_pct"]), (0.004, 0.01, 40.0))
+        self.assertEqual(rec["headroom"][0]["value"], 40.0)
+        self.assertEqual(row(rec["attribution"], "gpu.wait_slab")["share"], 0.5)
+
+    def test_sushi_timeline_partial_counter_meta_flags(self):
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "q8_proj", "tg": [256, 1, 1], "pso_max_threads": 1024}},
+            {"v": 1, "ts_ns": 4000, "dur_ns": 2000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "rms_norm"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["counter_meta_dispatches"]), (2, 1))
+        self.assertTrue(any("evidence is partial" in f for f in rec["flags"]), rec["flags"])
+
     def test_chrome_trace_spans_pairs_and_track_names(self):
         rec = parsed(CHROME_TRACE, "stream.pftrace.json")
         self.assertEqual((rec["tool"], rec["kind"]), ("chrome-trace", "trace-events"))
@@ -815,6 +1059,202 @@ class Compile(unittest.TestCase):
             "ALU instructions, all shaders": 3410})
 
 
+# mil-hwx-compiler emits `mil-hwxc.h<T>-anec-package.v<N>` manifests for real
+# `--format anec` compiles. The shape below mirrors the committed v1 research
+# manifest (add -> mul chain sharing the `sum` intermediate); the committed
+# tests/fixtures/xray/ane-package-v2.json is a real v2 compiler manifest.
+ANEC_PACKAGE_V1 = {
+    "schema": "mil-hwxc.h13-anec-package.v1", "target": "H13", "artifactFormat": "anec",
+    "dispatchPlan": [0, 1], "intermediates": ["sum"],
+    "programs": [
+        {"file": "program-0.anec", "operation": "add", "encoder": "h13-oracle-parity",
+         "taskDescriptors": 1, "bytes": 20992, "constantBytes": 16384, "scratchBytes": 0,
+         "inputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "a"},
+                    {"allocationBytes": 16384, "logicalBytes": 128, "name": "b"}],
+         "outputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "sum",
+                      "role": "intermediate"}]},
+        {"file": "program-1.anec", "operation": "mul", "encoder": "h13-oracle-parity",
+         "taskDescriptors": 1, "bytes": 20992, "constantBytes": 16384, "scratchBytes": 0,
+         "inputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "sum",
+                     "role": "intermediate"},
+                    {"allocationBytes": 16384, "logicalBytes": 128, "name": "b"}],
+         "outputs": [{"allocationBytes": 16384, "logicalBytes": 128, "name": "y"}]}],
+    "tensors": {"a": {"role": "input", "logicalBytes": 128},
+                "b": {"role": "input", "logicalBytes": 128},
+                "sum": {"role": "intermediate", "logicalBytes": 128},
+                "y": {"role": "output", "logicalBytes": 128}},
+}
+
+
+class AnecPackage(unittest.TestCase):
+    def test_v1_package_lists_programs_op_counters(self):
+        rec = parsed(ANEC_PACKAGE_V1)
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "anec-package"))
+        self.assertEqual([c["label"] for c in rec["compile"]],
+                         ["add (program-0.anec)", "mul (program-1.anec)"])
+        self.assertEqual([(c["target"], c["value"], c["unit"]) for c in rec["compile"]],
+                         [("ane", 1, "TDs"), ("ane", 1, "TDs")])
+        self.assertEqual(rec["meta"]["dispatch_plan"], [0, 1])
+        self.assertEqual(rec["meta"]["intermediates"], 1)
+        self.assertEqual((rec["meta"]["programs"], rec["meta"]["task_descriptors"]), (2, 2))
+
+    def test_v2_real_manifest_parses(self):
+        path = Path(__file__).parent / "fixtures" / "xray" / "ane-package-v2.json"
+        rec = xray.parse(str(path))
+        self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "anec-package"))
+        (c,) = rec["compile"]
+        self.assertEqual((c["label"], c["value"], c["unit"]), ("matmul (program-0.anec)", 1, "TDs"))
+        self.assertIn("h13-source-qualified", c["note"])
+        self.assertEqual(rec["meta"]["encoder"], "h13-source-qualified")
+        # the real matvec manifest bakes 512 KiB of constants into a 516 KiB
+        # program and pads 2 KiB of logical tensors to 64 KiB of surfaces
+        self.assertEqual([h["label"] for h in rec["headroom"]],
+                         ["constant share of package", "surface allocation expansion"])
+        self.assertEqual(rec["headroom"][0]["value"], 99.1)
+        self.assertEqual(rec["headroom"][1]["value"], 32.0)
+
+    def test_scratch_workspace_is_flagged(self):
+        pkg = {**ANEC_PACKAGE_V1,
+               "programs": [{**ANEC_PACKAGE_V1["programs"][0], "scratchBytes": 65536}]}
+        rec = parsed(pkg)
+        self.assertEqual(rec["flags"],
+                         ["1 of 1 programs carry scratch workspace (65536 B SRAM-resident spill space)"])
+
+    def test_missing_fields_are_unknowns_not_zeros(self):
+        pkg = {**ANEC_PACKAGE_V1,
+               "programs": [{"file": "program-0.anec", "operation": "nop",
+                             "inputs": [], "outputs": []}]}
+        rec = parsed(pkg)
+        (u,) = rec["evidence"]["unknowns"]
+        self.assertEqual(u["values"], ["encoder", "taskDescriptors"])
+
+    def test_top_level_v2_shape_without_a_programs_list(self):
+        rec = parsed({"schema": "mil-hwxc.h13-anec-package.v2", "operation": "ln",
+                      "file": "program-0.anec", "encoder": "h14-oracle",
+                      "taskDescriptors": 3, "bytes": 1000, "constantBytes": 500,
+                      "inputs": [], "outputs": []})
+        self.assertEqual((rec["kind"], rec["compile"][0]["label"]), ("anec-package", "ln (program-0.anec)"))
+
+
+# HK_FRAME_ANATOMY grammar per mesa src/asahi/vulkan/hk_frame_anatomy.c:
+# "# hk frame anatomy" header, S/R/C stream records, flush-time
+# bar=/ts=/ts_ns=/<dur|vtx|gap|frg|total>_us tails, "# end" summary. The
+# committed tests/fixtures/xray/hk-anatomy.log mirrors it verbatim.
+class HkAnatomy(unittest.TestCase):
+    FIXTURE = Path(__file__).parent / "fixtures" / "xray" / "hk-anatomy.log"
+
+    def test_real_fixture_parses(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertEqual((rec["tool"], rec["kind"]), ("honeykrisp", "frame-anatomy"))
+        self.assertEqual((rec["meta"]["chip"], rec["meta"]["chip_id"]), ("G17C", "0x6763"))
+        self.assertEqual((rec["meta"]["submits"], rec["meta"]["streams"]), (2, 3))
+        self.assertEqual((rec["meta"]["compute_streams"], rec["meta"]["render_streams"]), (2, 1))
+        self.assertEqual(rec["meta"]["matrix_streams"], 1)
+        self.assertEqual((rec["meta"]["dispatches"], rec["meta"]["programs"]), (8, 5))
+        self.assertEqual(rec["meta"]["stream_time_us"], 453.4)  # 91.3 + 32.1 + 330.0
+
+    def test_nax_streams_flagged_and_program_counters(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertTrue(any("NAX" in a["label"] or "NAX" in (a.get("note") or "")
+                            for a in rec["attribution"]))
+        nax = next(h for h in rec["headroom"] if h["label"] == "NAX matrix stream share")
+        self.assertEqual(nax["value"], 50.0)  # 1 of 2 compute streams
+        prog = row(rec["attribution"], "cs program 4af20c91")
+        self.assertEqual((prog["value"], prog["unit"]), (4120, "instrs"))
+        self.assertIn("48 gprs", prog["note"])
+        self.assertIn("NAX", prog["note"])
+        spill = row(rec["attribution"], "cs program 91e0d755")
+        self.assertIn("12 spill-ops, 1024 B scratch", spill["note"])
+        self.assertTrue(any("register pressure" in f for f in rec["flags"]))
+        self.assertTrue(any("NAX matrix engine" in f for f in rec["flags"]))
+        # vertex programs carry no :sc tail — parsed anyway, scratch is an
+        # explicit unknown, never a silent zero
+        vs = row(rec["attribution"], "vs program e5f6a7b8")
+        self.assertIn("scratch not reported", vs["note"])
+
+    def test_stream_timings_become_spans(self):
+        rec = xray.parse(str(self.FIXTURE))
+        self.assertEqual({t["track"] for t in rec["timeline"]}, {"gpu"})
+        names = [a["label"] for a in rec["attribution"] if "stream" in a["label"]]
+        self.assertTrue(any("compute stream s2.0.9 [NAX]" == n for n in names))
+
+    def test_sliced_log_needs_two_records(self):
+        lines = self.FIXTURE.read_text().splitlines()
+        body = "\n".join(ln for ln in lines if not ln.startswith("#"))
+        rec = parsed(body, "anatomy-part.log")
+        self.assertEqual(rec["kind"], "frame-anatomy")
+        self.assertIsNone(rec["meta"].get("chip"))  # header sliced away
+        one = next(ln for ln in lines if ln.startswith("C "))
+        self.assertIsNone(parsed(one + "\n", "one.log"))
+
+    def test_submit_failures_and_ring_loss_flag(self):
+        bad = ("\n".join(self.FIXTURE.read_text().splitlines()[:9]) + "\n"
+               "S s=4 q=9 pt=90 cmds=3 recs=1 dropped=2 cpu_ns=100 result=-4\n"
+               "C s=4 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 matrix=0 "
+               "scratch=- bar=v-,c- ts=p- ts_ns=1,2 dur_us=1.0\n"
+               "# end submits=43 sampled=12 unretired=1 notes=3 dropped=2\n")
+        rec = parsed(bad, "anatomy-bad.log")
+        self.assertTrue(any("result=-4" in f for f in rec["flags"]))
+        self.assertTrue(any("dropped 2 anatomy record" in f for f in rec["flags"]))
+        self.assertTrue(any("ring lost records" in f for f in rec["flags"]))
+
+    def test_zero_timestamps_never_make_bogus_spans(self):
+        # ts_ns=0 is "not written" per the emitter — a missing stamp must drop
+        # its stage, not read as epoch 0 and emit a multi-second span.
+        log = (
+            "C s=1 cb=0 i=0 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- ts=p- ts_ns=0,40211480121 dur_us=1.0\n"
+            "C s=1 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- ts=-p ts_ns=40211480121,0 dur_us=1.0\n"
+            "R s=1 cb=1 i=0 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 ts=--pp ts_ns=0,0,40213100000,40213330000 "
+            "total_us=10.0\n"
+            "R s=1 cb=1 i=1 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 ts=pp-- ts_ns=40214000000,40214050000,0,0 "
+            "total_us=5.0\n")
+        rec = parsed(log, "anatomy-zero-ts.log")
+        labels = [a["label"] for a in rec["attribution"]]
+        # both compute streams have a zeroed stamp — neither emits a span
+        self.assertNotIn("compute stream s1.0.0", labels)
+        self.assertNotIn("compute stream s1.0.1", labels)
+        # vertex-only and frag-only renders still emit their valid stage span
+        frag = row(rec["attribution"], "render stream s1.1.0")
+        self.assertAlmostEqual(frag["value"], 0.23, places=4)  # 230 us, not ~40 s from epoch 0
+        vtx = row(rec["attribution"], "render stream s1.1.1")
+        self.assertAlmostEqual(vtx["value"], 0.05, places=4)  # vtx stage kept, frag 0s dropped
+
+    def test_unmodeled_fields_land_in_evidence(self):
+        rec = xray.parse(str(self.FIXTURE))
+        ev = rec["evidence"]
+        unk = {u["what"]: u["values"] for u in ev["unknowns"]}
+        self.assertIn("unmodeled anatomy record fields", unk)
+        for field in ("pass", "flags", "rt0", "z", "area", "bar"):
+            self.assertIn(field, unk["unmodeled anatomy record fields"])
+        # pre= precompute dispatches record verbatim as observations
+        obs = [o for o in ev["observations"] if o["what"] == "precompute dispatch"]
+        self.assertTrue(obs)
+        self.assertIn("program 1: 2 dispatch(es), 256 threads", obs[0]["values"])
+        # vs= tails emit no :sc — the absent scratch counter is an unknown
+        self.assertIn("e5f6a7b8", unk["program scratch bytes not emitted"])
+
+    def test_dedup_aggregates_launch_counters(self):
+        log = (
+            "C s=1 cb=0 i=0 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- cs=aa112233:d1:i100:g10:t64:sp0:sc0:n128:w4:x0\n"
+            "C s=1 cb=0 i=1 dispatches=1 api=1 flushes=0 merged=0 imm=0 rq=0 "
+            "matrix=0 scratch=- cs=aa112233:d2:i100:g10:t64:sp0:sc0:n64:w2:x1\n"
+            "R s=1 cb=1 i=0 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 fs=bb445566:d1:i50:g8:t32:sp0:sc0:ss0\n"
+            "R s=1 cb=1 i=1 fb=64x64x1 ms=1 tile=32x32 tib=64B draws=1 api=1 "
+            "pass=.. flags=0x0 fs=bb445566:d2:i50:g8:t32:sp0:sc0:ss1\n")
+        rec = parsed(log, "anatomy-dedup.log")
+        cs = row(rec["attribution"], "cs program aa112233")
+        self.assertIn("3 draws", cs["note"])
+        self.assertIn("192 thr x 6 grp, indirect x1", cs["note"])  # 128+64, 4+2, 0+1
+        fs = row(rec["attribution"], "fs program bb445566")
+        self.assertIn("sample-shading x1", fs["note"])  # any ss=1 occurrence
+
+
 class Malformed(unittest.TestCase):
     """A recognized receipt with a stray field still reports; it does not fall into `skipped`."""
 
@@ -824,7 +1264,7 @@ class Malformed(unittest.TestCase):
         self.assertEqual((rec["kind"], rec["meta"]["chip"], rec["attribution"], rec["timeline"]),
                          ("profile", "rtx_5090", [], []))
         rec = parsed({**CUDA_PROFILE, "timeline": {"top_kernels": [None, {"short_name": "k", "total_us": None}]}})
-        self.assertEqual([(a["label"], a["value"]) for a in rec["attribution"]], [("k", 0.0)])
+        self.assertEqual((rec["attribution"], rec["evidence"]["unknowns"][0]["values"]), ([], ["k"]))
 
     def test_a_null_program_entry_is_ignored(self):
         plan = parsed({**HWXC_PLAN, "programs": [None, HWXC_PLAN["programs"][1]]})
@@ -848,6 +1288,107 @@ class Malformed(unittest.TestCase):
             rep = xray.ingest([write(tmp, "a.json", {"schema": "cuda-xray-profile/1", "chip": "x"}),
                                write(tmp, "b.json", {**HWXC_PLAN, "programs": [None]})])
         self.assertEqual((rep["tools"], rep["skipped"]), (["cuda-xray:profile", "mil-hwxc:plan"], []))
+
+    def test_sushi_timeline_a_non_numeric_timestamp_or_duration_skips_the_record(self):
+        # Before the fix one such record raised int() and the whole trace landed in
+        # `skipped` as "parser failed"; now only the malformed record drops.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": "soon", "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "lost"}},
+            {"v": 1, "ts_ns": 0, "dur_ns": {"ns": 4000}, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "also lost"}},
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "gemm"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual(rec["timeline"][0]["spans"], 1)
+        self.assertEqual(row(rec["attribution"], "gemm")["value"], 0.004)
+        self.assertEqual(rec["meta"]["dispatches"], 1)
+
+    def test_chrome_trace_a_non_numeric_ts_or_dur_is_skipped_or_zero(self):
+        rec = parsed({"traceEvents": [
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "ok", "ts": 0.0, "dur": 4.0},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "bad ts", "ts": "later", "dur": 4.0},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "bad dur", "ts": 8.0, "dur": {"us": 1}},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "decode", "name": "pair", "ts": 1.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": "not a time"}]}, "trace.json")
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"]), (2, 0.004))
+        # the malformed E consumed its begin but added no span; the good spans
+        # still landed, and the two dropped records are named
+        self.assertEqual(rec["flags"], ["2 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_bad_outer_begin_keeps_the_inner_end(self):
+        # w71 round 2: an outer B with a bad ts used to drop the FIRST E that
+        # came (the counter had no position), so the inner span closed on the
+        # outer's end and read 8 ms instead of 3. The bad B now holds its
+        # level on the stack and its own E drops the pair.
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "outer", "ts": "bad"},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "inner", "ts": 2.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 5.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 10.0}]}, "trace.json")
+        track = rec["timeline"][0]
+        self.assertEqual((track["spans"], track["busy_ms"]), (1, 0.003))
+        self.assertEqual(row(rec["attribution"], "inner")["value"], 0.003)
+        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_bad_begin_does_not_steal_the_outer_end(self):
+        # w71: an outer span 0-10 with an inner 2-5 whose B has a bad ts used to
+        # report 5 ms for the outer span, because the inner E closed it
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "outer", "ts": 0.0},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "inner", "ts": "bad"},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 5.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 10.0}]}, "trace.json")
+        track = rec["timeline"][0]
+        self.assertEqual((track["spans"], track["busy_ms"]), (1, 0.010))  # the full 10 ms
+        self.assertEqual(row(rec["attribution"], "outer")["value"], 0.010)
+        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_huge_whole_number_ts_is_skipped_not_fatal(self):
+        big = 10 ** 400
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "gone", "ts": big},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "ok", "ts": 0.0, "dur": 4.0}]},
+            "trace.json")
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"]), (1, 0.004))
+        # the bad begin holds its stack level, and with no E it is an unclosed
+        # begin: both flags are the honest report, not just the malformed one
+        self.assertEqual(rec["flags"], ["1 begin events without an end: those spans are not counted",
+                                        "1 record(s) skipped: a declared time was not a number"])
+
+    def test_sushi_timeline_a_bad_ts_ns_skips_one_record_with_a_flag(self):
+        rec = parsed(ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": "not a time", "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "other"}}), "timeline.jsonl")
+        self.assertEqual(rec["timeline"][0]["spans"], 1)
+        self.assertTrue(any("1 record(s) skipped" in f for f in rec["flags"]))
+
+    def test_chrome_trace_an_unhashable_pid_still_pairs_b_with_e(self):
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": [1], "tid": 0, "cat": "gpu", "name": "kernel", "ts": 0.0},
+            {"ph": "E", "pid": [1], "tid": 0, "ts": 5.0}]}, "trace.json")
+        self.assertEqual((rec["timeline"][0]["spans"], rec["timeline"][0]["busy_ms"]), (1, 0.005))
+        self.assertEqual(rec["flags"], [])
+
+    def test_mlx_profile_non_finite_record_fields_do_not_sink_the_receipt(self):
+        text = ndjson(
+            {"k": "meta", "device": "apple", "period_ns": 2.0, "valid_bits": "wide", "host_t0": 1_000_000_000},
+            {"k": "kn", "names": ["gemm"]},
+            {"k": "d", "s": 1, "e": 0, "n": 4, "h": "slow", "t0": "now", "t1": 200, "b": []},
+            {"k": "d", "s": 1, "e": 0, "n": 4, "h": 4000, "t0": 100, "t1": 200, "b": []},
+            {"k": "b", "dur": "long", "t": "later"},
+            {"k": "s", "s": {"id": 1}, "t": 1_002_000_000},
+            {"k": "end", "t": "gone", "dispatches": 2, "submissions": 1})
+        rec = parsed(text, "p.jsonl")
+        self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-mlx", "gpu-profile"))
+        self.assertEqual(rec["timeline"][0]["spans"], 1)  # only the well-formed dispatch timed
+        # the untimed dispatch still counts as a dispatch (its kernel, not its ticks)
+        self.assertEqual(rec["meta"]["dispatches"], 2)
+        self.assertEqual(rec["meta"]["period_ns"], 2.0)
 
 
 class ReportV2(unittest.TestCase):
@@ -1141,6 +1682,14 @@ submit_count 12
 kick_count 12
 """
 
+ANE_OVERLAP_STATS = """busy_ns 92345678901
+jobs 18022
+gpu_ane_overlap_pct 62
+host_fence_stall_ms 34100
+transient_ane_bank_mib 96
+prefix_block_granularity 128
+"""
+
 
 class EngineStatsDumps(unittest.TestCase):
     def test_agx_stats_counters_and_gauges(self):
@@ -1213,6 +1762,40 @@ class EngineStatsDumps(unittest.TestCase):
         self.assertEqual(head["prov"], "modeled")
         self.assertEqual(row(rec["attribution"], "kicks")["value"], 12)
 
+    def test_gpu_ane_overlap_counters(self):
+        rec = parsed(ANE_OVERLAP_STATS, "ane_stats")
+        self.assertEqual((rec["kind"], rec["meta"]["engine"]), ("ane-counters", "ane"))
+        overlap = row(rec["attribution"], "GPU/ANE busy overlap in the sampled window")
+        self.assertEqual((overlap["value"], overlap["unit"]), (62, "%"))
+        head = row(rec["headroom"], "GPU/ANE overlap of the sampled window")
+        self.assertEqual((head["value"], head["ceiling"], head["headroom_pct"]), (62, 100.0, 38.0))
+        stall = row(rec["attribution"], "host blocked on engine fences")
+        self.assertEqual((stall["value"], stall["unit"]), (34100, "ms"))
+        self.assertTrue(stall["monotonic"])
+        self.assertEqual(row(rec["attribution"], "transient ANE bank workspace")["value"], 96)
+        self.assertEqual(row(rec["attribution"], "KV prefix block granularity")["value"], 128)
+
+    def test_ane_only_keys_hint_the_engine(self):
+        # A dump with no filename cue and no GPU keys still lands on the ANE
+        # row when it carries an ANE-only counter.
+        rec = parsed("busy_ns 5\njobs 9\ntransient_ane_bank_mib 96\n", "counters.txt")
+        self.assertEqual(rec["meta"]["engine"], "ane")
+        self.assertEqual(row(rec["attribution"], "transient ANE bank workspace")["component"], "ane")
+
+    def test_overlap_pct_out_of_range_flags_and_skips_headroom(self):
+        rec = parsed("busy_ns 5\njobs 9\ngpu_ane_overlap_pct 140\n", "ane_stats")
+        self.assertTrue(any("outside 0-100" in f for f in rec["flags"]))
+        self.assertFalse(any(r["label"] == "GPU/ANE overlap of the sampled window"
+                             for r in rec["headroom"]))
+
+    def test_fence_stall_growth_never_trips_the_diff_gate(self):
+        a = parsed("busy_ns 5\njobs 9\nhost_fence_stall_ms 100\n", "ane_stats")
+        b = parsed("busy_ns 5\njobs 9\nhost_fence_stall_ms 420\n", "ane_stats")
+        d = xray.diff(a, b)
+        stall = next(r for r in d["deltas"] if r["label"] == "host blocked on engine fences")
+        self.assertEqual((stall["direction"], stall["delta"]), ("changed", 320))
+        self.assertIsNone(xray.diff_gate(d))
+
     def test_random_kv_text_not_a_stats_dump(self):
         # no contract key: stays unrecognized
         rec = parsed("foo 1\nbar 2\nbaz 3\nquux 4\n", "notes.txt")
@@ -1239,6 +1822,178 @@ class ShaderDbRadv(unittest.TestCase):
         self.assertIn("12 spilled VGPRs / 2 spilled SGPRs", flags)  # register files stay apart
         compile_labels = [c["label"] for c in rec["compile"]]
         self.assertIn("spill-free shaders", compile_labels)
+
+
+# Format-faithful synthetic RADV_DEBUG=shaders,shaderstats text: the dump header
+# (shader:/source_blake3:/workgroup_size:/num_ssbos:, radv_shader.c) between the
+# optional name line and the stats block. Synthetic values, not a capture.
+RADV_HEADER_SHADERS = """shader: MESA_SHADER_COMPUTE
+source_blake3: {0x8df1c910, 0x1c383d24, 0xf5ae0e79, 0xb49dab3f, 0xf833d80d, 0xf79dd7db, 0x4518f3fd, 0x7f0e9411}
+workgroup_size: 128, 1, 1
+num_ssbos: 9
+*** SHADER STATS ***
+Driver pipeline hash: 1099652667948954836
+SGPRs: 108
+VGPRs: 72
+Spilled SGPRs: 0
+Spilled VGPRs: 4
+Code size: 1860
+LDS size: 13312
+Scratch size: 64
+Subgroups per SIMD: 8
+Combined inputs: 3
+Combined outputs: 2
+Hash: 1245096535
+Instructions: 325
+Copies: 23
+Branches: 9
+Latency: 27142
+Inverse Throughput: 8742
+VMEM Clause: 9
+SMEM Clause: 7
+Pre-Sched SGPRs: 24
+Pre-Sched VGPRs: 46
+VALU: 156
+SALU: 41
+VMEM: 15
+SMEM: 8
+VOPD: 41
+********************
+cs_main:
+*** SHADER STATS ***
+Driver pipeline hash: 0x11a4c0de
+SGPRs: 80
+VGPRs: 44
+Code size: 16840
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 4
+********************
+"""
+
+# Format-faithful synthetic AGX3 shaderdb line (src/util/shader_stats.xml AGX2
+# fields incl. the AGX3-only counters Mesa emits for newer silicon):
+# carriers/cf drains/loop cf drains/staging copies/in-loop copies/native code.
+AGX3_SHADERDB = """CS shader: 1991 instrs, 1810 alu, 1810 fscib, 905 ic, 15216 code size, 199 gprs, 96 uniforms, 0 scratch, 512 threads, 3 loops, 0:0 spills:fills, 88 preamble inst, 1987 native, 41 native ldimm, 17 carriers, 5 cf drains, 2 loop cf drains, 12 staging copies, 6 loop immediates, 9 loop uniform copies, 3 texture operations
+"""
+
+# Format-faithful synthetic GenISA (B60 "Jay" backend) line, per
+# shader_stats.xml GenISA — the occupancy fields INTEL_DEBUG=cs emits.
+JAY_SHADERDB = """CS SIMD32 shader: 1674 instrs, 27088 code size, 287 sends, 4 loops, 39903336 cycles, 9:9 spills:fills, 2048 scratch memory size, 128 grf registers, 128 vrt size, 4294967295 vrt threads, 2 push constant ranges, 64 push constant registers, 32 max dispatch width, 96 max live registers, 49152 workgroup memory size
+"""
+
+
+class ShaderDbRadvHeader(unittest.TestCase):
+    def test_dump_header_does_not_swallow_stats_block(self):
+        # RADV_DEBUG=shaders,shaderstats puts shader:/source_blake3:/
+        # workgroup_size:/num_ssbos: lines between the optional name and the
+        # stats block; the block must still parse and the header must surface.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_HEADER_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["tool"], "shaderdb")
+        self.assertEqual(rec["meta"]["shaders"], 2)
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("compute shader" in lbl and "325" in lbl for lbl in labels), labels)
+        self.assertTrue(any("cs_main" in lbl for lbl in labels), labels)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("workgroup 128, 1, 1", notes)
+        self.assertIn("blake3 0x8df1c910", notes)
+        self.assertIn("9 SSBOs", notes)
+        self.assertIn("3 inputs", notes)
+        self.assertIn("2 outputs", notes)
+        self.assertIn("23 copies", notes)
+        self.assertIn("9 branches", notes)
+        self.assertIn("24 pre-sched SGPRs", notes)
+        self.assertIn("41 VOPD", notes)
+        flags = " ".join(rec["flags"])
+        self.assertIn("4 spilled VGPRs", flags)
+
+    def test_named_only_block_still_parses(self):
+        # The plain shaderstats shape (name line immediately before the open)
+        # must keep working alongside the header form in the same file.
+        rec = None
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "radv.log", RADV_SHADERS)
+            rec = xray.parse(p)
+        self.assertEqual(rec["meta"]["shaders"], 2)
+
+
+class Agx3CounterNotes(unittest.TestCase):
+    def test_agx3_fields_reach_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "agx3.log", AGX3_SHADERDB)
+            rec = xray.parse(p)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        self.assertIn("1991 instrs", rec["attribution"][0]["label"])
+        for want in ("1810 alu", "1810 fscib", "905 ic", "1987 native instrs",
+                     "41 native ldimm", "17 wait carriers", "5 CF drains",
+                     "2 loop CF drains", "12 staging copies", "6 loop immediates",
+                     "9 loop uniform copies", "3 texture ops", "3 loops",
+                     "15216 B code"):
+            self.assertIn(want, notes)
+
+
+class JayGenisaCounterNotes(unittest.TestCase):
+    def test_jay_occupancy_fields_reach_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "jay.log", JAY_SHADERDB)
+            rec = xray.parse(p)
+        notes = " ".join(a["note"] or "" for a in rec["attribution"])
+        for want in ("49152 B workgroup mem", "96 max live regs", "128 B VRT",
+                     "4294967295 vrt threads", "2 push const ranges",
+                     "64 push const regs", "32 max dispatch width",
+                     "27088 B code", "287 sends", "39903336 cycles", "4 loops"):
+            self.assertIn(want, notes)
+class ShaderDbOccupancy(unittest.TestCase):
+    def test_gfx1201_wave32_occupancy(self):
+        # GFX1201 (RDNA4) block: Subgroups per SIMD is the driver's own
+        # per-SIMD wave count — used unclamped against the documented
+        # 16-wave ceiling (ac_gpu_info max_waves_per_simd, GFX10_3+).
+        text = (
+            "cs_gemm:\n*** SHADER STATS ***\n"
+            "SGPRs: 80\nVGPRs: 44\nSpilled SGPRs: 0\nSpilled VGPRs: 0\n"
+            "Code size: 16840\nLDS size: 0\nScratch size: 0\n"
+            "Subgroups per SIMD: 4\n********************\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "radv.log", text))
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 25.0)
+        self.assertIn("worst occupancy", [c["label"] for c in rec["compile"]])
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 4, "wave": 32}})["pct"], 25.0)
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 4}})["pct"], 25.0)
+        # a driver count above the documented ceiling saturates at 100
+        self.assertEqual(xray.occupancy_amd(
+            {"fields": {"max_waves": 32}})["pct"], 100.0)
+
+    def test_rdnawave64_occupancy_register_estimate(self):
+        # no Subgroups per SIMD: radv_get_max_waves register estimate —
+        # min(16, 768 // align(24,8)) = 16 subgroups/SIMD.
+        text = (
+            "vs_main:\n*** SHADER STATS ***\n"
+            "SGPRs: 36\nVGPRs: 24\nSpilled SGPRs: 0\nSpilled VGPRs: 0\n"
+            "Code size: 6400\nLDS size: 0\nScratch size: 0\n"
+            "********************\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "radv.log", text))
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 100.0)
+
+    def test_xe_grf_occupancy_in_meta(self):
+        # 128 GRF/thread fits Xe2 small-GRF mode -> all 8 thread slots.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "xe.log",
+                      "CS SIMD32 shader: 1054 instrs, 12656 code size, "
+                      "33 sends, 1 loops, 46607 cycles, 6:6 spills:fills, "
+                      "1024 scratch memory size, 128 grf registers\n")
+            rec = xray.parse(p)
+        self.assertEqual(rec["meta"]["worst_occupancy_pct"], 100.0)
+        self.assertEqual(rec["meta"]["best_occupancy_pct"], 100.0)
+        # 256 GRF/thread -> large-GRF mode -> 4 of 8 threads
+        self.assertEqual(xray.occupancy_xe({"fields": {"grf": 256}}),
+                         {"warps": 4, "cap": 8, "pct": 50.0})
 
 
 class AgxAluStats(unittest.TestCase):
@@ -1280,6 +2035,38 @@ class AneIslands(unittest.TestCase):
         self.assertIn("diverged", flags)
         self.assertIn("bit-exact", flags)
         self.assertTrue(any(c["unit"] == "calls" for c in rec["compile"]))
+
+
+ONEDISP_LOG = """mlx: some earlier log line
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=512 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=heads inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=32 kv=8 hd=128/128 k_len=513 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+SDPA-ONEDISP refuse=kv_offsets4 inputs=3 dtypes=1/1/1/1 batch=1 q_len=1 heads=8 kv=2 hd=128/128 k_len=4096 sinks=0 lse=0 nonneg=1 s3=1 kv4=1
+"""
+
+
+class OnedispTrace(unittest.TestCase):
+    def test_refusal_census_by_clause(self):
+        rec = parsed(ONEDISP_LOG, "decode-stderr.log")
+        self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-mlx", "onedisp-trace"))
+        self.assertEqual(rec["meta"]["refused_calls"], 3)
+        self.assertEqual(rec["meta"]["reasons"], ["heads", "kv_offsets4"])
+        heads = row(rec["attribution"], "onedisp refusals on clause `heads`")
+        self.assertEqual(heads["value"], 2)
+        self.assertAlmostEqual(heads["share"], 2 / 3, places=3)
+        self.assertIn("k_len=512", heads["note"])
+        total = row(rec["attribution"], "onedisp refused opt-in calls")
+        self.assertEqual(total["value"], 3)
+        self.assertTrue(any("accepted call" in f for f in rec["flags"]))
+
+    def test_no_marker_lines_is_not_this_receipt(self):
+        self.assertIsNone(parsed("plain stderr noise\nno markers here\n", "x.log"))
+
+    def test_malformed_marker_line_is_counted_and_flagged(self):
+        rec = parsed("SDPA-ONEDISP refused to say why\n"
+                     "SDPA-ONEDISP refuse=env inputs=3\n", "x.log")
+        self.assertEqual(rec["meta"]["malformed_lines"], 1)
+        self.assertEqual(rec["meta"]["refused_calls"], 1)
+        self.assertTrue(any("did not parse" in f for f in rec["flags"]))
 
 
 class Cli(unittest.TestCase):
@@ -1598,6 +2385,10 @@ CUDA_LLMPROBE = {
                       "p_value": 0.001, "holm_significant": True},
     "drift": {"ok": True, "violations": []},
     "output_parity": {"all_match": True, "mismatched_prompts": []},
+    "generation_samples": {
+        "baseline": ["The kernel launches on the default stream and the copy overlaps compute."],
+        "candidate": ["The kernel launches on the default stream while the copy overlaps compute."],
+    },
 }
 
 CUDA_PICK = {
@@ -1762,6 +2553,33 @@ class ParseVariantReceipts(unittest.TestCase):
             rec = xray.parse(p)
         self.assertFalse(rec["meta"]["degeneration_ok"])
         self.assertTrue(any("degeneration gate" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_fails_closed_on_short_output(self):
+        d = dict(
+            CUDA_LLMPROBE,
+            generation_samples={"baseline": ["ok"], "candidate": ["   "]},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("no output long enough" in f for f in rec["flags"]))
+        self.assertTrue(any("not trustworthy" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_fails_closed_without_samples(self):
+        d = {k: v for k, v in CUDA_LLMPROBE.items() if k != "generation_samples"}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", d)
+            rec = xray.parse(p)
+        self.assertFalse(rec["meta"]["degeneration_ok"])
+        self.assertTrue(any("no output long enough" in f for f in rec["flags"]))
+
+    def test_llmprobe_degeneration_gate_passes_clean_completions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "llmprobe.json", CUDA_LLMPROBE)
+            rec = xray.parse(p)
+        self.assertTrue(rec["meta"]["degeneration_ok"])
+        self.assertFalse(any("degeneration gate" in f for f in rec["flags"]))
 
     def test_llmprobe_dally_tax_attribution(self):
         d = dict(
@@ -2378,6 +3196,56 @@ class V03Diagnostics(unittest.TestCase):
             rec = xray.parse(p)
         comp = {c["label"]: c["value"] for c in rec["compile"]}
         self.assertEqual(comp["optimal miss split q*"], 0.0)
+    def test_bw_gives_no_rate_for_a_probe_without_usable_numbers(self):
+        # text bytes printed a measured 0 GB/s, and negative ones a negative rate, crossover and split
+        for label, probe in (("bytes as text", {"bytes": "2147483648", "seconds": 2.0}),
+                             ("negative bytes", {"bytes": -2147483648, "seconds": 2.0}),
+                             ("negative seconds", {"bytes": 2147483648, "seconds": -2.0}),
+                             ("no bytes", {"seconds": 2.0}), ("probe as text", "2.0 s")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, dma_probe=probe)))
+                self.assertEqual([a["label"] for a in rec["attribution"]], ["host GEMV rate", "overlap wall"])
+                self.assertEqual(rec["compile"], [])
+                self.assertIn("dma_probe", " ".join(rec["flags"]))
+
+    def test_bw_other_malformed_fields_do_not_sink_the_receipt(self):
+        for label, change, overlap in (("overlap seconds as text", {"overlap": {"seconds": "5.0"}}, False),
+                                       ("overlap as a list", {"overlap": [5.0]}, False),
+                                       ("overlap seconds as a flag", {"overlap": {"seconds": True}}, False),
+                                       ("negative overlap", {"overlap": {"seconds": -5.0}}, False),
+                                       ("miss bytes as text", {"miss_bytes": "4096"}, True),
+                                       ("negative miss bytes", {"miss_bytes": -4096}, True)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, **change)))
+                rows = {a["label"]: a["value"] for a in rec["attribution"]}
+                self.assertAlmostEqual(rows["PCIe DMA rate"], 1.073742, places=5)
+                self.assertEqual("overlap wall" in rows, overlap)
+                comp = {c["label"]: c["value"] for c in rec["compile"]}
+                # without a usable miss_bytes the pool size comes from the GEMV probe's cache_bytes, as before
+                self.assertAlmostEqual(comp["crossover cache size"], 9.53674e-07, places=9)
+
+    def test_bw_miss_ratio_outside_a_share_gives_no_split(self):
+        for m in (-1, 5, "0.5", True):
+            with self.subTest(m=m), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "bw.json", dict(BW_PROFILE, miss_ratio_m=m)))
+                self.assertNotIn("optimal miss split q*", [c["label"] for c in rec["compile"]])
+                self.assertIn("miss_ratio_m", " ".join(rec["flags"]))
+
+    def test_cpu_xray_stream_bandwidth_must_be_a_number_above_zero(self):
+        # most of these printed as a measured bandwidth ("True GB/s", "-3 GB/s", "nan GB/s"), and 0 was dropped silently
+        for bad in ("120.5", -3, True, [120.5], 0, 0.0, False, "", []):
+            doc = dict(CPU_XRAY, memory_probe=dict(CPU_XRAY["memory_probe"], stream_read_gbs=bad))
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", doc))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertIn("stream_read_gbs", " ".join(rec["flags"]))
+
+    def test_cpu_xray_without_a_stream_bandwidth_has_no_flag_for_it(self):
+        for probe in ({}, {"stream_read_gbs": None}, None):
+            with self.subTest(probe=probe), tempfile.TemporaryDirectory() as tmp:
+                rec = xray.parse(write(tmp, "cpu.json", dict(CPU_XRAY, memory_probe=probe)))
+                self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+                self.assertNotIn("stream_read_gbs", " ".join(rec["flags"]))
 
     def test_v03_schemas_reach_report_and_markdown(self):
         with tempfile.TemporaryDirectory() as tmp:

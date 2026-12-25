@@ -1,0 +1,12 @@
+{
+  "name": "NVIDIA GeForce RTX 3090",
+  "vendor": "nvidia",
+  "tensor_gemm_dtype": "fp32",
+  "F": 23.385e12,
+  "BW": 895e9,
+  "prov": "replay",
+  "calibration": "CUDA 13.3 cuBLAS FP32 4096-cubed matmul and CUB reduction of 256M float32 values.",
+  "sources": [
+    "https://github.com/Cro22/mojo-cuda-ampere/tree/e16c021151ba23dc71115bdadfae37a38eeb88a6"
+  ]
+}

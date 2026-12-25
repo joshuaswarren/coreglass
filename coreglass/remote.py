@@ -66,8 +66,11 @@ def load_hosts():
     shows an empty host list. It probes this machine in place: no ssh, no
     password prompts, gpu_lock under /tmp."""
     if HOSTS_FILE.exists():
-        hosts = {name: {"name": name, **cfg}
-                 for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}
+        try:
+            hosts = {name: {"name": name, **cfg}
+                     for name, cfg in tomllib.loads(HOSTS_FILE.read_text()).items()}
+        except (ValueError, TypeError) as e:  # not TOML, or a value where a [target] table belongs
+            raise SystemExit(f"{HOSTS_FILE}: {e}") from e
     else:
         hosts = {}
     if not any(h.get("ssh") == "local" for h in hosts.values()):
@@ -123,7 +126,11 @@ if not model and platform.system() == "Darwin":
     except (OSError, subprocess.SubprocessError):
         pass
 SYS = os.environ.get("COREGLASS_SYSFS", "/sys")  # test override; production always /sys
-ICD = os.environ.get("COREGLASS_VK_ICD_DIR", "/usr/share/vulkan/icd.d")
+ICDS = [os.environ.get("COREGLASS_VK_ICD_DIR", "/usr/share/vulkan/icd.d")]
+if platform.system() == "Darwin" and "COREGLASS_VK_ICD_DIR" not in os.environ:  # MoltenVK: Homebrew, then the SDK
+    ICDS = [d + "/vulkan/icd.d" for d in ("/opt/homebrew/etc", "/opt/homebrew/share", "/usr/local/etc",
+                                          "/usr/local/share", os.path.expanduser("~/.local/share"))]
+icd_files = [p for d in ICDS for p in glob.glob(d + "/*.json")]
 stats = {name: any(os.access(p, os.R_OK) for p in glob.glob(pat)) for name, pat in
          (("agx_stats", SYS + "/class/drm/card*/device/agx_stats"),
           ("ane_stats", SYS + "/class/accel/accel*/device/ane_stats"))}
@@ -150,27 +157,30 @@ def honeykrisp(icd):
     except OSError:
         return False
 stats["vulkan:honeykrisp"] = ("honeykrisp" in os.environ.get("VK_ICD_FILENAMES", "")
-                             or any(honeykrisp(p) for p in glob.glob(ICD + "/*.json")))
+                             or any(honeykrisp(p) for p in icd_files))
 stats["vulkaninfo"] = bool(shutil.which("vulkaninfo"))
+chip = ""
 if platform.system() == "Darwin":
-    try:
-        io_out = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
-                                capture_output=True, text=True, timeout=5).stdout
-        stats["metal-gpu"] = "PerformanceStatistics" in io_out
-    except (OSError, subprocess.SubprocessError):
-        stats["metal-gpu"] = False
+    def ask(*cmd):  # a missing or hanging tool reads as an empty answer
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    stats["metal-gpu"] = "PerformanceStatistics" in ask("ioreg", "-r", "-d", "1", "-c", "IOAccelerator")
+    stats["macos-ane"] = "H11ANEIn" in ask("ioreg", "-r", "-d", "1", "-c", "H11ANEIn")
+    chip = ask("sysctl", "-n", "machdep.cpu.brand_string")
 accel = sorted({os.path.basename(os.path.realpath(p)) for p in glob.glob(SYS + "/class/accel/accel*/device/driver")})
 modules = sorted(ln.split()[0] for ln in open("/proc/modules")) if os.path.exists("/proc/modules") else []
 # what `coreglass doctor` maps to profiling backends: ICD files, profiler tools (ssh sessions often lack the
 # user's PATH additions), and read-write access to an accel node
-icds = sorted({os.path.basename(p) for p in glob.glob(ICD + "/*.json")}
+icds = sorted({os.path.basename(p) for p in icd_files}
               | {os.path.basename(p) for p in os.environ.get("VK_ICD_FILENAMES", "").split(":") if p})
 path = os.pathsep.join([os.environ.get("PATH", ""), os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"),
                         "/opt/homebrew/bin", "/usr/local/bin", "/usr/local/cuda/bin"])
 tools = [t for t in ("cuda-xray", "nsys", "ncu", "metal-xray", "cpu-xray", "perf", "ane-run", "ane-session")
          if shutil.which(t, path=path)]
 accel_rw = any(os.access(p, os.R_OK | os.W_OK) for p in glob.glob("/dev/accel/accel*"))
-print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "model": model,
+print(json.dumps({"hostname": platform.node(), "arch": platform.machine(), "model": model, "chip": chip,
                   "kernel": platform.release(), "python": platform.python_version(),
                   "load1": os.getloadavg()[0], "gpu_lock_held": held(lock), "busy": busy[:3],
                   "mlx_python": bool(mlx) and os.access(mlx, os.X_OK), "stats": [k for k, v in stats.items() if v],
@@ -610,15 +620,32 @@ def _commit():
         return "unknown"
 
 
+def _records(capture):
+    """The records of a capture. A file that is not one ends with the reason."""
+    name = Path(capture).name
+    try:
+        lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
+    except OSError as e:
+        raise SystemExit(f"{name}: {e.strerror}") from None
+    except ValueError:
+        raise SystemExit(f"{name}: not a capture, or a damaged one: a line is no JSON") from None
+    lines = [m for m in lines if isinstance(m, dict)]
+    if not any(isinstance(m.get("meta"), dict) for m in lines):
+        raise SystemExit(f"{name}: not a capture: no meta line")
+    return lines
+
+
 def phases(capture):
     """Per-phase means of a capture: the idle baseline, then each step of its .run.json (or each mark span),
     plus each step's workload result with derived energy, bandwidth, and host cost per token.
 
     This is the mechanical check for the producer acceptance items in docs/DESIGN.md.
     """
-    lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
+    lines = _records(capture)
     meta = next(m["meta"] for m in lines if "meta" in m)
     samples = [m for m in lines if "cpu" in m]
+    if not samples:
+        raise SystemExit(f"{Path(capture).name}: no samples, the recording ended before the first one")
     tokens = {m["tokens"]["label"]: m["tokens"]["t"] for m in lines if "tokens" in m}
     manifest = Path(capture).with_suffix(".run.json")
     steps = json.loads(manifest.read_text())["steps"] if manifest.exists() else []
@@ -653,7 +680,7 @@ def phases(capture):
         for e in meta.get("engines", []):
             row[f"{e}_busy"] = mean([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in ss])
             row[f"{e}_jobs_s"] = mean([s.get("eng", {}).get(e, {}).get("jobs_s", 0.0) for s in ss])
-        if "gpu" not in meta.get("engines", []) and meta.get("gpus"):
+        if not any(e.startswith("gpu") for e in meta.get("engines", [])) and meta.get("gpus"):
             gvals = [max((s["gpu"][g]["busy_pct"] / 100 for g in meta["gpus"]
                           if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None), default=None) for s in ss]
             row["gpu_busy"] = mean(gvals)

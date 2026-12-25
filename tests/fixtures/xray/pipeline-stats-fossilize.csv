@@ -1,0 +1,4 @@
+Database,Pipeline type,Pipeline hash,PSO wall duration (ns),PSO duration (ns),Stage duration (ns),Executable name,Subgroup size,Driver pipeline hash,SGPRs,VGPRs,Spilled SGPRs,Spilled VGPRs,Code size,LDS size,Scratch size,Subgroups per SIMD,Hash,Instructions,Copies,Branches,Latency,Inverse Throughput,VMEM Clause,SMEM Clause,Pre-Sched SGPRs,Pre-Sched VGPRs
+shaders.foz,ComputePipeline,0000000000000001,0,0,0,Compute Shader,64,0x76680c1398f54538,128,16,0,0,2204,0,0,32,2964379355,446,13,2,2450,748,6,12,26,9
+shaders.foz,ComputePipeline,0000000000000002,0,0,0,Compute Shader,64,0x919295e79a05d17b,128,24,0,0,30232,512,0,32,2017978016,6390,1561,767,3863,16165,118,568,59,23
+shaders.foz,ComputePipeline,0000000000000003,0,0,0,Compute Shader,64,0x811c3909d3474bc7,128,8,0,0,776,4096,0,32,1623168341,163,20,8,3447,237,3,4,20,6
