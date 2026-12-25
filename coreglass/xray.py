@@ -224,7 +224,13 @@ def _src(path):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A number we can judge: real, not bool, finite, and inside the float range.
+    A JSON whole number past the float range would raise OverflowError inside
+    math.isfinite (and again at the first division), so it is refused here."""
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _us_to_ms(us):
@@ -839,6 +845,7 @@ def _sushi_timeline(records, bad, path):
     dispatches = 0
     counter_meta = 0
     dropped = 0
+    badrec = 0
     capped = {}
     for r in records:
         if "ts_ns" not in r or not r.get("event"):
@@ -849,6 +856,7 @@ def _sushi_timeline(records, bad, path):
         # a record whose declared numbers are not numbers skips like a torn
         # line — it must not forfeit the whole trace to "parser failed"
         if not _finite(r["ts_ns"]) or (dur is not None and not _finite(dur)):
+            badrec += 1
             continue
         spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
                       int(dur or 0)))
@@ -885,6 +893,8 @@ def _sushi_timeline(records, bad, path):
         out["flags"].append(f"{dropped} dispatch counter records dropped: per-kernel totals undercount")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if badrec:
+        out["flags"].append(f"{badrec} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -892,6 +902,7 @@ def _chrome_trace(events, path):
     """Chrome / Perfetto Trace Event JSON: complete (X) spans and begin/end (B/E) pairs, in microseconds. A track
     is the event's process name, else its category, else its pid."""
     procs, raw, stack = {}, [], {}
+    dropped_begins, malformed = {}, 0
     for e in events:
         if not isinstance(e, dict):
             continue
@@ -901,20 +912,36 @@ def _chrome_trace(events, path):
         if ph == "M" and e.get("name") == "process_name":
             args = e.get("args")
             procs[key[0]] = args.get("name") if isinstance(args, dict) else None
-        elif ph == "X" and _finite(e.get("ts")):
-            raw.append((e, e["ts"], e["dur"] if _finite(e.get("dur")) else 0))
-        elif ph == "B" and _finite(e.get("ts")):
-            stack.setdefault(key, []).append(e)
-        elif ph == "E" and stack.get(key):
-            begin = stack[key].pop()
+        elif ph == "X":
             if _finite(e.get("ts")):
-                raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+                raw.append((e, e["ts"], e["dur"] if _finite(e.get("dur")) else 0))
+            else:
+                malformed += 1
+        elif ph == "B":
+            if _finite(e.get("ts")):
+                stack.setdefault(key, []).append(e)
+            else:
+                # a begin we could not time: its end closes that lost level,
+                # so an outer span keeps its own end instead of inheriting it
+                dropped_begins[key] = dropped_begins.get(key, 0) + 1
+                malformed += 1
+        elif ph == "E":
+            if dropped_begins.get(key):
+                dropped_begins[key] -= 1
+            elif stack.get(key):
+                begin = stack[key].pop()
+                if _finite(e.get("ts")):
+                    raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+                else:
+                    malformed += 1
     spans = [(str(procs.get(repr(e.get("pid"))) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
               ts * 1e3, dur * 1e3) for e, ts, dur in raw]
     out = _spans_record("chrome-trace", "trace-events", _src(path), spans)
     unclosed = sum(len(v) for v in stack.values())
     if unclosed:
         out["flags"].append(f"{unclosed} begin events without an end: those spans are not counted")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
