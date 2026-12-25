@@ -58,6 +58,13 @@ def _largest_context(spare, per_token, windows):
     """Tokens whose KV cache fits in ``spare`` bytes, or None if all windows fit and no bank keeps growing."""
     if spare < 0:
         return 0
+    # Past the largest window every bank is capped: the KV bytes stop growing, so a
+    # spare that covers all banks at their full windows means the context is unbounded.
+    # The loop below cannot express this (its per-token rate starts at the base and
+    # only accumulates, so the None branch inside is unreachable) and used to report
+    # a finite token cap derived from a growth rate the banks no longer have.
+    if windows and spare >= sum(w["bytes_per_token"] * w["window"] for w in windows):
+        return None
     for b in sorted(windows, key=lambda b: b["window"], reverse=True):
         extra = spare - sum(w["bytes_per_token"] * w["window"] for w in windows)
         if not per_token:
