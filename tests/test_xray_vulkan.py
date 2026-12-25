@@ -83,6 +83,8 @@ class VulkanTrace(unittest.TestCase):
             rec = xray.parse(write(tmp, "vk.json", {**VULKAN_TRACE, "spans": spans}))
         tracks = {t["track"]: t for t in rec["timeline"]}
         self.assertEqual(tracks["gpu"]["spans"], 3)  # the well-formed gpu spans still landed
+        # w71 round 2: the dropped spans must be named, not silent
+        self.assertEqual(rec["flags"], ["2 record(s) skipped: a declared time was not a number"])
 
 
 class VulkanCompileStats(unittest.TestCase):
@@ -115,6 +117,8 @@ class VulkanCompileStats(unittest.TestCase):
             rec = xray.parse(write(tmp, "vkc.json", {**VULKAN_COMPILE, "pipelines": rows}))
         self.assertEqual(rec["meta"]["pipelines"], 5)
         self.assertEqual(rec["meta"]["total_compile_ms"], 47.2)  # the stray row adds nothing
+        # w71 round 2: the zero-counted row is named in the flags
+        self.assertEqual(rec["flags"], ["1 pipeline row(s) with an unreadable compile_ms counted as 0"])
 
 
 class UnifiedDispatch(unittest.TestCase):

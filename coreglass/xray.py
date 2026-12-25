@@ -902,7 +902,7 @@ def _chrome_trace(events, path):
     """Chrome / Perfetto Trace Event JSON: complete (X) spans and begin/end (B/E) pairs, in microseconds. A track
     is the event's process name, else its category, else its pid."""
     procs, raw, stack = {}, [], {}
-    dropped_begins, malformed = {}, 0
+    malformed = 0
     for e in events:
         if not isinstance(e, dict):
             continue
@@ -918,19 +918,17 @@ def _chrome_trace(events, path):
             else:
                 malformed += 1
         elif ph == "B":
-            if _finite(e.get("ts")):
-                stack.setdefault(key, []).append(e)
-            else:
-                # a begin we could not time: its end closes that lost level,
-                # so an outer span keeps its own end instead of inheriting it
-                dropped_begins[key] = dropped_begins.get(key, 0) + 1
+            # a begin we could not time still holds its level on the stack
+            # (None): its own E must close that level, not the span beneath it
+            stack.setdefault(key, []).append(e if _finite(e.get("ts")) else None)
+            if not _finite(e.get("ts")):
                 malformed += 1
         elif ph == "E":
-            if dropped_begins.get(key):
-                dropped_begins[key] -= 1
-            elif stack.get(key):
+            if stack.get(key):
                 begin = stack[key].pop()
-                if _finite(e.get("ts")):
+                if begin is None:
+                    pass  # a dropped begin's own end: the pair is gone
+                elif _finite(e.get("ts")):
                     raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
                 else:
                     malformed += 1
@@ -954,15 +952,20 @@ def _vulkan_trace(d, path):
     Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
     src = _src(path)
     spans = []
+    malformed = 0
     for s in _dicts(d.get("spans")):
         if "ts_ns" in s and "dur_ns" in s and _finite(s["ts_ns"]) and _finite(s["dur_ns"]):
             spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
                           int(s["ts_ns"]), int(s["dur_ns"])))
+        else:
+            malformed += 1
     out = _spans_record("vulkan", "timeline", src, spans)
     out["meta"] = {"device": d.get("device"), "layer": d.get("layer"), "api_version": d.get("api_version")}
     drops = d.get("dropped_spans")
     if drops:
         out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -1000,6 +1003,9 @@ def _vulkan_compile(d, path):
                                      prov="modeled", note="share of pipeline compiles served from the cache"))
     else:
         out["flags"].append("no pipeline rows in the receipt")
+    bad_ms = sum(1 for p in rows if not _finite(p.get("compile_ms")))
+    if bad_ms:
+        out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
     out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
                    "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
     return out

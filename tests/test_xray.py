@@ -1317,6 +1317,21 @@ class Malformed(unittest.TestCase):
         # still landed, and the two dropped records are named
         self.assertEqual(rec["flags"], ["2 record(s) skipped: a declared time was not a number"])
 
+    def test_chrome_trace_a_bad_outer_begin_keeps_the_inner_end(self):
+        # w71 round 2: an outer B with a bad ts used to drop the FIRST E that
+        # came (the counter had no position), so the inner span closed on the
+        # outer's end and read 8 ms instead of 3. The bad B now holds its
+        # level on the stack and its own E drops the pair.
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "outer", "ts": "bad"},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "inner", "ts": 2.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 5.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 10.0}]}, "trace.json")
+        track = rec["timeline"][0]
+        self.assertEqual((track["spans"], track["busy_ms"]), (1, 0.003))
+        self.assertEqual(row(rec["attribution"], "inner")["value"], 0.003)
+        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+
     def test_chrome_trace_a_bad_begin_does_not_steal_the_outer_end(self):
         # w71: an outer span 0-10 with an inner 2-5 whose B has a bad ts used to
         # report 5 ms for the outer span, because the inner E closed it
