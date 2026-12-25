@@ -110,5 +110,25 @@ class LiveIrqAverage(unittest.TestCase):
         self.assertEqual(self.sirq(10, [100] * 12 + [0] * 5), 50.0)
 
 
+class SessionKnobs(unittest.TestCase):
+    """`--hz` and `--speed` were raw floats: `live --hz 0` sent `--hz 0` to the sampler, which divides
+    `1 / hz` in its tick loop (ZeroDivisionError on the target), and `live --speed 0` crashed the replay
+    thread on `(t - prev) / speed`. Both are refused before a stream starts now."""
+
+    def test_hz_must_be_a_positive_finite_number(self):
+        for bad in (0, -2.5, float("nan"), float("inf"), "10"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                live.Session("local", hz=bad)
+
+    def test_speed_must_be_a_positive_finite_number(self):
+        for bad in (0.0, -1.0, float("nan"), float("inf"), "fast"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                live.Session("local", replay="cap.jsonl", speed=bad)
+
+    def test_valid_knobs_build_a_session(self):
+        s = live.Session("local", hz=2, replay="cap.jsonl", speed=4.0)
+        self.assertEqual((s.hz, s.speed), (2, 4.0))
+
+
 if __name__ == "__main__":
     unittest.main()
