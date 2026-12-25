@@ -383,6 +383,27 @@ def test_an_offset_listed_twice_is_forbidden_for_the_ops_of_both_entries(tmp_pat
         assert [v["detail"] for v in report["violations"]] == [f"accesses[0]: a {op} of engine + 0x1010000"]
 
 
+def test_a_decimal_text_number_with_a_leading_zero_is_read(tmp_path):
+    # int("010", 0) raised: base 0 takes Python's literal syntax, where a decimal
+    # may not start with 0 — though the number text the spec accepts allows it.
+    assert spec_check._address("010") == 10
+    assert spec_check._address("007") == 7
+    assert spec_check._address("0x010") == 16
+    report = judged(tmp_path, {"invariant": "ANE-ENGINE-READ-GATE", "words": ["010"] + [ON] * 7})
+    assert [v["detail"] for v in report["violations"]] == ["words[0] (010): the field is 0x0, not 0xf"]
+
+
+def test_a_leading_zero_decimal_offset_is_in_the_pack_and_judged(tmp_path):
+    def dec(inv):
+        inv["offsets"][0]["offset"] = "010"
+
+    folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", dec)
+    assert spec_check.check(folder)["invariants"] == 24  # the offset reads as the decimal 10
+    report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS",
+                               "accesses": [{"offset": 10, "op": "read"}]}, specs=folder)
+    assert [v["detail"] for v in report["violations"]] == ["accesses[0]: a read of engine + 0xa"]
+
+
 def test_the_count_of_a_pack_is_of_the_invariants_that_were_accepted(tmp_path):
     report = spec_check.check(changed(tmp_path, "gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason")))
     assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
