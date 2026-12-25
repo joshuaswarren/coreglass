@@ -374,6 +374,46 @@ class TestAsyncRlPaperMath(unittest.TestCase):
         with self.assertRaisesRegex(balance.BalanceError, "missing required key 'steps'"):
             balance.profile({}, rollout_concurrency=1, batch_groups=1, queue_depth=0)
 
+    def test_non_object_step_entries_fail_closed_not_typeerror(self):
+        for bad_step in (None, 123, True, "train_step", ["train_step", "rollout_step"]):
+            with self.subTest(bad_step=bad_step):
+                with self.assertRaisesRegex(balance.BalanceError, r"steps\[0\] must be a JSON object"):
+                    balance.profile([bad_step], rollout_concurrency=1,
+                                    batch_groups=1, queue_depth=0)
+        with self.assertRaisesRegex(balance.BalanceError, r"steps\[1\] must be a JSON object"):
+            balance.profile([{"train_step": 1.0, "rollout_step": 1.0}, None],
+                            rollout_concurrency=1, batch_groups=1, queue_depth=0)
+
+        tmp_path = self.tmp()
+        for name, bad_steps in (("null_step.json", [None]),
+                                ("list_step.json", [["train_step", "rollout_step"]])):
+            with self.subTest(cli=name):
+                path = tmp_path / name
+                path.write_text(json.dumps({"steps": bad_steps}))
+                out = subprocess.run(
+                    [sys.executable, "-m", "coreglass.async_rl_balance", str(path),
+                     "--rollout-concurrency", "1", "--batch-groups", "1",
+                     "--queue-depth", "0"],
+                    capture_output=True, text=True, cwd=str(ROOT), check=False)
+                assert out.returncode == 2
+                assert out.stdout == ""
+                payload = json.loads(out.stderr)
+                assert payload["schema"] == balance.SCHEMA
+                assert "steps[0] must be a JSON object" in payload["error"]
+                assert "TypeError" not in out.stderr and "Traceback" not in out.stderr
+
+    def test_max_staleness_refuses_bools_floats_and_nonfinite(self):
+        steps = self._steps(1)
+        for bad in (True, False, 0, -3, 12.9, 12.0, float("nan"),
+                    float("inf"), float("-inf"), None, "12"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(balance.BalanceError, "max_staleness must be an integer >= 1"):
+                    balance.profile(steps, rollout_concurrency=1, batch_groups=1,
+                                    queue_depth=0, max_staleness=bad)
+        report = balance.profile(steps, rollout_concurrency=2, batch_groups=1,
+                                 queue_depth=0, max_staleness=1)
+        assert [f["rule"] for f in report["findings"]] == [balance.RULE_OVER_STALE]
+
     def test_mean_remains_finite_when_sum_would_overflow(self):
         steps = [{"train_step": 1e308, "rollout_step": 1.0},
                  {"train_step": 1.0, "rollout_step": 1.6e308}]
