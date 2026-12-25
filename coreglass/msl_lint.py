@@ -27,7 +27,7 @@ only: pointers into an array, calls that take one, and indices read from buffers
 import re
 from functools import lru_cache
 from itertools import combinations, product
-from math import prod
+from math import fmod, prod
 from pathlib import Path
 
 SCHEMA = "coreglass/msl-lint/v1"
@@ -327,8 +327,8 @@ class _Expr:
         while (op := self._peek()) in _BINARY and _BINARY[op] >= level:
             self._next()
             right = self._binary(_BINARY[op] + 1)
-            if op in ("/", "-"):
-                left = f"{'_div' if op == '/' else '_sub'}({left}, {right})"
+            if op in ("/", "-", "%"):
+                left = f"{'_div' if op == '/' else '_mod' if op == '%' else '_sub'}({left}, {right})"
             else:
                 left = f"({left} {_PY.get(op, op)} {right})"
         return left
@@ -402,9 +402,18 @@ def _number(tok):
 
 
 def _div(a, b):
+    """C division truncates toward zero; Python's // floors, and they differ on negative operands."""
     if isinstance(a, float) or isinstance(b, float):
         return a / b
-    return a // b
+    q = a // b
+    return q + 1 if a % b and (a < 0) != (b < 0) else q
+
+
+def _mod(a, b):
+    """C remainder takes the sign of the dividend; Python's % takes the sign of the divisor."""
+    if isinstance(a, float) or isinstance(b, float):
+        return fmod(a, b)
+    return a - _div(a, b) * b
 
 
 def _minus(a, b):
@@ -428,7 +437,8 @@ def _compile(src, names, minus=_sub):
 
 @lru_cache(maxsize=1 << 16)
 def _compiled(src, names, minus):
-    return eval(f"lambda {', '.join(names)}: {src}", {"_div": _div, "_sub": minus, "min": min, "max": max})
+    return eval(f"lambda {', '.join(names)}: {src}",
+                {"_div": _div, "_mod": _mod, "_sub": minus, "min": min, "max": max})
 
 
 def _constant(src):
@@ -945,6 +955,10 @@ class _Walker:
             return None, None, True
         at = words.index("=")
         name = words[at - 1]
+        # A signed counter may go below zero and the test decides the last iteration; an unsigned one wraps,
+        # which the model does not follow, so the walk stops there.
+        unsigned = any(w in ("uchar", "ushort", "uint", "ulong", "size_t", "unsigned",
+                             "uint8_t", "uint16_t", "uint32_t", "uint64_t") for w in words[:at - 1])
         try:
             start = self._source(_split(init[at + 1:])[0])
             if name not in [t for t, _ in cond]:
@@ -971,7 +985,7 @@ class _Walker:
                 if len(values) > _MAX_LOOP:
                     return name, None, True
                 value = advance(value, *fixed.values())
-                if value < 0:
+                if unsigned and value < 0:
                     break
         except ArithmeticError:
             return name, None, True
