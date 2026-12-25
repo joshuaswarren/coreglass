@@ -255,3 +255,21 @@ class Traffic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChangeRange(unittest.TestCase):
+    def test_a_change_past_the_float_range_is_refused_by_name(self):
+        # a whole number past float conversion raises OverflowError inside the
+        # engine sum, not a named answer; the intake refuses it instead
+        for change in (10 ** 400, -(10 ** 400), 2 ** 53, -(2 ** 53)):
+            with self.assertRaises(ValueError) as seen:
+                ane_energy.check({"schema": ane_energy.SCHEMA, "chip": "m6", "macos": "26.2",
+                                  "euid": 501, "seconds": 1.0,
+                                  "channels": [{"name": "ANE", "unit": "mJ", "change": change}]})
+            self.assertIn("past the float range", str(seen.exception))
+
+    def test_the_largest_legal_change_is_accepted_and_converts_exactly(self):
+        report = ane_energy.check({"schema": ane_energy.SCHEMA, "chip": "m6", "macos": "26.2",
+                                   "euid": 501, "seconds": 1.0,
+                                   "channels": [{"name": "ANE", "unit": "mJ", "change": 2 ** 53 - 1}]})
+        self.assertEqual(report["engines"]["ane"]["joules"], (2 ** 53 - 1) * 1e-3)

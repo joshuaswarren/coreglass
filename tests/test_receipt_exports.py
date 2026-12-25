@@ -29,7 +29,7 @@ import test_repeatability as tre
 import test_tco_diff as ttd
 import test_train_health as tth
 from test_model_stats import make_gguf
-from test_receipt_endings import ODD, changed, no_constant, places
+from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
 
 from coreglass import __main__ as cli
 from coreglass import ane_binary_point, app_tools, fused_pass, requant_audit
@@ -75,6 +75,7 @@ FILES = {
                                           "nll_by_loop": {"1": 3.0, "2": 2.5}},
                             "prompt_tokens": 512},
     "race.json": RACE,
+    "mas.json": RECEIPTS["mas-fault"],
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
     "forge.json": tfp.M2_MAX,
@@ -113,6 +114,7 @@ RUNS = (
     ("train-health", {"path": "train.json"}, 0),
     ("spc", {"path": "series.json", "--baseline": "8"}, 0),
     ("abab", {"--samples": "race.json"}, 0),
+    ("mas-fault", {"path": "mas.json"}, 0),
     ("race-audit", {"paths": ["race.json"], "--flip-budget": "0.5"}, 0),
     ("abba-stats", {"--trials": "9", "--sigma": "1", "--advantage": "9", "--alpha": "0.1"}, 0),
     ("budget-cdf", {"path": "attempts.json"}, 0),

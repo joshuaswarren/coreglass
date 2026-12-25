@@ -1292,3 +1292,32 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberPastTheFloatRange(unittest.TestCase):
+    def test_a_whole_number_past_the_float_range_is_not_a_number(self):
+        self.assertIsNone(ra._number(10 ** 400))
+        self.assertIsNone(ra._number(-10 ** 400))
+
+    def test_a_finite_number_is_kept(self):
+        self.assertEqual(ra._number(4), 4)
+        self.assertEqual(ra._number(3.5), 3.5)
+
+    def test_a_bool_and_a_non_number_are_not_numbers(self):
+        for value in (True, "4", None, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.assertIsNone(ra._number(value))
+
+    def test_a_label_past_the_float_range_leaves_the_audit_unlabelled(self):
+        with TemporaryDirectory() as tmp:
+            root = exl3_model(Path(tmp), exl3_layers(4), bits=4.0, head_bits=6)
+            doc = json.loads((root / "quantization_config.json").read_text())
+            doc["bits"] = 10 ** 400
+            doc["head_bits"] = 10 ** 400
+            doc["tensor_storage"]["model.layers.0.self_attn.q_proj"]["bits_per_weight"] = 10 ** 400
+            (root / "quantization_config.json").write_text(json.dumps(doc))
+            report = ra.inspect(root)
+            self.assertEqual(report["findings"], [])
+            self.assertTrue(report["ok"])
+            self.assertIsNone(report["exl3"]["bits_label"])
+            self.assertIsNone(report["exl3"]["head_bits_label"])
