@@ -57,6 +57,23 @@ class ParseTest(unittest.TestCase):
         code, _ = run_cli(doc([{"offered": 3, "accepted": 4, "verify_ms": 10}]))
         self.assertEqual(code, 2)
 
+    def test_committed_stays_inside_what_one_round_emits(self):
+        # A round commits at least the drafts it accepted and at most its
+        # offered drafts plus the anchor token — a committed outside that is a
+        # fabricated count, and an inflated one would let a losing band claim
+        # the win this report exists to check.
+        entry = {"offered": 4, "accepted": 2, "draft_ms": 1, "verify_ms": 10}
+        for committed in (1, 9):
+            with self.subTest(committed=committed):
+                code, _ = run_cli(doc([{**entry, "committed": committed}]))
+                self.assertEqual(code, 2)
+                with self.assertRaisesRegex(spec_tau.SpecTauError, "committed"):
+                    inspect(doc([{**entry, "committed": committed}]))
+        # the legal overrides — the accepted drafts alone, and drafts + anchor — still pass
+        for committed in (2, 3):
+            report = inspect(doc([{**entry, "committed": committed}]))
+            self.assertEqual(report["pooled"]["committed"], committed)
+
     def test_rounds_must_be_nonempty(self):
         for bad in ({}, {"rounds": []}, {"rounds": "many"}):
             with self.subTest(bad=bad):
