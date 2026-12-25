@@ -123,7 +123,13 @@ def _exact(text):
     """A number written as a hexadecimal float, which has no rounding of its own."""
     if not isinstance(text, str) or not re.fullmatch(r"-?0x[0-9a-f]+(\.[0-9a-f]+)?p[+-]?\d+", text.lower()):
         return None
-    return float.fromhex(text)
+    try:
+        return float.fromhex(text)
+    except OverflowError:
+        # too large for a Python float, but still a number — an infinity, as
+        # _stored gives a too-large input; without this the file errors out
+        # of the check instead of being judged
+        return -math.inf if text.startswith("-") else math.inf
 
 
 def _values(obs, names):
