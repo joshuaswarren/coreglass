@@ -236,14 +236,14 @@ class LoopTest(unittest.TestCase):
         body = f"""threadgroup float s[4]; s[tid & 3] = x[tid];
         for (int i = -3; i / 2 == -1; ++i) {{ {BARRIER} }}
         x[tid] = s[0] + s[1] + s[2] + s[3];"""
-        self.assertEqual(races(body), [])
+        self.assertEqual(races(body, threads=4), [])
 
     def test_integer_remainder_takes_the_dividend_sign_in_a_loop_test(self):
         # -1 % 4 is -1 in C (and 3 under Python's floored modulo): the loop never runs.
         body = f"""threadgroup float s[4]; s[tid & 3] = x[tid]; {BARRIER}
         for (int i = -1; i % 4 == 3; ++i) {{ s[tid & 3] += 1.0; }}
         x[tid] = s[0] + s[1] + s[2] + s[3];"""
-        self.assertEqual(races(body), [])
+        self.assertEqual(races(body, threads=4), [])
 
     def test_switch_arms(self):
         body = "threadgroup float s[256]; switch (a.mode) { case 0: s[tid] = 1; break; case 1: x[tid] = s[0]; break; }"
