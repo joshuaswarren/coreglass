@@ -81,6 +81,37 @@ class MetalSpillParse(unittest.TestCase):
         rec = parsed(receipt(spill_stores=1500, spill_loads=1428))
         self.assertEqual(rows(rec, "register spill")[0]["value"], 2928)
 
+    def test_partial_spill_components_are_not_a_total(self):
+        for fields in ({"spill_stores": 0}, {"spill_loads": 12}, {"spill_stores": 43, "spill_loads": None}):
+            with self.subTest(fields=fields):
+                rec = parsed(receipt(**fields))
+                self.assertEqual(rows(rec, "register spill"), [])
+                self.assertTrue(any(u["what"] == "register spill total unavailable"
+                                    for u in rec["evidence"]["unknowns"]))
+
+    def test_partial_spill_component_is_retained_as_evidence_not_a_total(self):
+        raw = receipt(spill_loads=48)
+        raw["air_profile"]["spill_stores"] = None
+        raw["air_profile"]["field_evidence"] = {"spill_stores": "unavailable: not exported"}
+        rec = parsed(raw)
+        rollup = xray.build_report([rec], [])
+        unknowns = {u["what"]: u["values"] for u in rollup["evidence"]["unknowns"]}
+        self.assertIn("spill_loads: 48 B (partial)", unknowns["register spill total unavailable"])
+        self.assertEqual(unknowns["AIR profile fields unavailable"], ["spill_stores"])
+        self.assertFalse(xray_schema.has_errors(xray_schema.report_findings(rollup)))
+
+    def test_invalid_counts_do_not_become_zero_or_a_partial_total(self):
+        for value in (-1, True, "0", 1.5, float("nan"), float("inf"), 10**400):
+            with self.subTest(value=value):
+                self.assertEqual(rows(parsed(receipt(spill_bytes=value)), "register spill"), [])
+                self.assertEqual(rows(parsed(receipt(spill_stores=value, spill_loads=80)), "register spill"), [])
+
+    def test_complete_zero_pair_and_explicit_total_remain_authoritative(self):
+        for fields in ({"spill_stores": 0, "spill_loads": 0}, {"spill_bytes": 0.0, "spill_stores": 88}):
+            with self.subTest(fields=fields):
+                rec = parsed(receipt(**fields))
+                self.assertEqual(rows(rec, "register spill")[0]["value"], 0)
+
     def test_measured_zero_stays_a_row_without_a_flag(self):
         rec = parsed(receipt(spill_bytes=0))
         self.assertEqual(rows(rec, "register spill")[0]["value"], 0)
@@ -164,14 +195,42 @@ class DiffAlarms(unittest.TestCase):
         self.assertTrue(spill_rows and spill_rows[0]["before"] == 2928
                         and spill_rows[0]["after"] == 0)
 
-    def test_a_new_kernel_with_spills_alarms_without_a_gate_trip(self):
-        # the baseline never measured a spill counter, so the row is new, not matched
+    def test_spills_without_a_baseline_are_advisory_not_a_regression(self):
         d = self.diff(receipt(code_size_bytes=6758), receipt(spill_bytes=2928, code_size_bytes=6758))
         self.assertEqual(alarm_kinds(d), ["register_spill"])
-        self.assertIsNone(d["alarms"][0]["before"])  # no baseline to measure against
+        alarm = d["alarms"][0]
+        self.assertIsNone(alarm["before"])
+        self.assertIsNone(alarm["delta"])
+        self.assertEqual(alarm["direction"], "new")
+        self.assertIn("baseline not captured", alarm["note"])
+        self.assertIn("baseline not captured", xray.diff_markdown(d))
         new_rows = [r for r in d["new"] if r["label"] == "register spill"]
         self.assertTrue(new_rows and new_rows[0]["alarm"] == "register_spill")
         self.assertIsNone(xray.diff_gate(d))  # new rows never trip the gate
+
+    def test_partial_receipts_do_not_invent_a_regression_or_improvement(self):
+        complete = receipt(spill_stores=128, spill_loads=128)
+        for partial in (receipt(spill_stores=0), receipt(spill_loads=128)):
+            with self.subTest(partial=partial):
+                forward = self.diff(partial, complete)
+                backward = self.diff(complete, partial)
+                self.assertEqual(forward["alarms"][0]["direction"], "new")
+                for d in (forward, backward):
+                    self.assertFalse(any(r["label"] == "register spill" for r in d["deltas"]))
+                    self.assertIsNone(xray.diff_gate(d))
+
+    def test_a_complete_zero_pair_still_trips_the_spill_gate(self):
+        d = self.diff(receipt(spill_stores=0, spill_loads=0),
+                      receipt(spill_stores=32, spill_loads=0))
+        pct, row = xray.diff_gate(d)
+        self.assertEqual((pct, row["before"], row["after"]), (float("inf"), 0, 32))
+        self.assertEqual(row["alarm"], "register_spill")
+
+    def test_measured_growth_still_trips_a_finite_spill_gate(self):
+        d = self.diff(receipt(spill_bytes=16), receipt(spill_stores=24, spill_loads=8))
+        pct, row = xray.diff_gate(d)
+        self.assertEqual((pct, row["before"], row["after"]), (100.0, 16, 32))
+        self.assertEqual(row["alarm"], "register_spill")
 
     def test_unchanged_spills_are_not_an_alarm(self):
         d = self.diff(receipt(**{**CLEAN, "spill_bytes": 2928}),
@@ -229,6 +288,19 @@ class CliAndGuiParity(unittest.TestCase):
                 text=True, capture_output=True, timeout=30, check=False)
             self.assertEqual(gate.returncode, 3, gate.stderr)
             self.assertIn("register spill", gate.stderr)
+
+    def test_partial_baseline_is_not_a_cli_gate_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            b = _receipt_file(folder, "before.json", receipt(spill_stores=0))
+            a = _receipt_file(folder, "after.json", receipt(spill_stores=80, spill_loads=80))
+            cli = subprocess.run(
+                [sys.executable, "-m", "coreglass", "xray", "--diff", str(b), str(a), "--ci-gate", "0"],
+                text=True, capture_output=True, timeout=30, check=False)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            d = json.loads(cli.stdout)
+            self.assertIsNone(d["gate_worst"])
+            self.assertEqual(d["alarms"][0]["direction"], "new")
 
     def test_gui_diff_api_carries_the_same_alarms(self):
         with gui.served() as (_, port):
