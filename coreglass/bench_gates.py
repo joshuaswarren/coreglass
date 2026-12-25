@@ -126,8 +126,9 @@ def slc_rotation_plan(weight_bytes, *, buffers=SLC_ROTATION_BUFFERS, slc_bytes=N
     if isinstance(weight_bytes, bool) or not isinstance(weight_bytes, (int, float)) \
             or not _finite(weight_bytes) or weight_bytes <= 0:
         raise ValueError("slc_rotation_plan expects a positive finite weight_bytes")
-    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2:
-        raise ValueError("the rotation needs at least 2 weight buffers")
+    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2 \
+            or not _finite(buffers):
+        raise ValueError("the rotation needs a finite integer of at least 2 weight buffers")
     if slc_bytes is not None and (isinstance(slc_bytes, bool)
                                   or not isinstance(slc_bytes, (int, float))
                                   or not _finite(slc_bytes) or slc_bytes <= 0):
@@ -160,6 +161,9 @@ def _one_rotation_block(block, where) -> list[str]:
     buffers = block.get("buffers")
     if isinstance(buffers, bool) or not isinstance(buffers, int):
         reasons.append(f"{where}: weight_buffer_rotation.buffers must be an integer")
+    elif not _finite(buffers):
+        # 10**400 fits isinstance(int) but overflows at `buffers * weight`
+        reasons.append(f"{where}: weight_buffer_rotation.buffers must be a finite integer")
     elif buffers < SLC_ROTATION_BUFFERS:
         reasons.append(f"{where}: rotation of {buffers} weight buffer(s) is too shallow "
                        f"to defeat the SLC — use >= {SLC_ROTATION_BUFFERS}")
@@ -178,6 +182,7 @@ def _one_rotation_block(block, where) -> list[str]:
             or not _finite(slc) or slc <= 0:
         reasons.append(f"{where}: weight_buffer_rotation.slc_bytes must be a positive finite number")
     elif (isinstance(buffers, int) and not isinstance(buffers, bool)
+          and _finite(buffers)
           and isinstance(weight, (int, float)) and not isinstance(weight, bool)
           and _finite(weight) and weight > 0 and buffers * weight <= slc):
         reasons.append(f"{where}: rotated footprint {buffers} x {weight:g} B = {buffers * weight:g} B "

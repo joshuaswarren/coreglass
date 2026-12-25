@@ -180,6 +180,16 @@ class SlcRotation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("positive finite number" in r for r in reasons),
                         f"huge slc_bytes: no finite-size reason in {reasons}")
+        # the same refusal by name covers `buffers`: 10**400 buffers passed
+        # isinstance(int) and the >= 8 depth check, then overflowed at
+        # `buffers * weight` in both the plan and the gate
+        with self.assertRaises(ValueError):
+            bench_gates.slc_rotation_plan(1024.5, buffers=10 ** 400, slc_bytes=1024)
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 10 ** 400, "weight_bytes": 1024.5, "slc_bytes": 1024}})
+        self.assertFalse(ok)
+        self.assertTrue(any("buffers" in r for r in reasons),
+                        f"huge buffers: no named reason in {reasons}")
 
     def test_rotation_index_wraps_and_rejects_negatives(self):
         self.assertEqual([bench_gates.rotation_index(i) for i in range(10)],
