@@ -235,6 +235,19 @@ _CU_SECTION = re.compile(r"^\s*(?:Fatbin\b|arch\s*=|Function\s*:|ptxas\b|Resourc
 _CU_LOCAL = re.compile(r"(?<!\S)LOCAL[ \t]*:[ \t]*([^ \t]*)", re.I)
 
 
+def cuobjdump_resource_lines(text: str):
+    """Yield (line number, function scope, row text); row text is None at a header."""
+    scope = None
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if match := _CU_RESOURCE_FUNCTION.match(line):
+            scope = (line_no, match[1])
+            yield line_no, scope, None
+        elif _CU_SECTION.match(line):
+            scope = None
+        elif _CU_RESOURCE_ROW.match(line):
+            yield line_no, scope, line
+
+
 def cuobjdump_local_zero_gate(text: str) -> tuple[bool | None, list[str]]:
     """Check LOCAL in packed or wrapped cuobjdump resource rows.
 
@@ -243,21 +256,16 @@ def cuobjdump_local_zero_gate(text: str) -> tuple[bool | None, list[str]]:
     input carries no applicable local-memory evidence (e.g. SASS only).
     """
     reasons = []
-    scope = None
     named_blocks = {}
     nonzero = set()
     bad_blocks = set()
     observed = False
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if match := _CU_RESOURCE_FUNCTION.match(line):
-            scope = (line_no, match[1])
+    for line_no, scope, line in cuobjdump_resource_lines(text):
+        if line is None:
+            # A capture cut immediately after the header still names a kernel
+            # whose LOCAL count must be checked, not silently forgotten.
+            named_blocks[scope] = False
             continue
-        if _CU_SECTION.match(line):
-            scope = None
-        if not _CU_RESOURCE_ROW.match(line):
-            continue
-        if scope is not None:
-            named_blocks.setdefault(scope, False)
         for match in _CU_LOCAL.finditer(line):
             observed = True
             if scope is not None:
