@@ -1098,7 +1098,7 @@ def _ane_raw(values, path):
     if first == 0 and (all(v == 0 for v in ms) or all(v > 0 for v in second_half)):
         out["flags"].append(f"the first {half} exec samples report a 0 ms mean; drift is not measurable "
                             "and the sampler may be reporting nothing")
-    elif abs(second - first) / first >= 0.02:
+    elif first != 0 and abs(second - first) / first >= 0.02:
         out["flags"].append(f"exec time drifts {100 * (second - first) / first:+.1f}% from the first half of the "
                             f"calls to the second ({first:.3f} to {second:.3f} ms mean)")
     return out
