@@ -311,17 +311,20 @@ function xCounters(k){if(!k)return'';const share=r=>r.unit==='%',signed=v=>(v>0?
   ${xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
     (k.rows||[]).map(r=>[esc(r.kernel),esc(r.label),val(r.before,r),val(r.after,r),esc(`${signed(r.delta)} ${share(r)?'points':r.unit||''}`),share(r)?'–':pct(r),dirTag(r.change)]),hot(6))}`}
 function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
-  const alarms=(d.alarms||[]).map(a=>`<div class="why">${a.direction==='new'?'ℹ':'⛔'} ${esc(a.alarm||'alarm')} — ${esc(a.label||'')}: ${xfmt(a.before)} → ${xfmt(a.after)} ${esc(a.unit||'')} — ${esc(a.note||'')}</div>`).join('');
-  return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
+  const label=r=>esc(r.kernel?`${r.label} [${r.kernel}]`:r.label||'');
+  const alarms=(d.alarms||[]).map(a=>`<div class="why">${a.direction==='new'?'ℹ':'⛔'} ${esc(a.alarm||'alarm')} — ${label(a)}: ${xfmt(a.before)} → ${xfmt(a.after)} ${esc(a.unit||'')} — ${esc(a.note||'')}</div>`).join('');
+  const flags=d.flags||[];
+  return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':flags.length?'△ gate clear on checked comparisons only':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+label(d.gate.worst.row):''}</div>`:''}
+  ${flags.map(flag=>`<div class="why">${esc(flag)}</div>`).join('')}
   ${alarms}
   ${cg?`<div class="why">${cg.tripped?'⛔ COUNTER GATE TRIPPED — '+esc(d.counter_gate.why):'✓ counter gate clear at '+esc(cg.threshold)+'%'}</div>`:''}
   ${xCounters(d.kernel_counters)}
   ${xTable('deltas',['component','label','before','after','delta','unit','delta %','share of the total, in points','direction','prov','note'],
-    (d.deltas||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),xfmt(r.after),xfmt(r.delta),esc(r.unit||''),pct(r),sharePoints(r.share_delta),dirTag(r.direction),esc(r.prov||''),esc(r.note||'')]),hot(8))}
-  ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
-  ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
+    (d.deltas||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.before),xfmt(r.after),xfmt(r.delta),esc(r.unit||''),pct(r),sharePoints(r.share_delta),dirTag(r.direction),esc(r.prov||''),esc(r.note||'')]),hot(8))}
+  ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
+  ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${noRows({...d,counters:(kc||{}).rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
-  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','no_shared_counters','rows'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
+  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','no_shared_counters','rows'])},['schema','gate','counter_gate','deltas','new','removed','flags'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
 RENDER['coreglass/xray-report']=r=>toolTags(r)+reportTables(r);RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------

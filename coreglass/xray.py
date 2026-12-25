@@ -2592,6 +2592,11 @@ def _metal_analyze(d, path):
         out["attribution"].append(_att("gpu", "shader code size", code, "B", src,
                                        note="compiled shader size; a multi-x cliff "
                                             "between runs is the compiler-shape alarm"))
+    kernel = out["meta"]["kernel"]
+    if isinstance(kernel, str) and kernel.strip():
+        for row in out["attribution"]:
+            if row["label"] in METAL_SHAPE_LABELS:
+                row["kernel"] = kernel
     # Real metal-xray shape: bank_conflict_arrays is a list of TG-SRAM array
     # names ("name[dim]"), flagged by a static layout hypothesis, not measured
     # hardware conflicts.
@@ -5946,8 +5951,10 @@ def _range_direction(before, after, direction):
 def _diff_key(row, label=None):
     # The unit is part of the key: a row can show registers in one run and spills in the
     # next, and the difference of the two is not a number of anything.
+    kernel = row.get("kernel") if _metal_shape_row(row) else None
     return (str(row.get("component")), str(label or row.get("label")),
-            str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")))
+            str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")),
+            kernel if isinstance(kernel, str) and kernel.strip() else None)
 
 
 def _diff_groups(before, after):
@@ -5968,6 +5975,7 @@ def _diff_row(row, prefix):
             "tool": row.get("tool"), "tool_name": row.get("tool_name"),
             "tool_kind": row.get("tool_kind"),
             "unit": row.get("unit"),
+            **({"kernel": row["kernel"]} if row.get("kernel") else {}),
             prefix: row.get("value"), "share": row.get("share"),
             "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note"),
             "monotonic": row.get("monotonic")}
@@ -6073,10 +6081,18 @@ SPILL_LABEL = "register spill"
 CODE_SIZE_LABEL = "shader code size"
 PSO_THREADS_LABEL = "PSO max threads/TG"
 TG_LABELS = ("static threadgroup", "PSO static threadgroup")
+METAL_SHAPE_LABELS = (*TG_LABELS, SPILL_LABEL, PSO_THREADS_LABEL, CODE_SIZE_LABEL)
 TG_RESIDENCY_TIERS = ((8192.0, 4), (10922.0, 3), (16384.0, 2), (32768.0, 1))
 CODE_SIZE_CLIFF_RATIO = 4.0     # after/before at which a growth is a cliff...
 CODE_SIZE_CLIFF_FLOOR_BYTES = 32768.0  # ...and the growth it must exceed (a
 # 2x on a 20 KB shader is an edit, not a cliff; 6.6 KB -> 217 KB is both)
+
+
+def _metal_shape_row(row):
+    return row.get("label") in METAL_SHAPE_LABELS and (
+        row.get("tool_name") == METAL_TOOL
+        or any(str(row.get(key) or "").startswith(METAL_TOOL + ":") for key in ("tool_kind", "tool"))
+    )
 
 
 def _tg_residency_tier(static_tg_bytes):
@@ -6097,7 +6113,7 @@ def _metal_alarm(kind, a, b, note, *, direction="regression"):
             "component": a.get("component"), "label": a.get("label"),
             "tool": a.get("tool"), "tool_name": a.get("tool_name") or METAL_TOOL,
             "tool_kind": a.get("tool_kind") or a.get("tool"),
-            "unit": a.get("unit"), "before": (b or {}).get("value"),
+            "kernel": a["kernel"], "unit": a.get("unit"), "before": (b or {}).get("value"),
             "after": a.get("value"),
             "delta": (None if not isinstance(a.get("value"), (int, float))
                       or not isinstance((b or {}).get("value"), (int, float))
@@ -6106,17 +6122,30 @@ def _metal_alarm(kind, a, b, note, *, direction="regression"):
             "prov": a.get("prov") or (b or {}).get("prov"), "note": note}
 
 
-def _diff_alarms(bmap, amap):
-    """Metal compile-shape alarms over the full folded row maps (never
-    truncated by --top): new spill observations or measured growth, a PSO
-    thread-cap drop, a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
-    tag their delta row below so the gate sees the regression they name."""
-    alarms = []
-    for key, a in amap.items():
-        if a.get("tool_name") != METAL_TOOL and not str(a.get("tool") or "").startswith(METAL_TOOL + ":"):
+def _diff_alarms(before_groups, after_groups):
+    """Metal compile-shape alarms over individual observations, before --top.
+
+    Rows are grouped by kernel name, but two captures of the same metric
+    for one kernel still cannot be paired from the name alone. Keep their
+    aggregate delta descriptive and report the missing comparison.
+    """
+    alarms, flags = [], []
+    for key in dict.fromkeys((*before_groups, *after_groups)):
+        before_rows, after_rows = before_groups.get(key, ()), after_groups.get(key, ())
+        row = (after_rows or before_rows)[0]
+        if not _metal_shape_row(row):
             continue
-        b = bmap.get(key)
-        label = str(a.get("label"))
+        label, kernel = row["label"], key[-1]
+        if kernel is None:
+            flags.append(f"Metal compile shape not checked: {label} — missing kernel name "
+                         "(re-ingest receipts if using an older saved report)")
+        elif len(before_rows) > 1 or len(after_rows) > 1:
+            flags.append(f"Metal compile shape not checked: {label} [{kernel}] — "
+                         f"ambiguous captures ({len(before_rows)} before, {len(after_rows)} after)")
+        if kernel is None or len(after_rows) != 1 or len(before_rows) > 1:
+            continue
+        a = after_rows[0]
+        b = before_rows[0] if before_rows else None
         av, bv = a.get("value"), (b or {}).get("value")
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
         if label == SPILL_LABEL:
@@ -6149,7 +6178,7 @@ def _diff_alarms(bmap, amap):
                                        f"code size grew {bv:g} -> {av:g} B "
                                        f"(x{av / bv:.1f}) — a compile-shape cliff; "
                                        "check what inlined or unrolled"))
-    return alarms
+    return alarms, flags
 
 
 def diff(before, after, top=10, devices=None, tco_kw=None):
@@ -6173,6 +6202,8 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
 
     bmap, amap = _diff_groups(before, after)
     tco_block = _diff_tco(bmap, amap, devices, tco_kw or {}, top)
+    alarms, flags = _diff_alarms(bmap, amap)
+    alarm_by_key = {_diff_key(al): al for al in alarms}
     bmap = {k: _diff_fold(v) for k, v in bmap.items()}
     amap = {k: _diff_fold(v) for k, v in amap.items()}
 
@@ -6197,6 +6228,12 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
                                                                   a.get("counter") or b.get("counter"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
+        if a.get("kernel"):
+            row["kernel"] = a["kernel"]
+        if (al := alarm_by_key.get(key)) and al["direction"] == "regression":
+            row["alarm"] = al["alarm"]
+            row["direction"] = "regression"
+            row["note"] = (row.get("note") + " — " if row.get("note") else "") + al["note"]
         if a.get("counter") or b.get("counter"):
             row["counter"] = a.get("counter") or b.get("counter")
         bs, a_s = _num(b.get("share")), _num(a.get("share"))
@@ -6206,28 +6243,13 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
         deltas.append(row)
     for key, a in amap.items():
         if key not in bmap:
-            new_rows.append(_diff_row(a, "after"))
-    # Workbook #359: metal compile-shape alarms. A matched alarm re-tags its
-    # delta row as the regression it names (so the gate trips on the shape),
-    # and every alarm — including one on a `new` row, which has no baseline to
-    # gate a percent against — is listed in the diff's `alarms` block.
-    alarms = _diff_alarms(bmap, amap)
-    deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
-    for al in alarms:
-        for r in deltas:
-            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
-                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
-                    and r.get("after") == al.get("after") and r.get("before") == al.get("before"):
-                r["alarm"] = al["alarm"]
-                r["direction"] = "regression"
-                r["note"] = (r.get("note") + " — " if r.get("note") else "") + al["note"]
-                break
-        for r in new_rows:
-            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
-                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
-                    and r.get("after") == al.get("after"):
-                r["alarm"] = al["alarm"]
-                break
+            row = _diff_row(a, "after")
+            if al := alarm_by_key.get(key):
+                row["alarm"] = al["alarm"]
+            new_rows.append(row)
+    # Matched Metal cliff alarms are tagged before sorting so the gate sees
+    # them even outside --top. A new spill advisory never trips the gate.
+    deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label")), r.get("kernel") or ""))
 
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
@@ -6259,6 +6281,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             **({"alarms": alarms} if alarms else {}),
+            **({"flags": flags} if flags else {}),
             "value_totals": totals,
             **({"metal_counters": counters} if counters else {}),
             **({"kernel_counters": compiled} if compiled else {}),
@@ -6326,6 +6349,11 @@ def counter_gate_failure(d, threshold):
     return None
 
 
+def diff_label(row):
+    label = row.get("label") or ""
+    return f"{label} [{row['kernel']}]" if row.get("kernel") else label
+
+
 def diff_markdown(d, title="xray diff"):
     """The before/after diff as a markdown table: ranked value deltas with
     their direction tag, then the new and removed rows and the per-unit totals."""
@@ -6336,6 +6364,8 @@ def diff_markdown(d, title="xray diff"):
     lines += metal_counters.compare_markdown(d.get("metal_counters") or [])
     lines += kernel_counters.compare_markdown(d.get("kernel_counters"))
     lines += _diff_tco_markdown(d.get("tco"))
+    if d.get("flags"):
+        lines += ["", "## Comparison caveats", "", *(f"- {flag}" for flag in d["flags"])]
     lines.append("")
     lines.append("| delta | direction | unit | component | label | before | after | share delta |")
     lines.append("|---|---|---|---|---|---|---|---|")
@@ -6344,7 +6374,7 @@ def diff_markdown(d, title="xray diff"):
         lines.append("| {delta} | {direction} | {unit} | {component} | {label} | {before} | {after} | {share} |"
                      .format(delta=_fmt(r.get("delta"), r.get("unit")), direction=r.get("direction", ""),
                              unit=r.get("unit") or "", component=r.get("component") or "",
-                             label=_cell(r.get("label")), before=r.get("before"), after=r.get("after"),
+                             label=_cell(diff_label(r)), before=r.get("before"), after=r.get("after"),
                              share=f"{share:+.4f}" if isinstance(share, (int, float)) else "–"))
     if not d.get("deltas"):
         lines.append("| – | – | – | – | no matched rows moved | – | – | – |")
@@ -6352,7 +6382,7 @@ def diff_markdown(d, title="xray diff"):
         lines += ["", "## Alarms", "", "| alarm | label | before | after | unit | note |", "|---|---|---|---|---|---|"]
         for al in d["alarms"]:
             lines.append("| {alarm} | {label} | {before} | {after} | {unit} | {note} |".format(
-                alarm=al.get("alarm"), label=_cell(al.get("label")),
+                alarm=al.get("alarm"), label=_cell(diff_label(al)),
                 before=al.get("before"), after=al.get("after"),
                 unit=al.get("unit") or "", note=_cell(al.get("note"))))
     for key, heading in (("new", "New in after"), ("removed", "Removed from after")):
@@ -6362,7 +6392,7 @@ def diff_markdown(d, title="xray diff"):
         lines += ["", f"## {heading}", "", "| label | unit | value |", "|---|---|---|"]
         for r in rows:
             lines.append("| {label} | {unit} | {value} |".format(
-                label=_cell(r.get("label")), unit=r.get("unit") or "", value=r.get("after", r.get("before"))))
+                label=_cell(diff_label(r)), unit=r.get("unit") or "", value=r.get("after", r.get("before"))))
     if d.get("value_totals"):
         lines += ["", "## Value totals", "", "| unit | before | after | delta |", "|---|---|---|---|"]
         for unit, t in sorted(d["value_totals"].items()):
