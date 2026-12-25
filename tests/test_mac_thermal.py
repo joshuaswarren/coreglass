@@ -126,6 +126,19 @@ class Analyze(unittest.TestCase):
         self.assertTrue(any("serious" in f for f in findings))
         self.assertFalse(any("not captured" in f for f in findings))
 
+    def test_a_boolean_limit_is_not_a_throttle(self):
+        # JSON true/false are ints in Python, so `true` passed the numeric gate
+        # and _g(True) printed "1%": a receipt carrying a boolean fabricated a
+        # realistic 1%-throttle finding against a clean run. Every other gate
+        # in this module refuses bools; these two comparisons do too now.
+        for s in ({"cpu_speed_limit": True, "thermal_pressure": "nominal"},
+                  {"thermal_pressure": "nominal",
+                   "thermlog": [{"cpu_speed_limit": True}, {"cpu_scheduler_limit": False}]}):
+            self.assertEqual(mac_thermal.analyze([s]), [])
+        # a real drop at the same shape is still a finding
+        findings = mac_thermal.analyze([{"cpu_speed_limit": 95, "thermal_pressure": "nominal"}])
+        self.assertTrue(any("cpu_speed_limit=95" in f for f in findings))
+
     def test_thermlog_mid_run_drop_flagged(self):
         s = mac_thermal.parse_probe(PROBE_TEXT)
         s["thermlog"] = [{"stamp": "12/21/26 07:33:00", "cpu_speed_limit": 70}]

@@ -370,7 +370,8 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
         if not isinstance(s, dict):
             continue
         limits = [(k, s[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
-                  if isinstance(s.get(k), (int, float)) and s[k] < speed_full]
+                  if isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool)
+                  and s[k] < speed_full]
         if limits:
             k, v = limits[0]
             if _nominal(s):
@@ -384,7 +385,8 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
         for row in s.get("thermlog") or []:
             hit = next(
                 ((k, row[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
-                 if isinstance(row.get(k), (int, float)) and row[k] < speed_full),
+                 if isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)
+                 and row[k] < speed_full),
                 None)
             if hit:
                 findings.append(
