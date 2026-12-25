@@ -5546,7 +5546,7 @@ def _detect_json(d):
         return "ptx-gate-report"
     if schema == "coreglass/splitk-trace/v1":
         return "splitk-trace"
-    if schema == looped_moe.SCHEMA:
+    if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
     if schema == roofline.SCHEMA:
         return "roofline"
