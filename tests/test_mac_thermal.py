@@ -107,6 +107,25 @@ class Analyze(unittest.TestCase):
         self.assertTrue(any("not captured" in f for f in findings))
         self.assertFalse(any("silent" in f for f in findings))
 
+    def test_speed_limit_drop_at_int_zero_state_is_silent_throttle(self):
+        # SAFETY: thermal_state also comes as the 0-3 integer state_index
+        # accepts; int 0 nominal must keep the silent-throttle signature.
+        s = {"thermal_state": 0, "cpu_speed_limit": 80}
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("silent PMU throttle" in f for f in findings))
+
+    def test_declared_state_names_itself_not_uncaptured(self):
+        s = {"thermal_state": "serious", "cpu_speed_limit": 80}
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("serious" in f for f in findings))
+        self.assertFalse(any("not captured" in f for f in findings))
+
+    def test_int_state_names_the_state(self):
+        s = {"thermal_state": 2, "cpu_speed_limit": 80}
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("serious" in f for f in findings))
+        self.assertFalse(any("not captured" in f for f in findings))
+
     def test_thermlog_mid_run_drop_flagged(self):
         s = mac_thermal.parse_probe(PROBE_TEXT)
         s["thermlog"] = [{"stamp": "12/21/26 07:33:00", "cpu_speed_limit": 70}]
