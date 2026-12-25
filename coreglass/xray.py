@@ -286,6 +286,15 @@ def _share01(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else None
 
 
+def _g(v, spec="g"):
+    """A whole number past the float range cannot take a float spec (int.__format__
+    converts through float and raises OverflowError): print its digits instead."""
+    try:
+        return format(v, spec)
+    except OverflowError:
+        return str(v)
+
+
 def _comp(target, label, value, unit, src, note=None):
     row = {"target": target, "label": label, "value": value, "unit": unit, "prov": "measured", "src": src}
     if note:
@@ -1086,8 +1095,12 @@ def _ane_raw(values, path):
     src = _src(path)
     out = {"tool": "ane-run", "kind": "exec-time-raw", "attribution": [], "headroom": [], "flags": [], "meta": {},
            "timeline": []}
-    ms = [v / 1e6 for v in values]
+    ms = [v / 1e6 for v in values if _finite(v)]
+    if not ms:
+        return out
     _latency_rows(out, _latency("per-call exec", ms), src)
+    if len(ms) < 2:
+        return out
     half = len(ms) // 2
     first, second = sum(ms[:half]) / half, sum(ms[half:]) / (len(ms) - half)
     if first and abs(second - first) / first >= 0.02:
@@ -1181,19 +1194,20 @@ def _hwxc_benchmark(d, path):
     out = {"tool": "mil-hwxc", "kind": "benchmark", "attribution": [], "headroom": [], "flags": [], "timeline": [],
            "meta": {"package": d.get("package"), "iterations": d.get("iterations"), "warmup": d.get("warmup"),
                     "kernel": (d.get("host") or {}).get("kernel")}}
-    end = ((d.get("endToEnd") or {}).get("medianSeconds") or 0) * 1e3
+    end_s = (d.get("endToEnd") or {}).get("medianSeconds")
+    end = end_s * 1e3 if _finite(end_s) else 0
     for p in _dicts(d.get("programs")):
         name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
         submit = p.get("submitSeconds") or {}
         samples = [v * 1e3 for v in submit.get("samples") or [] if _finite(v)]
         if samples:
             s = _latency(f"{name} submit", samples)
-            if submit.get("medianSeconds") is not None:  # the producer's own median, as for transfer and readback
+            if _finite(submit.get("medianSeconds")):  # the producer's own median, as for transfer and readback
                 s["median"] = round(submit["medianSeconds"] * 1e3, 4)
             _latency_rows(out, s, src, share=round(s["median"] / end, 4) if end else None)
         for part, label in (("transferSeconds", "transfer"), ("readbackSeconds", "readback")):
             med = (p.get(part) or {}).get("medianSeconds")
-            if med is not None:
+            if _finite(med):
                 out["attribution"].append(_att("host", f"{name} {label}", round(med * 1e3, 4), "ms/call", src,
                                                share=round(med * 1e3 / end, 4) if end else None))
     if end:
@@ -1545,10 +1559,11 @@ _STALL_HINT = {
 
 
 def _bytes_note(b):
-    for div, unit in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB")):
-        if b >= div:
-            return f"{b / div:.1f} {unit} moved"
-    return f"{b:g} B moved"
+    if _finite(b):
+        for div, unit in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB")):
+            if b >= div:
+                return f"{b / div:.1f} {unit} moved"
+    return f"{_g(b)} B moved"
 
 
 def _stall_rows(out, ks, name, src, used, alt=None):
@@ -1568,7 +1583,7 @@ def _stall_rows(out, ks, name, src, used, alt=None):
     dom = stalls[0]
     stall = str(dom.get("stall") or "?")
     hint = _STALL_HINT.get(stall)
-    bits = [f"{s.get('stall', '?')} {s['value']:g}{s.get('unit') or ''}" for s in stalls[:4]]
+    bits = [f"{s.get('stall', '?')} {_g(s['value'])}{s.get('unit') or ''}" for s in stalls[:4]]
     note = "; ".join(bits) + (f" — {hint}" if hint else "")
     label = f"{name} warp stall"
     if label in used:
@@ -1578,7 +1593,7 @@ def _stall_rows(out, ks, name, src, used, alt=None):
                                    share=None, note=note))
     if dom.get("unit") == "%" and dom["value"] >= 25.0 and hint \
             and not stall.startswith(("selected", "drain")):
-        out["flags"].append(f"{label}: dominant warp stall {stall} {dom['value']:g}% — {hint}")
+        out["flags"].append(f"{label}: dominant warp stall {stall} {_g(dom['value'])}% — {hint}")
     return 1
 
 
@@ -1606,7 +1621,7 @@ def _cuda_profile(d, path):
         busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
         out["timeline"].append({"track": "gpu", "label": None,
                                 "spans": kernel_counters.total(*(k.get("calls") for k in kernels)),
-                                "busy_ms": busy_ms, "wall_ms": round(tl["wall_span_us"] / 1e3, 3),
+                                "busy_ms": busy_ms, "wall_ms": _us_to_ms(tl["wall_span_us"]),
                                 "busy_pct": tl.get("gpu_busy_pct") if busy_ms is not None else None,
                                 "median_us": None, "p99_us": None, "prov": "measured", "src": src})
         if tl.get("gpu_busy_pct") is not None:
@@ -2585,7 +2600,7 @@ def _metal_analyze(d, path):
                                            note="spill stores+loads bytes — register "
                                                 "pressure is spilling to memory"))
             out["flags"].append(
-                f"register spill: {spill:g} B of spill stores+loads in {kernel} — "
+                f"register spill: {_g(spill)} B of spill stores+loads in {kernel} — "
                 "live values no longer fit the registers; trim accumulators or "
                 "control unrolling before trusting any speedup")
         else:
@@ -2975,7 +2990,7 @@ def _metal_counters(found, path):
             if util is not None:
                 notes.append(f"stalled {max(0.0, stat['value'] - util):.1f} points (limiter - utilization)")
             if stat.get("min") is not None and stat.get("max") is not None:
-                notes.append(f"range {stat['min']:.4g} to {stat['max']:.4g}")
+                notes.append(f"range {_g(stat['min'], '.4g')} to {_g(stat['max'], '.4g')}")
             row = _att("gpu", prefix + label, round(stat["value"], 3), unit, src, note="; ".join(notes) or None)
             out["attribution"].append({**row, "counter": key, "scope": scope["name"]})
         if i >= metal_counters.MAX_ENCODERS:
@@ -3543,14 +3558,14 @@ def _decode_ab(path, runs):
             for prompt in token_ab.prompts(members):
                 ms = [t for t, _ in token_ab.times(members, prompt)]
                 unit = "rounds" if len(ms) > len(members) else "runs"
-                note = f"median of {len(ms)} {unit}, {min(ms):g} to {max(ms):g}" if len(ms) > 1 else "one run"
+                note = f"median of {len(ms)} {unit}, {_g(min(ms))} to {_g(max(ms))}" if len(ms) > 1 else "one run"
                 out["attribution"].append(_att("gpu", f"{group} {prompt}, arm {arm}", round(statistics.median(ms), 3), "ms/token",
                                                src, note=note))
                 for t, run, over in token_ab.slowed(members, prompt):
                     if over > slow.get(id(run), (0,))[0]:
-                        slow[id(run)] = (over, run, f"{prompt} took {t:g} ms per token, {100 * over:.1f}% over the fastest")
+                        slow[id(run)] = (over, run, f"{prompt} took {_g(t)} ms per token, {100 * over:.1f}% over the fastest")
             for _, run, text in slow.values():
-                state = [text.format(v) for text, v in (("load {:g}", run.load), ("chip at {:g} C", run.die)) if v is not None]
+                state = [text.format(v) for text, v in (("load {}", _g(run.load)), ("chip at {} C", _g(run.die))) if v is not None]
                 out["flags"].append(f"{token_ab.title(group, run)}, arm {arm}: slowed: {text} of its arm"
                                     + (f" (at the start: {', '.join(state)})" if state else ""))
             counts = [run.trace[letter] for run, letter in members if letter in run.trace]
@@ -3578,6 +3593,9 @@ def _decode_ab(path, runs):
 
 def _ggml_matmuls(out, src, name, unit, rows, prov, rule, top=5):
     """The rates of `rows`, [(shape text, calls, us, amount)], as one row over all shapes and the longest ones."""
+    rows = [r for r in rows if _finite(r[2]) and _finite(r[3])]
+    if not rows:
+        return
     fastest = max(rows, key=lambda r: r[3] / r[2])
     whole = [("all shapes", *(sum(r[i] for r in rows) for i in (1, 2, 3)))] if len(rows) > 1 else []
     for i, (shape, calls, us, amount) in enumerate(whole + rows[:top]):
@@ -5140,7 +5158,8 @@ def _model_roofline_report(d, path):
            "meta": {"chip": name, "model": d["model"].get("model"), "context": d["context"]}}
     for side, r in sides.items():
         tokens = d["context"] if side == "prefill" else 1
-        note = f"{name}: {r['bound']} limit, {tokens * 1000 / r['floor_ms']:.4g} tok/s modeled ceiling"
+        ceiling = tokens * 1000 / r["floor_ms"] if _finite(tokens) else None
+        note = f"{name}: {r['bound']} limit" + (f", {ceiling:.4g} tok/s modeled ceiling" if ceiling else "")
         out["attribution"].append(_att("gpu", f"{side} latency floor", r["floor_ms"], "ms", src, prov="modeled", note=note))
     if left := d["model"].get("unmodeled"):
         more = f"; and {len(left) - 1} more" if len(left) > 1 else ""
@@ -5155,12 +5174,12 @@ def _attunekv_report(d, path):
     src, prov, n = _src(path), d["prov"], d["message_positions"]
     removal, payload, cover, forwards = d["removal"], d["payload"], d["coverage"], d["token_forwards"]
     rows = [("message positions to recompute", len(d["recompute"]), "positions",
-             f"of {n}, b={d['recompute_fraction']:g}"),
+             f"of {n}, b={_g(d['recompute_fraction'])}"),
             ("message KV to keep", payload["retained_bytes"], "B",
-             f"{len(d['retain'])} of {n} positions, rho={d['retention_fraction']:g}, score {d['retention_score']}; "
+             f"{len(d['retain'])} of {n} positions, rho={_g(d['retention_fraction'])}, score {d['retention_score']}; "
              f"{payload['transferred_bytes']} B transferred"),
             ("output change of the eviction, mean", removal["output_error_mean"], "L2 norm",
-             f"max {removal['output_error_max']:.4g}; evicted rows hold {removal['evicted_attention_mean']:.2%} of the "
+             f"max {_g(removal['output_error_max'], '.4g')}; evicted rows hold {_g(removal['evicted_attention_mean'], '.2%')} of the "
              "probe's attention")]
     if forwards:
         rows.append(("tokens forwarded before the first output", forwards["attunekv"], "tokens",
@@ -5173,7 +5192,7 @@ def _attunekv_report(d, path):
         out["headroom"].append(_head("later attention that the recomputed positions cover", 100 * cover["probe"],
                                      100 * cover["oracle"], "%", src, prov=prov,
                                      note=f"ceiling: the best {cover['positions']} positions in hindsight; a random "
-                                          f"choice covers {cover['random_expected']:.1%}"))
+                                          f"choice covers {_g(cover['random_expected'], '.1%')}"))
     if prov == "demo":
         out["flags"].append("attunekv: a toy cache, not a model")
     return out
@@ -5192,7 +5211,7 @@ def _attune_handoff(records, bad, path):
         full = f" ({right[a['layout']]} after a full prefill)" if a["layout"] in right else ""
         out["attribution"].append(_att(
             "kv", f"handoff {a['layout']}, {a['arm']}: KL to a full prefill", a["kl"], "nats", src,
-            note=f"{a['kl']:.3g}, mean of {a['cases']} cases; top-1 {a['top1']:.1%}, {a['changed']} replies changed, "
+            note=f"{_g(a['kl'], '.3g')}, mean of {a['cases']} cases; top-1 {_g(a['top1'], '.1%')}, {a['changed']} replies changed, "
                  f"{a['right']} right{full}"))
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
@@ -5238,22 +5257,26 @@ def _exl3_kslab_bench(d, path):
     noise, peak = found["noise_pct"], exl3_kernels.bandwidth(device)
     out = {"tool": "omarchy-mlx", "kind": "exl3-kslab-bench", "attribution": [], "headroom": [], "flags": found["findings"],
            "meta": {"provenance": d.get("provenance")}}
-    around = "noise not known" if noise is None else f"the controls move by up to {noise:.2f}%"
+    around = "noise not known" if noise is None else f"the controls move by up to {_g(noise, '.2f')}%"
     for s in found["shapes"]:
         name = f"EXL3 GEMV, {s['inputs']} in, {s['outputs']} out, {s['bits']} bits"
+        if not _finite(s["bytes"]) or not _finite(s["single_us"]) or not _finite(s["slab_us"]):
+            continue  # an unmeasurable shape cannot be priced as a rate
         size = f"{s['bytes'] / 2 ** 20:.1f} MiB"
         single, slab = (float(f"{s['bytes'] / s[key] / 1e3:.4g}") for key in ("single_us", "slab_us"))
-        control = "" if s["slabs"] > 1 else f"; control: one pass in both arms, {s['change_pct']:+.2f}%"
+        control = "" if s["slabs"] > 1 else f"; control: one pass in both arms, {_g(s['change_pct'], '+.2f')}%"
         out["attribution"].append(_att("gpu", f"{name}, single pass", single, "GB/s", src,
-                                       note=f"{size}, {s['single_us']:.1f} us{control}"))
+                                       note=f"{size}, {_g(s['single_us'], '.1f')} us{control}"))
         if s["slabs"] > 1:
             out["attribution"].append(_att("gpu", f"{name}, K-slabs", slab, "GB/s", src, note=(
-                f"{s['slabs']} slabs, {s['slab_us']:.1f} us, {s['change_pct']:+.2f}% time: {s['verdict']} ({around})")))
+                f"{s['slabs']} slabs, {_g(s['slab_us'], '.1f')} us, {_g(s['change_pct'], '+.2f')}% time: {s['verdict']} ({around})")))
         if peak and s["bytes"] > exl3_kernels.UNCACHED:
             out["headroom"].append(_head(f"{name}: read rate of the faster arm", max(single, slab), peak[0], "GB/s", src,
                                          prov="modeled", note=f"ceiling: read bandwidth measured on an {peak[1]}"))
     if found["step"]:
         below, above = found["step"]
+        if not all(_finite(s["bytes"]) and _finite(s["single_us"]) for s in (below, above)):
+            return out
         rates = [s["bytes"] / s["single_us"] / 1e3 for s in (below, above)]
         change, step = 100 * (rates[1] / rates[0] - 1), exl3_kernels.STEP
         lost = noise is not None and change < -noise
@@ -6055,7 +6078,7 @@ def _diff_tco_markdown(block):
     if block["rows"]:
         a = block["assumptions"]
         lines += [(f"tok/s is measured on both sides; $ is modeled ({a['amortization_hours']} h write-off, "
-                   f"${a['usd_per_kwh']:g}/kWh)."), "",
+                   f"${_g(a['usd_per_kwh'])}/kWh)."), "",
                   "| label | device | tok/s | change | tokens/$ | change | multiplier | reading |",
                   "|---|---|---|---|---|---|---|---|"]
     for r in block["rows"]:
@@ -6182,7 +6205,7 @@ def _diff_alarms(before_groups, after_groups):
                                            f"threadgroup SRAM growth drops Apple7/8 "
                                            f"residency {bt} -> {at} TGs/core (and "
                                            "consumes unified SRAM on Apple9/10)"))
-        elif label == CODE_SIZE_LABEL and b is not None and num(av) and num(bv) \
+        elif label == CODE_SIZE_LABEL and b is not None and _finite(av) and _finite(bv) \
                 and bv > 0 and av - bv >= CODE_SIZE_CLIFF_FLOOR_BYTES \
                 and av >= CODE_SIZE_CLIFF_RATIO * bv:
             alarms.append(_metal_alarm("code_size_cliff", a, b,
@@ -6354,9 +6377,9 @@ def counter_gate_failure(d, threshold):
     if worst and worst[0] > threshold:
         how, row = worst
         far = ("up from zero" if how == math.inf
-               else f"worse by {how:.1f}{' points' if row['unit'] == '%' else '%'}")
-        return (f"'{row['kernel']}' {row['label'].lower()} {row['before']:g} -> "
-                f"{row['after']:g} {row['unit']}, {far} (threshold {threshold:g})")
+               else f"worse by {_g(how, '.1f')}{' points' if row['unit'] == '%' else '%'}")
+        return (f"'{row['kernel']}' {row['label'].lower()} {_g(row['before'])} -> "
+                f"{_g(row['after'])} {row['unit']}, {far} (threshold {_g(threshold)})")
     return None
 
 
@@ -6466,7 +6489,7 @@ def markdown(report, title="xray"):
         lines.append("|---|---|---|---|---|---|")
         for a in sorted(report["attribution"],
                         key=lambda a: -(a.get("share") if a.get("share") is not None else -1)):
-            share = f"{a['share'] * 100:.1f}%" if a.get("share") is not None else "–"
+            share = f"{_g(a['share'] * 100, '.1f')}%" if a.get("share") is not None else "–"
             note = _cell(a.get("note"))
             lines.append(f"| {share} | {_fmt(a['value'], a['unit'])} | {_cell(a['component'])} | "
                          f"{_cell(a['label'])} | {note} | `{a['src']}` |")
@@ -6485,9 +6508,9 @@ def markdown(report, title="xray"):
             mults = []
             for ref in refs:
                 m = (vs.get(ref) or {}).get("effective_cluster_cost_multiplier")
-                mults.append(f"x{m:g}" if isinstance(m, (int, float)) and not isinstance(m, bool) else "–")
+                mults.append(f"x{_g(m)}" if isinstance(m, (int, float)) and not isinstance(m, bool) else "–")
             tpd = r.get("tokens_per_dollar")
-            tpd_s = f"{tpd:,.0f}" if isinstance(tpd, (int, float)) and not isinstance(tpd, bool) else "–"
+            tpd_s = _g(tpd, ",.0f") if isinstance(tpd, (int, float)) and not isinstance(tpd, bool) else "–"
             lines.append(f"| {_fmt(r.get('tok_s'), 'tok/s')} | {_cell(r.get('device'))} | "
                          f"${r.get('cost_per_hour_usd')}/hr | {tpd_s} | " + " | ".join(mults) +
                          f" | {_cell(r.get('label'))} | `{r.get('src')}` |")
@@ -6495,7 +6518,7 @@ def markdown(report, title="xray"):
         if note := tco.price_note(r.get("device") for r in tco_block["rows"]):
             lines += [note, ""]
     if report["timeline"]:
-        show = lambda v, unit="": "–" if v is None else f"{v:g}{unit}"
+        show = lambda v, unit="": "–" if v is None else _g(v) + unit
         lines.append("## Timeline")
         lines.append("| track | spans | busy | wall | busy share | median | p99 | tool | src |")
         lines.append("|---|---|---|---|---|---|---|---|---|")
