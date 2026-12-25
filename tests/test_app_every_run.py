@@ -106,6 +106,12 @@ def files(folder):
         "signed.json": kernel_attest.attest(tka._PROFILE, bytes.fromhex("11" * 32)),
         "spec.json": {"schema": "coreglass/spec-tau/v1", "prov": "measured", "plain_tokens": 1200, "plain_ms": 6000,
                       "rounds": [{"offered": 4, "accepted": 4, "draft_ms": 3, "verify_ms": 12, "samples": 40}]},
+        "mas.json": {"task": {"agents": ["planner", "coder"],
+                             "handoffs": [{"from": "planner", "to": "coder", "requires": ["spec", "constraints"]}]},
+                     "trace": {"steps": [{"agent": "planner", "output": "plan",
+                                          "handoff": {"to": "coder", "context": {"spec": "s"}}},
+                                         {"agent": "coder", "output": "code"}],
+                               "final": {"agent": "coder", "output": "answer", "ok": False}}},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -198,6 +204,7 @@ RUNS = (
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
     ("bench-receipt", {"path": "bench.json", "--json": True}, 0),
     ("budget-cdf", {"path": "budget.json", "--budget": ["100"], **EMIT}, 1),
+    ("mas-fault", {"path": "mas.json", "--miss": "0.2", **EMIT}, 1),
     ("tco", {"--tok-s": "45", "--device": "apple_m2", "--ref": ["h100_sxm"], "--amortization-hours": "1000", "--usd-per-kwh": "0.3", "--json": True}, 0),
     ("tco-diff", {"baseline": "fleet.json", "candidate": "slower.json", "--fail-on-regression": "5", "--json": True, "--out": "out.json"}, 3),
     ("eval", {"paths": ["model-roofline.json"], "--stream": ["roofline.json"], "--realtime-tok-s": "10", "--bucket-s": "5",

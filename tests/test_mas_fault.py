@@ -1,0 +1,241 @@
+"""mas-fault: matched-task multi-level MAS fault attribution (Workbook #378)."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from coreglass import mas_fault
+from coreglass.__main__ import build_parser
+
+
+def doc(steps=(), edges=(), final=None, task_final=None, tools=()):
+    return {"task": {"agents": ["planner", "coder", "reviewer"],
+                     "handoffs": [dict(e) for e in edges],
+                     **({"tools": [dict(t) for t in tools]} if tools else {}),
+                     **({"final": dict(task_final)} if task_final else {})},
+            "trace": {"steps": [dict(s) for s in steps],
+                      **({"final": dict(final)} if final else {})}}
+
+
+def kinds(report):
+    return [(f["kind"], f["layer"]) for f in report["findings"]]
+
+
+class ChannelsTest(unittest.TestCase):
+    def test_a_clean_run_attributes_nothing(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan",
+                    "handoff": {"to": "coder", "context": {"spec": "x", "constraints": "y"}}},
+                   {"agent": "coder", "output": "code"}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec", "constraints"]}],
+            final={"agent": "coder", "output": "the answer", "ok": True}))
+        self.assertTrue(report["ok"])
+        self.assertIsNone(report["attribution"])
+        self.assertEqual(report["edges"][0]["d_miss"], 0.0)
+
+    def test_missing_context_is_protocol(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan",
+                    "handoff": {"to": "coder", "context": {"spec": "x"}}},
+                   {"agent": "coder", "output": "code"}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec", "constraints"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertAlmostEqual(report["edges"][0]["d_miss"], 0.5)
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+
+    def test_the_miss_floor_is_exact(self):
+        document = doc(
+            steps=[{"agent": "planner", "output": "x",
+                    "handoff": {"to": "coder", "context": {f"k{i}": 1 for i in range(17)}}}],
+            edges=[{"from": "planner", "to": "coder", "requires": [f"k{i}" for i in range(20)]}])
+        # 3/20 is exactly the 0.15 floor: it fires there, and only below it passes
+        self.assertEqual(mas_fault.analyze(document)["attribution"], "P")
+        self.assertTrue(mas_fault.analyze(document, miss=0.16)["ok"])
+        document["task"]["handoffs"][0]["requires"].pop()  # 3/19: above every floor below 0.158
+        document["trace"]["steps"][0]["handoff"]["context"] = {f"k{i}": 1 for i in range(16)}
+        self.assertTrue(mas_fault.analyze(document, miss=0.16)["ok"])
+
+    def test_an_edge_that_never_fired_misses_everything(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan"}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["edges"][0]["d_miss"], 1.0)
+        self.assertIn("never fired", report["primary"]["detail"])
+
+    def test_the_last_delivery_on_an_edge_is_the_one_that_counts(self):
+        document = doc(
+            steps=[{"agent": "planner", "output": "a",
+                    "handoff": {"to": "coder", "context": {}}},
+                   {"agent": "planner", "output": "retry",
+                    "handoff": {"to": "coder", "context": {"spec": "x"}}}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}])
+        self.assertTrue(mas_fault.analyze(document)["ok"])
+        self.assertEqual(mas_fault.analyze(document)["edges"][0]["deliveries"], 2)
+
+    def test_a_handoff_on_an_undeclared_edge_is_compatibility(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "x",
+                    "handoff": {"to": "reviewer", "context": {"spec": "s"}}}]))
+        self.assertEqual(report["attribution"], "X")
+        self.assertEqual(report["primary"]["kind"], "undeclared-edge")
+
+    def test_a_malformed_call_is_compatibility(self):
+        for call in ({"name": "unknown-tool", "args": {}, "ok": True},
+                     {"name": "search", "args": {"bad": 1}, "ok": True}):
+            report = mas_fault.analyze(doc(
+                steps=[{"agent": "coder", "output": "x", "tools": [call]}],
+                tools=[{"name": "search", "required_args": ["q"]}]))
+            self.assertEqual(report["attribution"], "X")
+            self.assertEqual(report["primary"]["kind"], "malformed-call")
+
+    def test_an_admitted_call_that_errored_is_the_agent(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x",
+                    "tools": [{"name": "search", "args": {"q": "y"}, "ok": False, "error": "404"}]}],
+            tools=[{"name": "search", "required_args": ["q"]}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "tool-error")
+
+    def test_a_steps_own_contract_and_flag_are_agent(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "draft", "expect": "final"}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "step-contract")
+        report = mas_fault.analyze(doc(steps=[{"agent": "coder", "output": "x", "ok": False}]))
+        self.assertEqual(report["primary"]["kind"], "step-failed")
+
+    def test_the_final_against_the_task_expectation(self):
+        document = doc(
+            steps=[{"agent": "reviewer", "output": "x"}],
+            task_final={"agent": "reviewer", "expect": "answer: 42"},
+            final={"agent": "reviewer", "output": "answer: 41"})
+        self.assertEqual(mas_fault.analyze(document)["attribution"], "A")
+        document["trace"]["final"]["output"] = "answer: 42"
+        self.assertTrue(mas_fault.analyze(document)["ok"])
+
+    def test_a_failed_final_without_an_expectation_is_the_agent(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "reviewer", "output": "x"}],
+            final={"agent": "reviewer", "output": "x", "ok": False}))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "final-failed")
+
+
+class SafeguardsTest(unittest.TestCase):
+    def test_identical_signals_merge(self):
+        bad = {"name": "unknown", "args": {}, "ok": True}
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x", "tools": [bad, bad]}],
+            tools=[{"name": "search", "required_args": ["q"]}]))
+        self.assertEqual(len(report["channels"]["F"]), 1)
+
+    def test_a_step_downstream_of_missing_context_is_suppressed(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan",
+                    "handoff": {"to": "coder", "context": {}}},
+                   {"agent": "coder", "output": "x", "ok": False}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual([c["kind"] for c in report["suppressed"]], ["step-failed"])
+
+    def test_the_final_is_a_symptom_of_an_earlier_fault(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "p",
+                    "handoff": {"to": "coder", "context": {}}}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}],
+            final={"agent": "coder", "output": "x", "ok": False}))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual([c["layer"] for c in report["suppressed"]], ["Y"])
+        self.assertTrue(report["failed"])
+
+    def test_the_earliest_layer_wins(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "plan",
+                    "handoff": {"to": "coder", "context": {"spec": "s"}}},
+                   {"agent": "coder", "output": "x",
+                    "tools": [{"name": "unknown", "args": {}, "ok": True}]}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec", "constraints"]}],
+            tools=[{"name": "search", "required_args": ["q"]}]))
+        # the handoff fault at step 0 precedes the malformed call at step 1
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual([c["kind"] for c in report["channels"]["F"]], ["malformed-call"])
+        # and an agent's own earlier fault precedes a later handoff fault
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "planner", "output": "bad", "expect": "good"},
+                   {"agent": "coder", "output": "x",
+                    "handoff": {"to": "reviewer", "context": {}}}],
+            edges=[{"from": "coder", "to": "reviewer", "requires": ["draft"]}]))
+        self.assertEqual(report["primary"]["kind"], "step-contract")
+        self.assertEqual(report["attribution"], "A")
+
+
+class JudgmentTest(unittest.TestCase):
+    def test_a_flag_on_the_fault_step_corroborates(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x", "ok": False,
+                    "judgments": [{"source": "verifier", "ok": False}]}]))
+        self.assertTrue(report["judgments"]["corroborated"])
+
+    def test_a_flag_with_no_channel_evidence_abstains(self):
+        report = mas_fault.analyze(doc(
+            steps=[{"agent": "coder", "output": "x",
+                    "judgments": [{"source": "verifier", "ok": False}]}],
+            final={"agent": "reviewer", "output": "done", "ok": True}))
+        self.assertEqual(report["attribution"], "U")
+        self.assertEqual(kinds(report), [("unexplained-flag", "J")])
+
+    def test_a_failed_final_that_met_its_expectation_is_a_conflict(self):
+        report = mas_fault.analyze(doc(
+            task_final={"agent": "reviewer", "expect": "ok"},
+            final={"agent": "reviewer", "output": "ok", "ok": False}))
+        self.assertEqual(report["attribution"], "U")
+        self.assertIn("conflict", {k for k, _ in kinds(report)})
+
+
+class InputTest(unittest.TestCase):
+    def test_malformed_documents_refuse(self):
+        for bad in ({}, {"task": {}}, {"task": {"agents": []}, "trace": {}},
+                    {"task": {"agents": ["a"], "handoffs": [{"from": "a", "to": "b"}]}, "trace": {"steps": []}},
+                    {"task": {"agents": ["a"]}, "trace": {"steps": [{"agent": "b"}]}},
+                    {"task": {"agents": ["a"]}, "trace": {"steps": [{"agent": "a", "expect": {"bad": 1}}]}},
+                    {"task": {"agents": ["a"]}, "trace": {"steps": [{"agent": "a", "handoff": {"to": "a"}}]}},
+                    {"task": {"agents": ["a"]}, "trace": {"steps": [{"agent": "a", "judgments": [{"ok": False}]}]}},
+                    {"task": {"agents": ["a"]}, "trace": {"steps": [{"agent": "a", "tools": [{"name": "x", "args": []}]}]}}):
+            with self.assertRaises(ValueError, msg=bad):
+                mas_fault.analyze(bad)
+
+    def test_the_floor_refuses_bad_values(self):
+        document = doc(steps=[{"agent": "planner", "output": "x"}])
+        for bad in (0, -0.1, 1.5, "x", float("nan"), True):
+            with self.assertRaises(ValueError, msg=bad):
+                mas_fault.analyze(document, miss=bad)
+
+
+class CliTest(unittest.TestCase):
+    def test_inspect_and_describe(self):
+        document = doc(
+            steps=[{"agent": "planner", "output": "x",
+                    "handoff": {"to": "coder", "context": {}}}],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            report = mas_fault.inspect(path)
+        self.assertEqual(report["schema"], "coreglass/mas-fault/v1")
+        self.assertEqual(report["prov"], "measured")
+        text = mas_fault.describe(report)
+        self.assertIn("attribution: P (protocol)", text)
+        self.assertIn("d_miss 1.000", text)
+
+    def test_the_command_is_wired(self):
+        parser = build_parser()
+        args = parser.parse_args(["mas-fault", "trace.json", "--miss", "0.2"])
+        self.assertAlmostEqual(args.miss, 0.2)
+        self.assertTrue(callable(args.fn))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -747,6 +747,23 @@ def _memory_parser(sub):
     mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     mp.set_defaults(fn=lambda a: _emit_report(
         a, mp, lambda: memory_pareto.inspect(a.path, a.candidate, a.max_leaks), memory_pareto.describe))
+
+
+def _agent_parsers(sub):
+    """`mas-fault` (Workbook #378)."""
+    mf = sub.add_parser("mas-fault", help="did a multi-agent run fail inside one agent, in the protocol, or at their "
+                                          "fit? Scores the five evidence channels of a trace against the task's own "
+                                          "contract (final answer, step outputs, handoff context, tool calls, judge "
+                                          "flags), suppresses signals an earlier fault already explains, and "
+                                          "attributes A/P/X/U (Workbook #378); exit 1 on findings")
+    mf.add_argument("path", type=Path, metavar="TRACE.json",
+                    help='{"task": {"agents", "handoffs"?, "tools"?, "final"?}, "trace": {"steps", "final"?}}')
+    mf.add_argument("--miss", type=_positive_float, metavar="F",
+                    help=f"share of a handoff's required context keys that may be missing before the edge is a "
+                         f"protocol fault (default {mas_fault.MISS})")
+    mf.add_argument("--json", action="store_true", help="print the JSON receipt")
+    mf.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    mf.set_defaults(fn=lambda a: _emit_report(a, mf, lambda: mas_fault.inspect(a.path, a.miss), mas_fault.describe))
 
 
 def _causal_parser(sub):
@@ -1811,6 +1828,7 @@ def build_parser():
     _budget_parser(sub)
     _compression_parsers(sub)
     _memory_parser(sub)
+    _agent_parsers(sub)
     _causal_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")

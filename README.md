@@ -1427,6 +1427,30 @@ frontier. The input is
   other input that cannot be read. Findings end with exit `1`.
 - The report has no interval. With few questions a small lead can be noise.
 
+## Was the failure the agent's, the protocol's, or their fit's?
+
+`coreglass mas-fault trace.json` attributes a multi-agent run's failure to a fault layer (Workbook #378). The input
+pairs the task's contract — its agents, the handoffs between them with the context keys each requires, its tool
+contracts, and what the final answer must look like — with the run's trace. Five evidence channels are scored without
+any LLM call: `Y` (the final answer), `Y^m` (each step's own expectation), `K` (each handoff's `d_e^miss`, the share
+of required context keys the last delivery on that edge did not carry), `F` (tool calls), and `J` (judge flags).
+
+```
+$ coreglass mas-fault trace.json
+MAS fault layers, earliest surviving signal first; d_e^miss floor 0.15
+attribution: P (protocol) — K at planner->coder
+  K planner->coder         d_miss 0.500  1/2 keys, 1 delivery(ies)  FAULT
+  K planner->coder  handoff planner->coder carries a d_e^miss of 0.500 (1 of 2 required keys: constraints) *
+  suppressed as already-explained: 1 signal(s)
+fault: handoff planner->coder carries a d_e^miss of 0.500 (1 of 2 required keys: constraints) -> P (protocol)
+```
+
+One fault is counted once: identical signals merge, and a step's own failure that a missing-context handoff already
+explains is suppressed as a symptom. The earliest surviving layer gives the attribution: `K` means `P` (the protocol
+dropped context — a `d_e^miss` of `--miss F` or more, 0.15 by default), an undeclared edge or a malformed call means
+`X` (agent and protocol do not fit), a step's or the final's own failure means `A` (the agent), and a failure or judge
+flag that no channel explains ends in `U` (abstain). Exit `1` on findings, `2` on input that cannot be read.
+
 ## Verify that regression tests catch the bug
 
 `coreglass causal-verify BASE` (Workbook #351) applies only the diff under explicitly selected test paths to a

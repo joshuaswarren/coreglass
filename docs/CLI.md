@@ -379,6 +379,17 @@ is a memory system worth its tokens? Leaves out the questions that get credit wi
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `mas-fault`
+
+did a multi-agent run fail inside one agent, in the protocol, or at their fit? Scores the five evidence channels of a trace against the task's own contract (final answer, step outputs, handoff context, tool calls, judge flags), suppresses signals an earlier fault already explains, and attributes A/P/X/U (Workbook #378); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"task": {"agents", "handoffs"?, "tools"?, "final"?}, "trace": {"steps", "final"?}} |
+| `--miss` | number | `-` | share of a handoff's required context keys that may be missing before the edge is a protocol fault (default 0.15) |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Models and quantization
 
 ### `inspect-gguf`
