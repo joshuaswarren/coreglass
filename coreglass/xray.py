@@ -2485,6 +2485,39 @@ def _metal_analyze(d, path):
             prov="reflection", note=fe.get("pso_max_threads_per_tg") or
             "reflection if supplied, not occupancy: TG-SRAM/register pressure "
             "lowers residency"))
+    # Workbook #359 (DeeStiz/quench): explicit register-spill and shader code
+    # size counters. Producers that measured them stamp them under air_profile
+    # (quench's lane: `spill_bytes`, or `spill_stores`/`spill_loads` byte
+    # counts, and `code_size_bytes`/`air_bytes`); today's upstream analyze
+    # receipt leaves them out, so absence stays an unknown — never a fabricated
+    # zero. A measured zero row is still emitted when a producer stamped the
+    # field, so a later 0 -> N spill move shows up as a diff alarm, not a new row.
+    spill = air.get("spill_bytes")
+    if spill is None:
+        parts = [v for v in (air.get("spill_stores"), air.get("spill_loads"))
+                 if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        if parts:
+            spill = sum(parts)
+    if isinstance(spill, (int, float)) and not isinstance(spill, bool):
+        if spill > 0:
+            kernel = out["meta"].get("kernel") or air.get("function_name") or "kernel"
+            out["attribution"].append(_att("gpu", "register spill", spill, "B", src,
+                                           note="spill stores+loads bytes — register "
+                                                "pressure is spilling to memory"))
+            out["flags"].append(
+                f"register spill: {spill:g} B of spill stores+loads in {kernel} — "
+                "live values no longer fit the registers; trim accumulators or "
+                "control unrolling before trusting any speedup")
+        else:
+            out["attribution"].append(_att("gpu", "register spill", 0, "B", src,
+                                           note="producer-reported zero spill"))
+    code = air.get("code_size_bytes")
+    if code is None:
+        code = air.get("air_bytes")
+    if isinstance(code, (int, float)) and not isinstance(code, bool) and code:
+        out["attribution"].append(_att("gpu", "shader code size", code, "B", src,
+                                       note="compiled shader size; a multi-x cliff "
+                                            "between runs is the compiler-shape alarm"))
     # Real metal-xray shape: bank_conflict_arrays is a list of TG-SRAM array
     # names ("name[dim]"), flagged by a static layout hypothesis, not measured
     # hardware conflicts.
@@ -5942,6 +5975,94 @@ def _diff_tco_markdown(block):
     return lines
 
 
+# --- Workbook #359 (DeeStiz/quench): metal compile-shape cliff alarms ---
+# metal-xray's own diff-test calls a PSO maxThreadsPerThreadgroup drop the
+# "register-spill occupancy cliff"; a threadgroup-SRAM growth that crosses one
+# of the Apple7/8 fixed-partition residency tiers (8,192/10,922/16,384/32,768 B
+# -> 4/3/2/1 TGs/core) is the TG cliff; an explicit spill counter growing (or
+# appearing) is the spill alarm; and a shader that balloons is the code-size
+# cliff. Quench banked the mirror-image win: one kernel went 217 KB code /
+# 2,928 B spill -> 6.6 KB / 0 spill when its fix landed, and the cliff is how
+# they caught it. Alarms are diff regressions with a named cause, so a CI gate
+# trips on the shape, not just the milliseconds.
+
+METAL_TOOL = "metal-xray"
+SPILL_LABEL = "register spill"
+CODE_SIZE_LABEL = "shader code size"
+PSO_THREADS_LABEL = "PSO max threads/TG"
+TG_LABELS = ("static threadgroup", "PSO static threadgroup")
+TG_RESIDENCY_TIERS = ((8192.0, 4), (10922.0, 3), (16384.0, 2), (32768.0, 1))
+CODE_SIZE_CLIFF_RATIO = 4.0     # after/before at which a growth is a cliff...
+CODE_SIZE_CLIFF_FLOOR_BYTES = 32768.0  # ...and the growth it must exceed (a
+# 2x on a 20 KB shader is an edit, not a cliff; 6.6 KB -> 217 KB is both)
+
+
+def _tg_residency_tier(static_tg_bytes):
+    """Threadgroups per core at this static TG size on the Apple7/8 fixed
+    partitions (metal-xray's own 4/3/2/1 thresholds); None outside the scale."""
+    b = static_tg_bytes
+    if isinstance(b, bool) or not isinstance(b, (int, float)) or b < 0:
+        return None
+    for cap, tier in TG_RESIDENCY_TIERS:
+        if b <= cap:
+            return tier
+    return 0  # above 32 KiB: no fixed-partition residency left at all
+
+
+def _metal_alarm(kind, a, b, note):
+    """One alarm row, shaped like a diff delta row so tables can render it."""
+    return {"alarm": kind, "direction": "regression",
+            "component": a.get("component"), "label": a.get("label"),
+            "tool": a.get("tool"), "tool_name": a.get("tool_name") or METAL_TOOL,
+            "tool_kind": a.get("tool_kind") or a.get("tool"),
+            "unit": a.get("unit"), "before": (b or {}).get("value"),
+            "after": a.get("value"),
+            "delta": (None if not isinstance(a.get("value"), (int, float))
+                      or not isinstance((b or {}).get("value"), (int, float))
+                      else round(a["value"] - b["value"], 6)),
+            "src_before": (b or {}).get("src"), "src_after": a.get("src"),
+            "prov": a.get("prov") or (b or {}).get("prov"), "note": note}
+
+
+def _diff_alarms(bmap, amap):
+    """Metal compile-shape alarms over the full folded row maps (never
+    truncated by --top): spill appearing or growing, a PSO thread-cap drop,
+    a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
+    tag their delta row below so the gate sees the regression they name."""
+    alarms = []
+    for key, a in amap.items():
+        if a.get("tool_name") != METAL_TOOL and not str(a.get("tool") or "").startswith(METAL_TOOL + ":"):
+            continue
+        b = bmap.get(key)
+        label = str(a.get("label"))
+        av, bv = a.get("value"), (b or {}).get("value")
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        if label == SPILL_LABEL and num(av) and av > 0 and (b is None or (num(bv) and av > bv)):
+            note = ("register spills grew" if b is not None and num(bv) and bv > 0
+                    else "register spills appeared (the baseline measured none)")
+            alarms.append(_metal_alarm("register_spill", a, b, note))
+        elif label == PSO_THREADS_LABEL and b is not None and num(av) and num(bv) and av < bv:
+            alarms.append(_metal_alarm("register_spill", a, b,
+                                       "PSO maxThreadsPerThreadgroup dropped — "
+                                       "metal-xray's register-spill occupancy cliff: "
+                                       "trim live accumulators or control unrolling"))
+        elif label in TG_LABELS and b is not None:
+            bt, at = _tg_residency_tier(bv), _tg_residency_tier(av)
+            if bt is not None and at is not None and at < bt:
+                alarms.append(_metal_alarm("tg_residency_cliff", a, b,
+                                           f"threadgroup SRAM growth drops Apple7/8 "
+                                           f"residency {bt} -> {at} TGs/core (and "
+                                           "consumes unified SRAM on Apple9/10)"))
+        elif label == CODE_SIZE_LABEL and b is not None and num(av) and num(bv) \
+                and bv > 0 and av - bv >= CODE_SIZE_CLIFF_FLOOR_BYTES \
+                and av >= CODE_SIZE_CLIFF_RATIO * bv:
+            alarms.append(_metal_alarm("code_size_cliff", a, b,
+                                       f"code size grew {bv:g} -> {av:g} B "
+                                       f"(x{av / bv:.1f}) — a compile-shape cliff; "
+                                       "check what inlined or unrolled"))
+    return alarms
+
+
 def diff(before, after, top=10, devices=None, tco_kw=None):
     """Before/after view of two xray reports (`coreglass/xray-diff/v1`): matched
     attribution rows ranked by absolute value delta with a direction tag
@@ -5997,7 +6118,27 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     for key, a in amap.items():
         if key not in bmap:
             new_rows.append(_diff_row(a, "after"))
+    # Workbook #359: metal compile-shape alarms. A matched alarm re-tags its
+    # delta row as the regression it names (so the gate trips on the shape),
+    # and every alarm — including one on a `new` row, which has no baseline to
+    # gate a percent against — is listed in the diff's `alarms` block.
+    alarms = _diff_alarms(bmap, amap)
     deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
+    for al in alarms:
+        for r in deltas:
+            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
+                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
+                    and r.get("after") == al.get("after") and r.get("before") == al.get("before"):
+                r["alarm"] = al["alarm"]
+                r["direction"] = "regression"
+                r["note"] = (r.get("note") + " — " if r.get("note") else "") + al["note"]
+                break
+        for r in new_rows:
+            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
+                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
+                    and r.get("after") == al.get("after"):
+                r["alarm"] = al["alarm"]
+                break
 
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
@@ -6028,6 +6169,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
             "deltas": [{"rank": i + 1, **d} for i, d in enumerate(deltas[:top])],
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
+            **({"alarms": alarms} if alarms else {}),
             "value_totals": totals,
             **({"metal_counters": counters} if counters else {}),
             **({"kernel_counters": compiled} if compiled else {}),
@@ -6115,6 +6257,13 @@ def diff_markdown(d, title="xray diff"):
                              share=f"{share:+.4f}" if isinstance(share, (int, float)) else "–"))
     if not d.get("deltas"):
         lines.append("| – | – | – | – | no matched rows moved | – | – | – |")
+    if d.get("alarms"):
+        lines += ["", "## Alarms", "", "| alarm | label | before | after | unit | note |", "|---|---|---|---|---|---|"]
+        for al in d["alarms"]:
+            lines.append("| {alarm} | {label} | {before} | {after} | {unit} | {note} |".format(
+                alarm=al.get("alarm"), label=_cell(al.get("label")),
+                before=al.get("before"), after=al.get("after"),
+                unit=al.get("unit") or "", note=_cell(al.get("note"))))
     for key, heading in (("new", "New in after"), ("removed", "Removed from after")):
         rows = d.get(key) or []
         if not rows:

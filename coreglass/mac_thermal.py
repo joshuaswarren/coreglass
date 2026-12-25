@@ -47,20 +47,115 @@ _KEY = {"cpu_scheduler_limit": "cpu_scheduler_limit",
 EVIDENCE = ("cpu_speed_limit", "cpu_scheduler_limit", "thermlog", "power_source", "ac_watts", "gpu_mhz")
 _CLOCK_KEY = re.compile(r'"?([a-z_ ]*(?:clock|mhz|hz)[a-z_ ]*)"?=([0-9.]+)', re.I)
 _THERMLOG_ROW = re.compile(
-    r"^(\d{2}/\d{2}/\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})\s+(\d+)\s+(\d+)\s+(\d+)")
+    r"^(\d{2}/\d{2}/\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})\s+(\d+)\s+(\d+)\s+(\d+)\s*(.*)")
+
+# Workbook #359 (DeeStiz/quench): NSProcessInfo.thermalState's own scale, so an
+# abort verdict can name the state instead of guessing from a percentage.
+THERMAL_STATES = ("nominal", "fair", "serious", "critical")
+STATE_NOMINAL, STATE_FAIR, STATE_SERIOUS, STATE_CRITICAL = range(4)
+_STATE_ALIASES = {"nominal": STATE_NOMINAL, "normal": STATE_NOMINAL,
+                  "fair": STATE_FAIR, "elevated": STATE_FAIR,
+                  "serious": STATE_SERIOUS,
+                  "critical": STATE_CRITICAL}
+
+
+def _state_from_text(text):
+    if isinstance(text, str):
+        return _STATE_ALIASES.get(text.strip().lower())
+    return None
 
 
 def parse_thermlog(text) -> list[dict]:
-    """pmset -g thermlog rows -> {stamp, cpu_scheduler_limit, cpu_available, cpu_speed_limit}."""
+    """pmset -g thermlog rows -> {stamp, cpu_scheduler_limit, cpu_available,
+    cpu_speed_limit, thermal_state?}. The trailing state text ("Normal CPU
+    load", "Serious", ...) is kept when it names a state on the
+    NSProcessInfo scale — a mid-run state change is exactly what an
+    instant reading misses."""
     rows = []
     for ln in str(text).splitlines():
         m = _THERMLOG_ROW.search(ln.strip())
         if m:
-            rows.append({"stamp": f"{m[1]} {m[2]}",
-                         "cpu_scheduler_limit": int(m[3]),
-                         "cpu_available": int(m[4]),
-                         "cpu_speed_limit": int(m[5])})
+            row = {"stamp": f"{m[1]} {m[2]}",
+                   "cpu_scheduler_limit": int(m[3]),
+                   "cpu_available": int(m[4]),
+                   "cpu_speed_limit": int(m[5])}
+            state = _state_from_text(m[6])
+            if state is not None:
+                row["thermal_state"] = THERMAL_STATES[state]
+            rows.append(row)
     return rows
+
+
+def state_index(sample):
+    """The sample's thermal state as 0-3 on the NSProcessInfo scale, or None
+    when unknown. An explicit state (text or 0-3 integer) wins; the numeric
+    kern.thermalPressureLevel maps only its nominal band (<= 30) — above the
+    band the state is genuinely elevated-but-ungraded, and a guessed grade
+    would be a fabricated number."""
+    if not isinstance(sample, dict):
+        return None
+    st = sample.get("thermal_state")
+    named = _state_from_text(st)
+    if named is None and isinstance(st, (int, float)) and not isinstance(st, bool) \
+            and float(st).is_integer() and 0 <= st <= 3:
+        named = int(st)
+    if named is not None:
+        return named
+    for row in sample.get("thermlog") or []:
+        named = row.get("thermal_state") if isinstance(row, dict) else None
+        named = _state_from_text(named) if isinstance(named, str) else named
+        if named is not None:
+            return named
+    p = sample.get("thermal_pressure")
+    if isinstance(p, (int, float)) and not isinstance(p, bool):
+        return STATE_NOMINAL if p <= NOMINAL_PRESSURE_MAX else None
+    return None
+
+
+def thermal_guard(samples, *, abort_at=STATE_SERIOUS):
+    """The pre-rep abort guard for benchmark runs (Workbook #359): a rep that
+    starts under a serious/critical thermal state is already throttled, so it
+    must be aborted, never recorded — the quench `thermal >= 2` rule.
+
+    Returns {ok, abort, verdict, reasons, flags, max_state, abort_at}. Any
+    state >= `abort_at` aborts (ok=False, verdict="abort"); a fair/elevated
+    state or an above-nominal-band pressure of unknown grade flags without
+    aborting (verdict="flagged"); an unknown state neither aborts nor passes
+    clean — it is unknown evidence, not a clean run. Thermlog history rows
+    count too: a mid-run "Serious" in the tail aborts the next rep even when
+    the instant reading already recovered."""
+    if isinstance(abort_at, bool) or not isinstance(abort_at, int) or not 0 <= abort_at <= 3:
+        raise ValueError("abort_at must be 0-3 on the NSProcessInfo thermal scale")
+    reasons: list[str] = []
+    flags: list[str] = []
+    max_state = None
+    for i, s in enumerate(samples):
+        if not isinstance(s, dict):
+            continue
+        st = state_index(s)
+        if st is None:
+            p = s.get("thermal_pressure")
+            if isinstance(p, (int, float)) and not isinstance(p, bool) and p > NOMINAL_PRESSURE_MAX:
+                flags.append(
+                    f"thermal [{i}]: pressure {p:g} is above the nominal band "
+                    f"(> {NOMINAL_PRESSURE_MAX}) but ungraded — the state is not "
+                    "captured; treat the rep as elevated, not clean")
+            continue
+        max_state = st if max_state is None else max(max_state, st)
+        if st >= abort_at:
+            reasons.append(
+                f"thermal abort [{i}]: {THERMAL_STATES[st]} (state {st} >= {abort_at} "
+                f"{THERMAL_STATES[abort_at]}) — a benchmark in this state is "
+                "throttled and never a receipt")
+        elif STATE_FAIR <= st < abort_at:
+            flags.append(
+                f"thermal flag [{i}]: {THERMAL_STATES[st]}/elevated — inside the abort "
+                f"threshold ({THERMAL_STATES[abort_at]}) but record it with the rep")
+    abort = bool(reasons)
+    return {"ok": not abort, "abort": abort,
+            "verdict": "abort" if abort else ("flagged" if flags else "clear"),
+            "reasons": reasons, "flags": flags,
+            "max_state": max_state, "abort_at": abort_at}
 
 
 def parse_probe(text) -> dict:

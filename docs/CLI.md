@@ -1133,4 +1133,17 @@ Workbook #224 macOS silent-throttle guard: PMU/CLPC speed-limit + GPU clock evid
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``path` (argument)` | file | `-` | probe capture: {samples: [...]} JSON or raw CGT_*/thermlog text |
+| `--abort-at` | choice | `2` | abort when a sample's NSProcessInfo thermal state is at or above this (0 nominal, 1 fair, 2 serious, 3 critical; Workbook #359 default 2 — the quench `thermal >= 2` rule); one of `0`, `1`, `2`, `3` |
+| `--json` | flag | - | print the verdict and the findings as JSON |
+
+### `guard slc-rotation`
+
+Workbook #359 (DeeStiz/quench) hot-cache guard: a decode microbenchmark that re-reads one weight buffer runs SLC-resident and reports cache bandwidth as tok/s — require an 8-buffer weight rotation in the receipt, or plan one
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | receipt JSON with weight_buffer_rotation block(s) — a path decides; the plan options below are for planning without one |
+| `--weight-bytes` | number | `-` | plan mode: one weight buffer's bytes |
+| `--buffers` | number | `8` | plan mode: rotation depth (default 8) |
+| `--slc-bytes` | number | `-` | plan mode: SLC size for the exceeds-SLC check |
 | `--json` | flag | - | print the verdict and the findings as JSON |

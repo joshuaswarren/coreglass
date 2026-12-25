@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, agx_mesh, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
@@ -937,6 +937,19 @@ def _guard_findings(args, parser):
         if not any(s.get(key) not in (None, []) for s in samples if isinstance(s, dict) for key in mac_thermal.EVIDENCE):
             parser.error(f"{args.path}: nothing to check: no sample has {', '.join(mac_thermal.EVIDENCE)}")
         findings += mac_thermal.analyze(samples)
+        # Workbook #359 (DeeStiz/quench): the pre-rep abort guard on the same
+        # samples — a serious/critical state means the run was throttled before
+        # it started, so the receipt it would produce must not exist.
+        guard = mac_thermal.thermal_guard(samples, abort_at=args.abort_at)
+        findings += guard["reasons"] + guard["flags"]
+    elif args.guard_cmd == "slc-rotation":
+        if args.path is not None:  # the receipt decides; --weight-bytes is plan mode
+            findings += _slc_gate(args, parser)
+        elif args.weight_bytes is not None:
+            _slc_plan(args)  # prints its own plan and exits by it
+        else:
+            parser.error("slc-rotation needs a receipt path (gate), or --weight-bytes "
+                         "without a path (plan mode)")
     elif args.guard_cmd == "sycl-prof":
         scanned = _sources(args.paths, guards._SYCL_SRC_EXT, parser)
         for f in scanned:
@@ -1034,6 +1047,44 @@ def _guard_findings(args, parser):
             _ok, reasons = guards.quant_manifest_guard(d)
         findings += reasons
     return findings
+
+
+def _slc_gate(args, parser):
+    path = Path(args.path)
+    if not path.is_file():
+        parser.error(f"no such file: {args.path}")
+    try:
+        d = json.loads(path.read_text(errors="replace"))
+    except json.JSONDecodeError as exc:
+        parser.error(f"{path}: not JSON: {exc}")
+    _ok, reasons = bench_gates.slc_rotation_gate(d)
+    return reasons
+
+
+def _slc_plan(args):
+    plan = bench_gates.slc_rotation_plan(args.weight_bytes, buffers=args.buffers,
+                                         slc_bytes=args.slc_bytes)
+    ok = bool(plan["defeats_slc"])
+    if args.json:
+        finding = None
+        if not ok:
+            finding = (f"the rotation does not defeat the SLC: {plan['buffers']} x "
+                       f"{plan['weight_bytes']:g} B = {plan['total_bytes']:g} B"
+                       + (f" <= SLC {plan['slc_bytes']:g} B"
+                          if plan["slc_bytes"] is not None else
+                          f" with only {plan['buffers']} buffers (< {bench_gates.SLC_ROTATION_BUFFERS})"))
+        print(json.dumps({"kind": "slc-rotation", "ok": ok, "plan": plan,
+                          "findings": [finding] if finding else []}, indent=1))
+    else:
+        print(f"buffers: {plan['buffers']} x {plan['weight_bytes']:g} B "
+              f"= {plan['total_bytes']:g} B rotated footprint")
+        print("SLC: " + (f"{plan['slc_bytes']:g} B" if plan["slc_bytes"] is not None
+                         else "unknown — pass --slc-bytes for the exceeds-SLC check"))
+        print(f"defeats the SLC: pass i reads buffer i % {plan['buffers']} — "
+              "cold-DRAM bandwidth, not SLC bandwidth" if ok else
+              "does NOT defeat the SLC — deepen the rotation (>= 8 buffers) "
+              "or grow the buffers")
+    raise SystemExit(0 if ok else 1)
 
 
 def _parity_cmd(args, parser):
@@ -2076,8 +2127,26 @@ def build_parser():
                                               "nominal thermal state")
     gmt.add_argument("path", help="probe capture: {samples: [...]} JSON or raw "
                                   "CGT_*/thermlog text")
+    gmt.add_argument("--abort-at", type=int, default=mac_thermal.STATE_SERIOUS, choices=[0, 1, 2, 3],
+                     help="abort when a sample's NSProcessInfo thermal state is at or "
+                          "above this (0 nominal, 1 fair, 2 serious, 3 critical; "
+                          "Workbook #359 default 2 — the quench `thermal >= 2` rule)")
     gmt.add_argument("--json", action="store_true", help=_GUARD_JSON)
     gmt.set_defaults(fn=lambda a: _guard_cmd(a, gmt))
+    gslc = gsub.add_parser("slc-rotation", help="Workbook #359 (DeeStiz/quench) hot-cache "
+                                               "guard: a decode microbenchmark that re-reads "
+                                               "one weight buffer runs SLC-resident and reports "
+                                               "cache bandwidth as tok/s — require an 8-buffer "
+                                               "weight rotation in the receipt, or plan one")
+    gslc.add_argument("path", nargs="?", help="receipt JSON with weight_buffer_rotation "
+                                              "block(s) — a path decides; the plan options "
+                                              "below are for planning without one")
+    gslc.add_argument("--weight-bytes", type=float, help="plan mode: one weight buffer's bytes")
+    gslc.add_argument("--buffers", type=int, default=bench_gates.SLC_ROTATION_BUFFERS,
+                      help="plan mode: rotation depth (default 8)")
+    gslc.add_argument("--slc-bytes", type=float, help="plan mode: SLC size for the exceeds-SLC check")
+    gslc.add_argument("--json", action="store_true", help=_GUARD_JSON)
+    gslc.set_defaults(fn=lambda a: _guard_cmd(a, gslc))
 
     pr = sub.add_parser("parity", help="Workbook #217/#219 parity gates: "
                                        "generator-vs-trainer logprob drift and "

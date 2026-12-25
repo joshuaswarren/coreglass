@@ -131,6 +131,100 @@ class Analyze(unittest.TestCase):
         self.assertEqual(mac_thermal.analyze([s, s]), [])
 
 
+PROBE_THERMLOG_SERIOUS = """CGT_BEGIN
+thermal_pressure=0
+CPU_Scheduler_Limit=100
+CPU_Speed_Limit=100
+thermlog: 12/21/26 09:58:12 70 10 70 Serious
+power_source=AC Power
+ac_watts=140
+CGT_END"""
+
+PROBE_ELEVATED_PRESSURE = """CGT_BEGIN
+thermal_pressure=61
+CPU_Scheduler_Limit=100
+CPU_Speed_Limit=100
+power_source=AC Power
+ac_watts=140
+CGT_END"""
+
+
+class ThermalGuard(unittest.TestCase):
+    """Workbook #359: the pre-rep abort guard — a rep that starts under a
+    serious/critical state is throttled before it runs, so it is aborted,
+    never recorded (quench `thermal >= 2`)."""
+
+    def test_state_index_names_and_numbers(self):
+        self.assertEqual(mac_thermal.state_index({"thermal_state": "nominal"}), 0)
+        self.assertEqual(mac_thermal.state_index({"thermal_state": "Fair"}), 1)
+        self.assertEqual(mac_thermal.state_index({"thermal_state": "serious"}), 2)
+        self.assertEqual(mac_thermal.state_index({"thermal_state": "critical"}), 3)
+        self.assertEqual(mac_thermal.state_index({"thermal_state": 3}), 3)
+        self.assertEqual(mac_thermal.state_index({"thermal_state": "2.0"}), None)  # text that is not a state name stays unknown
+        self.assertIsNone(mac_thermal.state_index({}))
+        self.assertIsNone(mac_thermal.state_index("CGT"))
+
+    def test_state_index_pressure_maps_only_its_nominal_band(self):
+        self.assertEqual(mac_thermal.state_index({"thermal_pressure": 0}), 0)
+        self.assertEqual(mac_thermal.state_index({"thermal_pressure": 30}), 0)
+        # above the nominal band the grade is genuinely unknown: elevated, not invented
+        self.assertIsNone(mac_thermal.state_index({"thermal_pressure": 61}))
+
+    def test_state_index_thermlog_history_carries_the_state(self):
+        s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
+        self.assertEqual(s["thermlog"][0].get("thermal_state"), "serious")
+        self.assertEqual(mac_thermal.state_index(s), 2)
+
+    def test_serious_state_aborts(self):
+        g = mac_thermal.thermal_guard([{"thermal_state": "serious"}])
+        self.assertFalse(g["ok"])
+        self.assertTrue(g["abort"])
+        self.assertEqual(g["verdict"], "abort")
+        self.assertTrue(any("serious" in r and "throttled" in r for r in g["reasons"]))
+        self.assertEqual(g["max_state"], 2)
+
+    def test_critical_aborts_and_fair_only_flags(self):
+        g = mac_thermal.thermal_guard([{"thermal_state": "critical"}])
+        self.assertTrue(g["abort"])
+        g = mac_thermal.thermal_guard([{"thermal_state": "fair"}])
+        self.assertFalse(g["abort"])
+        self.assertEqual(g["verdict"], "flagged")
+        self.assertTrue(any("fair" in f for f in g["flags"]))
+
+    def test_elevated_ungraded_pressure_flags_without_aborting(self):
+        g = mac_thermal.thermal_guard([mac_thermal.parse_probe(PROBE_ELEVATED_PRESSURE)])
+        self.assertFalse(g["abort"])
+        self.assertEqual(g["verdict"], "flagged")
+        self.assertTrue(any("above the nominal band" in f for f in g["flags"]))
+
+    def test_unknown_state_is_neither_clean_nor_abort(self):
+        g = mac_thermal.thermal_guard([{}])
+        self.assertTrue(g["ok"])
+        self.assertFalse(g["abort"])
+        self.assertEqual(g["verdict"], "clear")
+        self.assertIsNone(g["max_state"])
+
+    def test_clean_probe_stays_clear(self):
+        g = mac_thermal.thermal_guard([mac_thermal.parse_probe(PROBE_TEXT)])
+        self.assertEqual(g["verdict"], "clear")
+        self.assertEqual(g["reasons"], [])
+        self.assertEqual(g["max_state"], 0)
+
+    def test_abort_at_moves_the_threshold(self):
+        fair = [{"thermal_state": "fair"}]
+        self.assertFalse(mac_thermal.thermal_guard(fair)["abort"])
+        self.assertTrue(mac_thermal.thermal_guard(fair, abort_at=1)["abort"])
+        serious = [{"thermal_state": "serious"}]
+        self.assertFalse(mac_thermal.thermal_guard(serious, abort_at=3)["abort"])
+        self.assertTrue(mac_thermal.thermal_guard(serious, abort_at=3)["verdict"] == "flagged")
+        with self.assertRaises(ValueError):
+            mac_thermal.thermal_guard([], abort_at=9)
+
+    def test_thermlog_serious_aborts_the_next_rep(self):
+        s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
+        self.assertTrue(mac_thermal.thermal_guard([s])["abort"])
+
+
 class LedgerHook(unittest.TestCase):
     """measure_macos probes each rep; throttle evidence marks the row noisy."""
 
@@ -172,6 +266,62 @@ class LedgerHook(unittest.TestCase):
         row = self.measure("ssh failure: Connection refused")
         self.assertIsNotNone(row)
         self.assertNotIn("throttle_findings", row)
+
+    # a live probe carries the state in the thermlog tail, not a key=value line:
+    # pmset's history shows the "Serious" row even after the instant reading recovers
+    PROBE_SERIOUS = """CGT_BEGIN
+thermal_pressure=0
+CPU_Scheduler_Limit=100
+CPU_Speed_Limit=100
+thermlog: 12/21/26 09:58:12 70 10 70 Serious
+power_source=AC Power
+ac_watts=140
+CGT_END"""
+
+    def test_serious_thermal_state_aborts_the_rep(self):
+        calls = []
+
+        def ssh(host, cmd, stdin="", timeout=120, text=True):
+            calls.append((cmd, stdin))
+            if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, self.PROBE_SERIOUS, "")
+            return subprocess.CompletedProcess(cmd, 0, self.OK, "")
+        with mock.patch.object(ledger.remote, "ssh", ssh):
+            row = ledger.measure_macos({**self.CFG, "reps": 1}, self.REF, lambda m: None)
+        # the rep never ran: no LLM step was sent to the throttled Mac
+        self.assertFalse(any("mx.random" in (p or "") for _c, p in calls))
+        self.assertIsNotNone(row)  # an all-abort run is contaminated evidence, not silence
+        self.assertIn("skipped_thermal", row)
+        self.assertIn("serious", row["skipped_thermal"][0])
+        self.assertEqual(row["reps"], 0)
+        self.assertIn("every rep aborted on thermal state", row["contaminated"])
+
+    def test_mixed_thermal_abort_keeps_the_clean_rep(self):
+        probes = [self.PROBE_SERIOUS, PROBE_TEXT]
+
+        def ssh(host, cmd, stdin="", timeout=120, text=True):
+            if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, probes.pop(0), "")
+            return subprocess.CompletedProcess(cmd, 0, self.OK, "")
+        with mock.patch.object(ledger.remote, "ssh", ssh):
+            row = ledger.measure_macos({**self.CFG, "reps": 2}, self.REF, lambda m: None)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reps"], 1)
+        self.assertEqual(len(row["skipped_thermal"]), 1)
+        self.assertNotIn("contaminated", row)
+
+    def test_thermal_abort_at_moves_the_ledger_threshold(self):
+        ref = {**self.REF, "thermal_abort_at": 3}  # abort on critical only
+
+        def ssh(host, cmd, stdin="", timeout=120, text=True):
+            if "CGT_BEGIN" in stdin or "CGT_BEGIN" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, self.PROBE_SERIOUS, "")
+            return subprocess.CompletedProcess(cmd, 0, self.OK, "")
+        with mock.patch.object(ledger.remote, "ssh", ssh):
+            row = ledger.measure_macos({**self.CFG, "reps": 1}, ref, lambda m: None)
+        self.assertIsNotNone(row)
+        self.assertNotIn("skipped_thermal", row)
+        self.assertEqual(row["reps"], 1)
 
     def test_thermal_guard_can_be_disabled(self):
         ref = {**self.REF, "thermal_guard": False}

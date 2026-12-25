@@ -444,6 +444,15 @@ baseline (a 0→nonzero move counts as infinite, direction-aware so rate drops t
 `new`/`removed` rows are listed in the diff for review but never trip the gate: they have no
 matched baseline to measure a percent against, and kernel renames would read as infinite
 regressions. `changed` and `improvement` rows never trip the gate either.
+On metal-xray receipts the diff also names the compile-shape cliffs behind a regression
+(Workbook #359, quench transfer): an explicit `register spill` counter appearing or growing, a
+`PSO max threads/TG` drop (metal-xray's own register-spill occupancy cliff), a threadgroup-SRAM
+growth that crosses an Apple7/8 residency tier (4/3/2/1 TGs/core at 8/10.9/16/32 KiB), and a
+`shader code size` cliff (≥4x and ≥32 KiB — the quench kernel whose fix landed as the
+mirror-image cliff: 217 KB code / 2,928 B spill → 6.6 KB / 0 spill). Each alarm is a diff row
+under `alarms` (CLI JSON and markdown, the app's diff view) with its cause named, and a matched
+alarm re-tags its delta row as that regression so `--ci-gate` trips on the shape, not just the
+milliseconds. An improvement cliff never alarms.
 `xray --audit-weights DIR` is a zero-GPU weight audit, not a receipt parse: it SHA-256s every
 weight artifact under DIR (safetensors shards, bin/ckpt/pt/pth/gguf blobs, the safetensors index),
 honors git-LFS pointer files by their promised `oid sha256` instead of hashing the stub, and audits
@@ -542,6 +551,7 @@ coreglass guard license-lint manifest.json   # Workbook #216
 coreglass guard sycl-prof src/               # Workbook #217
 coreglass guard spec-ctx report.json         # Workbook #217
 coreglass guard staging-reset receipt.json   # Workbook #218
+coreglass guard slc-rotation receipt.json    # Workbook #359 (or --weight-bytes to plan)
 coreglass xray --audit-gguf q2.gguf q3.gguf  # Workbook #180/#183
 ```
 
@@ -629,6 +639,18 @@ the fields that it checks, or folders without a source file.
   non-zero `bytes_after_prompt` means the slot was not drained) and post-prompt
   decode must hold within 10% of the pre-prompt baseline — the un-reset slot
   silently degraded post-long-prompt decode.
+- `guard slc-rotation` is the #359 hot-cache guard (quench transfer): a decode
+  microbenchmark that re-reads one weight buffer every pass runs SLC-resident
+  and reports cache bandwidth as tok/s. A receipt must declare
+  `weight_buffer_rotation` (`buffers` ≥ 8, `weight_bytes`, optional
+  `slc_bytes`) whose rotated footprint exceeds the SLC, or it fails closed.
+  With `--weight-bytes B [--buffers N] [--slc-bytes S]` it plans the rotation
+  instead of gating a receipt.
+- `guard macos-thermal` also runs the #359 pre-rep abort guard: a sample in the
+  `serious` or `critical` NSProcessInfo thermal state (or a thermlog row that
+  shows one mid-run) fails the guard — a benchmark that starts throttled must
+  be aborted, never recorded (`--abort-at N` moves the threshold; the daily
+  ledger's macOS reference already aborts such reps before they run).
 
 `xray --audit-gguf` is GGUF header intake + quant audits with no GPU and no weight reads —
 the v2/v3 header (metadata KV + tensor infos) is parsed with the standard library alone
