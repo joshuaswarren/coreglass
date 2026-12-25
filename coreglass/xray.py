@@ -2131,19 +2131,15 @@ def _pick_speedup(stats):
 
 
 def _llmprobe_completions(d):
-    """{arm: its completion texts}. The probe pairs two arms, so one that the receipt has no text of is
-    there with none. A plain list names no arm, and is a group of its own."""
+    """{arm: its completion texts} of the probe's two arms. An arm that the receipt has no text of is there
+    with none. A plain list names no arm, so it is a group of its own, alone or beside the arms."""
     samples = d.get("generation_samples")
-    arms = {"baseline": [], "candidate": []}
-    named = list(samples.items()) if isinstance(samples, dict) else []
-    named += [(arm, d.get(f"{arm}_completions")) for arm in ("baseline", "candidate")]
-    for arm, texts in named:
-        if isinstance(texts, list):
-            arms.setdefault(arm, []).extend(str(x or "") for x in texts)
+    by_arm = samples if isinstance(samples, dict) else {}
+    groups = {arm: [text for given in (by_arm.get(arm), d.get(f"{arm}_completions")) if isinstance(given, list)
+                    for text in given] for arm in ("baseline", "candidate")}
     if isinstance(samples, list):
-        unnamed = {"samples": [str(x or "") for x in samples]}
-        return {**arms, **unnamed} if any(arms.values()) else unnamed
-    return arms
+        groups = {**groups, "samples": samples} if any(groups.values()) else {"samples": samples}
+    return {group: [str(text or "") for text in texts] for group, texts in groups.items()}
 
 
 def _attach_dally_tax(out, d, src):

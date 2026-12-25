@@ -64,6 +64,16 @@ class LlmprobeArms(unittest.TestCase):
         self.assertEqual(probe(generation_samples=[GOOD, "ok"]), (True, []))
         self.assertFalse(probe(generation_samples=["ok", ""])[0])
 
+    def test_a_field_that_is_no_arm_is_not_judged_as_one(self):
+        samples = {"baseline": [GOOD], "candidate": [GOOD], "prompts": ["Hi"]}
+        self.assertEqual(probe(generation_samples=samples), (True, []))
+
+    def test_junk_in_a_plain_list_is_not_excused_by_good_arms(self):
+        ok, flags = probe(generation_samples=["foo " * 40], baseline_completions=[GOOD],
+                          candidate_completions=[GOOD])
+        self.assertFalse(ok)
+        self.assertIn("samples: sample 0", flags[0])
+
 
 if __name__ == "__main__":
     unittest.main()
