@@ -263,3 +263,16 @@ class SlcRotation(unittest.TestCase):
         ok, reasons = bench_gates.slc_rotation_gate({"runs": [good, {"label": "hot"}]})
         self.assertFalse(ok)
         self.assertTrue(any("receipts[1]" in r for r in reasons))
+
+    def test_reasons_name_the_original_sample_index(self):
+        # samples filtered for length shift enumerate(checked): the spammer in
+        # texts[1] was blamed on "sample 0"
+        spam = ("y " * 30).strip()
+        ok, reasons = bench_gates.degeneration_gate(["too short", spam])
+        self.assertFalse(ok)
+        self.assertTrue(reasons)
+        self.assertTrue(all(r.startswith("sample 1:") for r in reasons), reasons)
+        # no filtering: indices unchanged
+        ok, reasons = bench_gates.degeneration_gate([spam, spam])
+        self.assertTrue(any(r.startswith("sample 0:") for r in reasons))
+        self.assertTrue(any(r.startswith("sample 1:") for r in reasons))

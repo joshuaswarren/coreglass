@@ -67,12 +67,12 @@ def degeneration_gate(
     """Return (ok, reasons). Fails closed when outputs look like whitespace/repetition
     spam, and when no output is long enough to check."""
     reasons: list[str] = []
-    checked = [t for t in texts if t and len(t) >= min_chars]
+    checked = [(i, t) for i, t in enumerate(texts) if t and len(t) >= min_chars]
     if not checked:
         return False, [
             f"no output long enough to check (0 of {len(texts)} sample(s) >= {min_chars} chars)"
         ]
-    for i, text in enumerate(checked):
+    for i, text in checked:
         m = degeneration_metrics(text)
         if m["whitespace_ratio"] > max_whitespace_ratio:
             reasons.append(
