@@ -15,6 +15,7 @@ Fixtures under tests/fixtures/xray:
 
 import contextlib
 import copy
+import csv
 import io
 import json
 import tempfile
@@ -180,11 +181,85 @@ class XcodeCsv(Case):
         self.assertEqual(values(rec, "a, b"), {"kernel_occupancy": 20.5})
         self.assertEqual(values(rec, "encoder 2"), {"kernel_occupancy": 10.0})
 
-    def test_encoder_cap_is_reported(self):
+    def test_readings_are_capped_and_say_so(self):
         lines = XCODE.read_text().splitlines()
         rec = xray.parse(self.write("c.csv", "\n".join([lines[0]] + [lines[1]] * 15)))
-        self.assertEqual(len({r["scope"] for r in rec["attribution"]}), metal_counters.MAX_ENCODERS)
-        self.assertIn("first 12 of 15 compute encoders shown", rec["flags"])
+        read = [f for f in rec["flags"] if "occupancy is held down by" in f]
+        self.assertEqual(len(read), metal_counters.MAX_ENCODERS)
+        self.assertIn("readings cover the first 12 of 15 compute encoders; the rows and --diff cover them all",
+                      rec["flags"])
+
+
+class ManyEncoders(Case):
+    """A capture with more encoders than the readings cover. The counter gate judges the filed rows,
+    so an encoder without rows would pass it unseen."""
+
+    def capture(self, name, labels, **pressure):
+        """The fixture's quiet `resolve` encoder once per label; `pressure` sets the register
+        pressure influence of the encoders it names."""
+        table = list(csv.reader(io.StringIO(XCODE.read_text())))
+        header, quiet = table[0], table[2]
+        out = io.StringIO()
+        write = csv.writer(out).writerow
+        write(header)
+        for label in labels:
+            row = list(quiet)
+            row[header.index("Encoder Label")] = label
+            row[header.index("Register Pressure Influence")] = str(pressure.get(label, 0))
+            write(row)
+        return self.write(name, out.getvalue())
+
+    def gate(self, before, after, threshold=20):
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(["xray", "--diff", str(before), str(after), "--compare", "--counter-gate", str(threshold)])
+            except SystemExit as exc:
+                code = exc.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    LABELS = tuple(f"e{i}" for i in range(1, 16))
+
+    def test_every_encoder_is_filed(self):
+        rec = xray.parse(self.capture("a.csv", self.LABELS, e15=40))
+        self.assertEqual(list(dict.fromkeys(r["scope"] for r in rec["attribution"])),
+                         [f"frame / {label}" for label in self.LABELS])
+        self.assertEqual(values(rec, "frame / e15")["register_pressure_influence"], 40.0)
+
+    def test_the_gate_trips_on_any_encoder(self):
+        before = self.capture("a.csv", self.LABELS)
+        for label in ("e1", "e12", "e13", "e15"):
+            with self.subTest(label):
+                code, _out, err = self.gate(before, self.capture("b.csv", self.LABELS, **{label: 40}))
+                self.assertEqual(code, 3)
+                self.assertIn(f"'frame / {label}' register pressure influence 0 -> 40 %, worse by 40.0 points", err)
+
+    def test_an_added_encoder_does_not_push_another_out(self):
+        code, _out, err = self.gate(self.capture("a.csv", self.LABELS[:12]),
+                                    self.capture("b.csv", ["new", *self.LABELS[:12]], e12=40))
+        self.assertEqual(code, 3)
+        self.assertIn("'frame / e12'", err)
+
+    def test_equal_captures_pass(self):
+        code, _out, err = self.gate(self.capture("a.csv", self.LABELS), self.capture("b.csv", self.LABELS), 0)
+        self.assertEqual((code, err), (0, ""))
+
+    def test_a_saved_report_keeps_every_encoder(self):
+        paths = [self.capture("a.csv", self.LABELS), self.capture("b.csv", self.LABELS, e15=40)]
+        reports = [xray.ingest([p]) for p in paths]
+        for report in reports:
+            self.assertEqual(xray_schema.report_findings(report), [])
+        saved = [self.write(f"{i}.report.json", report) for i, report in enumerate(reports)]
+        scopes = [xray.diff(*map(xray.load_report, pair))["metal_counters"] for pair in (paths, saved)]
+        self.assertEqual(scopes[0], scopes[1])
+        self.assertEqual(len(scopes[1]), 15)
+
+    def test_the_printed_comparison_is_bounded_and_opens_with_the_worst(self):
+        _code, out, _err = self.gate(self.capture("a.csv", self.LABELS), self.capture("b.csv", self.LABELS, e15=40))
+        titles = [line for line in out.splitlines() if line.startswith("## Metal counters: ")]
+        self.assertEqual(titles[0], "## Metal counters: frame / e15")
+        self.assertEqual(len(titles), metal_counters.MAX_ENCODERS)
+        self.assertIn("3 more scope(s) compared: leave out --compare to list them all", out)
 
 
 class Xctrace(Case):
