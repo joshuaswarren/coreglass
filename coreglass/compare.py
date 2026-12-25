@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from . import model, remote, theme, views
+from . import remote, theme, views
 from .views import panel, r, t
 
 METRICS = [("decode_tok_s", "Decode", "tok/s", max), ("ttft_ms", "Time to first token", "ms", min),
@@ -19,30 +19,23 @@ METRICS = [("decode_tok_s", "Decode", "tok/s", max), ("ttft_ms", "Time to first 
 CHIP = re.compile(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b")
 
 
-def variants(specs, anonymize=False, *, capture_dir=None):
+def variants(specs, anonymize=False):
     """`capture.jsonl[#step][=label]` per spec. Without #step a capture adds every LLM result it has."""
-    out, numbers = [], {}
+    out = []
     for spec in specs:
         spec, _, label = spec.partition("=")
         path, _, step = spec.partition("#")
-        if capture_dir is not None:
-            path = str(capture_dir / Path(path).name)
         run = remote.phases(path)
         meta = json.loads(Path(path).read_text().split("\n", 1)[0])["meta"]
         results = [x for x in run["results"] if not step or x["label"] == step]
         if not results:
             raise SystemExit(f"{path}: no LLM result{f' for step {step!r}' if step else ''}")
         chip_name = (CHIP.search(meta.get("model", "")) or [None])[0] or "target"
-        if anonymize:  # a step label or the path of a model can hold the name too
-            hidden = {Path(path).stem: "capture", meta.get("kernel", ""): "", run["host"]: chip_name}
-            results, label = model.scrub([results, label], hidden)
         for x in results:
             name = x["label"]
             out.append({**x, "variant": f"{label} · {name}" if label and len(results) > 1 else label or name,
                         "chip": chip_name, "host": chip_name if anonymize else run["host"],
-                        "kernel": "" if anonymize else meta.get("kernel", ""),
-                        # A capture is named after its host. The number still tells one run from two.
-                        "capture": f"capture {numbers.setdefault(path, len(numbers) + 1)}" if anonymize else Path(path).name})
+                        "kernel": "" if anonymize else meta.get("kernel", ""), "capture": Path(path).name})
     if not 2 <= len(out) <= 4:
         raise SystemExit(f"compare needs 2 to 4 variants; got {len(out)}")
     return out
@@ -52,15 +45,13 @@ def deltas(vs):
     """Per metric: each variant's value, its change against the baseline (first variant), and the best one."""
     rows = []
     for key, name, unit, best in METRICS:
-        # Receipt text is untrusted: "118" or True must become an unknown (None), never crash the
-        # subtraction below or sneak into best() as 118/1 — the house pattern of _share01/_tensor.
-        vals = [x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-                for x in (v.get(key) for v in vs)]
-        if sum(x is not None for x in vals) < 2:
+        vals = [v.get(key) for v in vs]
+        nums = [x for x in vals if isinstance(x, (int, float))]
+        if len(nums) < 2:
             continue
         base = vals[0]
         rows.append({"metric": key, "name": name, "unit": unit, "better": "higher" if best is max else "lower",
-                     "values": vals, "best": vals.index(best(x for x in vals if x is not None)),
+                     "values": vals, "best": vals.index(best(nums)),
                      "change_pct": [None if not base or x is None else round((x - base) / base * 100, 1)
                                     for x in vals]})
     return rows
@@ -77,20 +68,15 @@ def headline(vs, rows):
     m = next((x for x in rows if x["metric"] == "decode_tok_s"), rows[0])
     vals, i = m["values"], m["best"]
     if i == 0:
-        # a rival of 0 (a failed run) or a zero baseline leaves no meaningful ratio: tie wording,
-        # not ZeroDivisionError — same honesty as change_pct's None for a falsy base
-        others = [x for x in vals[1:] if x]
-        pct = None
+        others = [x for x in vals[1:] if x is not None]
+        rival = max(others) if m["better"] == "higher" else min(others)
+        pct = abs(vals[0] / rival - 1) * 100
         claim = f"{vs[0]['variant']} leads on {m['name'].lower()}"
-        if others and vals[0]:
-            rival = max(others) if m["better"] == "higher" else min(others)
-            pct = abs(vals[0] / rival - 1) * 100
     else:
-        pct = m["change_pct"][i]
-        pct = abs(pct) if pct is not None else None
+        pct = abs(m["change_pct"][i])
         word = "faster" if m["better"] == "higher" else "lower"
         claim = f"{vs[i]['variant']}: {m['name'].lower()} {word} than {vs[0]['variant']}"
-    if pct is None or pct < NOISE_PCT:
+    if pct < NOISE_PCT:
         return f"No clear {m['name'].lower()} difference (within {NOISE_PCT}%)", "≈"
     return claim, f"{pct:.0f}%" if i == 0 else f"{m['change_pct'][i]:+.0f}%"
 

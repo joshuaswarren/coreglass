@@ -1,8 +1,0 @@
-busy_ns 1234567890123
-jobs 48210
-pstate 3
-power_mw 4200
-util1 62
-util2 45
-util3 12
-util4 0

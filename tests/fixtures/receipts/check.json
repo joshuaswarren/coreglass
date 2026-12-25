@@ -1,1 +1,0 @@
-{"schema": "coreglass/hawkeye-check/v1", "chip": "no-such-chip", "strategy": "mma-unit", "workload": "gemm_bf16_128x128x64", "naive_us": 800.0, "optimized_us": 400.0, "metrics": {"sm__inst_executed_pipe_tensor": 0.4, "sm__inst_executed_pipe_fma": 0.2, "sm__warps_active.avg.pct_of_peak_sustained_active": 0.3}, "naive_metrics": {}, "verdict": "pass", "speedup": 1.7}

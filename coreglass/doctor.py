@@ -37,9 +37,7 @@ def _agx(pf, stats, mac):
 def _ane(pf, stats, mac):
     name = "ANE (omarchy-ane)"
     if mac:
-        return _row(name, "partial", "macOS runs this ANE itself, but xray has no macOS ANE capture: "
-                                     "omarchy-ane is a Linux driver") \
-            if "macos-ane" in stats else _row(name, "absent", "macOS: omarchy-ane is a Linux driver")
+        return _row(name, "absent", "macOS: omarchy-ane is a Linux driver")
     bound = [d for d in pf.get("accel", []) if d.startswith("ane")]
     mods = [m for m in pf.get("modules", []) if m.startswith("ane")]
     if not bound:
@@ -105,13 +103,6 @@ def _metal(pf, stats, mac):
                 "(or metal-xray analyze --output-format json <kernel> > metal.json); coreglass xray shader.json")
 
 
-def _vulkan_mac(pf, stats, mac):
-    name, icds = "Vulkan (macOS)", pf.get("icds", [])
-    if not icds:
-        return _row(name, "absent", "no Vulkan ICD installed (optional: MLX and xray use Metal here)")
-    return _row(name, "partial", f"{', '.join(icds)} is installed, but xray has no capture for it: use Metal")
-
-
 def _cpu(pf, stats, mac):
     name = "CPU"
     if "cpu-xray" not in pf.get("tools", []):
@@ -132,12 +123,11 @@ CHECKS = (_agx, _ane,
 def backends(pf):
     """Every backend's state ("live", "partial" or "absent") from one preflight dict."""
     stats, mac = set(pf.get("stats", [])), pf.get("system") == "Darwin"
-    return [check(pf, stats, mac) for check in (*CHECKS, *((_vulkan_mac,) if mac else ()))]
+    return [check(pf, stats, mac) for check in CHECKS]
 
 
 def render(name, pf, rows):
-    machine = ", ".join(v for v in (pf.get("chip"), pf.get("model")) if v) or "?"
-    lines = [f"doctor: {name} ({pf.get('arch')}, {machine}, {pf.get('system')} {pf.get('kernel')})"]
+    lines = [f"doctor: {name} ({pf.get('arch')}, {pf.get('model') or '?'}, {pf.get('system')} {pf.get('kernel')})"]
     for r in rows:
         lines.append(f"  {r['state']:<8} {r['backend']:<18} {r['why']}")
         if r["next"]:
@@ -153,6 +143,6 @@ def doctor_cmd(target, as_json):
     if not pf["reachable"]:
         raise SystemExit(f"{target}: unreachable: {pf['error']}")
     rows = backends(pf)
-    print(json.dumps({"target": target, "host": {k: pf.get(k) for k in ("hostname", "arch", "chip", "model", "system",
+    print(json.dumps({"target": target, "host": {k: pf.get(k) for k in ("hostname", "arch", "model", "system",
                                                                           "kernel")},
                       "backends": rows}, indent=1) if as_json else render(target, pf, rows))

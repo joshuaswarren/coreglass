@@ -1,1 +1,0 @@
-{"schema": "coreglass/spill-cliff/1", "platform": "rdna4", "kernels": [{"name": "qkv_gemm", "isa": "rdna4", "spilled_regs": 0, "regs": 128}, {"name": "attn_bwd", "isa": "rdna4", "spilled_regs": 268, "regs": 256, "scratch_bytes": 2048}, {"name": "rmsnorm", "isa": "agx", "spills": 12, "fills": 18, "gprs": 66}]}

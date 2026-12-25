@@ -1,21 +1,7 @@
 {
   "schema": "cuda-xray-app-wall-receipt/1",
-  "ok": true,
-  "run_id": "xray-example",
-  "child_returncode": 0,
-  "child_argv": [
-    "./bench",
-    "--iters",
-    "4"
-  ],
-  "child_workload": "bench",
-  "child_iters": 1,
-  "child_device_uuid": "GPU-12345678-1234-1234-1234-123456789ABC",
-  "child_pid": 4242,
-  "child_binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "external_wall_ms": 412.5,
-  "external_launch_epoch_s": 1766500000.0,
-  "external_exit_epoch_s": 1766500000.4125,
-  "child_internal_wall_ms": 398.25,
-  "receipt_sha256": "204deb94120e503e2c0d1d833c0286709cc5e10f06193cbf29bb9a4ef7993a75"
+  "wall_ms": 412.5,
+  "gpu_busy_ms": 350.0,
+  "gpu_span_ms": 380.0,
+  "kernel_ms": 340.0
 }

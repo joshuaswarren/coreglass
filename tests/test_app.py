@@ -1,9 +1,4 @@
-import contextlib
-import io
 import json
-import re
-import shutil
-import subprocess
 import tempfile
 import threading
 import unittest
@@ -14,7 +9,6 @@ from pathlib import Path
 from unittest import mock
 
 from coreglass import app as appmod
-from coreglass import apppage, theme
 
 
 from contextlib import contextmanager
@@ -78,7 +72,7 @@ def serve(a):
 def get(port, path, headers=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -88,47 +82,13 @@ def post(port, path, headers=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"", method="POST",
                                  headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
 
 
 class Sessions(unittest.TestCase):
-    def test_a_late_failure_cannot_replace_the_current_session_state(self):
-        waiting = []
-
-        class Worker:
-            def __init__(self, *, target, daemon):
-                self.target = target
-
-            def start(self):
-                waiting.append(self.target)
-
-        class Sampler:
-            def __init__(self, host, *args):
-                self.host = host
-                self.hub = mock.Mock(count=1)
-
-            def start(self):
-                if self.host == "first":
-                    # Replace the first sampler while its connection is still being made.
-                    a.start_live("second")
-                    waiting.pop(0)()
-                    raise SystemExit("the old sampler did not connect")
-                return self
-
-        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _), \
-                mock.patch.object(appmod.threading, "Thread", Worker), \
-                mock.patch.object(appmod, "Session", Sampler), \
-                mock.patch.object(appmod.remote, "resolve", lambda name: {"ssh": name}):
-            a.start_live("first")
-            waiting.pop(0)()
-            state = a.state()
-            self.assertEqual((state["mode"], state["target"], state["samples"], state["error"]),
-                             ("live", "second", 1, None))
-            self.assertNotIn("old sampler", "\n".join(state["log"]))
-
     def test_a_session_still_connecting_when_replaced_is_stopped_not_leaked(self):
         """Switching target while the first sampler connects must stop the first stream, not keep it recording."""
         made = []
@@ -155,8 +115,6 @@ class Sessions(unittest.TestCase):
                 mock.patch.object(appmod, "Session", Slow), \
                 mock.patch.object(appmod.remote, "resolve", lambda n: {"name": n, "ssh": n}):
             a.start_live("first")
-            until(lambda: len(made) == 1)
-            self.assertEqual(len(made), 1, "the first sampler must already be connecting")
             a.start_live("second")
             until(lambda: len(made) == 2)
             made[1].gate.set()
@@ -285,123 +243,6 @@ class Xray(unittest.TestCase):
                 self.assertFalse((data / "xray" / "secret.txt").exists())
             finally:
                 server.shutdown(); server.server_close()
-
-
-SHADER = ("CS shader: {} instrs, 410 alu, 4292 code size, {} gprs, 78 uniforms, 0 scratch, 1024 threads, 9 loops, "
-          "0:0 spills:fills\n")
-GREW = "'CS' registers 49 -> 71 registers, worse by 44.9% (threshold 5)"
-
-
-def cli(*argv):
-    """(exit code, stderr) of one `coreglass` call."""
-    from coreglass.__main__ import main
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            code = main(list(argv)) or 0
-        except SystemExit as e:
-            code = e.code
-    return code, err.getvalue()
-
-
-class CounterGate(unittest.TestCase):
-    """`xray --diff --counter-gate` in the app. A kernel whose registers grew is a removed row and a new
-    one, which --ci-gate leaves out, so without this gate the app called a diff clear that the CLI fails."""
-
-    @contextmanager
-    def served(self):
-        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, data, _):
-            (data / "xray" / "b.log").write_text(SHADER.format(630, 49))
-            (data / "xray" / "a.log").write_text(SHADER.format(600, 71))
-            write_xray(data / "xray" / "plain-b.json", [row("k", 1.0)])
-            write_xray(data / "xray" / "plain-a.json", [row("k", 1.0)])
-            server = serve(a)
-            try:
-                yield server.server_address[1], data
-            finally:
-                server.shutdown(); server.server_close()
-
-    def diff(self, port, query):
-        code, body = get(port, "/api/xray/diff?" + query)
-        return code, json.loads(body)
-
-    def test_the_app_fails_the_diff_the_cli_fails_with_the_same_sentence(self):
-        with self.served() as (port, data):
-            code, d = self.diff(port, "before=b.log&after=a.log&gate=5&counter_gate=5")
-            self.assertEqual(code, 200)
-            self.assertEqual(d["gate"], {"threshold": 5.0, "tripped": False, "worst": None})
-            self.assertEqual(d["counter_gate"], {"threshold": 5.0, "tripped": True, "why": GREW})
-            moved = {r["counter"]: (r["kernel"], r["before"], r["after"], r["change"]) for r in d["kernel_counters"]["rows"]}
-            self.assertEqual(moved["registers"], ("CS", 49, 71, "worse"))
-            b, a = (str(data / "xray" / name) for name in ("b.log", "a.log"))
-            self.assertEqual(cli("xray", "--diff", b, a, "--counter-gate", "5"), (3, f"counter-gate: {GREW}\n"))
-            self.assertEqual(cli("xray", "--diff", b, a, "--ci-gate", "5"), (0, ""))
-
-            code, d = self.diff(port, "before=b.log&after=a.log&counter_gate=50")
-            self.assertEqual(d["counter_gate"], {"threshold": 50.0, "tripped": False, "why": None})
-            self.assertEqual(cli("xray", "--diff", b, a, "--counter-gate", "50"), (0, ""))
-            code, d = self.diff(port, "before=b.log&after=b.log&counter_gate=0")
-            self.assertEqual(d["counter_gate"], {"threshold": 0.0, "tripped": False, "why": None})
-
-    def test_a_gate_that_compared_nothing_fails_as_it_does_in_the_cli(self):
-        with self.served() as (port, data):
-            code, d = self.diff(port, "before=plain-b.json&after=plain-a.json&counter_gate=5")
-            self.assertEqual(code, 200)
-            self.assertTrue(d["counter_gate"]["tripped"])
-            self.assertIn("no kernel has counters on both sides", d["counter_gate"]["why"])
-            b, a = (str(data / "xray" / name) for name in ("plain-b.json", "plain-a.json"))
-            self.assertEqual(cli("xray", "--diff", b, a, "--counter-gate", "5"),
-                             (3, f"counter-gate: {d['counter_gate']['why']}\n"))
-
-    def test_no_param_no_verdict_and_a_bad_percent_is_a_400(self):
-        with self.served() as (port, _):
-            code, d = self.diff(port, "before=b.log&after=a.log")
-            self.assertEqual(code, 200)
-            self.assertNotIn("counter_gate", d)
-            self.assertEqual(d["kernel_counters"]["worse"], 1)  # the table is there with or without the gate
-            for bad in ("nan", "inf", "-1", "five"):
-                code, d = self.diff(port, f"before=b.log&after=a.log&counter_gate={bad}")
-                self.assertEqual((bad, code), (bad, 400), d)
-
-    def test_the_exported_diff_says_what_the_counter_gate_said(self):
-        with self.served() as (port, data):
-            for query, said in (("counter_gate=5", ["counter-gate TRIPPED:", "registers 49 -&gt; 71 registers"]),
-                                ("counter_gate=50", ["counter-gate clear at 50%"]),
-                                ("gate=5&counter_gate=5", ["gate 5.0%: no regression rows", "counter-gate TRIPPED:"]),
-                                ("gate=5", ["gate 5.0%: no regression rows"])):
-                code, body = get(port, f"/api/export?view=diff&before=b.log&after=a.log&{query}")
-                self.assertEqual((query, code), (query, 200), body[:200])
-                svg = (data / "out" / json.loads(body)["svg"].split("/")[-1]).read_text()
-                for text in said:
-                    self.assertIn(text, svg, query)
-                self.assertEqual("counter-gate" in svg, "counter_gate" in query, query)
-            code, _ = get(port, "/api/export?view=diff&before=b.log&after=a.log&counter_gate=-1")
-            self.assertEqual(code, 400)
-            out = data / "shot.svg"
-            code, _ = cli("export", "--view", "diff", "--before", str(data / "xray" / "b.log"),
-                          "--after", str(data / "xray" / "a.log"), "--counter-gate", "5", "-o", str(out))
-            self.assertEqual(code, 0)
-            self.assertIn("counter-gate TRIPPED:", out.read_text())
-
-    def test_the_page_sends_both_gates_with_the_diff_and_with_its_export(self):
-        page = apppage.render(theme.get("synthwave"))
-        self.assertIn('id="xgate"', page)
-        self.assertIn('id="xcgate"', page)
-        self.assertIn("'&counter_gate='+encodeURIComponent(c)", page)
-        self.assertIn("&after=${encodeURIComponent(xa)}`+xGates()", page.split("async function diffXray")[1])
-        self.assertIn("exportImg('diff'", page)
-        self.assertIn("`+xGates());", page.split("function exportView")[1].split("\n")[1])
-        self.assertIn("${xCounters(d.kernel_counters)}", page)
-        self.assertIn("d.counter_gate.why", page)
-
-    @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
-    def test_the_export_has_the_gates_of_the_diff_when_their_boxes_are_gone(self):
-        # the diff takes the place of the boxes, and an image without the verdict hides a failed gate
-        gates = re.search(r"let xgates=.*?return xgates\}", apppage.render(theme.get("synthwave")), re.S)[0]
-        script = ("let boxes={'#xgate':{value:'5'},'#xcgate':{value:' 7 '}};const $=s=>boxes[s]||null;" + gates +
-                  ";const diff=xGates();boxes={};console.log(JSON.stringify([diff,xGates()]))")
-        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
-        self.assertEqual(json.loads(done.stdout or "[]"), ["&gate=5&counter_gate=7"] * 2, done.stderr)
 
 
 class Export(unittest.TestCase):

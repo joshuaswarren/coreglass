@@ -167,13 +167,13 @@ def _num(v):
 
 def _load_cell(chip, strategy, root=MATRIX_ROOT):
     if not isinstance(chip, str) or not isinstance(strategy, str):
-        return Path(root), None, ["chip and strategy must be strings"]
+        return Path(root), None, "chip and strategy must be strings"
     d = cell_dir(chip, strategy, root)
     cfg_path = d / "config.json"
     try:
         cfg = json.loads(cfg_path.read_text())
     except (OSError, ValueError) as exc:
-        return d, None, [f"config.json unreadable: {exc}"]
+        return d, None, f"config.json unreadable: {exc}"
     problems = validate_cell(chip, strategy, cfg, d)
     return d, cfg, problems
 
@@ -342,8 +342,6 @@ def check_cell(chip, strategy, receipt_path, root=MATRIX_ROOT):
         raise SystemExit(f"receipt unreadable: {exc}") from exc
     if not isinstance(receipt, dict):
         raise SystemExit("receipt is not a JSON object")
-    if receipt.get("schema") != CHECK_SCHEMA:
-        raise SystemExit(f"{receipt_path}: no {CHECK_SCHEMA} receipt, its schema is {receipt.get('schema')!r}")
     return evaluate_check(cfg, receipt)
 
 

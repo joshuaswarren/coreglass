@@ -1,1 +1,0 @@
-{"schema": "coreglass/quant-manifest/v1", "layers": [{"name": "blk0.conv.kernel_projection", "dtype": "FP8"}, {"name": "candidate_selector.w", "dtype": "BF16"}, {"name": "blk0.attn.q", "dtype": "FP8"}]}

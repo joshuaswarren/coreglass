@@ -102,7 +102,7 @@ class NvidiaRefresher(unittest.TestCase):
         with mock.patch.object(sampler, "nvidia_gpus",
                                side_effect=lambda: next(replies, {})):
             box, stop = sampler.nvidia_refresher(period=0.01)
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + 5
             while time.monotonic() < deadline and box.get("gpus") != {}:
                 time.sleep(0.005)
             stop.set()

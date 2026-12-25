@@ -1,4 +1,0 @@
-busy_ns 940000
-jobs 12
-dvfs_level 5
-boost_held 1

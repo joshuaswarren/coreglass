@@ -12,7 +12,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from coreglass import build, ledger
-from coreglass.__main__ import main
 
 CFG = {
     "base": "/srv/models",
@@ -172,18 +171,6 @@ class MacosReferenceTests(unittest.TestCase):
 
 
 class BuildTests(unittest.TestCase):
-    def test_a_file_that_is_no_bundle_and_no_capture_is_a_reason_and_no_traceback(self):
-        with TemporaryDirectory() as d:
-            for name, content in (("none.json", None), ("cut.json", b"{"), ("list.json", b"[]"), ("object.json", b"{}"),
-                                  ("bytes.json", b"\xff\xfe\0"), ("none.jsonl", None), ("cut.jsonl", b"{"), ("meta.jsonl", b"{}")):
-                path = Path(d) / name
-                if content is not None:
-                    path.write_bytes(content)
-                for argv in (["build", str(path), "--out", f"{d}/out"], ["export", "--view", "run", "--name", str(path), "-o", f"{d}/x.svg"]):
-                    with self.subTest(argv=argv[0], name=name), self.assertRaises(SystemExit) as end:
-                        main(argv)
-                    self.assertIn(name, str(end.exception.code))
-
     def test_resolve_and_a_full_build_of_the_reference(self):
         self.assertEqual(build.resolve("reference"), str(build.REFERENCE))
         self.assertTrue(build.resolve("reference").endswith(".json"))

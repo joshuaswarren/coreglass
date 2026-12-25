@@ -1,3 +1,0 @@
-Resource usage:
-  LOCAL:0
-  LOCAL:4

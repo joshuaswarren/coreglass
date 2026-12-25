@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import cells, mac_thermal, remote
+from . import cells, remote
 
 CONFIG = Path.home() / ".config/coreglass/ledger.toml"
 DOCS = Path(__file__).resolve().parent.parent / "docs"
@@ -336,13 +336,6 @@ def measure_macos(cfg, ref, log):
             "llm_runs": llm_runs(cfg, base, {})}
     steps = [s for s in remote.probe_steps(host, {"clusters": []}, 10) if s[2]]
     reps, digests, skipped, failed = [], [], [], []
-    throttle = []
-    thermal_skips = []
-    thermal_guard = ref.get("thermal_guard", True)
-    # Workbook #359: abort a rep that starts under a serious/critical thermal
-    # state (the quench `thermal >= 2` rule) — a throttled rep is never a
-    # baseline. `thermal_abort_at` moves the threshold; 3 aborts on critical only.
-    thermal_abort_at = ref.get("thermal_abort_at", mac_thermal.STATE_SERIOUS)
     limit = ref.get("gpu_busy_max")
     for i in range(ref.get("reps", cfg.get("reps", 3))):
         if limit is not None:  # the reference Mac serves other work: measure only on a quiet GPU
@@ -352,17 +345,6 @@ def measure_macos(cfg, ref, log):
                 skipped.append(busy)
                 continue
         out, sha, ran = {}, {}, False
-        # Workbook #224: sample the Mac's power/thermal evidence around each
-        # rep — a nominal-looking rep measured under a CLPC/PMU speed-limit
-        # sag is not a baseline.
-        before = mac_thermal.probe_host(host) if thermal_guard else {}
-        if thermal_guard and before:
-            guard = mac_thermal.thermal_guard([before], abort_at=thermal_abort_at)
-            if guard["abort"]:
-                log(f"reference rep {i + 1} aborted: {guard['reasons'][0]}")
-                thermal_skips.append(guard["reasons"][0])
-                continue
-            throttle += guard["flags"]
         for label, cmd, _ in steps:
             p = remote.ssh(host, "bash -s", cmd, timeout=1800)
             if p.returncode:
@@ -380,13 +362,10 @@ def measure_macos(cfg, ref, log):
                         out[f"{label} · {name}"] = r[key]
             elif m := re.search(r"tflops=([\d.]+)", p.stdout):
                 out["GPU matmul TFLOPS"] = float(m[1])
-        if thermal_guard:
-            after = mac_thermal.probe_host(host)
-            throttle += mac_thermal.analyze([s for s in (before, after) if s])
         if ran:  # every step failing (an unreachable Mac) is no rep: the merger keeps the row with more reps
             reps.append(out)
             digests.append(sha)
-    if not reps and not skipped and not thermal_skips:
+    if not reps and not skipped:
         log("reference: no rep ran a step; no row")
         return None
     p = remote.ssh(host, f"{shlex.quote(host['mlx_python'])} -c 'import mlx.core as m; print(m.__version__)'; "
@@ -401,18 +380,6 @@ def measure_macos(cfg, ref, log):
            "failed_steps": sorted(set(failed)), "stat": "best" if ref.get("stat") == "best" else "median",
            "metrics": metrics,
            "digests": digest_sets(digests), "skipped_busy": skipped}
-    if thermal_skips:
-        # Every rep aborted on thermal state: the row must not read as a clean
-        # baseline — it is contaminated, with the abort evidence attached.
-        row["skipped_thermal"] = thermal_skips
-        if not reps:
-            row["contaminated"] = ("every rep aborted on thermal state: "
-                                   + "; ".join(thermal_skips[:2]))
-    if throttle:
-        # Like two power states: a rep with throttle/power evidence is never
-        # a baseline or a regression — it is flagged for the reader.
-        row["throttle_findings"] = sorted(set(throttle))
-        row["noisy"] = "throttle/power evidence: " + "; ".join(sorted(set(throttle))[:3])
     if limit is not None and not reps:
         row["contaminated"] = f"GPU never quiet (last readings {skipped}% busy)"
     return row

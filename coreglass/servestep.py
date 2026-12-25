@@ -122,20 +122,17 @@ def _stream_once(path, body):
     req = urllib.request.Request(
         base + path, json.dumps(body).encode(),
         {"Content-Type": "application/json", **headers})
-    stamps, usage, finish = [], None, None
+    stamps, usage = [], None
     with _OPENER.open(req, timeout=600) as r:
         for raw in r:
             line = raw.decode(errors="replace").strip()
             if not line.startswith("data:") or line == "data: [DONE]":
                 continue
             msg = json.loads(line[5:])
-            for c in msg.get("choices", []):
-                if _has_token(c):
-                    stamps.append(time.time())
-                if c.get("finish_reason"):
-                    finish = c["finish_reason"]
+            if any(_has_token(c) for c in msg.get("choices", [])):
+                stamps.append(time.time())
             usage = msg.get("usage") or usage
-    return stamps, usage or {}, finish
+    return stamps, usage or {}
 
 
 def stream(prompt, max_tokens):
@@ -173,7 +170,7 @@ try:
     if warmup_tokens > 0:
         stream("Warm up the GPU.", warmup_tokens)
     t = time.time()
-    stamps, usage, finish = stream(SENTENCE * max(1, round(n_prompt / 18)), n_gen)
+    stamps, usage = stream(SENTENCE * max(1, round(n_prompt / 18)), n_gen)
     if len(stamps) < 2:
         raise RuntimeError(f"server streamed {len(stamps)} chunks")
 except Exception as e:
@@ -206,7 +203,6 @@ result = {
     "model": model_label,
     "arch": arch,
     "load_s": round(ready_s, 2), "prompt_tokens": prompt,
-    "max_tokens": n_gen, "finish_reason": finish,
     "prefill_tok_s": round(prompt / ttft, 1) if prompt and ttft > 0 else None, "ttft_ms": round(ttft * 1000, 1),
     "gen_tokens": gen, "stream_chunks": len(stamps),
     # Servers may pack several tokens into one chunk; drop the first chunk's share, not one token.

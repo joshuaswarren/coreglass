@@ -309,27 +309,7 @@ class Doctor(unittest.TestCase):
     def test_macos(self):
         self.assertEqual(states(MAC), {"Honeykrisp AGX": "absent", "ANE (omarchy-ane)": "absent",
                                        "RADV (AMD)": "absent", "Intel Xe (ANV)": "absent", "CUDA (NVIDIA)": "absent",
-                                       "Metal (macOS)": "live", "CPU": "partial", "Vulkan (macOS)": "absent"})
-
-    def test_macos_optional_drivers(self):
-        pf = {**MAC, "chip": "Apple M5 Max", "stats": ["metal-gpu", "macos-ane"], "icds": ["MoltenVK_icd.json"]}
-        got = states(pf)
-        self.assertEqual((got["ANE (omarchy-ane)"], got["Vulkan (macOS)"], got["Metal (macOS)"]),
-                         ("partial", "partial", "live"))
-        self.assertIn("Apple M5 Max, Mac16,6", doctor.render("mac", pf, doctor.backends(pf)))
-
-    def test_mac_preflight_survives_without_ioreg_or_sysctl(self):
-        fake = "import platform; platform.system = lambda: 'Darwin'\n" + remote.PREFLIGHT
-        with TemporaryDirectory() as tmp:
-            env = {**os.environ, "PATH": tmp, "HOME": tmp}
-            if not os.path.isdir("/proc"):  # macOS lists processes with ps
-                Path(tmp, "ps").symlink_to("/bin/ps")
-            p = subprocess.run([sys.executable, "-", "", "", "[]"], input=fake, text=True, capture_output=True,
-                               timeout=120, env=env, check=False)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        pf = json.loads(p.stdout)
-        self.assertEqual(pf["chip"], "")
-        self.assertEqual({r["state"] for r in doctor.backends(pf)} - {"absent", "partial"}, set())
+                                       "Metal (macOS)": "live", "CPU": "partial"})
 
     def test_ane_bound_needs_a_writable_node(self):
         pf = {**M5_LINUX, "accel": ["ane_t6021"], "stats": M5_LINUX["stats"] + ["ane_stats"]}
@@ -385,7 +365,7 @@ class Doctor(unittest.TestCase):
             env = {**os.environ, "COREGLASS_SYSFS": str(sysroot), "COREGLASS_VK_ICD_DIR": str(icd)}
             env.pop("VK_ICD_FILENAMES", None)
             p = subprocess.run([sys.executable, "-", "", "", "[]"], input=remote.PREFLIGHT,
-                               text=True, capture_output=True, timeout=120, env=env)
+                               text=True, capture_output=True, timeout=30, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         pf = json.loads(p.stdout)
         self.assertEqual((pf["icds"], pf["accel"]), (["radeon_icd.x86_64.json"], ["ane_t6021"]))

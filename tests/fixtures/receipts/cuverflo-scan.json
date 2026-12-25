@@ -1,1 +1,0 @@
-{"schema": "coreglass/cuverflo-scan/1", "kernel": "qmm_q4", "targets": [{"ir": "ptx", "instructions": ["mad.lo.u32", "ld.global.v4", "dp4a.s32.s32"], "unsupported": ["dp4a.s32.s32"]}, {"ir": "spirv", "instructions": ["OpFAdd", "OpUDot"], "unsupported": []}, {"ir": "air", "instructions": ["simd_dot"], "unsupported": ["simd_dot"]}]}

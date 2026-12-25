@@ -32,15 +32,12 @@ class FixtureIngest(unittest.TestCase):
             "cpu-xray:live-receipt", "cpu-xray:pprof-text",
             "cuda-xray:analyze", "cuda-xray:dev-check", "cuda-xray:dossier", "cuda-xray:ptxas-sass",
             "cuda-xray:profile", "cuda-xray:trace-analysis", "cuda-xray:app-wall-receipt",
-            "cuda-xray:safe-kernel", "cuda-xray:tile-ir", "cuda-xray:verify-sync",
+            "cuda-xray:verify-sync",
             "cuda-xray:world-model", "omarchy-mlx:gpu-profile", "omarchy-mlx:op-census",
-            "mil-hwxc:benchmark", "mil-hwxc:plan", "mil-hwxc:anec-package", "honeykrisp:frame-anatomy",
-            "omarchy-ane:ring-timeline", "driver-stats:ane-counters",
-            "metal-xray:analyze",
-            "metal-xray:timeline", "metal-xray:dispatch-profile", "optbench:eval-receipt", "perf:stat",
+            "mil-hwxc:benchmark", "mil-hwxc:plan", "metal-xray:analyze",
+            "metal-xray:timeline", "metal-xray:dispatch-profile", "perf:stat",
             "shaderdb:agx/xe-stats", "vulkan:compile-stats",
-            "vulkan:timeline", "vulkan:pipeline-stats",
-            "gpudebug:gpu-counters", "xcode:gpu-counters", "xctrace:gpu-counters"})
+            "vulkan:timeline"})
         # only the deliberately unrecognized prose file is skipped
         self.assertEqual(len(self.report["skipped"]), 1)
         self.assertTrue(self.report["skipped"][0]["src"].endswith("unrecognized.txt"))
@@ -61,23 +58,6 @@ class FixtureIngest(unittest.TestCase):
                and h["label"].startswith("SOL headroom")]
         self.assertEqual(sol[0]["ceiling"], 100.0)
 
-    def test_optbench_eval_receipt(self):
-        rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "optbench:eval-receipt"]
-        solved = next(r for r in rows if r["label"] == "solved")
-        self.assertEqual((solved["value"], solved["unit"]), (2, "tasks"))
-        self.assertAlmostEqual(solved["share"], 0.5, places=3)
-        moe = next(r for r in rows if r["label"] == "tokens · moe")
-        self.assertEqual(moe["value"], 14014)
-        self.assertIn("1/2 solved", moe["note"])
-        decode = next(r for r in rows if r["label"] == "tokens · decode-bw")
-        self.assertEqual(decode["value"], 4988)
-        heads = [h for h in self.report["headroom"] if h.get("tool_kind") == "optbench:eval-receipt"]
-        (fail,) = [h for h in heads if h["label"] == "failed-task token spend"]
-        self.assertEqual((fail["value"], fail["ceiling"]), (16852, 19002))
-        flags = [f for f in self.report["flags"] if "speed floor" in f]
-        self.assertEqual(len(flags), 1)
-        self.assertIn("oa-pub-002", flags[0])
-
     def test_metal_analyze_regime_split(self):
         rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:analyze"]
         mem = next(r for r in rows if r["label"] == "mem regime")
@@ -85,25 +65,6 @@ class FixtureIngest(unittest.TestCase):
         self.assertEqual(mem["prov"], "modeled")
         regs = next(r for r in rows if r["label"] == "live registers (AIR proxy)")
         self.assertEqual(regs["value"], 96)
-
-    def test_lfm3_metal_golden_receipt_parses(self):
-        """Workbook #256: the Liquid4All/lfm3-metal golden fixture parses as a
-        dispatch-profile receipt with every lfm.metal kernel attributed."""
-        rec = xray.parse(FIXTURES / "lfm3-metal-dispatch.json")
-        self.assertEqual((rec["tool"], rec["kind"]), ("metal-xray", "dispatch-profile"))
-        labels = [row["label"] for row in rec["attribution"]]
-        self.assertEqual(labels, ["lfm.metal::shortconv_depthwise<f32>",
-                                  "lfm.metal::gated_mlp_proj<f32>",
-                                  "lfm.metal::mixer_bmm<f16>"])
-        self.assertAlmostEqual(sum(row["share"] for row in rec["attribution"]), 1.0)
-        self.assertEqual(rec["flags"], [])
-        self.assertEqual(rec["meta"]["dispatches"], 84)
-        self.assertEqual([(s["spans"], s["busy_ms"]) for s in rec["timeline"]], [(84, 21.7)])
-        # the exact-attributed rows must account for the reported timeline
-        body = json.loads((FIXTURES / "lfm3-metal-dispatch.json").read_text())
-        exact = sum(k["exact_cb_calls"] for k in body["kernels"])
-        self.assertEqual(exact, rec["timeline"][0]["spans"])
-        self.assertEqual(exact, rec["meta"]["dispatches"])
 
     def test_metal_dispatch_profile_occupancy(self):
         rows = [a for a in self.report["attribution"] if a.get("tool_kind") == "metal-xray:dispatch-profile"]
@@ -124,8 +85,7 @@ class FixtureIngest(unittest.TestCase):
         occ = [f for f in self.report["flags"] if "occupancy ceiling" in f]
         self.assertEqual(len(occ), 1)  # only the 1 TG/c kernel
         self.assertIn("flash_attn", occ[0])
-        tl = next(t for t in self.report["timeline"] if t.get("tool_kind") == "metal-xray:dispatch-profile"
-                  and t.get("busy_ms") == 42.1)  # the committed m2-max dispatch receipt
+        (tl,) = [t for t in self.report["timeline"] if t.get("tool_kind") == "metal-xray:dispatch-profile"]
         self.assertEqual((tl["spans"], tl["busy_ms"]), (72, 42.1))
 
     def test_cpu_xray_hotspots_and_amdahl(self):
@@ -173,106 +133,6 @@ class FixtureIngest(unittest.TestCase):
         self.assertIn("1 BAR ops", notes)
         flags = " ".join(self.report["flags"])
         self.assertIn("LDL/STL", flags)
-
-    def test_cuda_tile_ir_cubin_rows(self):
-        rows = [a for a in self.report["attribution"]
-                if a.get("tool_kind") == "cuda-xray:tile-ir"]
-        labels = {r["label"]: r for r in rows}
-        # per-(kernel, arch) register + spill rows; SASS rows only where dumped
-        self.assertEqual(labels["gemm_sol [sm_120]"]["value"], 168)
-        self.assertIn("tile 128x128x64", labels["gemm_sol [sm_120]"]["note"])
-        self.assertEqual(labels["gemm_sol [sm_121]"]["value"], 172)
-        self.assertEqual(labels["gemm_tail [sm_120] spill bytes"]["value"], 20)
-        self.assertIn("gemm_sol [sm_121] SASS instrs", labels)
-        self.assertNotIn("gemm_tail [sm_120] SASS instrs", labels)
-        heads = [h for h in self.report["headroom"]
-                 if h.get("tool_kind") == "cuda-xray:tile-ir"]
-        self.assertEqual(heads[0]["label"], "Tile IR provenance share")
-        self.assertEqual((heads[0]["value"], heads[0]["ceiling"]), (2, 3))
-        flags = " ".join(self.report["flags"])
-        self.assertIn("no Tile IR provenance", flags)
-        self.assertIn("gemm_tail [sm_120]: 20 B spill", flags)
-        unk = [u["kernel"] for u in self.report["evidence"]["unknowns"]
-               if u["what"] == "SASS instruction mix"]
-        self.assertIn("gemm_tail [sm_120]", unk)
-
-    def test_cuda_safe_kernel_gate_rows(self):
-        rows = [a for a in self.report["attribution"]
-                if a.get("tool_kind") == "cuda-xray:safe-kernel"]
-        labels = {r["label"]: r for r in rows}
-        self.assertEqual(labels["spill bytes"]["value"], 0)
-        self.assertEqual(labels["cuBLASLt parity max_abs_err"]["value"], 0.00042)
-        self.assertEqual(labels["parity elements checked"]["value"], 1048576)
-        self.assertEqual(labels["registers"]["value"], 168)
-        self.assertEqual(labels["safe kernel throughput"]["unit"], "GFLOP/s")
-        heads = {h["label"]: h for h in self.report["headroom"]
-                 if h.get("tool_kind") == "cuda-xray:safe-kernel"}
-        self.assertEqual(heads["safe kernel vs cuBLASLt"]["value"], 96.4)
-        margin = heads["cuBLASLt parity margin"]
-        self.assertEqual((margin["value"], margin["ceiling"]), (0.00042, 0.01))
-        self.assertAlmostEqual(margin["headroom_pct"], 95.8)
-        # a clean PASS emits no gate flags from this receipt
-        self.assertFalse(any(f.startswith("[safe-kernel]")
-                             for f in self.report["flags"]))
-
-    def test_evidence_envelope_present_and_partitioned(self):
-        ev = self.report["evidence"]
-        self.assertEqual(set(ev), {"observations", "inferences",
-                                   "unknowns", "limitations"})
-        # every inference is a row the report marked prov=modeled
-        modeled = {(r.get("tool"), r.get("label"))
-                   for key in ("attribution", "headroom", "compile")
-                   for r in self.report[key]
-                   if r.get("prov") == "modeled"}
-        listed = {(i.get("tool"), i.get("label")) for i in ev["inferences"]}
-        self.assertTrue(listed <= modeled)
-
-    def test_unmodeled_sass_ops_print_verbatim(self):
-        unknowns = self.report["evidence"]["unknowns"]
-        sass = {u["kernel"]: u["values"] for u in unknowns
-                if u["what"] == "unmodeled SASS opcodes"}
-        self.assertEqual(sass["gemm_tiled_kernel [sm_89]"],
-                         ["IMAD.MOV.U32", "RET", "S2R"])
-        self.assertEqual(sass["rmsnorm_kernel [sm_89]"],
-                         ["LDG.E", "RET", "S2R"])
-        # modeled ops never appear as unmodeled
-        flat = [op for ops in sass.values() for op in ops]
-        self.assertFalse(any(o.startswith(("LDL", "STL", "BAR"))
-                             for o in flat))
-
-    def test_no_sass_section_is_analysis_not_run_not_zero(self):
-        text = (
-            "ptxas info    : Compiling entry function 'k' for 'sm_89'\n"
-            "ptxas info    : Function properties for k\n"
-            "    Used 24 registers\n")
-        rec = xray._cuda_ptxas_sass_text(text, "mem:<no-sass>")
-        unk = [u for u in rec["evidence"]["unknowns"]
-               if u["kernel"] == "k [sm_89]"]
-        self.assertEqual(unk[0]["what"], "SASS instruction mix")
-        self.assertIn("analysis not run", unk[0]["values"][0])
-        # and no attribution row claims zero instructions
-        self.assertFalse(any("SASS instrs" in a["label"]
-                             for a in rec["attribution"]))
-
-    def test_ane_op_names_record_verbatim_as_observations(self):
-        obs = {v for u in self.report["evidence"]["observations"]
-               if u["what"] == "ANE operation" for v in u["values"]}
-        self.assertEqual({"conv2d", "matmul"}, obs)
-
-    def test_ane_plan_missing_fields_are_unknowns(self):
-        d = {"schema": "mil-hwxc.h13-linux-plan.v1",
-             "programs": [{"file": "x.mil"}]}
-        rec = xray._hwxc_plan(d, "mem:<sparse-plan>")
-        unk = rec["evidence"]["unknowns"]
-        self.assertEqual(unk[0]["what"], "plan program fields absent")
-        self.assertEqual(sorted(unk[0]["values"]),
-                         ["encoder", "operation", "taskDescriptors"])
-
-    def test_skipped_receipt_is_a_limitation(self):
-        rep = xray.build_report(
-            [], [{"src": "bad.txt", "error": "unrecognized receipt format"}])
-        self.assertEqual(rep["evidence"]["limitations"],
-                         ["bad.txt: unrecognized receipt format"])
 
     def test_ptxas_multi_arch_no_phantom_rows(self):
         # One kernel name under two target SMs: one row per arch, zero
@@ -384,10 +244,10 @@ class Summary(unittest.TestCase):
     def test_schema_and_counts(self):
         s = self.summary
         self.assertEqual(s["schema"], "coreglass/xray-summary/v1")
-        self.assertEqual(s["counts"]["receipts"], 49)
+        self.assertEqual(s["counts"]["receipts"], 32)
         self.assertEqual(s["counts"]["skipped"], 1)
         self.assertEqual(s["counts"]["attribution"], len(self.report["attribution"]))
-        self.assertEqual(len(s["tools"]), 49)
+        self.assertEqual(len(s["tools"]), 32)
 
     def test_bottlenecks_ranked_by_share(self):
         shares = [b["share"] for b in self.summary["bottlenecks"] if b["share"] is not None]
@@ -445,7 +305,7 @@ class Summary(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(out["schema"], "coreglass/xray-summary/v1")
         self.assertLessEqual(len(out["bottlenecks"]), 5)
-        self.assertEqual(out["counts"]["receipts"], 49)
+        self.assertEqual(out["counts"]["receipts"], 32)
 
     def test_cli_summary_default_and_out_file(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

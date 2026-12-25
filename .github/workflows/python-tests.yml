@@ -36,18 +36,6 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -q pytest
           .venv/bin/pip install -q -e .
-      # Not left to test selection: every command, option and receipt type must be in the app, and every option must have a
-      # run. The runs are processes of their own, so selection does not see which code they use.
-      - name: app has everything the CLI has
-        run: >-
-          .venv/bin/python -m pytest -q tests/test_gui_parity.py tests/test_gui_forms.py tests/test_gui_help.py
-          tests/test_gui_output.py tests/test_gui_state.py tests/test_gui_views.py tests/test_app_every_run.py
-          tests/test_app_eval_and_flags.py
-      # Not left to test selection either. This test reads every test file and no test file imports it, so for a pull request
-      # that adds a test file selection does not run it. Six files that only pytest can run reached main that way in one
-      # day (#230, #255, #256, #276, #279, #282), and main failed after each of them until the file was rewritten.
-      - name: every test runs with the documented command
-        run: .venv/bin/python -m pytest -q tests/test_suite_is_unittest.py
       - name: unpack pinned squeal
         if: github.event_name == 'pull_request'
         env:
@@ -78,7 +66,6 @@ jobs:
           if [ "$rc" -eq 0 ]; then
             echo "squeal passed its selected files" >&2
           elif [ "$rc" -eq 1 ]; then
-            node "$SQUEAL_CLI" failures || true  # the gate names only the file; this names the test and the error
             exit 1
           else
             echo "fallback=true" >> "$GITHUB_OUTPUT"

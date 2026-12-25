@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from coreglass import build, compare, ingest, model, theme, views
+from coreglass import compare, ingest, model, theme, views
 
 
 class Theme(unittest.TestCase):
@@ -177,18 +177,6 @@ class Model(unittest.TestCase):
         self.assertNotIn("jwm1", text)
         self.assertNotIn("6.9-lab", text)
         self.assertIn("M5 Pro", text)  # chip name stays
-
-    def test_anonymize_takes_a_host_that_is_named_like_a_word_of_the_bundle(self):
-        """The name was cut out of the whole JSON text: a host named "mac" broke the key "macos_ms", and "gpu" a component."""
-        for name in ("mac", "gpu", "cpu", "ane", "prov", "ms"):
-            with self.subTest(name):
-                b = model.load([build.REFERENCE, {"schema": "coreglass/v1", "capture": {
-                    "host": name, "model": "Apple M5 Pro", "src": f"{name}-1.jsonl", "kernel": "k", "rows": [{"lane": "gpu", "label": f"{name} GPU"}]}}])
-                out = model.anonymize(b)
-                self.assertEqual((out["capture"]["host"], out["capture"]["src"], out["capture"]["kernel"]), ("M5 Pro", "capture", ""))
-                self.assertEqual(out["capture"]["rows"], [{"lane": "gpu", "label": "M5 Pro GPU"}])
-                self.assertEqual([set(m) for m in out["metrics"]], [set(m) for m in b["metrics"]])
-                self.assertEqual(len(model.summary(out)["findings"]), len(model.summary(b)["findings"]))
 
 
 if __name__ == "__main__":
