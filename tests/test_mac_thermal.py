@@ -82,6 +82,19 @@ class ParseProbe(unittest.TestCase):
         self.assertEqual(mac_thermal.parse_probe(""), {})
         self.assertEqual(mac_thermal.parse_probe("ssh: connect: Connection refused"), {})
 
+    def test_malformed_clock_value_is_unknown_not_a_crash(self):
+        # _CLOCK_KEY accepts [0-9.]+, which admits text float() refuses; the
+        # same malformed number on the "field=" path is kept as text. A bad
+        # clock line must not kill the whole probe — and its text must not sit
+        # in an evidence field, or the guard counts the sample as evidence.
+        for value in ("1.2.3", "..", "."):
+            s = mac_thermal.parse_probe(f'CGT_BEGIN\nclock:"gpu_clock_hz"={value}\nCGT_END')
+            self.assertNotIn("gpu_mhz", s)
+            self.assertEqual(s["unreadable"], {"gpu_clock_hz": value})
+        s = mac_thermal.parse_probe('CGT_BEGIN\nclock:"soc clock"=1.2.3\nclock:"gpu_clock_hz"=1398\nCGT_END')
+        self.assertEqual(s["unreadable"], {"soc_clock": "1.2.3"})
+        self.assertEqual(s["gpu_mhz"], 1398.0)
+
 
 class Analyze(unittest.TestCase):
     def test_clean_samples_silent(self):
