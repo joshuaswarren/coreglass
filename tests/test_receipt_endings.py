@@ -22,6 +22,7 @@ import test_batch_parity as tbp
 import test_gui_forms as forms
 import test_gui_parity as gui
 import test_hard_strata as ths
+import test_memory_pareto as tmpar
 import test_requant_audit as tra
 
 from coreglass import __main__ as cli
@@ -37,6 +38,7 @@ RECEIPTS = {
     "ane-energy": tae.ran(run={"command": "true", "status": 0}, traffic=[{"name": "ANE DCS RD", "unit": "B", "change": 64}]),
     "ane-binary-point": tab.receipt(*tab.means(), use=6, matmul=MATMUL, max_error=0.5),
     "hard-strata": ths.doc(("easy", 90, 88, {"samples": 50, "chance": 10}), ("hard", 50, 49, {"samples": 50})),
+    "memory-pareto": tmpar.doc((0, 1, 1), (0, 1, 0.5), systems=(("full", 1000), ("compact", 400)), candidate="full"),
 }
 # What a field may hold by mistake. json writes the last three as NaN and Infinity, and reads them again.
 ODD = (None, True, -1, 0, 2 ** 63, 10 ** 400, 5e-324, 1.7e308, -1.7e308, "", [], {}, float("nan"), float("inf"), float("-inf"))
@@ -175,6 +177,11 @@ class Limits(Ending):
         doc = ths.doc(("easy", 80, 40), ("hard", 80, 40))
         self.ends("hard-strata", doc, ((), 1), (("--floor=0.5",), 0), (("--floor=0.5001",), 1), (("--floor=1",), 1),
                   (("--floor=1.01",), 2), (("--floor=0",), 2), (("--floor=nan",), 2))
+
+    def test_memory_pareto_max_leaks(self):
+        self.ends("memory-pareto", tmpar.LEAKY, (("--candidate=full",), 1), (("--candidate=full", "--max-leaks=1"), 0),
+                  (("--candidate=bulky", "--max-leaks=1"), 1), (("--max-leaks=1",), 1), (("--max-leaks=-1",), 2),
+                  (("--max-leaks=nan",), 2), (("--candidate=mem",), 2))
 
 
 if __name__ == "__main__":

@@ -1379,6 +1379,44 @@ of options, for variables and for types come from the source of that build.
   lines with a backslash at the end of each, and comments. A line break without the backslash would end the command in a
   shell: the check reads on, and a note says so.
 
+## Is a memory system worth its tokens?
+
+`coreglass memory-pareto eval.json` checks an evaluation of memory systems for agents (Workbook #357). It asks two
+questions: do the questions need the memory at all, and does a system earn the tokens that it stores?
+
+```
+$ coreglass memory-pareto eval.json
+QA over 2 of 3 questions. Left out: 1 with credit for an empty memory, 0 not tried with one, 0 without a score for each system
+  full     1,000 tokens  QA 100.0% (66.7% before the check)  on the frontier
+  compact    400 tokens  QA  50.0% (66.7% before the check)  on the frontier
+  bulky    1,500 tokens  QA  50.0% (66.7% before the check)  dominated by full, compact
+empty-memory-leak: credit with an empty memory on 1 of 3 questions, 0 allowed: q2. Such a question tests what the answer model knows and not the memory, and is left out of the QA
+dominated: bulky gets a QA of 50.0% for 1,500 tokens, and full gets 100.0% for 1,000
+```
+
+These numbers are made up. Before the check all three systems look equal, so only the cheapest one would be on the
+frontier. The input is
+
+```json
+{"systems": [{"system": "full", "tokens": 1000}, {"system": "compact", "tokens": 400}, {"system": "bulky", "tokens": 1500}],
+ "questions": [{"question": "q0", "empty": 0, "scores": {"full": 1, "compact": 1, "bulky": 1}},
+               {"question": "q1", "empty": 0, "scores": {"full": 1, "compact": 0, "bulky": 0}},
+               {"question": "q2", "empty": 1, "scores": {"full": 0, "compact": 1, "bulky": 1}}]}
+```
+
+- `empty` is the score of the same answer model on the question with an empty memory. MemoraX W1 (arXiv:2612.37536)
+  discards each question that gets any credit this way, and so does this. `--max-leaks N` allows N of them, so that a CI
+  job fails when a change adds more. They are in no mean in any case.
+- `tokens` is the size of the serialized memory that the answers came from. Count it with one tokenizer for all systems.
+- A system is on the Pareto frontier when no other one has at least its QA for at most its tokens, and is better in one of
+  the two. `--candidate SYSTEM`, or `"candidate"` in the file, names the one that must be there. Without it, each
+  dominated system is a finding.
+- What was not measured never passes: `leak-not-checked` is a question without `empty`, `not-scored` one that a system has
+  no score for, and `no-token-count` a system without `tokens`. `nothing-counted` means that no question is left.
+- Scores are from 0 to 1. NaN, infinity and a number that is too large for a float end with exit `2`, and so does any
+  other input that cannot be read. Findings end with exit `1`.
+- The report has no interval. With few questions a small lead can be noise.
+
 ## Output
 
 | File | Reader | Content |

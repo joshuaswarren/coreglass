@@ -367,6 +367,18 @@ does a mean score hide a loss on hard reasoning? Compares each stratum of benchm
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `memory-pareto`
+
+is a memory system worth its tokens? Leaves out the questions that get credit with an empty memory, then compares QA and serialized memory tokens (Workbook #357); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"systems": [{"system", "tokens"}], "questions": [{"question", "empty", "scores"}]}, with scores from 0 to 1; "empty" is the score with an empty memory |
+| `--candidate` | text | `-` | the system that must be on the Pareto frontier (default: "candidate" of the file, else every system) |
+| `--max-leaks` | number | `0` | questions that may get credit with an empty memory; more is a finding (default 0). They are left out of the QA in any case |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Models and quantization
 
 ### `inspect-gguf`
