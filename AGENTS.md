@@ -58,6 +58,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | How many drafts can one self-speculative verify-and-draft pass carry (M, requests, context)? | `coreglass fused-pass report SWEEP.json` (`run --cmd CMD --out SWEEP.json` measures one, `model MODEL --device GPU` gives floors without a GPU) |
 | Attempts solved within a token budget, and does the task subset change who leads? | `coreglass budget-cdf attempts.json` (`--budget TOKENS`; exit 1 on findings) |
 | Does a compressed model's mean score hide a loss on hard reasoning? | `coreglass hard-strata scores.json` (`--floor F`; exit 1 on findings) |
+| Is a memory system worth its tokens, and do the questions need the memory at all? | `coreglass memory-pareto eval.json` (`--candidate SYSTEM`, `--max-leaks N`; exit 1 on findings) |
 | Did an export drop the MTP head? (headers only) | `coreglass mtp-audit <model-dir or file.gguf> --parent <original>` (exit 1 on findings) |
 | Is the MTP head of a local GGUF the published one? (Range requests, 1 s) | `coreglass mtp-audit file.gguf --url <https address of the .gguf>` (`--expect HEX` pins a fingerprint; exit 1 on findings, 2 when the server is too slow) |
 | Does a llama-server command draft with the MTP head, and from the GPU? | `coreglass mtp-audit file.gguf --server-cmd 'llama-server ...'` (not run; flags a missing `--spec-type draft-mtp` and `--cpu-moe`/`--n-cpu-moe`/`--n-cpu-ffn` over the head block) |

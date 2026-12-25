@@ -1313,6 +1313,107 @@ class Malformed(unittest.TestCase):
                                write(tmp, "b.json", {**HWXC_PLAN, "programs": [None]})])
         self.assertEqual((rep["tools"], rep["skipped"]), (["cuda-xray:profile", "mil-hwxc:plan"], []))
 
+    def test_sushi_timeline_a_non_numeric_timestamp_or_duration_skips_the_record(self):
+        # Before the fix one such record raised int() and the whole trace landed in
+        # `skipped` as "parser failed"; now only the malformed record drops.
+        text = "# sushi.timeline.v1\n" + ndjson(
+            {"v": 1, "ts_ns": "soon", "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "lost"}},
+            {"v": 1, "ts_ns": 0, "dur_ns": {"ns": 4000}, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "also lost"}},
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "gemm"}})
+        rec = parsed(text, "timeline.jsonl")
+        self.assertEqual(rec["timeline"][0]["spans"], 1)
+        self.assertEqual(row(rec["attribution"], "gemm")["value"], 0.004)
+        self.assertEqual(rec["meta"]["dispatches"], 1)
+
+    def test_chrome_trace_a_non_numeric_ts_or_dur_is_skipped_or_zero(self):
+        rec = parsed({"traceEvents": [
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "ok", "ts": 0.0, "dur": 4.0},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "bad ts", "ts": "later", "dur": 4.0},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "bad dur", "ts": 8.0, "dur": {"us": 1}},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "decode", "name": "pair", "ts": 1.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": "not a time"}]}, "trace.json")
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"]), (2, 0.004))
+        # the malformed E consumed its begin but added no span; the good spans
+        # still landed, and the two dropped records are named
+        self.assertEqual(rec["flags"], ["2 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_bad_outer_begin_keeps_the_inner_end(self):
+        # w71 round 2: an outer B with a bad ts used to drop the FIRST E that
+        # came (the counter had no position), so the inner span closed on the
+        # outer's end and read 8 ms instead of 3. The bad B now holds its
+        # level on the stack and its own E drops the pair.
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "outer", "ts": "bad"},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "inner", "ts": 2.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 5.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 10.0}]}, "trace.json")
+        track = rec["timeline"][0]
+        self.assertEqual((track["spans"], track["busy_ms"]), (1, 0.003))
+        self.assertEqual(row(rec["attribution"], "inner")["value"], 0.003)
+        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_bad_begin_does_not_steal_the_outer_end(self):
+        # w71: an outer span 0-10 with an inner 2-5 whose B has a bad ts used to
+        # report 5 ms for the outer span, because the inner E closed it
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "outer", "ts": 0.0},
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "inner", "ts": "bad"},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 5.0},
+            {"ph": "E", "pid": 7, "tid": 1, "ts": 10.0}]}, "trace.json")
+        track = rec["timeline"][0]
+        self.assertEqual((track["spans"], track["busy_ms"]), (1, 0.010))  # the full 10 ms
+        self.assertEqual(row(rec["attribution"], "outer")["value"], 0.010)
+        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+
+    def test_chrome_trace_a_huge_whole_number_ts_is_skipped_not_fatal(self):
+        big = 10 ** 400
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": 7, "tid": 1, "cat": "gpu", "name": "gone", "ts": big},
+            {"ph": "X", "pid": 1, "tid": 1, "cat": "gpu", "name": "ok", "ts": 0.0, "dur": 4.0}]},
+            "trace.json")
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"]), (1, 0.004))
+        # the bad begin holds its stack level, and with no E it is an unclosed
+        # begin: both flags are the honest report, not just the malformed one
+        self.assertEqual(rec["flags"], ["1 begin events without an end: those spans are not counted",
+                                        "1 record(s) skipped: a declared time was not a number"])
+
+    def test_sushi_timeline_a_bad_ts_ns_skips_one_record_with_a_flag(self):
+        rec = parsed(ndjson(
+            {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "gemm"}},
+            {"v": 1, "ts_ns": "not a time", "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch",
+             "meta": {"kernel": "other"}}), "timeline.jsonl")
+        self.assertEqual(rec["timeline"][0]["spans"], 1)
+        self.assertTrue(any("1 record(s) skipped" in f for f in rec["flags"]))
+
+    def test_chrome_trace_an_unhashable_pid_still_pairs_b_with_e(self):
+        rec = parsed({"traceEvents": [
+            {"ph": "B", "pid": [1], "tid": 0, "cat": "gpu", "name": "kernel", "ts": 0.0},
+            {"ph": "E", "pid": [1], "tid": 0, "ts": 5.0}]}, "trace.json")
+        self.assertEqual((rec["timeline"][0]["spans"], rec["timeline"][0]["busy_ms"]), (1, 0.005))
+        self.assertEqual(rec["flags"], [])
+
+    def test_mlx_profile_non_finite_record_fields_do_not_sink_the_receipt(self):
+        text = ndjson(
+            {"k": "meta", "device": "apple", "period_ns": 2.0, "valid_bits": "wide", "host_t0": 1_000_000_000},
+            {"k": "kn", "names": ["gemm"]},
+            {"k": "d", "s": 1, "e": 0, "n": 4, "h": "slow", "t0": "now", "t1": 200, "b": []},
+            {"k": "d", "s": 1, "e": 0, "n": 4, "h": 4000, "t0": 100, "t1": 200, "b": []},
+            {"k": "b", "dur": "long", "t": "later"},
+            {"k": "s", "s": {"id": 1}, "t": 1_002_000_000},
+            {"k": "end", "t": "gone", "dispatches": 2, "submissions": 1})
+        rec = parsed(text, "p.jsonl")
+        self.assertEqual((rec["tool"], rec["kind"]), ("omarchy-mlx", "gpu-profile"))
+        self.assertEqual(rec["timeline"][0]["spans"], 1)  # only the well-formed dispatch timed
+        # the untimed dispatch still counts as a dispatch (its kernel, not its ticks)
+        self.assertEqual(rec["meta"]["dispatches"], 2)
+        self.assertEqual(rec["meta"]["period_ns"], 2.0)
+
 
 class ReportV2(unittest.TestCase):
     def report(self, *files):

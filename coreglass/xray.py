@@ -224,13 +224,12 @@ def _src(path):
 
 
 def _finite(v):
-    if not isinstance(v, (int, float)) or isinstance(v, bool):
-        return False
+    """A number we can judge: real, not bool, finite, and inside the float range.
+    A JSON whole number past the float range would raise OverflowError inside
+    math.isfinite (and again at the first division), so it is refused here."""
     try:
-        return math.isfinite(v)
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     except OverflowError:
-        # a JSON whole number has no size limit; past the float range it
-        # is not a finite reading
         return False
 
 
@@ -536,15 +535,19 @@ def _mlx_gpu_spans(records, meta, names, period):
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
-    timed = [r for r in records if r.get("k") == "d" and "t0" in r and "t1" in r]
+    timed = [r for r in records if r.get("k") == "d" and _finite(r.get("t0")) and _finite(r.get("t1"))
+             and _finite(r.get("s", 0))]
     chain_ends = any(key in (meta.get("device") or "").lower() for key in ("apple", "honeykrisp"))
     if not timed:  # buffer-level mode: one span per command buffer
-        timed, chain_ends = [r for r in records if r.get("k") == "b" and "t0" in r and "t1" in r], False
+        timed, chain_ends = [r for r in records if r.get("k") == "b" and _finite(r.get("t0"))
+                             and _finite(r.get("t1")) and _finite(r.get("s", 0))], False
     subs = {}
     for r in timed:
         subs.setdefault(r.get("s", 0), []).append(r)
     ordered = [r for sid in sorted(subs) for r in subs[sid]]
-    ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])], int(meta.get("valid_bits") or 64))
+    bits = meta.get("valid_bits")
+    ticks = _unwrap([t for r in ordered for t in (r["t0"], r["t1"])],
+                    int(bits) if _finite(bits) else 64)
     spans, prev, ends = [], (None, None), {}
     for r, t0, t1 in zip(ordered, ticks[0::2], ticks[1::2]):
         ends[r.get("s", 0)] = max(ends.get(r.get("s", 0), 0), t1 * period)
@@ -698,13 +701,21 @@ def _host_bounds(records):
     completes the encoder's newest submission). A late join only widens the bound, it never moves it."""
     start, out = {}, {}
     for r in records:
-        if r.get("k") == "q" and r.get("queue_t0"):
-            start[r.get("s")] = r["queue_t0"]
-        elif r.get("k") == "s" and "t" in r:
-            start.setdefault(r.get("s"), r["t"] - (r.get("dur") or 0))
+        sid = r.get("s")
+        if not isinstance(sid, (str, int, float, bool, type(None))):
+            continue  # an unhashable submission id cannot key a bound
+        if r.get("k") == "q" and _finite(r.get("queue_t0")):
+            start[sid] = r["queue_t0"]
+        elif r.get("k") == "s" and _finite(r.get("t")):
+            dur = r.get("dur")
+            start.setdefault(sid, r["t"] - (dur if _finite(dur) else 0))
     for r in records:
-        if r.get("k") == "j" and r.get("s") in start and "t" in r:
-            out.setdefault(r["s"], (start[r["s"]], r["t"] + (r.get("wait") or 0)))
+        sid = r.get("s")
+        if not isinstance(sid, (str, int, float, bool, type(None))):
+            continue
+        if r.get("k") == "j" and _finite(r.get("t")) and sid in start:
+            wait = r.get("wait")
+            out.setdefault(sid, (start[sid], r["t"] + (wait if _finite(wait) else 0)))
     return out
 
 
@@ -767,15 +778,16 @@ def _mlx_gpu_profile(records, bad, path):
         k = r.get("k")
         if k in _MLX_HOST:
             key, label = _MLX_HOST[k]
-            host[label] = host.get(label, 0) + (r.get(key) or 0)
-        elif k == "d" and r.get("h"):
+            if _finite(r.get(key)):
+                host[label] = host.get(label, 0) + r[key]
+        elif k == "d" and _finite(r.get("h")):
             record.append(r["h"])
         if k == "end":
             end = r
         elif k == "cal":
             floor = r.get("floor_ns")
     out = _spans_record("omarchy-mlx", "gpu-profile", src, spans)
-    host_wall = end["t"] - meta["host_t0"] if "t" in end and "host_t0" in meta else 0
+    host_wall = end["t"] - meta["host_t0"] if _finite(end.get("t")) and _finite(meta.get("host_t0")) else 0
     for label, ns in host.items():
         if ns:
             # Each host cost is summed over the window's records, so on a short or
@@ -796,7 +808,7 @@ def _mlx_gpu_profile(records, bad, path):
     if record:  # a deferred dispatch reports queue-to-record time, and those overlap: a sum is not wall time
         out["attribution"].append(_att("host", "dispatch record, median", round(statistics.median(record) / 1e3, 1),
                                        "us/dispatch", src, note="host time from queueing a dispatch to recording it"))
-    tickless = [r for r in records if r.get("k") == "d" and ("t0" not in r or "t1" not in r)]
+    tickless = [r for r in records if r.get("k") == "d" and not (_finite(r.get("t0")) and _finite(r.get("t1")))]
     dispatches = _mlx_dispatches(spans, timed, names, tickless)
     _mlx_matmul_rates(out, src, dispatches)
     _mlx_untimed(out, src, dispatches)
@@ -833,14 +845,21 @@ def _sushi_timeline(records, bad, path):
     dispatches = 0
     counter_meta = 0
     dropped = 0
+    badrec = 0
     capped = {}
     for r in records:
         if "ts_ns" not in r or not r.get("event"):
             continue
         meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
         kernel = meta.get("kernel") if r["event"] == "gpu.dispatch" else None
+        dur = r.get("dur_ns")
+        # a record whose declared numbers are not numbers skips like a torn
+        # line — it must not forfeit the whole trace to "parser failed"
+        if not _finite(r["ts_ns"]) or (dur is not None and not _finite(dur)):
+            badrec += 1
+            continue
         spans.append((str(r.get("lane") or "?").lower(), str(kernel or r["event"]), int(r["ts_ns"]),
-                      int(r.get("dur_ns") or 0)))
+                      int(dur or 0)))
         d = meta.get("dropped_dispatches")
         if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
             dropped += d
@@ -874,6 +893,8 @@ def _sushi_timeline(records, bad, path):
         out["flags"].append(f"{dropped} dispatch counter records dropped: per-kernel totals undercount")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if badrec:
+        out["flags"].append(f"{badrec} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -881,25 +902,44 @@ def _chrome_trace(events, path):
     """Chrome / Perfetto Trace Event JSON: complete (X) spans and begin/end (B/E) pairs, in microseconds. A track
     is the event's process name, else its category, else its pid."""
     procs, raw, stack = {}, [], {}
+    malformed = 0
     for e in events:
         if not isinstance(e, dict):
             continue
-        ph, key = e.get("ph"), (e.get("pid"), e.get("tid"))
+        # pid/tid only pair B with E: repr keeps them hashable whatever the
+        # receipt carries, and never mis-pairs two values
+        ph, key = e.get("ph"), (repr(e.get("pid")), repr(e.get("tid")))
         if ph == "M" and e.get("name") == "process_name":
-            procs[e.get("pid")] = (e.get("args") or {}).get("name")
-        elif ph == "X" and "ts" in e:
-            raw.append((e, e["ts"], e.get("dur") or 0))
-        elif ph == "B" and "ts" in e:
-            stack.setdefault(key, []).append(e)
-        elif ph == "E" and "ts" in e and stack.get(key):
-            begin = stack[key].pop()
-            raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
-    spans = [(str(procs.get(e.get("pid")) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
+            args = e.get("args")
+            procs[key[0]] = args.get("name") if isinstance(args, dict) else None
+        elif ph == "X":
+            if _finite(e.get("ts")):
+                raw.append((e, e["ts"], e["dur"] if _finite(e.get("dur")) else 0))
+            else:
+                malformed += 1
+        elif ph == "B":
+            # a begin we could not time still holds its level on the stack
+            # (None): its own E must close that level, not the span beneath it
+            stack.setdefault(key, []).append(e if _finite(e.get("ts")) else None)
+            if not _finite(e.get("ts")):
+                malformed += 1
+        elif ph == "E":
+            if stack.get(key):
+                begin = stack[key].pop()
+                if begin is None:
+                    pass  # a dropped begin's own end: the pair is gone
+                elif _finite(e.get("ts")):
+                    raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+                else:
+                    malformed += 1
+    spans = [(str(procs.get(repr(e.get("pid"))) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
               ts * 1e3, dur * 1e3) for e, ts, dur in raw]
     out = _spans_record("chrome-trace", "trace-events", _src(path), spans)
     unclosed = sum(len(v) for v in stack.values())
     if unclosed:
         out["flags"].append(f"{unclosed} begin events without an end: those spans are not counted")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -912,15 +952,20 @@ def _vulkan_trace(d, path):
     Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
     src = _src(path)
     spans = []
+    malformed = 0
     for s in _dicts(d.get("spans")):
-        if "ts_ns" in s and "dur_ns" in s:
+        if "ts_ns" in s and "dur_ns" in s and _finite(s["ts_ns"]) and _finite(s["dur_ns"]):
             spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
                           int(s["ts_ns"]), int(s["dur_ns"])))
+        else:
+            malformed += 1
     out = _spans_record("vulkan", "timeline", src, spans)
     out["meta"] = {"device": d.get("device"), "layer": d.get("layer"), "api_version": d.get("api_version")}
     drops = d.get("dropped_spans")
     if drops:
         out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
+    if malformed:
+        out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
     return out
 
 
@@ -931,12 +976,17 @@ def _vulkan_compile(d, path):
     out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
     rows = _dicts(d.get("pipelines"))
-    total_ms = sum(float(p.get("compile_ms") or 0) for p in rows)
+
+    def compile_ms(p):
+        # a pipeline row whose compile_ms is no number timed nothing
+        return float(p["compile_ms"]) if _finite(p.get("compile_ms")) else 0.0
+
+    total_ms = sum(compile_ms(p) for p in rows)
     hits = sum(1 for p in rows if p.get("cache_hit"))
     per_stage = {}
-    for p in sorted(rows, key=lambda p: -float(p.get("compile_ms") or 0)):
+    for p in sorted(rows, key=lambda p: -compile_ms(p)):
         stage = str(p.get("stage") or "shader")
-        ms = float(p.get("compile_ms") or 0)
+        ms = compile_ms(p)
         per_stage.setdefault(stage, [0.0, 0])
         per_stage[stage][0] += ms
         per_stage[stage][1] += 1
@@ -953,6 +1003,9 @@ def _vulkan_compile(d, path):
                                      prov="modeled", note="share of pipeline compiles served from the cache"))
     else:
         out["flags"].append("no pipeline rows in the receipt")
+    bad_ms = sum(1 for p in rows if not _finite(p.get("compile_ms")))
+    if bad_ms:
+        out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
     out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
                    "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
     return out
@@ -2539,6 +2592,11 @@ def _metal_analyze(d, path):
         out["attribution"].append(_att("gpu", "shader code size", code, "B", src,
                                        note="compiled shader size; a multi-x cliff "
                                             "between runs is the compiler-shape alarm"))
+    kernel = out["meta"]["kernel"]
+    if isinstance(kernel, str) and kernel.strip():
+        for row in out["attribution"]:
+            if row["label"] in METAL_SHAPE_LABELS:
+                row["kernel"] = kernel
     # Real metal-xray shape: bank_conflict_arrays is a list of TG-SRAM array
     # names ("name[dim]"), flagged by a static layout hypothesis, not measured
     # hardware conflicts.
@@ -5893,8 +5951,10 @@ def _range_direction(before, after, direction):
 def _diff_key(row, label=None):
     # The unit is part of the key: a row can show registers in one run and spills in the
     # next, and the difference of the two is not a number of anything.
+    kernel = row.get("kernel") if _metal_shape_row(row) else None
     return (str(row.get("component")), str(label or row.get("label")),
-            str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")))
+            str(row.get("tool_kind") or row.get("tool")), str(row.get("unit")),
+            kernel if isinstance(kernel, str) and kernel.strip() else None)
 
 
 def _diff_groups(before, after):
@@ -5915,6 +5975,7 @@ def _diff_row(row, prefix):
             "tool": row.get("tool"), "tool_name": row.get("tool_name"),
             "tool_kind": row.get("tool_kind"),
             "unit": row.get("unit"),
+            **({"kernel": row["kernel"]} if row.get("kernel") else {}),
             prefix: row.get("value"), "share": row.get("share"),
             "src": row.get("src"), "prov": row.get("prov"), "note": row.get("note"),
             "monotonic": row.get("monotonic")}
@@ -6020,10 +6081,18 @@ SPILL_LABEL = "register spill"
 CODE_SIZE_LABEL = "shader code size"
 PSO_THREADS_LABEL = "PSO max threads/TG"
 TG_LABELS = ("static threadgroup", "PSO static threadgroup")
+METAL_SHAPE_LABELS = (*TG_LABELS, SPILL_LABEL, PSO_THREADS_LABEL, CODE_SIZE_LABEL)
 TG_RESIDENCY_TIERS = ((8192.0, 4), (10922.0, 3), (16384.0, 2), (32768.0, 1))
 CODE_SIZE_CLIFF_RATIO = 4.0     # after/before at which a growth is a cliff...
 CODE_SIZE_CLIFF_FLOOR_BYTES = 32768.0  # ...and the growth it must exceed (a
 # 2x on a 20 KB shader is an edit, not a cliff; 6.6 KB -> 217 KB is both)
+
+
+def _metal_shape_row(row):
+    return row.get("label") in METAL_SHAPE_LABELS and (
+        row.get("tool_name") == METAL_TOOL
+        or any(str(row.get(key) or "").startswith(METAL_TOOL + ":") for key in ("tool_kind", "tool"))
+    )
 
 
 def _tg_residency_tier(static_tg_bytes):
@@ -6044,7 +6113,7 @@ def _metal_alarm(kind, a, b, note, *, direction="regression"):
             "component": a.get("component"), "label": a.get("label"),
             "tool": a.get("tool"), "tool_name": a.get("tool_name") or METAL_TOOL,
             "tool_kind": a.get("tool_kind") or a.get("tool"),
-            "unit": a.get("unit"), "before": (b or {}).get("value"),
+            "kernel": a["kernel"], "unit": a.get("unit"), "before": (b or {}).get("value"),
             "after": a.get("value"),
             "delta": (None if not isinstance(a.get("value"), (int, float))
                       or not isinstance((b or {}).get("value"), (int, float))
@@ -6053,17 +6122,30 @@ def _metal_alarm(kind, a, b, note, *, direction="regression"):
             "prov": a.get("prov") or (b or {}).get("prov"), "note": note}
 
 
-def _diff_alarms(bmap, amap):
-    """Metal compile-shape alarms over the full folded row maps (never
-    truncated by --top): new spill observations or measured growth, a PSO
-    thread-cap drop, a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
-    tag their delta row below so the gate sees the regression they name."""
-    alarms = []
-    for key, a in amap.items():
-        if a.get("tool_name") != METAL_TOOL and not str(a.get("tool") or "").startswith(METAL_TOOL + ":"):
+def _diff_alarms(before_groups, after_groups):
+    """Metal compile-shape alarms over individual observations, before --top.
+
+    Rows are grouped by kernel name, but two captures of the same metric
+    for one kernel still cannot be paired from the name alone. Keep their
+    aggregate delta descriptive and report the missing comparison.
+    """
+    alarms, flags = [], []
+    for key in dict.fromkeys((*before_groups, *after_groups)):
+        before_rows, after_rows = before_groups.get(key, ()), after_groups.get(key, ())
+        row = (after_rows or before_rows)[0]
+        if not _metal_shape_row(row):
             continue
-        b = bmap.get(key)
-        label = str(a.get("label"))
+        label, kernel = row["label"], key[-1]
+        if kernel is None:
+            flags.append(f"Metal compile shape not checked: {label} — missing kernel name "
+                         "(re-ingest receipts if using an older saved report)")
+        elif len(before_rows) > 1 or len(after_rows) > 1:
+            flags.append(f"Metal compile shape not checked: {label} [{kernel}] — "
+                         f"ambiguous captures ({len(before_rows)} before, {len(after_rows)} after)")
+        if kernel is None or len(after_rows) != 1 or len(before_rows) > 1:
+            continue
+        a = after_rows[0]
+        b = before_rows[0] if before_rows else None
         av, bv = a.get("value"), (b or {}).get("value")
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
         if label == SPILL_LABEL:
@@ -6096,7 +6178,7 @@ def _diff_alarms(bmap, amap):
                                        f"code size grew {bv:g} -> {av:g} B "
                                        f"(x{av / bv:.1f}) — a compile-shape cliff; "
                                        "check what inlined or unrolled"))
-    return alarms
+    return alarms, flags
 
 
 def diff(before, after, top=10, devices=None, tco_kw=None):
@@ -6120,6 +6202,8 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
 
     bmap, amap = _diff_groups(before, after)
     tco_block = _diff_tco(bmap, amap, devices, tco_kw or {}, top)
+    alarms, flags = _diff_alarms(bmap, amap)
+    alarm_by_key = {_diff_key(al): al for al in alarms}
     bmap = {k: _diff_fold(v) for k, v in bmap.items()}
     amap = {k: _diff_fold(v) for k, v in amap.items()}
 
@@ -6144,6 +6228,12 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
                                                                   a.get("counter") or b.get("counter"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
+        if a.get("kernel"):
+            row["kernel"] = a["kernel"]
+        if (al := alarm_by_key.get(key)) and al["direction"] == "regression":
+            row["alarm"] = al["alarm"]
+            row["direction"] = "regression"
+            row["note"] = (row.get("note") + " — " if row.get("note") else "") + al["note"]
         if a.get("counter") or b.get("counter"):
             row["counter"] = a.get("counter") or b.get("counter")
         bs, a_s = _num(b.get("share")), _num(a.get("share"))
@@ -6153,28 +6243,13 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
         deltas.append(row)
     for key, a in amap.items():
         if key not in bmap:
-            new_rows.append(_diff_row(a, "after"))
-    # Workbook #359: metal compile-shape alarms. A matched alarm re-tags its
-    # delta row as the regression it names (so the gate trips on the shape),
-    # and every alarm — including one on a `new` row, which has no baseline to
-    # gate a percent against — is listed in the diff's `alarms` block.
-    alarms = _diff_alarms(bmap, amap)
-    deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label"))))
-    for al in alarms:
-        for r in deltas:
-            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
-                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
-                    and r.get("after") == al.get("after") and r.get("before") == al.get("before"):
-                r["alarm"] = al["alarm"]
-                r["direction"] = "regression"
-                r["note"] = (r.get("note") + " — " if r.get("note") else "") + al["note"]
-                break
-        for r in new_rows:
-            if r.get("label") == al.get("label") and r.get("component") == al.get("component") \
-                    and (r.get("tool_kind") or r.get("tool")) == (al.get("tool_kind") or al.get("tool")) \
-                    and r.get("after") == al.get("after"):
-                r["alarm"] = al["alarm"]
-                break
+            row = _diff_row(a, "after")
+            if al := alarm_by_key.get(key):
+                row["alarm"] = al["alarm"]
+            new_rows.append(row)
+    # Matched Metal cliff alarms are tagged before sorting so the gate sees
+    # them even outside --top. A new spill advisory never trips the gate.
+    deltas.sort(key=lambda r: (-abs(r["delta"]), str(r.get("label")), r.get("kernel") or ""))
 
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
@@ -6206,6 +6281,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
             "new": [{"rank": i + 1, **r} for i, r in enumerate(new_rows[:top])],
             "removed": [{"rank": i + 1, **r} for i, r in enumerate(removed[:top])],
             **({"alarms": alarms} if alarms else {}),
+            **({"flags": flags} if flags else {}),
             "value_totals": totals,
             **({"metal_counters": counters} if counters else {}),
             **({"kernel_counters": compiled} if compiled else {}),
@@ -6273,6 +6349,11 @@ def counter_gate_failure(d, threshold):
     return None
 
 
+def diff_label(row):
+    label = row.get("label") or ""
+    return f"{label} [{row['kernel']}]" if row.get("kernel") else label
+
+
 def diff_markdown(d, title="xray diff"):
     """The before/after diff as a markdown table: ranked value deltas with
     their direction tag, then the new and removed rows and the per-unit totals."""
@@ -6283,6 +6364,8 @@ def diff_markdown(d, title="xray diff"):
     lines += metal_counters.compare_markdown(d.get("metal_counters") or [])
     lines += kernel_counters.compare_markdown(d.get("kernel_counters"))
     lines += _diff_tco_markdown(d.get("tco"))
+    if d.get("flags"):
+        lines += ["", "## Comparison caveats", "", *(f"- {flag}" for flag in d["flags"])]
     lines.append("")
     lines.append("| delta | direction | unit | component | label | before | after | share delta |")
     lines.append("|---|---|---|---|---|---|---|---|")
@@ -6291,7 +6374,7 @@ def diff_markdown(d, title="xray diff"):
         lines.append("| {delta} | {direction} | {unit} | {component} | {label} | {before} | {after} | {share} |"
                      .format(delta=_fmt(r.get("delta"), r.get("unit")), direction=r.get("direction", ""),
                              unit=r.get("unit") or "", component=r.get("component") or "",
-                             label=_cell(r.get("label")), before=r.get("before"), after=r.get("after"),
+                             label=_cell(diff_label(r)), before=r.get("before"), after=r.get("after"),
                              share=f"{share:+.4f}" if isinstance(share, (int, float)) else "–"))
     if not d.get("deltas"):
         lines.append("| – | – | – | – | no matched rows moved | – | – | – |")
@@ -6299,7 +6382,7 @@ def diff_markdown(d, title="xray diff"):
         lines += ["", "## Alarms", "", "| alarm | label | before | after | unit | note |", "|---|---|---|---|---|---|"]
         for al in d["alarms"]:
             lines.append("| {alarm} | {label} | {before} | {after} | {unit} | {note} |".format(
-                alarm=al.get("alarm"), label=_cell(al.get("label")),
+                alarm=al.get("alarm"), label=_cell(diff_label(al)),
                 before=al.get("before"), after=al.get("after"),
                 unit=al.get("unit") or "", note=_cell(al.get("note"))))
     for key, heading in (("new", "New in after"), ("removed", "Removed from after")):
@@ -6309,7 +6392,7 @@ def diff_markdown(d, title="xray diff"):
         lines += ["", f"## {heading}", "", "| label | unit | value |", "|---|---|---|"]
         for r in rows:
             lines.append("| {label} | {unit} | {value} |".format(
-                label=_cell(r.get("label")), unit=r.get("unit") or "", value=r.get("after", r.get("before"))))
+                label=_cell(diff_label(r)), unit=r.get("unit") or "", value=r.get("after", r.get("before"))))
     if d.get("value_totals"):
         lines += ["", "## Value totals", "", "| unit | before | after | delta |", "|---|---|---|---|"]
         for unit, t in sorted(d["value_totals"].items()):
