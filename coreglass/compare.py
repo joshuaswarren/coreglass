@@ -45,13 +45,15 @@ def deltas(vs):
     """Per metric: each variant's value, its change against the baseline (first variant), and the best one."""
     rows = []
     for key, name, unit, best in METRICS:
-        vals = [v.get(key) for v in vs]
-        nums = [x for x in vals if isinstance(x, (int, float))]
-        if len(nums) < 2:
+        # Receipt text is untrusted: "118" or True must become an unknown (None), never crash the
+        # subtraction below or sneak into best() as 118/1 — the house pattern of _share01/_tensor.
+        vals = [x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+                for x in (v.get(key) for v in vs)]
+        if sum(x is not None for x in vals) < 2:
             continue
         base = vals[0]
         rows.append({"metric": key, "name": name, "unit": unit, "better": "higher" if best is max else "lower",
-                     "values": vals, "best": vals.index(best(nums)),
+                     "values": vals, "best": vals.index(best(x for x in vals if x is not None)),
                      "change_pct": [None if not base or x is None else round((x - base) / base * 100, 1)
                                     for x in vals]})
     return rows
@@ -68,15 +70,20 @@ def headline(vs, rows):
     m = next((x for x in rows if x["metric"] == "decode_tok_s"), rows[0])
     vals, i = m["values"], m["best"]
     if i == 0:
-        others = [x for x in vals[1:] if x is not None]
-        rival = max(others) if m["better"] == "higher" else min(others)
-        pct = abs(vals[0] / rival - 1) * 100
+        # a rival of 0 (a failed run) or a zero baseline leaves no meaningful ratio: tie wording,
+        # not ZeroDivisionError — same honesty as change_pct's None for a falsy base
+        others = [x for x in vals[1:] if x]
+        pct = None
         claim = f"{vs[0]['variant']} leads on {m['name'].lower()}"
+        if others and vals[0]:
+            rival = max(others) if m["better"] == "higher" else min(others)
+            pct = abs(vals[0] / rival - 1) * 100
     else:
-        pct = abs(m["change_pct"][i])
+        pct = m["change_pct"][i]
+        pct = abs(pct) if pct is not None else None
         word = "faster" if m["better"] == "higher" else "lower"
         claim = f"{vs[i]['variant']}: {m['name'].lower()} {word} than {vs[0]['variant']}"
-    if pct < NOISE_PCT:
+    if pct is None or pct < NOISE_PCT:
         return f"No clear {m['name'].lower()} difference (within {NOISE_PCT}%)", "≈"
     return claim, f"{pct:.0f}%" if i == 0 else f"{m['change_pct'][i]:+.0f}%"
 

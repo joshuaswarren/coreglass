@@ -398,6 +398,36 @@ class Remote(unittest.TestCase):
         vs[1]["decode_tok_s"] = 40.8
         self.assertEqual(compare.headline(vs, compare.deltas(vs))[1], "≈")
 
+    def test_compare_treats_non_numeric_receipt_values_as_unknown(self):
+        # a capture's .run.json result flows into deltas verbatim, so a hand-edited
+        # or broken value ("118", True) is untrusted: None like every other
+        # unmeasured field — never a TypeError in the subtraction, never 118/1
+        # sneaking into best() as a number (house pattern of _share01/_tensor).
+        vs = [{"variant": "A", "decode_tok_s": 40.0},
+              {"variant": "B", "decode_tok_s": "118"},
+              {"variant": "C", "decode_tok_s": 50.0}]
+        row = next(m for m in compare.deltas(vs) if m["metric"] == "decode_tok_s")
+        self.assertEqual((row["values"], row["best"]), ([40.0, None, 50.0], 2))
+        self.assertEqual(row["change_pct"], [0.0, None, 25.0])
+        self.assertEqual(compare.headline(vs, [row]), ("C: decode faster than A", "+25%"))
+        vs_bool = [{"variant": "A", "ttft_ms": 1000.0},
+                   {"variant": "B", "ttft_ms": True},
+                   {"variant": "C", "ttft_ms": 1100.0}]
+        row = next(m for m in compare.deltas(vs_bool) if m["metric"] == "ttft_ms")
+        self.assertEqual(row["values"], [1000.0, None, 1100.0])
+
+    def test_compare_zero_baseline_or_rival_is_a_tie_not_a_crash(self):
+        # base 0 leaves change_pct None (abs(None) was a TypeError); a 0 rival
+        # (failed run) left vals[0] / 0 — a ZeroDivisionError. Both are honest
+        # ties now.
+        vs = [{"variant": "A", "decode_tok_s": 0.0, "ttft_ms": 1000.0},
+              {"variant": "B", "decode_tok_s": 50.0, "ttft_ms": 1100.0}]
+        self.assertIsNone(next(m for m in compare.deltas(vs)
+                               if m["metric"] == "decode_tok_s")["change_pct"][0])
+        self.assertEqual(compare.headline(vs, compare.deltas(vs))[1], "≈")
+        vs2 = [{"variant": "A", "decode_tok_s": 40.0}, {"variant": "B", "decode_tok_s": 0.0}]
+        self.assertEqual(compare.headline(vs2, compare.deltas(vs2))[1], "≈")
+
     def test_ledger_idle_before_a_rep_is_the_targets_cool_down_else_the_suite_baseline(self):
         self.assertEqual(ledger.baseline_for({"baseline_s": 4}, {"host": "m1"}), 4)
         self.assertEqual(ledger.baseline_for({"baseline_s": 4}, {"host": "m2", "cool_s": 60}), 60)
