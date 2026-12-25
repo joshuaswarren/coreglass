@@ -152,7 +152,10 @@ def check(doc):
                              "detail": f"cell {cell_id}: {sum(bypass)} of {len(bypass)} runs bypassed the page cache "
                                        f"(F_NOCACHE/O_DIRECT) and the rest did not - the runs are not cache-comparable, "
                                        f"so the spread is an artefact until each run says which it was"})
-        elif opt_in and not any(bypass):
+        elif opt_in and not any(bypass) and len(scores_by_cell[i]) >= 2:
+            # kept scores only: cache honesty counts tampered runs too, so a
+            # cell that lost every run to the audit has nothing to index, and
+            # a single kept run has no drift to compare
             ids = list(dict.fromkeys(rid for rid, _ in cached))
             first, last = scores_by_cell[i][0], scores_by_cell[i][-1]
             if first > 0 and last >= first * 1.1:
