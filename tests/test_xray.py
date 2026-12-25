@@ -420,8 +420,9 @@ class Parse(unittest.TestCase):
                 self.assertEqual(line.count("|") - line.count("\\|"), 7)
 
     def test_parser_exception_lands_in_skipped_not_fatal(self):
-        # a recognized shape that breaks a parser (dict-shaped top_kernels)
-        bad = {"steady": {"gpu_busy_fraction": 0.5},
+        # a recognized shape that breaks a parser: a dict-shaped top_kernels
+        # reaches the row slice once gpu_ms_total is present
+        bad = {"steady": {"gpu_busy_fraction": 0.5, "gpu_ms_total": 1.0},
                "top_kernels_by_gpu_ms": {"not": "a list"}}
         with tempfile.TemporaryDirectory() as tmp:
             good = write(tmp, "good.json", CUDA_DOSSIER)
