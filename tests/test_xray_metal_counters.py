@@ -227,12 +227,11 @@ class ManyEncoders(Case):
         self.assertEqual(values(rec, "frame / e15")["register_pressure_influence"], 40.0)
 
     def test_the_gate_trips_on_any_encoder(self):
-        before = self.capture("a.csv", self.LABELS)
-        for label in ("e1", "e12", "e13", "e15"):
-            with self.subTest(label):
-                code, _out, err = self.gate(before, self.capture("b.csv", self.LABELS, **{label: 40}))
-                self.assertEqual(code, 3)
-                self.assertIn(f"'frame / {label}' register pressure influence 0 -> 40 %, worse by 40.0 points", err)
+        before, labels = self.capture("a.csv", self.LABELS), ("e1", "e12", "e13", "e15")
+        runs = {label: self.gate(before, self.capture("b.csv", self.LABELS, **{label: 40})) for label in labels}
+        self.assertEqual({label: code for label, (code, _out, _err) in runs.items()}, dict.fromkeys(labels, 3))
+        for label, (_code, _out, err) in runs.items():
+            self.assertIn(f"'frame / {label}' register pressure influence 0 -> 40 %, worse by 40.0 points", err)
 
     def test_an_added_encoder_does_not_push_another_out(self):
         code, _out, err = self.gate(self.capture("a.csv", self.LABELS[:12]),
