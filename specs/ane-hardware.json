@@ -162,9 +162,9 @@
   {
    "id": "ANE-DT-ENGINE-DIE1-T6002",
    "kind": "limits",
-   "statement": "T6002: device-tree overlay die-1 engine node (ane1@284000000) sits at 0x284000000 (10804527104); any other address is a violation.",
+   "statement": "T6002: device-tree overlay die-1 engine node (ane1: ane@284000000) sits at 0x284000000 (10804527104); any other address is a violation.",
    "prov": "documented",
-   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6002-ane-die1.dts: ane1@284000000",
+   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6002-ane-die1.dts: ane1: ane@284000000",
    "metrics": {
     "engine_base": {
      "min": 10804527104,
@@ -175,9 +175,9 @@
   {
    "id": "ANE-DT-ENGINE-DIE1-T6022",
    "kind": "limits",
-   "statement": "T6022: device-tree overlay die-1 engine node (ane1@284000000) sits at 0x284000000 (10804527104); any other address is a violation.",
+   "statement": "T6022: device-tree overlay die-1 engine node (ane1: ane@284000000) sits at 0x284000000 (10804527104); any other address is a violation.",
    "prov": "documented",
-   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6022-ane-die1.dts: ane1@284000000",
+   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6022-ane-die1.dts: ane1: ane@284000000",
    "metrics": {
     "engine_base": {
      "min": 10804527104,
@@ -346,7 +346,7 @@
    "kind": "limits",
    "statement": "T6002: the first `reg` entry base of that overlay's die-1 engine node sits at 0x285c04000 (10833903616); any other address is a violation.",
    "prov": "documented",
-   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6002-ane-die1.dts: ane1@284000000 reg base",
+   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6002-ane-die1.dts: ane1: ane@284000000 reg base",
    "metrics": {
     "reg_base": {
      "min": 10833903616,
@@ -359,7 +359,7 @@
    "kind": "limits",
    "statement": "T6022: the first `reg` entry base of that overlay's die-1 engine node sits at 0x284000000 (10804527104); any other address is a violation.",
    "prov": "documented",
-   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6022-ane-die1.dts: ane1@284000000 reg base",
+   "source": "joshuaswarren/omarchy-ane@97f9a0a packaging/dt/t6022-ane-die1.dts: ane1: ane@284000000 reg base",
    "metrics": {
     "reg_base": {
      "min": 10804527104,
