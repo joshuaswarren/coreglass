@@ -327,25 +327,22 @@ class NumericalTests(unittest.TestCase):
         self.assertAlmostEqual(c["max_kl"], math.log(1 + math.exp(-1)), places=12)
 
     def test_kl_refuses_nan_in_any_row_and_any_column(self):
-        good = [3.0, 2.0, 1.0, 0.0]
+        not_refused = []
         for row in range(3):
             for col in range(4):
-                for side in ("candidate", "reference"):
-                    with self.subTest(row=row, col=col, side=side):
-                        bad = [list(good) for _ in range(3)]
-                        bad[row][col] = math.nan
-                        clean = [list(good) for _ in range(3)]
-                        c = self.kl_of(*((bad, clean) if side == "candidate" else (clean, bad)), top_k=2)
-                        self.assertFalse(c["ok"], c)
-                        self.assertEqual(c["max_kl"], "nan")
+                clean = [[3.0, 2.0, 1.0, 0.0] for _ in range(3)]
+                bad = [list(r) for r in clean]
+                bad[row][col] = math.nan
+                for side, cand, ref in (("candidate", bad, clean), ("reference", clean, bad)):
+                    c = self.kl_of(cand, ref, top_k=2)
+                    if c["ok"] or c["max_kl"] != "nan":
+                        not_refused.append((side, row, col))
+        self.assertEqual(not_refused, [])
 
     def test_kl_of_a_token_masked_on_both_sides_is_zero(self):
         row = [3.0, 2.0, 1.0, -math.inf, -math.inf]
-        for k in (2, 3, 4, 20):
-            with self.subTest(top_k=k):
-                c = self.kl_of(row, list(row), top_k=k)
-                self.assertTrue(c["ok"], c)
-                self.assertEqual(c["max_kl"], 0.0)
+        checks = [self.kl_of(row, list(row), top_k=k) for k in (2, 3, 4, 20)]
+        self.assertEqual([(c["ok"], c["max_kl"]) for c in checks], [(True, 0.0)] * 4)
 
     def test_kl_multi_row(self):
         spec = {"candidate": tensor("f32", [2, 8],
