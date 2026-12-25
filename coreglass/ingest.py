@@ -8,12 +8,36 @@ Formats parsed (all real, see docs/DESIGN.md):
 """
 
 import json
+import math
 import os
 import re
 import statistics
 from pathlib import Path
 
 from . import remote
+
+
+def _finite(value: str) -> float | None:
+    """A torn log line must not kill the ingest: reject what float refuses or
+    what parses to nan/inf (a torn "1.23.45" would raise; "nan"/"1e400" would
+    poison every downstream median and series)."""
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _finite_row(line: str) -> list[float] | None:
+    """A power-tsv row needs at least two finite columns; anything else is a
+    torn write and is skipped whole."""
+    parts = line.split()
+    if len(parts) < 2:
+        return None
+    row = [_finite(part) for part in parts]
+    if None in row:
+        return None
+    return row
 
 LAB_ROOT_ENV = "COREGLASS_LAB_ROOT"
 
@@ -180,8 +204,8 @@ def gemv_window(win, root):
     limits = []
     env = win / "env.txt"
     if env.exists():
-        loads = [float(m) for m in re.findall(r"load1=([\d.]+)", env.read_text())]
-        psi = [float(m) for m in re.findall(r"psi_cpu_avg10=([\d.]+)", env.read_text())]
+        loads = [v for v in (_finite(m) for m in re.findall(r"load1=([\d.]+)", env.read_text())) if v is not None]
+        psi = [v for v in (_finite(m) for m in re.findall(r"psi_cpu_avg10=([\d.]+)", env.read_text())) if v is not None]
         if loads:
             limits.append({"label": "Quiet-box load1 (max)", "value": max(loads), "limit": 0.5, "unit": "",
                            "prov": "measured", "src": f"{src}/env.txt"})
@@ -195,14 +219,15 @@ EXEC = re.compile(r"exec ms over (\d+) calls: .*?median ([\d.]+)")
 
 
 def ane_run(run, root, macos_ms, label, host, rec_id=None):
-    medians = [float(m.group(2)) for f in sorted(run.glob("enc-*.log"))
-               for m in EXEC.finditer(f.read_text())]
+    medians = [v for v in (_finite(m.group(2)) for f in sorted(run.glob("enc-*.log"))
+               for m in EXEC.finditer(f.read_text())) if v is not None]
     if not medians:
         raise SystemExit(f"{run}: no 'exec ms over N calls' lines in enc-*.log")
     src = str(run.relative_to(root))
     power = []
     for f in sorted(run.glob("power-*.tsv")):
-        rows = [list(map(float, ln.split())) for ln in f.read_text().splitlines() if ln.strip()]
+        rows = [row for row in (_finite_row(ln) for ln in f.read_text().splitlines() if ln.strip())
+                if row is not None]
         if rows:
             step = max(len(rows) // 200, 1)
             power.append({"label": f.stem.removeprefix("power-"), "component": "soc",

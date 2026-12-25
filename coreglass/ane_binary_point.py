@@ -111,12 +111,17 @@ def limits(products, b):
         low, high = low + least, high + most
         up, down = up + max(most, 0), down + min(least, 0)
     over, under = max(products) >= top, min(products) <= -top  # on an M1, one such product is an infinity already
-    return {"low": min(_near(low)), "high": max(_near(high)), "rounded": rounded, "zeroed": zeroed,
-            "up": up >= top, "down": down < -top or under, "both": over and under,
-            "must": low >= top or high < -top}
+    return {"low": min(_near(low)), "high": max(_near(high)), "step": math.ldexp(step, -_UNIT),
+            "rounded": rounded, "zeroed": zeroed, "up": up >= top, "down": down < -top or under,
+            "both": over and under, "must": low >= top or high < -top}
 
 
 def _can_give(limit, out):
+    # An interval alone admits off-grid outputs. Where fp16 spacing is finer
+    # than the accumulator step, the step is exactly representable; where
+    # fp16 spacing is coarser, the rounded fp16 value is still on the grid.
+    if math.isfinite(out) and (_fp16(out) != out or out % limit["step"]):
+        return False
     return (not limit["must"] and limit["low"] <= out <= limit["high"]
             or out == math.inf and limit["up"] or out == -math.inf and limit["down"] or out == 0 and limit["both"])
 

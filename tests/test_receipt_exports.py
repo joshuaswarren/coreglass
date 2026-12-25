@@ -88,6 +88,9 @@ RUNS = (
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
+    # causal-verify needs a real git repository, so in the sandbox it
+    # refuses at once with the standard usage exit.
+    ("causal-verify", {"base": "HEAD", "--cmd": "true", "--red-contains": "r", "--green-contains": "g"}, 2),
     ("kv-cert-probe", {"path": "cert.json"}, 1),
     ("kvqsa-probe", {"path": "kvqsa.json"}, 1),
     ("train-health", {"path": "train.json"}, 0),

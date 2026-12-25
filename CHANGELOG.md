@@ -295,6 +295,10 @@
 
 ### Fixed
 
+- The degeneration gate of an `llmprobe` receipt judges each arm on its own text
+  and names the arm in its flag. The completions of both arms were pooled and the
+  empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`
+  from the baseline's text, beside a verdict that it was faster.
 - `xray --diff --counter-gate` judges every compute encoder of an Xcode counter
   CSV. The report kept the rows of the first 12 only, so a regression in encoder
   13 exited 0, and an encoder added at the front pushed the 12th out. Import a

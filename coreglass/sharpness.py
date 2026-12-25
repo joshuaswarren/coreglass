@@ -26,6 +26,11 @@ CAVEAT = ("diagnostic only: lower is not better or worse. In published tests it 
 
 def probe(kl_at, *, directions=DIRECTIONS, sigma=SIGMA):
     """`coreglass/sharpness/v1`. ``kl_at(i, scale)`` is the mean KL with ``scale`` times direction i added."""
+    if type(directions) is not int or directions < 2:
+        # stderr is a stdev over the directions, which needs at least two
+        # points; directions=1 died inside statistics.stdev, and a
+        # non-integer died inside range().
+        raise ValueError(f"directions must be an integer >= 2, got {directions!r}")
     pairs = [[kl_at(i, sigma), kl_at(i, -sigma)] for i in range(directions)]
     means = [statistics.fmean(pair) for pair in pairs]
     if not all(map(math.isfinite, means)):
@@ -88,6 +93,9 @@ def inspect(model_dir, texts_path):
     model, tokenizer = load(str(model_dir))
     encoded = [tokenizer.encode(text) for text in texts]
     token_lists = [ids[:MAX_TOKENS] for ids in encoded if ids]
+    if not token_lists:
+        # kl_at normalizes by the total token count; with none that is 0/0.
+        raise ValueError(f"{texts_path}: every line encoded to zero tokens")
     report = probe(mlx_kl(model, token_lists, directions=DIRECTIONS, seed=0))
     return {**report, "model": str(model_dir), "texts": len(token_lists), "tokens": sum(map(len, token_lists)),
             "texts_cut": sum(len(ids) > MAX_TOKENS for ids in encoded)}
