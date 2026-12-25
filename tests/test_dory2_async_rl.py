@@ -123,6 +123,30 @@ class TestGdpDrift:
             dory2.check_gdp_drift({"schedule": "single", "tokens": FLAT},
                                   _picture("chunked", FLAT))
 
+    def test_unvalidated_diffs_are_structured_not_typeerror(self):
+        # A diffs vector is consumed raw by zip/abs: a non-list, a non-numeric
+        # or NaN entry, or a length short of the declared span must be a
+        # DoryError (CLI exit 2), never a TypeError traceback.
+        good_chunked = dict(_picture("chunked", 4), diffs=[0.0] * 4)
+        with pytest.raises(dory2.DoryError, match="finite"):
+            dory2.check_gdp_drift(dict(_picture("single", 4), diffs=["x"] * 4),
+                                  good_chunked)
+        with pytest.raises(dory2.DoryError, match="finite"):
+            dory2.check_gdp_drift(
+                dict(_picture("single", 4), diffs=[0.0, float("nan"), 0.0, 0.0]),
+                good_chunked)
+        with pytest.raises(dory2.DoryError, match="must be a list"):
+            dory2.check_gdp_drift(dict(_picture("single", 4), diffs={"0": 0.0}),
+                                  good_chunked)
+        with pytest.raises(dory2.DoryError, match="covers 2 tokens but declares 4"):
+            dory2.check_gdp_drift(dict(_picture("single", 4), diffs=[0.0, 0.0]),
+                                  good_chunked)
+
+    def test_non_integer_tokens_are_structured_not_typeerror(self):
+        with pytest.raises(dory2.DoryError, match="integer"):
+            dory2.check_gdp_drift(dict(_picture("single", 4), tokens=4.5),
+                                  _picture("chunked", 4))
+
 
 # --- Dory 2.0 prefix-cache salt isolation -------------------------------------
 
