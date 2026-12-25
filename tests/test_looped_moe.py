@@ -90,6 +90,8 @@ class LoopedMoe(unittest.TestCase):
         r = self.inspect(doc(candidate={"nll_by_loop": {"1": 3.0, "2": 2.5}}))
         self.assertTrue(r["ok"])
         self.assertEqual(list(r["nll_by_loop"]), [1, 2])
+        self.assertEqual(r["nll_by_loop"][1], 3.0)
+        self.assertEqual(r["nll_by_loop"][2], 2.5)
         with self.assertRaisesRegex(ValueError, "not a whole number"):
             self.inspect(doc(candidate={"nll_by_loop": {"early": 3.0, "2": 2.5}}))
 
