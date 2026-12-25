@@ -103,6 +103,16 @@ def degeneration_gate(
 SLC_ROTATION_BUFFERS = 8
 
 
+def _finite(value) -> bool:
+    # a JSON integer too large for a float raises OverflowError from
+    # math.isfinite, not False: json.loads admits arbitrary-precision
+    # literals, and a 10**400 weight_bytes must refuse by name, not crash
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def slc_rotation_plan(weight_bytes, *, buffers=SLC_ROTATION_BUFFERS, slc_bytes=None):
     """The weight-buffer rotation plan for a weight-reading microbenchmark:
     `buffers` distinct equal-size weight buffers, pass `i` reading buffer
@@ -114,13 +124,14 @@ def slc_rotation_plan(weight_bytes, *, buffers=SLC_ROTATION_BUFFERS, slc_bytes=N
     rotation is deep enough (>= 8 buffers) AND, when the SLC size is known,
     the rotated footprint is larger than the SLC."""
     if isinstance(weight_bytes, bool) or not isinstance(weight_bytes, (int, float)) \
-            or not math.isfinite(weight_bytes) or weight_bytes <= 0:
+            or not _finite(weight_bytes) or weight_bytes <= 0:
         raise ValueError("slc_rotation_plan expects a positive finite weight_bytes")
-    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2:
-        raise ValueError("the rotation needs at least 2 weight buffers")
+    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2 \
+            or not _finite(buffers):
+        raise ValueError("the rotation needs a finite integer of at least 2 weight buffers")
     if slc_bytes is not None and (isinstance(slc_bytes, bool)
                                   or not isinstance(slc_bytes, (int, float))
-                                  or not math.isfinite(slc_bytes) or slc_bytes <= 0):
+                                  or not _finite(slc_bytes) or slc_bytes <= 0):
         raise ValueError("slc_bytes must be a positive finite number or None")
     total = weight_bytes * buffers
     exceeds = None if slc_bytes is None else total > slc_bytes
@@ -150,12 +161,15 @@ def _one_rotation_block(block, where) -> list[str]:
     buffers = block.get("buffers")
     if isinstance(buffers, bool) or not isinstance(buffers, int):
         reasons.append(f"{where}: weight_buffer_rotation.buffers must be an integer")
+    elif not _finite(buffers):
+        # 10**400 fits isinstance(int) but overflows at `buffers * weight`
+        reasons.append(f"{where}: weight_buffer_rotation.buffers must be a finite integer")
     elif buffers < SLC_ROTATION_BUFFERS:
         reasons.append(f"{where}: rotation of {buffers} weight buffer(s) is too shallow "
                        f"to defeat the SLC — use >= {SLC_ROTATION_BUFFERS}")
     weight = block.get("weight_bytes")
     if isinstance(weight, bool) or not isinstance(weight, (int, float)) \
-            or not math.isfinite(weight) or weight <= 0:
+            or not _finite(weight) or weight <= 0:
         reasons.append(f"{where}: weight_buffer_rotation.weight_bytes must be a positive finite number")
     slc = block.get("slc_bytes")
     if slc is None:
@@ -165,11 +179,12 @@ def _one_rotation_block(block, where) -> list[str]:
         reasons.append(f"{where}: weight_buffer_rotation.slc_bytes is required — "
                        "an unknown SLC size can never be shown defeated")
     elif isinstance(slc, bool) or not isinstance(slc, (int, float)) \
-            or not math.isfinite(slc) or slc <= 0:
+            or not _finite(slc) or slc <= 0:
         reasons.append(f"{where}: weight_buffer_rotation.slc_bytes must be a positive finite number")
     elif (isinstance(buffers, int) and not isinstance(buffers, bool)
+          and _finite(buffers)
           and isinstance(weight, (int, float)) and not isinstance(weight, bool)
-          and math.isfinite(weight) and weight > 0 and buffers * weight <= slc):
+          and _finite(weight) and weight > 0 and buffers * weight <= slc):
         reasons.append(f"{where}: rotated footprint {buffers} x {weight:g} B = {buffers * weight:g} B "
                        f"still fits the declared SLC ({slc:g} B) — the passes after the first "
                        "measure SLC bandwidth, not DRAM")
@@ -181,16 +196,21 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
     same weights. Fails closed: a receipt with no `weight_buffer_rotation`
     declaration is a hot-cache illusion risk, never a clean pass. The
     declaration is one object or a non-empty list of them (one per swept
-    kernel, quench `tuning.c` style), at the top level or once per entry of
-    `runs`/`benchmarks`. `slc_bytes` is required in each block: the gate
-    cannot prove a rotation defeats an SLC whose size was never declared."""
+    kernel, quench `tuning.c` style). Give one receipt, an array of
+    receipts, or exactly one of `runs` and `benchmarks` containing an
+    array of receipts. Every receipt in an array needs its own declaration.
+    `slc_bytes` is required in each block: the gate cannot prove a rotation
+    defeats an SLC whose size was never declared."""
     reasons: list[str] = []
     if isinstance(doc, list):
         docs = doc
-    elif isinstance(doc, dict) and isinstance(doc.get("runs"), list):
-        docs = doc["runs"]
-    elif isinstance(doc, dict) and isinstance(doc.get("benchmarks"), list):
-        docs = doc["benchmarks"]
+    elif isinstance(doc, dict) and ("runs" in doc or "benchmarks" in doc):
+        if "runs" in doc and "benchmarks" in doc:
+            return False, ["receipt: use either runs or benchmarks, not both"]
+        key = "runs" if "runs" in doc else "benchmarks"
+        docs = doc[key]
+        if not isinstance(docs, list):
+            return False, [f"receipt.{key} must be an array of receipts"]
     else:
         docs = [doc]
     if not docs:
@@ -220,6 +240,19 @@ _CU_SECTION = re.compile(r"^\s*(?:Fatbin\b|arch\s*=|Function\s*:|ptxas\b|Resourc
 _CU_LOCAL = re.compile(r"(?<!\S)LOCAL[ \t]*:[ \t]*([^ \t]*)", re.I)
 
 
+def cuobjdump_resource_lines(text: str):
+    """Yield (line number, function scope, row text); row text is None at a header."""
+    scope = None
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if match := _CU_RESOURCE_FUNCTION.match(line):
+            scope = (line_no, match[1])
+            yield line_no, scope, None
+        elif _CU_SECTION.match(line):
+            scope = None
+        elif _CU_RESOURCE_ROW.match(line):
+            yield line_no, scope, line
+
+
 def cuobjdump_local_zero_gate(text: str) -> tuple[bool | None, list[str]]:
     """Check LOCAL in packed or wrapped cuobjdump resource rows.
 
@@ -228,21 +261,16 @@ def cuobjdump_local_zero_gate(text: str) -> tuple[bool | None, list[str]]:
     input carries no applicable local-memory evidence (e.g. SASS only).
     """
     reasons = []
-    scope = None
     named_blocks = {}
     nonzero = set()
     bad_blocks = set()
     observed = False
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if match := _CU_RESOURCE_FUNCTION.match(line):
-            scope = (line_no, match[1])
+    for line_no, scope, line in cuobjdump_resource_lines(text):
+        if line is None:
+            # A capture cut immediately after the header still names a kernel
+            # whose LOCAL count must be checked, not silently forgotten.
+            named_blocks[scope] = False
             continue
-        if _CU_SECTION.match(line):
-            scope = None
-        if not _CU_RESOURCE_ROW.match(line):
-            continue
-        if scope is not None:
-            named_blocks.setdefault(scope, False)
         for match in _CU_LOCAL.finditer(line):
             observed = True
             if scope is not None:

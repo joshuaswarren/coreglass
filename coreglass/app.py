@@ -24,7 +24,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import app_screens, app_tools, apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
+from . import airgap, app_screens, app_tools, apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -675,7 +675,7 @@ def open_window(url):
 
 def already_running(port):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=1) as r:
+        with airgap.open(f"http://127.0.0.1:{port}/api/state", timeout=1) as r:
             return "mode" in json.loads(r.read())
     except (OSError, ValueError):
         return False

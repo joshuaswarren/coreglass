@@ -9,7 +9,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
+from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
 
@@ -158,7 +158,7 @@ def _xray_cmd(args, parser):
         try:
             doc, text = range_health.run(args.audit_range,
                                          max_probe_bytes=int(args.range_max_mib * 2**20))
-        except (range_health.RangeUnsupported, OSError, ValueError) as exc:
+        except (range_health.RangeUnsupported, airgap.AirGapBlocked, OSError, ValueError) as exc:
             parser.error(f"audit-range: {exc}")
         out = text if not args.json else json.dumps(doc, indent=1)
         if args.out:
@@ -171,7 +171,7 @@ def _xray_cmd(args, parser):
                          "--summary, --compare or --ci-gate")
         try:
             report = hf_forensics.audit(args.audit_hf)
-        except hf_forensics.ForensicsError as exc:
+        except (hf_forensics.ForensicsError, airgap.AirGapBlocked) as exc:
             parser.error(f"audit: {exc}")
         out = json.dumps(report, indent=1) if args.json else hf_forensics.audit_text(report)
         if args.out:
@@ -590,7 +590,7 @@ def _emit_report(args, parser, make, describe):
     try:
         report = make()
         out = json.dumps(report, indent=1, allow_nan=False)
-    except (OSError, ValueError, OverflowError, RecursionError) as exc:  # LintError and JSONDecodeError are ValueErrors
+    except (OSError, ValueError, OverflowError, RecursionError, airgap.AirGapBlocked) as exc:  # LintError and JSONDecodeError are ValueErrors
         parser.error(str(exc))
     if args.emit:
         args.emit.write_text(out + "\n", encoding="utf-8")
@@ -1257,7 +1257,10 @@ def _export_cmd(args):
     """coreglass export --view ... --out FILE.png|svg"""
     spec = {"view": args.view}
     if args.view == "live":
-        spec["state"] = export.live_state(args.app)
+        try:
+            spec["state"] = export.live_state(args.app)
+        except airgap.AirGapBlocked as exc:
+            raise SystemExit(f"export: {exc}") from None
     elif args.view in ("run", "replay"):
         if not args.name:
             raise SystemExit("export --view run|replay needs --name")
