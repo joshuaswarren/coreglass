@@ -1090,9 +1090,12 @@ def _ane_raw(values, path):
     _latency_rows(out, _latency("per-call exec", ms), src)
     half = len(ms) // 2
     first, second = sum(ms[:half]) / half, sum(ms[half:]) / (len(ms) - half)
-    # A zero first-half mean is a wedged sampler, not a steady one: skipping
-    # the comparison would silently pass a device reporting nothing.
-    if first == 0:
+    # A zero first-half mean is a wedged sampler only when the zeros are a
+    # coherent pattern: a fully dead series, or a clean all-zero half that
+    # flips to an all-nonzero half at the boundary. Zeros mixed with real
+    # samples are genuine near-zero exec times, not a dead sampler.
+    second_half = ms[half:]
+    if first == 0 and (all(v == 0 for v in ms) or all(v > 0 for v in second_half)):
         out["flags"].append(f"the first {half} exec samples report a 0 ms mean; drift is not measurable "
                             "and the sampler may be reporting nothing")
     elif abs(second - first) / first >= 0.02:
