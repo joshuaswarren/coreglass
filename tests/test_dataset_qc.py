@@ -156,7 +156,9 @@ class MalformedFields(unittest.TestCase):
         ])
         self.assertFalse(ok)
         self.assertEqual(stats["malformed_rows"], 3)
-        self.assertEqual(stats["thinking_rows"], 0)
+        # the third row's plain 120/150 pair is still a valid thinking row;
+        # only its adv is malformed
+        self.assertEqual(stats["thinking_rows"], 1)
 
     def test_zero_visible_with_positive_billed_is_accounted_not_drift(self):
         # the corrected contract: the ratio range is [0, 1]; 0 records billed
