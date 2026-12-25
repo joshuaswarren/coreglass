@@ -138,6 +138,14 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     single, chunked = dict(single), dict(chunked)
     single["schedule"] = "single"
     chunked["schedule"] = "chunked"
+    # the agreement comparison is abs(a - b) > tolerance: a NaN or infinite
+    # tolerance makes it always False and every disagreement audits clean,
+    # so the bound is validated like every receipt field, not trusted.
+    tolerance = _float(tolerance, "tolerance")
+    if required_tokens is not None:
+        # an int check, not int(): "129000.5" and False must not quietly
+        # pass, and only None disables the coverage requirement.
+        required_tokens = _int(required_tokens, "required_tokens")
     for picture, name in ((single, "single"), (chunked, "chunked")):
         for key in ("tokens", "max_abs_diff", "mean_abs_diff"):
             _field(picture, key, f"gdp {name} picture")
