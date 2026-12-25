@@ -27,14 +27,25 @@ from typing import Any
 
 from .repeatability import _number
 
-SCHEMA = "coreglass/looped-moe/v1"
+SCHEMA = "coreglass/looped-moe-compare/v1"  # the compare report; NOT the xray routing schema
+ROUTING_SCHEMA = "coreglass/looped-moe/v1"  # `coreglass xray` routing records, unchanged on main
 
-# The routing-metric surface (profile/SCHEMA) below serves the pre-existing
+# The routing-metric surface (profile/ROUTING_SCHEMA) below serves the pre-existing
 # `coreglass xray` looped-moe route; the compare command above is new.
+#
+# A routing record (ROUTING_SCHEMA) looks like::
+#
+#     {"schema": "coreglass/looped-moe/v1", "model": "Inkling-2-Mini",
+#      "prov": "demo", "k": 2, "num_experts": 4,
+#      "layers": [{"layer": 3, "loops": [
+#        {"experts": [[0, 1], [2, 3]],
+#         "router_probs": [[0.5, 0.5, 0, 0], [0, 0, 0.5, 0.5]]},
+#        {"experts": [[1, 2], [3, 2]]}
+#      ]}]}
 
 REGIMES = ("asd", "srp")
-REGIME_NAMES = {"asd": "ASD", "srp": "SRP"}  # expansions intentionally not asserted:
-                # the workbook entry never landed, so no expansion is invented here
+REGIME_NAMES = {"asd": "ASD (Aggressive Speculative Decoding)",
+                "srp": "SRP (Shift-Residual Parallel decoding)"}  # per arXiv 2612.35519
 EXPECTED = ('expected {"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name": NAME, '
             '"execution": "asd"|"srp", "prefill_s": S, "decode_s_per_token": R, "loop_count": K, '
             '"nll_by_loop": {1: nll, ...} (candidate)}')
@@ -279,8 +290,8 @@ def _layer_profile(layer: int, loops: list, k: int, num_experts: int) -> list[di
 
 def profile(receipt: dict) -> list[dict]:
     """Return one row per shared layer and loop, with one-based loop numbers."""
-    if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
-        raise ValueError(f"expected {SCHEMA}")
+    if not isinstance(receipt, dict) or receipt.get("schema") != ROUTING_SCHEMA:
+        raise ValueError(f"expected {ROUTING_SCHEMA}")
     if "model" in receipt:
         model = receipt["model"]
         if not isinstance(model, str) or not model.strip() or not model.isprintable():
