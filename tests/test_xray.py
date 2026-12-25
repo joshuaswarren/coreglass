@@ -1019,6 +1019,22 @@ class Ane(unittest.TestCase):
         self.assertEqual(parsed("1000000\n1000001\n1000000\n1000001\n", "raw.txt")["flags"], [])
         self.assertIsNone(parsed("1000000\n", "raw.txt"))
 
+    def test_a_zero_first_half_is_flagged_not_passed_as_steady(self):
+        # A wedged sampler reporting 0 ns in the first half used to skip the
+        # drift check silently (`if first and ...`), reading as steady.
+        rec = parsed("0\n0\n5000000\n5000000\n", "raw.txt")
+        self.assertTrue(any("0 ms mean" in f and "drift is not measurable" in f for f in rec["flags"]))
+
+    def test_an_all_zero_series_is_flagged_too(self):
+        rec = parsed("0\n0\n0\n0\n", "raw.txt")
+        self.assertTrue(any("0 ms mean" in f for f in rec["flags"]))
+
+    def test_a_zero_second_half_still_reports_drift(self):
+        # second mean 0 against a nonzero first mean drifts -100%; the elif
+        # must keep that visible rather than swallow it.
+        rec = parsed("5000000\n5000000\n0\n0\n", "raw.txt")
+        self.assertTrue(any("drifts -100.0%" in f for f in rec["flags"]))
+
     def test_benchmark_splits_the_ane_from_the_host(self):
         rec = parsed(HWXC_BENCH)
         self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "benchmark"))

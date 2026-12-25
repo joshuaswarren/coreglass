@@ -1090,7 +1090,12 @@ def _ane_raw(values, path):
     _latency_rows(out, _latency("per-call exec", ms), src)
     half = len(ms) // 2
     first, second = sum(ms[:half]) / half, sum(ms[half:]) / (len(ms) - half)
-    if first and abs(second - first) / first >= 0.02:
+    # A zero first-half mean is a wedged sampler, not a steady one: skipping
+    # the comparison would silently pass a device reporting nothing.
+    if first == 0:
+        out["flags"].append(f"the first {half} exec samples report a 0 ms mean; drift is not measurable "
+                            "and the sampler may be reporting nothing")
+    elif abs(second - first) / first >= 0.02:
         out["flags"].append(f"exec time drifts {100 * (second - first) / first:+.1f}% from the first half of the "
                             f"calls to the second ({first:.3f} to {second:.3f} ms mean)")
     return out
