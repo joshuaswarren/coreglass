@@ -231,10 +231,10 @@ def token_train(b, x, y, w, h, demo, tokens=12, cols=192):
     """Modeled occupancy of one decode-token train from the measured per-token split."""
     tk = b.get("token")
     host = b.get("host", {})
-    if not tk:
+    if not tk or tk["total_ms"] <= 0:
         return panel(x, y, w, h) + t(x + w / 2, y + h / 2, "token split not captured", 22, DIM, anchor="middle")
     bw = metric(b, "gpu.decode_bw")
-    gpu_level = bw["value"] / bw["ceiling"] if bw else 1.0
+    gpu_level = bw["value"] / bw["ceiling"] if bw and bw["ceiling"] else 1.0
     period = tk["total_ms"]
     edges, acc = [], 0.0
     for p in tk["parts"]:
@@ -314,7 +314,7 @@ def view_time(b, demo):
     req = b.get("request")
     body += panel(60, 196, 1480, 250, f"Request · {req['label']}" if req else "Request")
     if req:
-        total = sum(p["ms"] for p in req["phases"])
+        total = max(sum(p["ms"] for p in req["phases"]), 1e-9)
         x0, ww, acc = 90, 1100, 0.0
         step = min(76, 150 / max(len(req["phases"]) - 1, 1))
         for i, p in enumerate(req["phases"]):
@@ -334,7 +334,7 @@ def view_time(b, demo):
         body += t(1510, 336, req.get("caption", "end to end"), 20, DIM, anchor="end")
     tk = b.get("token")
     body += panel(60, 466, 1480, 190, f"One decode token · {tk['label']}" if tk else "One decode token")
-    if tk:
+    if tk and tk["total_ms"] > 0:
         x0, ww, acc = 90, 1420, 0.0
         for p in tk["parts"]:
             c = LANE.get(p["lane"], TEXT)
@@ -385,10 +385,11 @@ def view_bandwidth(b, demo):
     bw = metric(b, "gpu.decode_bw")
     body += panel(60, 196, 1480, 220, "GPU decode bandwidth")
     if bw:
-        scale = max(bw["ceiling"], host.get("dram_gbs_spec") or 0) * 1.04
+        scale = max(bw["ceiling"], host.get("dram_gbs_spec") or 0) * 1.04 or 1
         body += t(90, 336, f"{bw['value']:g}", 96, LANE["gpu"], 800, extra='filter="url(#bandwidth-glow)"')
         body += t(96 + len(f"{bw['value']:g}") * 58, 336, bw["unit"], 30, DIM, 600)
-        body += t(90, 376, f"{bw['value'] / bw['ceiling']:.0%} of ceiling", 20, TEXT, 600)
+        if bw["ceiling"]:
+            body += t(90, 376, f"{bw['value'] / bw['ceiling']:.0%} of ceiling", 20, TEXT, 600)
         body += gauge(420, 290, 1060, bw, scale, "bandwidth")
         if host.get("dram_gbs_spec"):
             sx = 420 + host["dram_gbs_spec"] / scale * 1060
@@ -396,7 +397,7 @@ def view_bandwidth(b, demo):
         provs.append(bw["prov"])
     ks = sorted(b["kernels"], key=lambda k: -k["contig_gbs"] / k["null_gbs"] if k.get("null_gbs") else 1)
     body += panel(60, 436, 1010, 400, "Decode GEMV kernels · real row geometry vs contiguous (GB/s)")
-    kscale = max([k.get("contig_gbs") or max(k.get("kernel_gbs") or [0]) for k in ks] + [bw["ceiling"] if bw else 1]) * 1.05
+    kscale = max([k.get("contig_gbs") or max(k.get("kernel_gbs") or [0]) for k in ks] + [bw["ceiling"] if bw else 1]) * 1.05 or 1
     rowh = min(52, 300 / max(len(ks), 1))
     bh = min(26, rowh - 10)
     for i, k in enumerate(ks):
@@ -417,17 +418,19 @@ def view_bandwidth(b, demo):
         provs.append(k["prov"])
     body += t(84, 818, "solid = real row geometry · dashed = same bytes, contiguous · amber = measured kernel range", 14, DIM)
     body += panel(1090, 436, 450, 400, "Headroom")
-    if bw:
-        rows = [(f"{bw['ref']['value'] / bw['value']:.2f}×", f"proven by {bw['ref']['label']} · decode BW")] if bw.get("ref") else []
+    if bw and bw["value"]:
+        rows = [(f"{bw['ref']['value'] / bw['value']:.2f}×", f"proven by {bw['ref']['label']} · decode BW")] \
+            if bw.get("ref") and bw["ref"]["value"] else []
         rows.append((f"{bw['ceiling'] / bw['value']:.2f}×", "to the measured ceiling"))
         for i, (big, cap) in enumerate(rows):
             body += t(1114, 530 + i * 90, big, 56, LANE["gpu"], 800, extra='filter="url(#bandwidth-glow)"')
             body += t(1290, 520 + i * 90, cap, 17, TEXT)
     tk = b.get("token")
-    if bw and bw.get("ref") and tk:
+    if bw and bw.get("ref") and bw["ref"]["value"] and tk and tk["total_ms"] > 0:
         gpu_ms = sum(p["ms"] for p in tk["parts"] if p["lane"] == "gpu")
         proj = tk["total_ms"] - gpu_ms + gpu_ms * bw["value"] / bw["ref"]["value"]
-        body += t(1114, 676, f"→ {1000 / proj:.0f} tok/s from {1000 / tk['total_ms']:.0f}", 22, LANE["gpu"], 800, mono=True)
+        if proj > 0:
+            body += t(1114, 676, f"→ {1000 / proj:.0f} tok/s from {1000 / tk['total_ms']:.0f}", 22, LANE["gpu"], 800, mono=True)
         body += t(1114, 700, f"GPU wait scaled to {bw['ref']['label']} bandwidth (modeled)", 14, DIM)
         provs.append("modeled")
     others = [m for m in b["metrics"] if m["id"] != "gpu.decode_bw" and m.get("ceiling")]
@@ -465,6 +468,8 @@ def view_util(b, demo):
         body += t(tx, 828, f"{ms_tick} ms", 13, DIM, anchor="middle", mono=True)
     for p in anes:
         for name, ms, level in (("macOS", p["macos_ms"], 1.0), ("Linux", p["linux_ms"], 0.55)):
+            if ms <= 0:  # a measured time of 0 would never advance `done`; a negative one walks it back
+                continue
             body += t(316, y + 26, f"{p['host'].split(' · ')[0]} · {name}", 17, TEXT if name == "Linux" else DIM, 700, "end")
             done = 0.0
             while done < 1000:
@@ -526,7 +531,7 @@ def view_flow(b, demo):
     if bw:
         full = 40
         body += edge(950, 700, 950, 350, "#ffffff", full, dashed=False).replace('opacity="0.9"', 'opacity="0.08"')
-        body += edge(950, 700, 950, 350, LANE["gpu"], full * bw["value"] / bw["ceiling"])
+        body += edge(950, 700, 950, 350, LANE["gpu"], full * bw["value"] / bw["ceiling"] if bw["ceiling"] else 0)
         body += t(990, 520, f"{bw['value']:g} GB/s", 44, LANE["gpu"], 800, extra='filter="url(#flow-glow)"')
         body += t(990, 552, f"of {bw['ceiling']:g} ceiling · pipe width = share used", 16, DIM)
         provs.append(bw["prov"])
@@ -551,7 +556,8 @@ def view_gaps(b, demo):
         body += line(mx, y, lx, y, LANE["ane"], 6, 'stroke-opacity="0.6"')
         body += f'<circle cx="{mx:.1f}" cy="{y}" r="11" fill="{TEXT}"/><circle cx="{lx:.1f}" cy="{y}" r="11" fill="{LANE["ane"]}" filter="url(#gaps-glow)"/>'
         body += t(mx, y - 18, f"{p['macos_ms']:.4g}", 14, TEXT, 600, "middle", mono=True) + t(lx, y - 18, f"{p['linux_ms']:.4g} ms", 14, LANE["ane"], 700, "middle", mono=True)
-        body += t(896, y + 14, f"{p['linux_ms'] / p['macos_ms']:.1f}×", 40, LANE["ane"], 800, "end")
+        if p["macos_ms"]:
+            body += t(896, y + 14, f"{p['linux_ms'] / p['macos_ms']:.1f}×", 40, LANE["ane"], 800, "end")
         provs.append(p["prov"])
     if paired:
         saved = sum(p["linux_ms"] - p["macos_ms"] for p in paired)
@@ -563,7 +569,7 @@ def view_gaps(b, demo):
     power = b["power"]
     if power:
         key = lambda p: (p.get("metric"), p.get("host"))
-        power = [p for p in power if key(p) == key(power[0])]
+        power = [p for p in power if p["series"] and key(p) == key(power[0])]
     for i, a in enumerate(b["ablations"][:2 if power else 4]):
         y = 270 + i * 80
         c = LANE["sync"] if a["delta_pct"] > 0 else DIM
@@ -574,7 +580,7 @@ def view_gaps(b, demo):
         provs.append(a["prov"])
     if power:
         tmax = max(s["series"][-1][0] for s in power) or 1
-        wmax = max(w for s in power for _, w in s["series"]) * 1.05
+        wmax = max(w for s in power for _, w in s["series"]) * 1.05 or 1
         colors = [LANE["mem"], LANE["cpu"], LANE["ane"], LANE["gpu"], LANE["queue"]]
         body += t(964, 440, f"Power · {power[0]['metric']} · {power[0]['host']}", 17, TEXT, 700)
         for i, s in enumerate(power[:5]):
@@ -591,7 +597,8 @@ def view_gaps(b, demo):
         over = lim["value"] > lim["limit"]
         c = LANE["sync"] if over and not lim.get("status") else (LANE["mem"] if not over else DIM)
         body += t(84, y, lim["label"], 17, TEXT, 600)
-        body += r(380, y - 15, 260, 16, "#ffffff10", 5) + r(380, y - 15, min(lim["value"] / lim["limit"], 1.2) / 1.2 * 260, 16, c, 5)
+        body += r(380, y - 15, 260, 16, "#ffffff10", 5) + r(
+            380, y - 15, min(lim["value"] / lim["limit"], 1.2) / 1.2 * 260 if lim["limit"] else 0, 16, c, 5)
         body += line(380 + 260 / 1.2, y - 22, 380 + 260 / 1.2, y + 6, TEXT, 2)
         body += t(896, y, lim.get("status") or f"{lim['value']:g}{lim['unit']} / {lim['limit']:g}{lim['unit']}", 15, c, 700, "end", mono=True)
         provs.append(lim["prov"])
@@ -646,8 +653,10 @@ def view_capture(b, demo):
         body += t(770, 768 + i * 18, f"{p['label'].split(' · ')[0].replace(' Power', '')} {max(w for _, w in p['series']):.1f}",
                   12, pal[i], 700, "end", mono=True)
     for i, (lab, vals) in enumerate(cap["clocks"].items()):
+        if not vals:
+            continue
         c = PAL["e"] if slow_cluster(lab) else pal[(i + 1) % 4]
-        body += polyline(834, 764, 520, 66, vals, c, cap["max_ghz"])
+        body += polyline(834, 764, 520, 66, vals, c, cap["max_ghz"] or 1)
         body += t(1520, 768 + i * 18, f"{lab} max {max(vals):.2f}", 12, c, 700, "end", mono=True)
     return frame("capture", f"Live capture · {cap['host']}",
                  f"{cap['model']} · {cap['seconds']:g} s at {cap['hz']:g} Hz · {len(cap['marks'])} marks", body, b,
