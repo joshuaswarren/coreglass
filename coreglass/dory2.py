@@ -31,6 +31,7 @@ GDP_SCHEMA = "coreglass/dory2-gdp-drift/v1"
 SALT_SCHEMA = "coreglass/dory2-prefix-salt/v1"
 
 RULE_CHUNKED_MISMATCH = "gdp-chunked-mismatch"
+RULE_TOKEN_MISMATCH = "gdp-token-drift-mismatch"
 RULE_PARTIAL_COVERAGE = "gdp-partial-coverage"
 RULE_CONTEXT_UNDER_RUN = "gdp-context-under-run"
 RULE_CROSS_DEPTH_REUSE = "prefix-cross-depth-reuse"
@@ -78,10 +79,12 @@ def gdp_drift_single(diffs: list[float]) -> dict[str, Any]:
     """Full-sequence drift picture: one recompute, per-token max-abs diffs."""
     if not diffs:
         raise DoryError("gdp_drift_single needs at least one diff")
+    checked = [_float(d, "diff") for d in diffs]
     return {
-        "tokens": len(diffs),
-        "max_abs_diff": max(_float(d, "diff") for d in diffs),
-        "mean_abs_diff": sum(_float(d, "diff") for d in diffs) / len(diffs),
+        "tokens": len(checked),
+        "max_abs_diff": max(checked),
+        "mean_abs_diff": sum(checked) / len(checked),
+        "diffs": checked,
         "schedule": "single",
     }
 
@@ -94,10 +97,12 @@ def gdp_drift_chunked(diffs: list[float], chunk: int) -> dict[str, Any]:
     if len(diffs) % chunk != 0:
         raise DoryError(f"chunked schedule needs len(diffs) divisible by chunk "
                         f"({len(diffs)} % {chunk} != 0)")
+    checked = [_float(d, "diff") for d in diffs]
     return {
-        "tokens": len(diffs),
-        "max_abs_diff": max(_float(d, "diff") for d in diffs),
-        "mean_abs_diff": sum(_float(d, "diff") for d in diffs) / len(diffs),
+        "tokens": len(checked),
+        "max_abs_diff": max(checked),
+        "mean_abs_diff": sum(checked) / len(checked),
+        "diffs": checked,
         "schedule": "chunked",
         "chunks": len(diffs) // chunk,
     }
@@ -151,6 +156,26 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
                 "single": a,
                 "chunked": b,
             })
+    # Scalar max/mean alone cannot see a reordering: a swapped-drift vector
+    # has the same multiset, so the same max and mean.  When both schedules
+    # carry their per-token diffs, compare elementwise.
+    single_diffs, chunked_diffs = single.get("diffs"), chunked.get("diffs")
+    if single_diffs is not None and chunked_diffs is not None and \
+            single["tokens"] == chunked["tokens"]:
+        for index, (a, b) in enumerate(zip(single_diffs, chunked_diffs)):
+            if abs(a - b) > tolerance:
+                report["findings"].append({
+                    "rule": RULE_TOKEN_MISMATCH,
+                    "detail": f"per-token drift diverges at token {index}: "
+                              f"single={a:.6g} chunked={b:.6g} "
+                              f"(tolerance {tolerance:.3g}) - the schedules "
+                              f"disagree on which tokens drifted, even "
+                              f"though max and mean agree",
+                    "token": index,
+                    "single": a,
+                    "chunked": b,
+                })
+                break
     if required_tokens is not None and \
             max(int(single["tokens"]), int(chunked["tokens"])) < required_tokens:
         report["findings"].append({

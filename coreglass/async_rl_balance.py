@@ -13,11 +13,17 @@ Staleness is Eq. 3 of the paper: a consumed policy lags production by
     h + C/lambda + Q/lambda     (steps)
 
 with ``h`` the per-update hook overhead (in steps), ``C`` the rollout
-concurrency, ``Q`` the update queue depth, and ``lambda`` the pipeline
-arrival rate ``1 / step_time``.  ``lambda * (h, C, Q)`` terms are step
-counts - dimensionless, NOT seconds.  The exact float is compared against
+concurrency, ``Q`` the update queue depth, and ``lambda`` the group
+admission rate **in groups per step** - the pipeline admits one batch
+group per step, so ``lambda = 1 group/step`` and ``C/lambda`` and
+``Q/lambda`` come out as step counts.  (Taking ``lambda`` as
+``1/step_time`` steps/second instead puts the C and Q terms in seconds,
+which cannot be added to ``h``'s step count: step_time=2s, C=4, Q=6, h=1
+must be 11 steps, not 21.)  The exact float is compared against
 ``max_staleness``; it is floored only for reporting, never before the
-threshold comparison (12.97 must fail a ceiling of 12).
+threshold comparison (12.97 must fail a ceiling of 12).  Wall-clock lag
+is ``staleness_exact * step_time`` seconds, reported separately as an
+estimate.
 
 Schema ``coreglass/async-rl-balance/v1``; exit 1 on findings, exit 2 on a
 malformed profile.
@@ -100,8 +106,12 @@ def profile(steps: list[dict[str, Any]], *, rollout_concurrency: float,
                          "bottleneck": bottleneck})
 
     step_time = total_step_time / len(steps)
-    lam = 1.0 / step_time
-    # Eq. 3: h + C/lambda + Q/lambda - a step count, never seconds.
+    # Eq. 3: h + C/lambda + Q/lambda.  lambda is the group admission rate
+    # in groups per step: one batch group is admitted per pipeline step,
+    # so lambda = 1 group/step and the C and Q terms are step counts.
+    # (lambda = 1/step_time would make them seconds, which is the
+    # dimensional bug w7W caught: 2s steps, C=4, Q=6, h=1 -> 11 steps.)
+    lam = 1.0
     staleness_exact = h + c / lam + q / lam
     staleness_steps = math.floor(staleness_exact)
 
@@ -117,9 +127,11 @@ def profile(steps: list[dict[str, Any]], *, rollout_concurrency: float,
         "lambdas": lam,
         "balance_point": step_time,
         "balance_note": "train-vs-rollout node ratio: max(train_step, rollout_step)",
-        "staleness_formula": "h + C/lambda + Q/lambda (arXiv:2612.39594 Eq. 3)",
+        "staleness_formula": "h + C/lambda + Q/lambda, lambda in groups/step "
+                             "(arXiv:2612.39594 Eq. 3)",
         "staleness_exact": staleness_exact,
         "staleness_steps": staleness_steps,
+        "wall_clock_estimate": staleness_exact * step_time,
         "per_step": per_step,
         "findings": [],
     }

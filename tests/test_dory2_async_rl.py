@@ -78,6 +78,27 @@ class TestGdpDrift:
                                        required_tokens=None)
         assert report["findings"] == []
 
+    def test_swapped_drift_vectors_fail_elementwise(self):
+        # Fix 2 (w7W): a reordering has the same max and mean, so the scalar
+        # comparison alone silently passes a swapped-drift vector.
+        single = dory2.gdp_drift_single([0.0, 0.9, 0.0, 0.1])
+        chunked = dory2.gdp_drift_chunked([0.9, 0.0, 0.1, 0.0], chunk=2)
+        assert single["max_abs_diff"] == chunked["max_abs_diff"]
+        assert single["mean_abs_diff"] == chunked["mean_abs_diff"]
+        report = dory2.check_gdp_drift(single, chunked, required_tokens=None)
+        assert dory2.RULE_TOKEN_MISMATCH in [f["rule"] for f in report["findings"]]
+        mismatch = next(f for f in report["findings"]
+                        if f["rule"] == dory2.RULE_TOKEN_MISMATCH)
+        assert mismatch["token"] == 0
+        assert "max and mean agree" in mismatch["detail"]
+
+    def test_matching_vectors_stay_elementwise_clean(self):
+        report = dory2.check_gdp_drift(
+            dory2.gdp_drift_single([0.0, 1e-5, 2e-5, 1e-5]),
+            dory2.gdp_drift_chunked([0.0, 1e-5, 2e-5, 1e-5], chunk=2),
+            required_tokens=None)
+        assert report["findings"] == []
+
     def test_chunk_must_divide_the_span(self):
         with pytest.raises(dory2.DoryError, match="divisible"):
             dory2.gdp_drift_chunked(_flat_diffs(10), chunk=3)
@@ -213,7 +234,8 @@ class TestAsyncRlPaperMath:
 
     def test_eq3_staleness_formula(self):
         # Fix 6: staleness = h + C/lambda + Q/lambda (Eq. 3), a step count.
-        # All steps 1.0s -> lambda = 1; h=1, C=4, Q=6 -> 1 + 4 + 6 = 11.
+        # lambda is the group admission rate in groups/step (one group per
+        # pipeline step): h=1, C=4, Q=6 -> 1 + 4 + 6 = 11.
         report = balance.profile(self._steps(), rollout_concurrency=4,
                                  batch_groups=2, queue_depth=6, hook_overhead=1.0)
         assert report["staleness_exact"] == pytest.approx(11.0)
@@ -221,21 +243,29 @@ class TestAsyncRlPaperMath:
         assert report["findings"] == []
         assert report["staleness_formula"].startswith("h + C/lambda + Q/lambda")
 
+    def test_eq3_terms_are_dimensionless_steps(self):
+        # Fix 1 (w7W): lambda must be groups/step, not 1/step_time - the old
+        # code returned 21.0 for step_time=2s, C=4, Q=6, h=1 because the C
+        # and Q terms came out in seconds and could not be added to h's
+        # step count.
+        slow = balance.profile([{"train_step": 2.0, "rollout_step": 2.0}] * 12,
+                               rollout_concurrency=4, batch_groups=2,
+                               queue_depth=6, hook_overhead=1.0)
+        assert slow["staleness_exact"] == pytest.approx(11.0)
+        assert slow["staleness_steps"] == 11
+        # wall-clock lag is the step count times the step time, kept apart
+        # from the step count itself.
+        assert slow["wall_clock_estimate"] == pytest.approx(22.0)
+
     def test_staleness_is_a_step_count_never_seconds(self):
-        # Fix 2: the report carries no seconds figure; lambda*W-style terms
-        # are step counts.
+        # Fix 2: the report carries no seconds figure under the step-count
+        # name; the only wall-clock figure is the labeled estimate.
         report = balance.profile(self._steps(), rollout_concurrency=4,
                                  batch_groups=2, queue_depth=6, hook_overhead=1.0)
         assert "staleness_seconds" not in report
         assert report["staleness_exact"] == pytest.approx(11.0)  # steps
-        # lambda is 1/step_time; with 2s steps the same C and Q halve the
-        # count - proving the terms scale as steps, not seconds.
-        slow = balance.profile([{"train_step": 2.0, "rollout_step": 2.0}] * 12,
-                               rollout_concurrency=4, batch_groups=2,
-                               queue_depth=6, hook_overhead=1.0)
-        # slower pipeline -> smaller lambda -> MORE in-flight steps for the
-        # same C and Q: 1 + 4/0.5 + 6/0.5 = 21 steps.
-        assert slow["staleness_exact"] == pytest.approx(21.0)
+        assert "wall_clock_estimate" in report
+        assert report["wall_clock_estimate"] == pytest.approx(11.0)  # 1s steps
 
     def test_no_floor_before_the_ceiling_comparison(self):
         # Fix 3: 12.97 must fail a ceiling of 12; flooring first would hide it.

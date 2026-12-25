@@ -15,9 +15,16 @@
   (@rosinality, arXiv:2612.39594): `C` is the rollout concurrency and `B` the
   batch group count (not compute/bytes); the balance point is the
   train-vs-rollout node ratio `max(train_step, rollout_step)` per step, and
-  the staleness is the paper's Eq. 3, `h + C/λ + Q/λ` — a step count,
-  compared against the admitted ceiling unfloored before any rounding
+  the staleness is the paper's Eq. 3, `h + C/λ + Q/λ` with λ in **groups per
+  step** (one group admitted per pipeline step) so every term is a
+  dimensionless step count — wall-clock lag is the labeled
+  `wall_clock_estimate`, never mixed into the step count — compared against
+  the admitted ceiling unfloored before any rounding
   (`coreglass/async-rl-balance/v1`).
+- `dory2` compares the two schedules' per-token drift vectors elementwise,
+  not only by scalar max/mean: a reordered (swapped) drift vector has the
+  same max and mean and is caught as `gdp-token-drift-mismatch` at the first
+  diverging token.
 - `dory2` fails closed: an empty salt receipt audits to a finding, the GDP
   drift check requires the 128K context it certifies (smaller receipts are
   `gdp-context-under-run`), and missing receipt keys raise a structured
