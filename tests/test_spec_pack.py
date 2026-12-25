@@ -73,6 +73,46 @@ CASES = {
     "ANE-FORBIDDEN-ACCESS": ({"accesses": [{"offset": "0x1050000", "op": "read"}, {"offset": "0x1400044", "op": "write"}]},
                              {"accesses": [{"offset": "0x1010000", "op": "read"}]}, "evidence",
                              "accesses[0]: a read of engine + 0x1010000"),
+    "ANE-ADT-ANE-T6030": ({"values": {"ane_base": 13040091136}}, {"values": {"ane_base": 13040095232}}, "evidence", "ane_base is 1.30401e+10; max 1.30401e+10"),
+    "ANE-ADT-ANE-T6031": ({"values": {"ane_base": 16261316608}}, {"values": {"ane_base": 16261320704}}, "evidence", "ane_base is 1.62613e+10; max 1.62613e+10"),
+    "ANE-ADT-ANE-T8122": ({"values": {"ane_base": 13174308864}}, {"values": {"ane_base": 13174312960}}, "evidence", "ane_base is 1.31743e+10; max 1.31743e+10"),
+    "ANE-ADT-ENGINE-T6030": ({"values": {"engine_base": 13019119616}}, {"values": {"engine_base": 13019123712}}, "evidence", "engine_base is 1.30191e+10; max 1.30191e+10"),
+    "ANE-ADT-ENGINE-T6031": ({"values": {"engine_base": 16240345088}}, {"values": {"engine_base": 16240349184}}, "evidence", "engine_base is 1.62403e+10; max 1.62403e+10"),
+    "ANE-ADT-ENGINE-T8122": ({"values": {"engine_base": 13153337344}}, {"values": {"engine_base": 13153341440}}, "evidence", "engine_base is 1.31533e+10; max 1.31533e+10"),
+    "ANE-DATAONLY-ENGINE-T6030": ({"values": {"engine_base": 13019119616}}, {"values": {"engine_base": 13019123712}}, "evidence", "engine_base is 1.30191e+10; max 1.30191e+10"),
+    "ANE-DATAONLY-ENGINE-T6031": ({"values": {"engine_base": 16240345088}}, {"values": {"engine_base": 16240349184}}, "evidence", "engine_base is 1.62403e+10; max 1.62403e+10"),
+    "ANE-DATAONLY-ENGINE-T6040": ({"values": {"engine_base": 19394461696}}, {"values": {"engine_base": 19394465792}}, "evidence", "engine_base is 1.93945e+10; max 1.93945e+10"),
+    "ANE-DATAONLY-ENGINE-T6041": ({"values": {"engine_base": 19394461696}}, {"values": {"engine_base": 19394465792}}, "evidence", "engine_base is 1.93945e+10; max 1.93945e+10"),
+    "ANE-DATAONLY-ENGINE-T8122": ({"values": {"engine_base": 13153337344}}, {"values": {"engine_base": 13153341440}}, "evidence", "engine_base is 1.31533e+10; max 1.31533e+10"),
+    "ANE-DATAONLY-ENGINE-T8132": ({"values": {"engine_base": 21474836480}}, {"values": {"engine_base": 21474840576}}, "evidence", "engine_base is 2.14748e+10; max 2.14748e+10"),
+    "ANE-DT-ENGINE-DIE1-T6002": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-DIE1-T6022": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6000": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6001": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6002": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6020": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6021": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6022": ({"values": {"engine_base": 10804527104}}, {"values": {"engine_base": 10804531200}}, "evidence", "engine_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-ENGINE-T6031": ({"values": {"engine_base": 16240345088}}, {"values": {"engine_base": 16240349184}}, "evidence", "engine_base is 1.62403e+10; max 1.62403e+10"),
+    "ANE-DT-ENGINE-T8103": ({"values": {"engine_base": 10397696000}}, {"values": {"engine_base": 10397700096}}, "evidence", "engine_base is 1.03977e+10; max 1.03977e+10"),
+    "ANE-DT-ENGINE-T8112": ({"values": {"engine_base": 10368319488}}, {"values": {"engine_base": 10368323584}}, "evidence", "engine_base is 1.03683e+10; max 1.03683e+10"),
+    "ANE-DT-ENGINE-T8122": ({"values": {"engine_base": 13153337344}}, {"values": {"engine_base": 13153341440}}, "evidence", "engine_base is 1.31533e+10; max 1.31533e+10"),
+    "ANE-DT-ENGINE-T8140": ({"values": {"engine_base": 17179869184}}, {"values": {"engine_base": 17179873280}}, "evidence", "engine_base is 1.71799e+10; max 1.71799e+10"),
+    "ANE-DT-ENGINE-T8152": ({"values": {"engine_base": 17605591040}}, {"values": {"engine_base": 17605595136}}, "evidence", "engine_base is 1.76056e+10; max 1.76056e+10"),
+    "ANE-DT-REG-DIE1-T6002": ({"values": {"reg_base": 10833903616}}, {"values": {"reg_base": 10833907712}}, "evidence", "reg_base is 1.08339e+10; max 1.08339e+10"),
+    "ANE-DT-REG-DIE1-T6022": ({"values": {"reg_base": 10804527104}}, {"values": {"reg_base": 10804531200}}, "evidence", "reg_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-REG-T6000": ({"values": {"reg_base": 10833903616}}, {"values": {"reg_base": 10833907712}}, "evidence", "reg_base is 1.08339e+10; max 1.08339e+10"),
+    "ANE-DT-REG-T6001": ({"values": {"reg_base": 10833903616}}, {"values": {"reg_base": 10833907712}}, "evidence", "reg_base is 1.08339e+10; max 1.08339e+10"),
+    "ANE-DT-REG-T6002": ({"values": {"reg_base": 10833903616}}, {"values": {"reg_base": 10833907712}}, "evidence", "reg_base is 1.08339e+10; max 1.08339e+10"),
+    "ANE-DT-REG-T6020": ({"values": {"reg_base": 10804527104}}, {"values": {"reg_base": 10804531200}}, "evidence", "reg_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-REG-T6021": ({"values": {"reg_base": 10804527104}}, {"values": {"reg_base": 10804531200}}, "evidence", "reg_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-REG-T6022": ({"values": {"reg_base": 10804527104}}, {"values": {"reg_base": 10804531200}}, "evidence", "reg_base is 1.08045e+10; max 1.08045e+10"),
+    "ANE-DT-REG-T6031": ({"values": {"reg_base": 16240345088}}, {"values": {"reg_base": 16240349184}}, "evidence", "reg_base is 1.62403e+10; max 1.62403e+10"),
+    "ANE-DT-REG-T8103": ({"values": {"reg_base": 10397696000}}, {"values": {"reg_base": 10397700096}}, "evidence", "reg_base is 1.03977e+10; max 1.03977e+10"),
+    "ANE-DT-REG-T8112": ({"values": {"reg_base": 10368319488}}, {"values": {"reg_base": 10368323584}}, "evidence", "reg_base is 1.03683e+10; max 1.03683e+10"),
+    "ANE-DT-REG-T8122": ({"values": {"reg_base": 13153337344}}, {"values": {"reg_base": 13153341440}}, "evidence", "reg_base is 1.31533e+10; max 1.31533e+10"),
+    "ANE-DT-REG-T8140": ({"values": {"reg_base": 17179869184}}, {"values": {"reg_base": 17179873280}}, "evidence", "reg_base is 1.71799e+10; max 1.71799e+10"),
+    "ANE-DT-REG-T8152": ({"values": {"reg_base": 17605591040}}, {"values": {"reg_base": 17605595136}}, "evidence", "reg_base is 1.76056e+10; max 1.76056e+10"),
 }
 
 
@@ -125,8 +165,8 @@ class SpecPackTest(unittest.TestCase):
         assert report["violations"] == []
         assert report["ok"] is True and report["schema"] == "coreglass/spec-check/v1"
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-safety", 9), ("gpu-registers", 7), ("numerics", 8)]
-        assert report["invariants"] == 24 == len(CASES)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 7), ("numerics", 8)]
+        assert report["invariants"] == 64 == len(CASES)
 
 
     def test_every_invariant_has_a_case_here(self):
@@ -345,7 +385,7 @@ class SpecPackTest(unittest.TestCase):
                 assert report["ok"] is False
                 assert [v["kind"] for v in report["violations"]] == kinds, report["violations"]
                 assert all(words in v["detail"] for v in report["violations"]), report["violations"]
-                assert report["invariants"] == (24 if kinds[0] == "drift" else 23)
+                assert report["invariants"] == (64 if kinds[0] == "drift" else 63)
 
 
     def test_representable_flags_nan_but_keeps_the_infinities(self):
@@ -424,7 +464,7 @@ class SpecPackTest(unittest.TestCase):
         def bits(bits_value):
             return lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": bits_value})
         held = spec_check.check(changed(tmp_path / "held", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x7c00")))
-        assert held["violations"] == [] and held["invariants"] == 24
+        assert held["violations"] == [] and held["invariants"] == 64
         flagged = spec_check.check(changed(tmp_path / "flagged", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x3c00")))
         assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
             ("pack", "vectors[0]: 0x1p1024 is stored as 0x7c00, not 0x3c00")]
@@ -459,7 +499,7 @@ class SpecPackTest(unittest.TestCase):
             inv["offsets"][0]["offset"] = "010"
 
         folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", dec)
-        assert spec_check.check(folder)["invariants"] == 24  # the offset reads as the decimal 10
+        assert spec_check.check(folder)["invariants"] == 64  # the offset reads as the decimal 10
         report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS",
                                    "accesses": [{"offset": 10, "op": "read"}]}, specs=folder)
         assert [v["detail"] for v in report["violations"]] == ["accesses[0]: a read of engine + 0xa"]
@@ -469,9 +509,9 @@ class SpecPackTest(unittest.TestCase):
         tmp_path = self.tmp()
         report = spec_check.check(changed(tmp_path, "gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason")))
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8)]
-        assert report["invariants"] == 23
-        assert "23 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8)]
+        assert report["invariants"] == 63
+        assert "63 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
 
 
     def test_evidence_for_an_invariant_that_is_wrong_is_not_judged(self):
@@ -496,7 +536,7 @@ class SpecPackTest(unittest.TestCase):
                 report = spec_check.check(folder)
                 assert [(v["kind"], v["where"]) for v in report["violations"]] == [("pack", "extra.json")]
                 assert words in report["violations"][0]["detail"]
-                assert report["invariants"] == 24
+                assert report["invariants"] == 64
 
 
     def test_a_folder_that_cannot_be_read_is_an_error_and_no_report(self):
@@ -546,7 +586,7 @@ class SpecPackTest(unittest.TestCase):
     def test_the_command_passes_on_the_shipped_pack(self):
         code, out = run()
         assert code == 0
-        assert out.out.splitlines()[0].startswith("check-specs: 24 valid invariants in ")
+        assert out.out.splitlines()[0].startswith("check-specs: 64 valid invariants in ")
         assert out.out.splitlines()[-1] == "  ok"
         code, out = run("--json")
         assert code == 0
