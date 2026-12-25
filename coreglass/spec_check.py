@@ -88,7 +88,9 @@ def _address(value):
     if _whole(value):
         return value
     if isinstance(value, str) and re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value):
-        return int(value, 0)
+        # int(value, 0) takes Python's literal syntax, where decimal digits may not
+        # start with 0: "010" raised, though the form above accepts it as decimal.
+        return int(value, 16) if value[:2].lower() == "0x" else int(value)
     return None
 
 
