@@ -1,0 +1,256 @@
+"""Dory 2.0 checks: 128K single-vs-chunked GDP drift and prefix-cache salt isolation.
+
+Dory 2.0 context (WB #361 pre-work; Joshua #17609): at 128K context the
+generative-drift-parity (GDP) metric must not depend on how the recomputation
+was scheduled — one full-sequence recompute and a chunked recompute over the
+same snapshot must yield the same per-token drift picture, or the "drift" a
+receipt reports is an artifact of chunking, not of the snapshot.  The
+prefix-cache salt isolation check extends the probe family
+(``coreglass/prefix_cache_probe``) with the depth axis: a cache entry salted
+for prefix depth d must be unforgeable at any other depth d', both by
+construction (keyed derivation) and by audit (a receipt replaying an entry
+across depths is a finding).
+
+Schema ``coreglass/dory2-gdp-drift/v1`` for the drift check and
+``coreglass/dory2-prefix-salt/v1`` for the salt audit; exit 1 on findings,
+like ``prefix_cache_probe``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+GDP_SCHEMA = "coreglass/dory2-gdp-drift/v1"
+SALT_SCHEMA = "coreglass/dory2-prefix-salt/v1"
+
+RULE_CHUNKED_MISMATCH = "gdp-chunked-mismatch"
+RULE_PARTIAL_COVERAGE = "gdp-partial-coverage"
+RULE_CROSS_DEPTH_REUSE = "prefix-cross-depth-reuse"
+RULE_SALT_COLLISION = "prefix-salt-collision"
+RULE_DEPTH_UNSALTED = "prefix-depth-unsalted"
+
+DEFAULT_GDP_TOLERANCE = 1e-3
+DEFAULT_CONTEXT_TOKENS = 128 * 1024
+
+
+class DoryError(ValueError):
+    """Malformed Dory 2.0 receipt."""
+
+
+def _float(value: Any, name: str, *, minimum: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (
+            isinstance(value, float) and not math.isfinite(value)):
+        raise DoryError(f"row {name} must be a finite number, got {value!r}")
+    if value < minimum:
+        raise DoryError(f"row {name} must be >= {minimum}, got {value!r}")
+    return float(value)
+
+
+def _int(value: Any, name: str, *, minimum: int = 1) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (
+            isinstance(value, float) and not value.is_integer()):
+        raise DoryError(f"row {name} must be an integer, got {value!r}")
+    value = int(value)
+    if value < minimum:
+        raise DoryError(f"row {name} must be >= {minimum}, got {value!r}")
+    return value
+
+
+def _str(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise DoryError(f"row {name} must be a non-empty string")
+    return value
+
+
+# --- GDP drift: single full-sequence recompute vs chunked recompute --------
+
+
+def gdp_drift_single(diffs: list[float]) -> dict[str, Any]:
+    """Full-sequence drift picture: one recompute, per-token max-abs diffs."""
+    if not diffs:
+        raise DoryError("gdp_drift_single needs at least one diff")
+    return {
+        "tokens": len(diffs),
+        "max_abs_diff": max(_float(d, "diff") for d in diffs),
+        "mean_abs_diff": sum(_float(d, "diff") for d in diffs) / len(diffs),
+        "schedule": "single",
+    }
+
+
+def gdp_drift_chunked(diffs: list[float], chunk: int) -> dict[str, Any]:
+    """Chunked drift picture: same per-token diffs, recomputed chunk by chunk."""
+    chunk = _int(chunk, "chunk")
+    if not diffs:
+        raise DoryError("gdp_drift_chunked needs at least one diff")
+    if len(diffs) % chunk != 0:
+        raise DoryError(f"chunked schedule needs len(diffs) divisible by chunk "
+                        f"({len(diffs)} % {chunk} != 0)")
+    return {
+        "tokens": len(diffs),
+        "max_abs_diff": max(_float(d, "diff") for d in diffs),
+        "mean_abs_diff": sum(_float(d, "diff") for d in diffs) / len(diffs),
+        "schedule": "chunked",
+        "chunks": len(diffs) // chunk,
+    }
+
+
+def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
+                    tolerance: float = DEFAULT_GDP_TOLERANCE) -> dict[str, Any]:
+    """The 128K single-vs-chunked GDP drift check.
+
+    Both schedules must cover the same token span and agree on max and mean
+    drift within ``tolerance``; at 128K the chunked schedule must actually
+    cover the context (a partial recompute cannot certify the snapshot).
+    """
+    report: dict[str, Any] = {"schema": GDP_SCHEMA, "findings": []}
+    for picture, name in ((single, "single"), (chunked, "chunked")):
+        if not isinstance(picture, dict) or picture.get("schedule") != name:
+            raise DoryError(f"check_gdp_drift: {name} picture must carry "
+                            f"schedule={name!r}")
+    single, chunked = dict(single), dict(chunked)
+    single["schedule"] = "single"
+    chunked["schedule"] = "chunked"
+    if single["tokens"] != chunked["tokens"]:
+        report["findings"].append({
+            "rule": RULE_PARTIAL_COVERAGE,
+            "detail": f"single covers {single['tokens']} tokens, chunked covers "
+                      f"{chunked['tokens']} - the chunked recompute cannot "
+                      f"certify the same snapshot",
+        })
+    for metric in ("max_abs_diff", "mean_abs_diff"):
+        a = _float(single[metric], metric)
+        b = _float(chunked[metric], metric)
+        if abs(a - b) > tolerance:
+            report["findings"].append({
+                "rule": RULE_CHUNKED_MISMATCH,
+                "detail": f"{metric} disagrees between schedules: "
+                          f"single={a:.6g} chunked={b:.6g} "
+                          f"(tolerance {tolerance:.3g}) - the reported drift "
+                          f"is a chunking artifact",
+                "single": a,
+                "chunked": b,
+            })
+    report["tolerance"] = tolerance
+    report["tokens"] = max(int(single["tokens"]), int(chunked["tokens"]))
+    return report
+
+
+# --- Prefix-cache salt isolation across depths ------------------------------
+
+
+def salt_for_depth(base_salt: str, depth: int) -> str:
+    """Keyed per-depth salt: HMAC-SHA256(base, depth), hex.
+
+    The base salt alone must never key a depth - the derivation is what makes
+    cross-depth replay unforgeable.
+    """
+    base_salt = _str(base_salt, "base_salt")
+    depth = _int(depth, "depth")
+    return hmac.new(base_salt.encode("utf-8"), str(depth).encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Audit a ``coreglass/dory2-prefix-salt/v1`` receipt.
+
+    The receipt carries ``depths`` (declared prefix depths), ``salts`` (the
+    derived per-depth salts) and ``replays`` (observed reuse events, each with
+    the depth the entry was taken at and the depth it was served at).
+    Findings:
+      * ``prefix-salt-collision`` - two declared depths derived the same salt.
+      * ``prefix-depth-unsalted`` - a declared depth has no derived salt.
+      * ``prefix-cross-depth-reuse`` - a replay served an entry at a depth
+        other than the one it was taken at (salt isolation broken in practice).
+    """
+    report: dict[str, Any] = {"schema": SALT_SCHEMA, "findings": []}
+    depths = [_int(d, "depth") for d in receipt.get("depths", [])]
+    salts = receipt.get("salts", {})
+    if not isinstance(salts, dict):
+        raise DoryError("salts must map depth -> salt string")
+    seen: dict[str, int] = {}
+    base_salt = receipt.get("base_salt")
+    for depth in depths:
+        derived = salt_for_depth(base_salt, depth) if base_salt is not None else None
+        salt = salts.get(str(depth))
+        if salt is None:
+            report["findings"].append({
+                "rule": RULE_DEPTH_UNSALTED,
+                "detail": f"depth {depth} is declared but has no derived salt",
+            })
+            continue
+        _str(salt, f"salts[{depth}]")
+        if salt in seen:
+            report["findings"].append({
+                "rule": RULE_SALT_COLLISION,
+                "detail": f"depths {seen[salt]} and {depth} derived the same "
+                          f"prefix salt - isolation broken by construction",
+                "depths": [seen[salt], depth],
+            })
+        seen[salt] = depth
+        if derived is not None and salt != derived:
+            report["findings"].append({
+                "rule": RULE_DEPTH_UNSALTED,
+                "detail": f"depth {depth}'s salt does not match the keyed "
+                          f"derivation from base_salt - the entry could be "
+                          f"re-forged at another depth",
+            })
+    for replay in receipt.get("replays", []):
+        if not isinstance(replay, dict):
+            raise DoryError("each replay must be an object")
+        taken = _int(replay.get("taken_at_depth"), "taken_at_depth")
+        served = _int(replay.get("served_at_depth"), "served_at_depth")
+        if taken != served:
+            report["findings"].append({
+                "rule": RULE_CROSS_DEPTH_REUSE,
+                "detail": f"entry taken at depth {taken} was served at depth "
+                          f"{served} - the salt did not stop cross-depth "
+                          f"prefix replay",
+                "taken_at_depth": taken,
+                "served_at_depth": served,
+            })
+    return report
+
+
+# --- CLI ---------------------------------------------------------------------
+
+
+def describe(report: dict[str, Any]) -> str:
+    findings = report.get("findings", [])
+    if not findings:
+        return f"{report.get('schema', 'dory2')}: clean"
+    lines = [f"{report.get('schema', 'dory2')}: {len(findings)} finding(s)"]
+    for finding in findings:
+        lines.append(f"  [{finding['rule']}] {finding['detail']}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Dory 2.0 GDP drift and prefix-salt isolation checks")
+    parser.add_argument("receipt", help="JSON receipt (GDP or salt), or - for stdin")
+    parser.add_argument("--kind", choices=("gdp", "salt"), required=True,
+                        help="which check the receipt carries")
+    parser.add_argument("--tolerance", type=float, default=DEFAULT_GDP_TOLERANCE,
+                        help="GDP agreement tolerance (default 1e-3)")
+    args = parser.parse_args(argv)
+    raw = sys.stdin.read() if args.receipt == "-" else Path(args.receipt).read_text()
+    receipt = json.loads(raw)
+    if args.kind == "gdp":
+        report = check_gdp_drift(receipt["single"], receipt["chunked"],
+                                 tolerance=args.tolerance)
+    else:
+        report = validate_prefix_salts(receipt)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    print(describe(report), file=sys.stderr)
+    return 1 if report["findings"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

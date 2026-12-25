@@ -4,6 +4,19 @@
 
 ### Added
 
+- `dory2` carries the Dory 2.0 checks: the 128K single-vs-chunked GDP drift
+  check (`coreglass/dory2-gdp-drift/v1` — both schedules must cover the same
+  token span and agree on max and mean drift within tolerance, or the reported
+  drift is a chunking artifact) and the multi-depth prefix-cache salt audit
+  (`coreglass/dory2-prefix-salt/v1` — keyed HMAC derivation per depth, with
+  cross-depth replay, salt collision and unkeyed salt as findings). Exit 1 on
+  findings, like `prefix_cache_probe`.
+- `async_rl_balance` profiles a 12-step NVIDIA Async RL schedule
+  (@rosinality, arXiv:2612.39594) for the C/B balance point — the first step
+  where cumulative compute exceeds cumulative bytes in flight — and the
+  Little's-law staleness (L = λW in steps and seconds) against an admitted
+  ceiling, per step and as CLI JSON (`coreglass/async-rl-balance/v1`).
+
 - `eval` reports the **at-cap rate** of the host's probe steps — the share the
   engine cut at the output token cap (`finish_reason: length`, or `gen_tokens`
   at the requested cap when the step records no finish reason) — and the
