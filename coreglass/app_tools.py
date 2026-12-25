@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -334,8 +335,13 @@ class Tools:
             job = str(self.count)
             out, err = logs / f"{job}.out", logs / f"{job}.err"
             path = [str(Path(__file__).resolve().parent.parent), *filter(None, [os.environ.get("PYTHONPATH")])]
-            with out.open("wb") as o, err.open("wb") as e:
-                proc = subprocess.Popen([sys.executable, "-m", "coreglass", *args], stdin=subprocess.PIPE, stdout=o, stderr=e,
+            # The form submits a finite input, not an interactive stream.
+            # A pipe write here can hold the request before it returns a job
+            # id, while the command opens its capture or otherwise is not reading.
+            with tempfile.TemporaryFile() as source, out.open("wb") as o, err.open("wb") as e:
+                source.write(stdin.encode())
+                source.seek(0)
+                proc = subprocess.Popen([sys.executable, "-m", "coreglass", *args], stdin=source, stdout=o, stderr=e,
                                         cwd=self.folder, start_new_session=True,
                                         env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(path)})
             self.jobs[job] = {"proc": proc, "command": command, "line": shlex.join(["coreglass", *args]), "out": out, "err": err,
@@ -345,11 +351,6 @@ class Tools:
                     gone = self.jobs.pop(old)
                     gone["out"].unlink(missing_ok=True)
                     gone["err"].unlink(missing_ok=True)
-        try:
-            proc.stdin.write(stdin.encode())
-            proc.stdin.close()
-        except BrokenPipeError:  # the command ended without reading it
-            pass
         return self.status(job)
 
     def runs(self):

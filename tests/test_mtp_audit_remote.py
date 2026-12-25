@@ -309,6 +309,14 @@ class RemoteTest(Case):
                 with self.assertRaisesRegex(ValueError, f"model.gguf: .*{message}"):
                     mtp_audit.inspect(url=self.URL)
 
+    def test_a_remote_header_parser_depth_error_names_the_file(self):
+        server = self.serve({"model.gguf": model()})
+        with mock.patch.object(model_stats, "_gguf_parse", side_effect=RecursionError):
+            with self.assertRaisesRegex(ValueError, r"model\.gguf: GGUF metadata arrays nested too deep"):
+                mtp_audit.inspect(url=self.URL)
+        self.assertEqual(len(server.requests), 1)  # not a short read to retry
+
+
     def test_what_is_refused(self):
         whole = model()
         cases = [({"no_ranges": True}, self.URL, "answered 200 to a Range request, not 206"),
