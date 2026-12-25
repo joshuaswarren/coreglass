@@ -150,6 +150,8 @@ RUNS = (
     ("hosts", {"names": [HOST]}, 0),
     ("doctor", {"target": HOST, "--json": True}, 1),
     ("probe", {"target": HOST, "--json": True}, 1),
+    ("check-specs", {"--json": True}, 0),  # the pack of the checkout
+    ("check-specs", {"evidence": "no-evidence.json", "--specs": "no-specs", "--json": True}, 2),
     ("run", {"host": HOST, "--step": ["a=true"], "--gpu-step": ["b=true"], "--probe": True, "--seconds": "1", "--baseline": "0", "--gap": "0",
              "--hz": "5", "--port": "8799", "--headless": True, "--force": True, "--wait": "0", "--record": "rec.jsonl", "--set": ["gpu_lock=x"]}, 1),
     ("live", {"host": "x", "--replay": "run.jsonl", "--speed": "1e9", "--hz": "5", "--seconds": "1", "--port": "8798", "--headless": True}, 0),

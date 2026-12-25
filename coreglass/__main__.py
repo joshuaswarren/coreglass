@@ -598,6 +598,19 @@ def _emit_report(args, parser, make, describe):
     raise SystemExit(0 if report["ok"] else 1)
 
 
+def _check_specs(args, parser):
+    """Check the spec pack, and an evidence file against it: print the report, exit 1 when it has a violation."""
+    from . import spec_check
+
+    try:
+        report = spec_check.check(args.specs, args.evidence)
+        out = json.dumps(report, indent=2)
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        parser.error(str(exc))
+    print(out if args.json else spec_check.describe(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
 def _define(text):
     name, eq, value = text.partition("=")
     if not name.isidentifier() or not eq:
@@ -1758,6 +1771,17 @@ def build_parser():
     dr.add_argument("target", nargs="?", default="local", help="hosts.toml name, ssh alias, or 'local' (default)")
     dr.add_argument("--json", action="store_true", help="print the backend table as JSON")
     dr.set_defaults(fn=lambda a: doctor.doctor_cmd(a.target, a.json))
+
+    cs = sub.add_parser("check-specs", help="check the spec pack in specs/ by machine: ULP and rounding contracts, GPU "
+                                            "spill and occupancy ceilings, and Neural Engine timeout and register "
+                                            "bounds, against themselves, against the constants in the code, and "
+                                            "against a file of measurements; no GPU needed; exit 1 on violations")
+    cs.add_argument("evidence", type=Path, nargs="?", metavar="EVIDENCE.json",
+                    help="a coreglass/spec-evidence/v1 file of observations to judge; without it only the pack is checked")
+    cs.add_argument("--specs", type=Path, metavar="DIR",
+                    help="the folder of spec files; without it, the specs/ folder of the checkout")
+    cs.add_argument("--json", action="store_true", help="print the report as JSON")
+    cs.set_defaults(fn=lambda a: _check_specs(a, cs))
 
     rn = sub.add_parser("run", help="capture a host while running steps on it; refuses unless the host is quiet")
     rn.add_argument("host", help="hosts.toml name or ssh alias")
