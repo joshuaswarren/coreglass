@@ -1,4 +1,5 @@
-"""Benchmark integrity gates for tok/s receipts (#14065 degeneration, #14070 Dally tax)."""
+"""Benchmark integrity gates for tok/s receipts (#14065 degeneration, #14070 Dally
+tax, Workbook #359 SLC hot-cache rotation)."""
 
 from __future__ import annotations
 
@@ -91,6 +92,115 @@ def degeneration_gate(
     return not reasons, reasons
 
 
+# --- Workbook #359 (DeeStiz/quench): the hot-cache microbenchmark illusion ---
+# A decode microbenchmark that re-reads the same weight buffer every pass runs
+# out of Apple Silicon's SLC (system level cache), not DRAM: the passes after
+# the first measure cache bandwidth and report a tok/s the cold path never
+# delivers (quench rotates 8 distinct weight buffers in `src/tuning.c` for
+# exactly this reason). The helpers below plan and gate that rotation.
+
+SLC_ROTATION_BUFFERS = 8
+
+
+def slc_rotation_plan(weight_bytes, *, buffers=SLC_ROTATION_BUFFERS, slc_bytes=None):
+    """The weight-buffer rotation plan for a weight-reading microbenchmark:
+    `buffers` distinct equal-size weight buffers, pass `i` reading buffer
+    `i % buffers`, so no buffer's pages stay SLC-resident between passes and
+    the run measures cold-DRAM bandwidth.
+
+    `exceeds_slc` is None while the SLC size is unknown — "unknown" is honest,
+    never a fabricated comparison. `defeats_slc` is True only when the
+    rotation is deep enough (>= 8 buffers) AND, when the SLC size is known,
+    the rotated footprint is larger than the SLC."""
+    if isinstance(weight_bytes, bool) or not isinstance(weight_bytes, (int, float)) or weight_bytes <= 0:
+        raise ValueError("slc_rotation_plan expects a positive weight_bytes")
+    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2:
+        raise ValueError("the rotation needs at least 2 weight buffers")
+    if slc_bytes is not None and (isinstance(slc_bytes, bool)
+                                  or not isinstance(slc_bytes, (int, float)) or slc_bytes <= 0):
+        raise ValueError("slc_bytes must be a positive number or None")
+    total = weight_bytes * buffers
+    exceeds = None if slc_bytes is None else total > slc_bytes
+    return {"buffers": buffers, "weight_bytes": weight_bytes, "total_bytes": total,
+            "slc_bytes": slc_bytes, "exceeds_slc": exceeds,
+            "defeats_slc": buffers >= SLC_ROTATION_BUFFERS and exceeds is not False,
+            "prov": "modeled",
+            "note": "pass i reads weight buffer i % buffers, so no buffer's "
+                    "pages stay SLC-resident between passes and the run "
+                    "measures cold-DRAM bandwidth, not SLC bandwidth"}
+
+
+def rotation_index(pass_index, buffers=SLC_ROTATION_BUFFERS):
+    """Which weight buffer pass `pass_index` reads. Negative passes are a
+    harness bug, not a wrap-around."""
+    if isinstance(buffers, bool) or not isinstance(buffers, int) or buffers < 2:
+        raise ValueError("the rotation needs at least 2 weight buffers")
+    if isinstance(pass_index, bool) or not isinstance(pass_index, int) or pass_index < 0:
+        raise ValueError("pass_index must be a non-negative integer")
+    return pass_index % buffers
+
+
+def _one_rotation_block(block, where) -> list[str]:
+    reasons = []
+    if not isinstance(block, dict):
+        return [f"{where}: weight_buffer_rotation must be an object, got {type(block).__name__}"]
+    buffers = block.get("buffers")
+    if isinstance(buffers, bool) or not isinstance(buffers, int):
+        reasons.append(f"{where}: weight_buffer_rotation.buffers must be an integer")
+    elif buffers < SLC_ROTATION_BUFFERS:
+        reasons.append(f"{where}: rotation of {buffers} weight buffer(s) is too shallow "
+                       f"to defeat the SLC — use >= {SLC_ROTATION_BUFFERS}")
+    weight = block.get("weight_bytes")
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight <= 0:
+        reasons.append(f"{where}: weight_buffer_rotation.weight_bytes must be a positive number")
+    slc = block.get("slc_bytes")
+    if slc is not None and (isinstance(slc, bool) or not isinstance(slc, (int, float)) or slc <= 0):
+        reasons.append(f"{where}: weight_buffer_rotation.slc_bytes must be a positive number or absent")
+    elif buffers is not None and not isinstance(buffers, bool) and isinstance(weight, (int, float)) \
+            and weight > 0 and isinstance(slc, (int, float)) and buffers * weight <= slc:
+        reasons.append(f"{where}: rotated footprint {buffers} x {weight:g} B = {buffers * weight:g} B "
+                       f"still fits the declared SLC ({slc:g} B) — the passes after the first "
+                       "measure SLC bandwidth, not DRAM")
+    return reasons
+
+
+def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
+    """(ok, reasons) for a tok/s receipt that ranks repeated passes over the
+    same weights. Fails closed: a receipt with no `weight_buffer_rotation`
+    declaration is a hot-cache illusion risk, never a clean pass. The
+    declaration is one object or a non-empty list of them (one per swept
+    kernel, quench `tuning.c` style), at the top level or once per entry of
+    `runs`/`benchmarks`."""
+    reasons: list[str] = []
+    if isinstance(doc, list):
+        docs = doc
+    elif isinstance(doc, dict) and isinstance(doc.get("runs"), list):
+        docs = doc["runs"]
+    elif isinstance(doc, dict) and isinstance(doc.get("benchmarks"), list):
+        docs = doc["benchmarks"]
+    else:
+        docs = [doc]
+    if not docs:
+        return False, ["no receipt to check — an empty document is not a clean pass"]
+    for i, d in enumerate(docs):
+        where = f"receipts[{i}]" if len(docs) > 1 else "receipt"
+        block = d.get("weight_buffer_rotation") if isinstance(d, dict) else None
+        if block is None:
+            reasons.append(
+                f"{where}: no weight_buffer_rotation declaration — a repeated-pass "
+                "weight benchmark can run SLC-resident and report cache "
+                "bandwidth as tok/s (declare {buffers, weight_bytes[, slc_bytes]})")
+        elif isinstance(block, list):
+            if not block:
+                reasons.append(f"{where}: weight_buffer_rotation is an empty list")
+            for j, b in enumerate(block):
+                reasons += _one_rotation_block(b, f"{where}.weight_buffer_rotation[{j}]")
+        else:
+            reasons += _one_rotation_block(block, f"{where}.weight_buffer_rotation")
+    return not reasons, reasons
+
+
+_CU_LOCAL = re.compile(r"^\s*LOCAL\s*:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 _CU_LOCAL = re.compile(r"^\s*LOCAL\s*:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 

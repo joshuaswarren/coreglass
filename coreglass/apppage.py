@@ -310,7 +310,9 @@ function xCounters(k){if(!k)return'';const share=r=>r.unit==='%',signed=v=>(v>0?
   ${xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
     (k.rows||[]).map(r=>[esc(r.kernel),esc(r.label),val(r.before,r),val(r.after,r),esc(`${signed(r.delta)} ${share(r)?'points':r.unit||''}`),share(r)?'–':pct(r),dirTag(r.change)]),hot(6))}`}
 function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
+  const alarms=(d.alarms||[]).map(a=>`<div class="why">⛔ ${esc(a.alarm||'alarm')} — ${esc(a.label||'')}: ${xfmt(a.before)} → ${xfmt(a.after)} ${esc(a.unit||'')} — ${esc(a.note||'')}</div>`).join('');
   return `${d.gate?`<div class="why">${d.gate.tripped?'⛔ GATE TRIPPED':'✓ gate clear'} — worst ${d.gate.worst?esc(d.gate.worst.pct==null?'∞':d.gate.worst.pct.toFixed(1)+'%'):'none'} vs threshold ${esc(d.gate.threshold)}%${d.gate.worst?' on '+esc(d.gate.worst.row.label):''}</div>`:''}
+  ${alarms}
   ${cg?`<div class="why">${cg.tripped?'⛔ COUNTER GATE TRIPPED — '+esc(d.counter_gate.why):'✓ counter gate clear at '+esc(cg.threshold)+'%'}</div>`:''}
   ${xCounters(d.kernel_counters)}
   ${xTable('deltas',['component','label','before','after','delta','unit','delta %','share of the total, in points','direction','prov','note'],

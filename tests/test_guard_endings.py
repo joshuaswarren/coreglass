@@ -72,7 +72,11 @@ GUARDS = {
     "staging-reset": ({"prompt_tokens": 10}, {"prompt_tokens": 100000}, {}),
     "anec-quant": ({"programs": [{"name": "p", "zeroPoint": 0}]}, {"programs": [{"name": "p", "zeroPoint": -128}]}, {}),
     "macos-thermal": ({"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 100}]},
-                      {"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 0}]}, {}),
+                      {"samples": [{"thermal_pressure": 0, "cpu_speed_limit": 0}]},
+                      {"--abort-at": "2"}),
+    "slc-rotation": ({"weight_buffer_rotation": {"buffers": 8, "weight_bytes": 12582912}},
+                     {"decode_tok_s": 120.0},
+                     {"--weight-bytes": "12582912", "--buffers": "8", "--slc-bytes": "33554432"}),
 }
 
 
