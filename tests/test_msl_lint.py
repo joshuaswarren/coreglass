@@ -224,6 +224,27 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(report["races"], [])
         self.assertIn("64 of 1000 iterations", report["undecided"][0]["why"])
 
+    def test_a_signed_counter_is_walked_below_zero(self):
+        # int i is signed: the kernel runs i = -1 .. -70 too, and only the test ends the loop.
+        body = f"threadgroup float s[256]; for (int i = 70; i >= -70; --i) {{ s[tid] = i; {BARRIER} }}"
+        report = lint(body)
+        self.assertEqual(report["races"], [])
+        self.assertIn("64 of 141 iterations", report["undecided"][0]["why"])
+
+    def test_integer_division_truncates_toward_zero_in_a_loop_test(self):
+        # -3 / 2 is -1 in C (and -2 under Python's floor division): the loop runs twice and fences the read.
+        body = f"""threadgroup float s[4]; s[tid & 3] = x[tid];
+        for (int i = -3; i / 2 == -1; ++i) {{ {BARRIER} }}
+        x[tid] = s[0] + s[1] + s[2] + s[3];"""
+        self.assertEqual(races(body), [])
+
+    def test_integer_remainder_takes_the_dividend_sign_in_a_loop_test(self):
+        # -1 % 4 is -1 in C (and 3 under Python's floored modulo): the loop never runs.
+        body = f"""threadgroup float s[4]; s[tid & 3] = x[tid]; {BARRIER}
+        for (int i = -1; i % 4 == 3; ++i) {{ s[tid & 3] += 1.0; }}
+        x[tid] = s[0] + s[1] + s[2] + s[3];"""
+        self.assertEqual(races(body), [])
+
     def test_switch_arms(self):
         body = "threadgroup float s[256]; switch (a.mode) { case 0: s[tid] = 1; break; case 1: x[tid] = s[0]; break; }"
         self.assertEqual(races(body), [])
