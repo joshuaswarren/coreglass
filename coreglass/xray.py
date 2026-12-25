@@ -2486,7 +2486,7 @@ def _cuda_safe_kernel(d, path):
 # metal-xray
 # ---------------------------------------------------------------------------
 
-def _metal_spill_count(value):
+def _metal_byte_count(value):
     """A whole, nonnegative byte count from a compiler receipt, or None."""
     if type(value) is int and 0 <= value < 2**64:
         return value
@@ -2499,10 +2499,10 @@ def _metal_spill_total(air):
     """An explicit total or two measured components, never a one-sided sum."""
     reported = air.get("spill_bytes")
     if reported is not None:
-        return _metal_spill_count(reported)
-    stores, loads = (_metal_spill_count(air.get(key)) for key in ("spill_stores", "spill_loads"))
+        return _metal_byte_count(reported)
+    stores, loads = (_metal_byte_count(air.get(key)) for key in ("spill_stores", "spill_loads"))
     if stores is not None and loads is not None:
-        return _metal_spill_count(stores + loads)
+        return _metal_byte_count(stores + loads)
     return None
 
 
@@ -2519,9 +2519,10 @@ def _metal_analyze(d, path):
     for f in est.get("bottleneck_flags") or []:
         out["flags"].append(str(f))
     regs = air.get("est_live_regs_32b")
+    static_tg = _metal_byte_count(air.get("static_tg_bytes"))
     out["kernels"] = kernel_counters.kernel(
         out["meta"]["kernel"] or "kernel", src, registers=regs, max_threads=air.get("pso_max_threads_per_tg"),
-        shared_bytes=air.get("disjoint_tg_peak_bytes", air.get("static_tg_bytes")),
+        shared_bytes=air.get("disjoint_tg_peak_bytes", static_tg),
         scratch_bytes=air.get("private_alloca_bytes"), barriers=air.get("barriers_total"))
     if regs:
         out["attribution"].append(_att(
@@ -2529,8 +2530,9 @@ def _metal_analyze(d, path):
             prov="modeled",
             note=fe.get("est_live_regs_32b") or
             "backward-liveness estimate, not allocated GPU registers"))
-    if air.get("static_tg_bytes"):
-        out["attribution"].append(_att("gpu", "static threadgroup", air["static_tg_bytes"],
+    # Explicit zero is the known no-reservation baseline for a residency cliff.
+    if static_tg is not None:
+        out["attribution"].append(_att("gpu", "static threadgroup", static_tg,
                                        "B", src, prov="modeled",
                                        note=fe.get("static_tg_bytes") or
                                        "static layout hypothesis, not measured"))
@@ -2553,9 +2555,9 @@ def _metal_analyze(d, path):
                                        "B", src, prov="modeled",
                                        note=fe.get("private_alloca_bytes") or
                                        "static layout hypothesis, not measured"))
-    if air.get("pso_static_tg_bytes") is not None:
+    if (pso_static_tg := _metal_byte_count(air.get("pso_static_tg_bytes"))) is not None:
         out["attribution"].append(_att(
-            "gpu", "PSO static threadgroup", air["pso_static_tg_bytes"], "B", src,
+            "gpu", "PSO static threadgroup", pso_static_tg, "B", src,
             prov="reflection", note=fe.get("pso_static_tg_bytes") or
             "driver-reported PSO threadgroup memory"))
     if air.get("pso_max_threads_per_tg") is not None:
@@ -2726,7 +2728,7 @@ def _metal_analyze(d, path):
     if spill is None and any(key in air for key in ("spill_bytes", "spill_stores", "spill_loads")):
         values = ["need a valid spill_bytes total or both spill_stores and spill_loads"]
         for key in ("spill_stores", "spill_loads"):
-            if (count := _metal_spill_count(air.get(key))) is not None:
+            if (count := _metal_byte_count(air.get(key))) is not None:
                 values.append(f"{key}: {count} B (partial)")
         out.setdefault("evidence", {}).setdefault("unknowns", []).append({
             "what": "register spill total unavailable", "kernel": out["meta"]["kernel"], "values": values,
@@ -6097,9 +6099,9 @@ def _metal_shape_row(row):
 
 def _tg_residency_tier(static_tg_bytes):
     """Threadgroups per core at this static TG size on the Apple7/8 fixed
-    partitions (metal-xray's own 4/3/2/1 thresholds); None outside the scale."""
-    b = static_tg_bytes
-    if isinstance(b, bool) or not isinstance(b, (int, float)) or b < 0:
+    partitions (metal-xray's own 4/3/2/1 thresholds); None for invalid counts."""
+    b = _metal_byte_count(static_tg_bytes)
+    if b is None:
         return None
     for cap, tier in TG_RESIDENCY_TIERS:
         if b <= cap:
@@ -6149,7 +6151,7 @@ def _diff_alarms(before_groups, after_groups):
         av, bv = a.get("value"), (b or {}).get("value")
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
         if label == SPILL_LABEL:
-            av, bv = _metal_spill_count(av), _metal_spill_count(bv)
+            av, bv = _metal_byte_count(av), _metal_byte_count(bv)
             if av is None or av == 0:
                 continue
             if bv is None:
