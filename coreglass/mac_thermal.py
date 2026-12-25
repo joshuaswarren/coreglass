@@ -294,12 +294,16 @@ def parse_probe(text) -> dict:
             m = _CLOCK_KEY.search(ln[len("clock:"):])
             if m:
                 key = m[1].strip().lower().replace(" ", "_")
+                try:
+                    clock_mhz = float(m[2])
+                except ValueError:
+                    clock_mhz = m[2]
                 if "gpu" in key:
-                    out["gpu_mhz"] = float(m[2])
+                    out["gpu_mhz"] = clock_mhz
                 elif "nominal" in key or "clpc" in key:
-                    out["clpc_nominal_mhz"] = float(m[2])
+                    out["clpc_nominal_mhz"] = clock_mhz
                 else:
-                    out.setdefault("clocks", {})[key] = float(m[2])
+                    out.setdefault("clocks", {})[key] = clock_mhz
             continue
         if "=" not in ln:
             continue
