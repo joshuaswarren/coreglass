@@ -17,7 +17,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-from . import build, compare, theme, views, xray
+from . import airgap, build, compare, theme, views, xray
 
 VIEWS = ("live", "run", "replay", "compare", "xray", "diff")
 W = views.W
@@ -207,7 +207,10 @@ def export(spec, out, scale=2.0, theme_name="synthwave"):
 
 
 def live_state(app_url):
-    """GET /api/state from a running coreglass app (the live view's source)."""
+    """GET /api/state from a running coreglass app (the live view's source).
+
+    Outside the try: an air-gap refusal is not a dead app, and keeps its own error."""
+    airgap.guard(f"{app_url.rstrip('/')}/api/state")
     try:
         with urllib.request.urlopen(f"{app_url.rstrip('/')}/api/state", timeout=5) as r:
             return json.loads(r.read())

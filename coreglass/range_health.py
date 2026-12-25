@@ -19,6 +19,8 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from . import airgap
+
 RANGE_HEALTH_SCHEMA = "coreglass/range-health/v1"
 
 DEFAULT_MAX_PROBE_BYTES = 4 * 1024 * 1024  # of all tensor slices of one file, and the longest header
@@ -44,7 +46,10 @@ Fetch = Callable[[str, int, int], bytes]
 
 
 def http_fetch_range(url: str, start: int, end: int) -> bytes:
-    """Fetch exactly bytes [start, end] with an HTTP Range request (zero-download contract)."""
+    """Fetch exactly bytes [start, end] with an HTTP Range request (zero-download contract).
+
+    Refused up front in air-gapped mode (`coreglass.airgap`), before the request is made."""
+    airgap.guard(url)
     request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
     want = end - start + 1
     with urllib.request.urlopen(request, timeout=60) as response:

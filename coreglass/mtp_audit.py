@@ -41,7 +41,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
-from . import float_audit, model_stats
+from . import airgap, float_audit, model_stats
 from .weight_axes import _TOKEN_SPLIT, _header_tensors
 
 SCHEMA = "coreglass/mtp-audit/v1"
@@ -266,7 +266,9 @@ class _Remote:
         """Bytes start to end of the file, both included, or fewer when the file ends before. A read that brings fewer
         than the bytes that its range advertises, or that says the file changed between reads, is refused."""
         file = self.files.get(url, {})
-        request = urllib.request.Request(file.get("served_from", url),
+        served_from = file.get("served_from", url)
+        airgap.guard(served_from)
+        request = urllib.request.Request(served_from,
                                          headers={"Range": f"bytes={start}-{end}", "User-Agent": "coreglass mtp-audit"})
         name, left = _name(url), self._left()
         with self.lock:

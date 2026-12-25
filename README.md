@@ -43,6 +43,12 @@ List your targets in `~/.config/coreglass/hosts.toml`. Start from [hosts.example
 A built-in `local` target ("This machine") is always present unless your file defines its own
 `ssh = "local"` entry, so a fresh install can profile the machine Coreglass runs on.
 
+On a machine with no outbound network, set `COREGLASS_AIR_GAPPED=1` (or true/yes/on): every HTTP
+address that leaves the machine is refused before any bytes move — the Hugging Face forensics
+audit, the range-health and mtp-audit remote probes and an export from a remote app URL all fail
+fast with a clean message. Loopback stays allowed, so the dashboard's own state check and a
+locally served engine keep working.
+
 ## The app
 
 Launch Coreglass from the app launcher, or run `coreglass` with no arguments.
