@@ -153,6 +153,17 @@ class DecodeAB(unittest.TestCase):
         self.assertAlmostEqual(gap.median, 19.05 / 20.05)
         self.assertFalse(gap.unsettled)
 
+    def test_a_whole_number_past_the_float_range_in_a_json_line_reads_as_absent(self):
+        """json.loads keeps a 400-digit whole number as an int, and float() of it raises
+        OverflowError — not ValueError — which used to escape _finite as a traceback."""
+        huge = 10 ** 400
+        lines = [json.dumps({"round": 1, "arm": "A", "prompt": "chat", "ms_per_token": huge}),
+                 TABLE, "chat | A | 20.0 | 1.0 | True", "chat | B | 19.0 | 0.95 | True"]
+        run, = token_ab.parse("\n".join(lines))
+        self.assertEqual(run.ms[("A", "chat")], 20.0)
+        self.assertEqual(run.ms[("B", "chat")], 19.0)
+        self.assertEqual(run.rounds, {})
+
     def test_a_non_finite_table_median_is_not_a_run_time(self):
         """A 400-digit median is past the float range; it used to be inf and win or lose the arm's comparison."""
         huge = "9" * 400
