@@ -180,9 +180,9 @@ class Guards(InAFolder):
             'clock:"gpu_clock_hz"=1.2.3\n'
             "cpu_speed_limit=60\n"
             "CGT_END\n")
-        code, _, why = run("guard", "macos-thermal", "probe.txt")
+        code, out, _ = run("guard", "macos-thermal", "probe.txt")
         self.assertEqual(code, 1)
-        self.assertIn("cpu_speed_limit=60", why)
+        self.assertIn("cpu_speed_limit=60", out)
 
     def test_nothing_to_check_is_not_clean(self):
         Path("docs").mkdir()
