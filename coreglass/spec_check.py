@@ -320,8 +320,10 @@ def _fixed_point_judge(inv, obs):
     n, d = abs(Fraction(total)).numerator, abs(Fraction(total)).denominator
     # |total| >= 2**e decided by shifting the bounded operand, never by
     # materializing 2**e itself: the spec's overflow_exponent is any whole
-    # number, and an exponent beyond reach crashes or hangs the check
-    overflows = (n >> e) >= d if e >= 0 else n > (q := d >> -e) or n == q and d != q << -e
+    # number, and an exponent beyond reach crashes or hangs the check.
+    # The pack spec keeps 0 <= b_min <= b_max <= overflow_exponent, so e is
+    # never negative here and the negative-exponent branch has no cases.
+    overflows = (n >> e) >= d
     return [f"a sum of {_show(total)} reaches 2^{e}, where B={b} overflows"] if overflows else []
 
 
