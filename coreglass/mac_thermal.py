@@ -302,12 +302,13 @@ def parse_probe(text) -> dict:
                     # line must not land where the guard counts it as a clean
                     # sample.
                     out.setdefault("unreadable", {})[key] = m[2]
-                elif "gpu" in key:
-                    out["gpu_mhz"] = clock_mhz
-                elif "nominal" in key or "clpc" in key:
-                    out["clpc_nominal_mhz"] = clock_mhz
                 else:
-                    out.setdefault("clocks", {})[key] = clock_mhz
+                    if "gpu" in key:
+                        out["gpu_mhz"] = clock_mhz
+                    elif "nominal" in key or "clpc" in key:
+                        out["clpc_nominal_mhz"] = clock_mhz
+                    else:
+                        out.setdefault("clocks", {})[key] = clock_mhz
             continue
         if "=" not in ln:
             continue
