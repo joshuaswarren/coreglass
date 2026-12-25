@@ -328,6 +328,42 @@ def test_representable_flags_nan_but_keeps_the_infinities(tmp_path):
         ("evidence", "numbers[1]: nan is not a bf16 number")]
 
 
+def test_a_hex_float_past_a_double_stores_as_a_signed_infinity(tmp_path):
+    # float.fromhex raises OverflowError past a double's range, but the
+    # literal names a real number whose nearest-even store is a signed
+    # infinity in every judged format - judged, not crashed on
+    held = judged(tmp_path, {"invariant": "RND-F32-NEAREST-EVEN",
+                             "input": "0x1p9999", "bits": "0x7f800000"})
+    assert held["violations"] == [] and held["observations"][0]["ok"] is True
+    flagged = judged(tmp_path, {"invariant": "RND-F32-NEAREST-EVEN",
+                                "input": "-0x1p9999", "bits": "0x7f800000"})
+    assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
+        ("evidence", "-0x1p9999 was stored as 0x7f800000; nearest-even gives 0xff800000")]
+
+
+def test_a_pack_vector_past_a_double_is_checked_not_crashed_on(tmp_path):
+    # the same literal in a spec vector reached _exact through _rounding_spec
+    report = spec_check.check(changed(
+        tmp_path, "numerics.json", "RND-F32-NEAREST-EVEN",
+        lambda inv: inv["vectors"].append({"input": "0x1p9999", "bits": "0x7f800001"})))
+    assert [(v["kind"], v["detail"]) for v in report["violations"]] == [
+        ("pack", "vectors[5]: 0x1p9999 is stored as 0x7f800000, not 0x7f800001")]
+
+
+def test_fixed_point_overflow_is_judged_at_any_exponent():
+    # Fraction(2) ** e materializes the bound: an astronomical
+    # overflow_exponent cannot be built at all. n >> e >= d decides it.
+    inv = {"b_min": 0, "b_max": 10 ** 15, "overflow_exponent": 10 ** 15,
+           "product_unit_exponent": 0}
+    assert spec_check._fixed_point_judge(inv, {"b": 0, "sum": 5}) == []
+    edge = {"b": 10 ** 15 - 4}  # the bound is 2**4
+    assert spec_check._fixed_point_judge(inv, {**edge, "sum": 15}) == []
+    assert spec_check._fixed_point_judge(inv, {**edge, "sum": 16}) == [
+        f"a sum of 16 reaches 2^4, where B={10 ** 15 - 4} overflows"]
+    assert spec_check._fixed_point_judge(inv, {**edge, "sum": 16.5}) == [
+        f"a sum of 16.5 reaches 2^4, where B={10 ** 15 - 4} overflows"]
+
+
 def test_a_leading_zero_text_address_is_decimal_not_a_crash(tmp_path):
     # int("010", 0) raises; a decimal written with padding is still decimal 10
     report = judged(tmp_path, {"invariant": "RND-F32-NEAREST-EVEN",
@@ -347,11 +383,12 @@ def test_a_hex_float_too_large_for_a_float_is_an_infinity_not_a_crash(tmp_path):
 
 
 def test_a_pack_vector_with_an_overflowing_input_is_judged_on_its_bits(tmp_path):
-    held = spec_check.check(changed(tmp_path, "numerics.json", "RND-F16-NEAREST-EVEN",
-                                    lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": "0x7c00"})))
+    # changed() copies the pack once per tmp root, so the second judgement gets its own
+    def bits(bits_value):
+        return lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": bits_value})
+    held = spec_check.check(changed(tmp_path / "held", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x7c00")))
     assert held["violations"] == [] and held["invariants"] == 24
-    flagged = spec_check.check(changed(tmp_path, "numerics.json", "RND-F16-NEAREST-EVEN",
-                                       lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": "0x3c00"})))
+    flagged = spec_check.check(changed(tmp_path / "flagged", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x3c00")))
     assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
         ("pack", "vectors[0]: 0x1p1024 is stored as 0x7c00, not 0x3c00")]
 
@@ -365,6 +402,27 @@ def test_an_offset_listed_twice_is_forbidden_for_the_ops_of_both_entries(tmp_pat
         report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS", "accesses": [{"offset": "0x1010000", "op": op}]},
                         specs=folder)
         assert [v["detail"] for v in report["violations"]] == [f"accesses[0]: a {op} of engine + 0x1010000"]
+
+
+def test_a_decimal_text_number_with_a_leading_zero_is_read(tmp_path):
+    # int("010", 0) raised: base 0 takes Python's literal syntax, where a decimal
+    # may not start with 0 — though the number text the spec accepts allows it.
+    assert spec_check._address("010") == 10
+    assert spec_check._address("007") == 7
+    assert spec_check._address("0x010") == 16
+    report = judged(tmp_path, {"invariant": "ANE-ENGINE-READ-GATE", "words": ["010"] + [ON] * 7})
+    assert [v["detail"] for v in report["violations"]] == ["words[0] (010): the field is 0x0, not 0xf"]
+
+
+def test_a_leading_zero_decimal_offset_is_in_the_pack_and_judged(tmp_path):
+    def dec(inv):
+        inv["offsets"][0]["offset"] = "010"
+
+    folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", dec)
+    assert spec_check.check(folder)["invariants"] == 24  # the offset reads as the decimal 10
+    report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS",
+                               "accesses": [{"offset": 10, "op": "read"}]}, specs=folder)
+    assert [v["detail"] for v in report["violations"]] == ["accesses[0]: a read of engine + 0xa"]
 
 
 def test_the_count_of_a_pack_is_of_the_invariants_that_were_accepted(tmp_path):
