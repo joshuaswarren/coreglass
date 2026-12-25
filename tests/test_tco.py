@@ -152,13 +152,16 @@ class CompareRefusesUnpricedRates(unittest.TestCase):
             tco.compare(5.0, "apple_m2", float("nan"), "apple_m2")
 
     def test_negative_and_non_numeric_rates_are_named_refusals(self):
-        for before, after in ((-1.0, 5.0), ("fast", 5.0), (True, 5.0)):
+        for before, after in ((-1.0, 5.0), ("fast", 5.0), (True, 5.0), (10 ** 400, 5.0), (5.0, 10 ** 400)):
             with self.assertRaisesRegex(ValueError, "must be a finite positive number"):
                 tco.compare(before, "apple_m2", after, "apple_m2")
 
     def test_a_healthy_pair_still_compares(self):
+        # 100 -> 200 tok/s on the same device: the after side prices at half
+        # the cost per token, so the multiplier is 2.0 (same as main), and
+        # the reading calls it faster.
         out = tco.compare(100.0, "apple_m2", 200.0, "apple_m2")
-        self.assertEqual(out["multiplier"], 1.0)
+        self.assertEqual(out["multiplier"], 2.0)
         self.assertIn("faster", out["reading"])
 
 
