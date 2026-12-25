@@ -3327,5 +3327,66 @@ class V03ParityAndIR(unittest.TestCase):
         self.assertIn("dp4a.s32.s32", md)
 
 
+class CudaXrayNonFiniteFailClosed(unittest.TestCase):
+    """NaN in a cuda receipt must not fail open: json.loads admits NaN literals,
+    and a bare isinstance check lets a float NaN through every numeric filter."""
+
+    def _profile(self, tmp, kernel):
+        p = write(tmp, "profile.json", {"schema": "cuda-xray-profile/1", "kind": "profile",
+                                        "ok": True, "ncu": {"kernels": [kernel]}})
+        return xray.parse(p)
+
+    def test_nan_stall_row_cannot_suppress_the_dominant_stall_flag(self):
+        # Old behavior: the NaN row passed the isinstance filter, sorted to the head
+        # (-nan compares False), and `dom["value"] >= 25.0` was silently False -
+        # the real 30% wait-stall flag vanished and the receipt said "nan%".
+        kernel = {"short_name": "fa", "top_stalls": [
+            {"stall": "long_scoreboard", "value": float("nan"), "unit": "%"},
+            {"stall": "wait", "value": 30.0, "unit": "%"},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._profile(tmp, kernel)
+        self.assertTrue(any("dominant warp stall wait 30%" in f for f in rec["flags"]))
+        rows = [a for a in rec["attribution"] if "stall" in a["label"]]
+        self.assertTrue(rows and all(a["value"] == a["value"] for a in rows))  # no NaN values
+
+    def test_nan_sol_and_note_fields_stay_out_of_headroom(self):
+        kernel = {"short_name": "fa", "sol_bw_pct": float("nan"), "sol_memory_pct": 55.0,
+                  "sol_compute_pct": float("inf"), "achieved_occupancy_pct": float("nan"),
+                  "l1_hit_pct": float("nan"), "l2_hit_pct": 41.0, "dram_bytes": float("nan")}
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._profile(tmp, kernel)
+        head = [h for h in rec["headroom"] if "SOL" in h["label"]]
+        self.assertEqual(len(head), 1)
+        self.assertEqual(head[0]["value"], 55.0)  # only the finite SOL pct ranks
+        self.assertAlmostEqual(head[0]["headroom_pct"], 45.0)
+        self.assertNotIn("occupancy nan%", head[0].get("note") or "")
+        self.assertNotIn("L1 hit nan%", head[0].get("note") or "")
+        self.assertIn("L2 hit 41.0%", head[0].get("note") or "")
+        self.assertNotIn("nan B moved", head[0].get("note") or "")
+
+    def test_nan_share_and_host_gap_refused_in_trace_analysis(self):
+        doc = {"schema": "cuda-xray-trace-analysis/1",
+               "hotspots": [{"short_name": "fa", "total_us": 1000.0, "calls": 3,
+                             "app_e2e_share_pct": float("nan"), "source_matches": {"matched": True}}],
+               "host_gap_pct": float("nan")}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "trace.json", doc)
+            rec = xray.parse(p)
+        self.assertIsNone(rec["attribution"][0]["share"])
+        self.assertFalse(any("GPU idle" in f for f in rec["flags"]))
+
+    def test_finite_share_and_host_gap_still_report(self):
+        doc = {"schema": "cuda-xray-trace-analysis/1",
+               "hotspots": [{"short_name": "fa", "total_us": 1000.0, "calls": 3,
+                             "app_e2e_share_pct": 61.0, "source_matches": {"matched": True}}],
+               "host_gap_pct": 12.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "trace.json", doc)
+            rec = xray.parse(p)
+        self.assertAlmostEqual(rec["attribution"][0]["share"], 0.61)
+        self.assertTrue(any("GPU idle 12.0%" in f for f in rec["flags"]))
+
+
 if __name__ == "__main__":
     unittest.main()

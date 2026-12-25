@@ -1493,9 +1493,11 @@ def _stall_rows(out, ks, name, src, used, alt=None):
     Returns 1 when a row was emitted, so a kernels list without stalls falls back to the
     receipt's summary-level top_stalls. `used` holds emitted labels: --diff folds rows with the
     same key, so a duplicate kernel name gets a disambiguating suffix instead of summing."""
+    # _finite, not bare isinstance: a float NaN passes isinstance but poisons the
+    # ranking (-nan compares False), so a NaN row could land dominant and the
+    # `>= 25.0` flag would silently fail open on it
     stalls = [s for s in ks.get("top_stalls") or []
-              if isinstance(s, dict) and isinstance(s.get("value"), (int, float))
-              and not isinstance(s.get("value"), bool)]
+              if isinstance(s, dict) and _finite(s.get("value"))]
     pct = [s for s in stalls if s.get("unit") == "%"]
     if pct:
         stalls = pct  # one stable unit so --diff sees a real change, not a unit flip
@@ -1560,16 +1562,16 @@ def _cuda_profile(d, path):
     for i, k in enumerate(_dicts(ncu.get("kernels"))):
         name = k.get("short_name") or k.get("kernel") or "?"
         sol = [k.get(key) for key in ("sol_bw_pct", "sol_memory_pct", "sol_compute_pct")
-               if isinstance(k.get(key), (int, float)) and not isinstance(k.get(key), bool)]
+               if _finite(k.get(key))]
         if sol:
             bits = []
-            if k.get("achieved_occupancy_pct") is not None:
+            if _finite(k.get("achieved_occupancy_pct")):
                 bits.append(f"occupancy {k['achieved_occupancy_pct']}%")
-            if k.get("l1_hit_pct") is not None:
+            if _finite(k.get("l1_hit_pct")):
                 bits.append(f"L1 hit {k['l1_hit_pct']}%")
-            if k.get("l2_hit_pct") is not None:
+            if _finite(k.get("l2_hit_pct")):
                 bits.append(f"L2 hit {k['l2_hit_pct']}%")
-            if isinstance(k.get("dram_bytes"), (int, float)) and not isinstance(k.get("dram_bytes"), bool):
+            if _finite(k.get("dram_bytes")):
                 bits.append(_bytes_note(k["dram_bytes"]))
             out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
                                          note="; ".join(bits) or None))
@@ -1601,9 +1603,9 @@ def _cuda_trace(d, path):
         matched = (h.get("source_matches") or {}).get("matched")
         out["attribution"].append(_att(
             "gpu", h.get("short_name") or h.get("base_name") or "?", _us_to_ms(h.get("total_us")), "ms",
-            src, share=round(share / 100.0, 4) if share is not None else None,
+            src, share=round(share / 100.0, 4) if _finite(share) else None,
             note=f"{h.get('calls')} calls; source {'matched' if matched else 'not matched'}"))
-    if d.get("host_gap_pct"):
+    if _finite(d.get("host_gap_pct")) and d["host_gap_pct"]:
         out["flags"].append(f"GPU idle {d['host_gap_pct']}% of the trace span (gaps between kernels)")
     return out
 
