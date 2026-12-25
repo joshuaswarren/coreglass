@@ -125,6 +125,11 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     itself a finding - a 3-token receipt cannot certify a 128K snapshot.
     Pass ``required_tokens=None`` to audit small-scale fixtures explicitly.
     """
+    # Every comparison is abs(diff) > tolerance: a NaN or infinite tolerance
+    # makes each one False, so the check would pass a drifting receipt.
+    if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) \
+            or not math.isfinite(tolerance) or tolerance < 0:
+        raise DoryError(f"tolerance must be a finite number >= 0, got {tolerance!r}")
     report: dict[str, Any] = {"schema": GDP_SCHEMA, "findings": []}
     for picture, name in ((single, "single"), (chunked, "chunked")):
         if not isinstance(picture, dict) or picture.get("schedule") != name:

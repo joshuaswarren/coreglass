@@ -114,6 +114,16 @@ class TestGdpDrift:
         with pytest.raises(dory2.DoryError, match="finite"):
             dory2.gdp_drift_chunked([float("inf")], 1)
 
+    def test_nonfinite_tolerance_cannot_pass_a_drift(self):
+        # Every comparison is abs(diff) > tolerance: NaN or inf makes each
+        # one False, so a drifting receipt used to read clean.
+        single = _picture("single", 4, 0.5, 0.25)
+        chunked = _picture("chunked", 4, 0.9, 0.45)
+        for bad in (float("nan"), float("inf"), -1.0, True):
+            with pytest.raises(dory2.DoryError, match="tolerance"):
+                dory2.check_gdp_drift(single, chunked, tolerance=bad,
+                                      required_tokens=None)
+
     def test_missing_picture_keys_are_structured_not_keyerror(self):
         # Fix 5: a missing key names itself in a DoryError, never a KeyError.
         with pytest.raises(dory2.DoryError, match="missing required key 'tokens'"):
