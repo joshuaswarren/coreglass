@@ -4,6 +4,14 @@
 
 ### Added
 
+- Air-gapped mode: `COREGLASS_AIR_GAPPED=1` (or true/yes/on) refuses Coreglass's outbound HTTP
+  calls before any bytes move. The Hugging Face forensics audit, the range-health and mtp-audit
+  remote probes and an export from a remote app URL fail fast with `airgap.AirGapBlocked`, and the
+  CLI refuses with a clean message instead of a traceback. A redirect is a request for its target,
+  so the guarded fetches route through an opener whose redirects obey the guard too, and that
+  opener uses no proxy, because a proxy is an outbound hop. Loopback addresses (127.0.0.0/8, ::1,
+  the name localhost) are the machine talking to itself and stay allowed, so the dashboard's own
+  state check and a locally served engine keep working.
 - `specs/ane-hardware.json`, a fourth pack in the spec pack: the ANE hardware
   address facts per chip pinned exactly (26 invariants) — the engine-node
   unit address each omarchy-ane device-tree overlay creates (incl. the Ultra
