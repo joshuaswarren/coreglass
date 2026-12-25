@@ -119,8 +119,14 @@ def _thermlog_states(rows, *, now=None, window_s=THERMLOG_WINDOW_S):
     if now is None:
         now = datetime.datetime.now()
     elif not isinstance(now, datetime.datetime):
-        now = datetime.datetime.fromtimestamp(now)
-    cutoff = now - datetime.timedelta(seconds=window_s)
+        try:
+            now = datetime.datetime.fromtimestamp(now)
+        except (OverflowError, OSError, ValueError, TypeError):
+            raise ValueError(f"now must be a datetime or a timestamp the clock can hold, got {now!r}") from None
+    try:
+        cutoff = now - datetime.timedelta(seconds=window_s)
+    except (OverflowError, ValueError, TypeError):
+        raise ValueError(f"window_s must be a finite window a clock can subtract, got {window_s!r}") from None
     fresh, dropped = [], []
     for row in rows or []:
         idx = _row_state(row)
@@ -229,6 +235,15 @@ def thermal_guard(samples, *, abort_at=STATE_SERIOUS,
     if not isinstance(thermlog_window_s, (int, float)) or isinstance(thermlog_window_s, bool) \
             or thermlog_window_s <= 0:
         raise ValueError("thermlog_window_s must be a positive number of seconds")
+    try:
+        datetime.timedelta(seconds=thermlog_window_s)
+    except (OverflowError, ValueError):
+        raise ValueError("thermlog_window_s is past the range of a clock window") from None
+    if now is not None and not isinstance(now, datetime.datetime):
+        try:
+            datetime.datetime.fromtimestamp(now)
+        except (OverflowError, OSError, ValueError, TypeError):
+            raise ValueError("now must be a datetime or a timestamp the clock can hold") from None
     reasons: list[str] = []
     flags: list[str] = []
     max_state = None

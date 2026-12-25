@@ -336,6 +336,28 @@ class ThermalGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             mac_thermal.thermal_guard([], abort_at=9)
 
+    def test_a_window_past_the_clock_range_is_refused_not_an_overflow(self):
+        # inf/nan/a whole number too large for timedelta all passed the
+        # positive-number check, then raised out of timedelta() instead of
+        # the guard's named ValueError
+        for bad in (float("inf"), float("nan"), 10 ** 20, 1e30):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mac_thermal.thermal_guard([], thermlog_window_s=bad)
+
+    def test_a_timestamp_the_clock_cannot_hold_is_refused(self):
+        # fromtimestamp(1e300) raised OverflowError out of the guard; a
+        # datetime is the documented shape, a real timestamp is the other one
+        for bad in (1e300, float("inf"), float("nan"), "noon"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mac_thermal.thermal_guard([], now=bad)
+
+    def test_state_index_refuses_the_same_bad_clock_inputs(self):
+        # state_index reaches the same conversions through _thermlog_states
+        with self.assertRaises(ValueError):
+            mac_thermal.state_index({"thermal_pressure": 99}, now=1e300)
+        with self.assertRaises(ValueError):
+            mac_thermal.state_index({"thermal_pressure": 99}, thermlog_window_s=float("inf"))
+
     def test_thermlog_serious_aborts_the_next_rep(self):
         s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)
         now = datetime.datetime(2026, 12, 21, 10, 0, 12)
