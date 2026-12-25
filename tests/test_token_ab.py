@@ -141,5 +141,48 @@ class DecodeAB(unittest.TestCase):
         self.assertEqual(values(record(text), "ms/token"), {"decode chat, arm A": 20.0})
 
 
+    def test_a_non_finite_round_cannot_steal_the_comparison(self):
+        """A round line is trusted as a float: "nan" used to poison the medians and 1e999 became inf, which made
+        every ratio 0 and the other arm won on corrupt evidence. Non-finite rounds are left out like cut ones."""
+        lines = [json.dumps({"round": r, "arm": a, "prompt": "chat", "ms_per_token": ms})
+                 for r, a, ms in ((1, "A", "nan"), (1, "A", 20.0), (2, "A", 20.1),
+                                  (1, "B", 1e999), (2, "B", 19.0), (3, "B", 19.1))]
+        text = "\n".join([*lines, TABLE, "chat | A | 20.050 | 1.0 | True", "chat | B | 19.050 | 0.95 | True"])
+        runs = token_ab.parse(text)
+        (gap,) = token_ab.gaps(*token_ab.arms(runs)["decode"].values())
+        self.assertAlmostEqual(gap.median, 19.05 / 20.05)
+        self.assertFalse(gap.unsettled)
+
+    def test_a_whole_number_past_the_float_range_in_a_json_line_reads_as_absent(self):
+        """json.loads keeps a 400-digit whole number as an int, and float() of it raises
+        OverflowError — not ValueError — which used to escape _finite as a traceback."""
+        huge = 10 ** 400
+        lines = [json.dumps({"round": 1, "arm": "A", "prompt": "chat", "ms_per_token": huge}),
+                 TABLE, "chat | A | 20.0 | 1.0 | True", "chat | B | 19.0 | 0.95 | True"]
+        run, = token_ab.parse("\n".join(lines))
+        self.assertEqual(run.ms[("A", "chat")], 20.0)
+        self.assertEqual(run.ms[("B", "chat")], 19.0)
+        self.assertEqual(run.rounds, {})
+
+    def test_a_non_finite_table_median_is_not_a_run_time(self):
+        """A 400-digit median is past the float range; it used to be inf and win or lose the arm's comparison."""
+        huge = "9" * 400
+        text = "\n".join([TABLE, f"chat | A | {huge} | 1.0 | True", "chat | A | 20.0 | 1.0 | True",
+                           "chat | B | 19.0 | 0.95 | True"])
+        run, = token_ab.parse(text)
+        self.assertEqual(run.ms[("A", "chat")], 20.0)
+        self.assertEqual(run.ms[("B", "chat")], 19.0)
+
+    def test_non_finite_load_die_and_trace_numbers_read_as_absent(self):
+        text = ("== decode 1 arm f load " + "9" * 400 + " 1.0; before: soc_die " + "9" * 400 + " C\n"
+                "chat | A | 20.0 | 1.0 | True\n"
+                "trace arm A: " + "9" * 400 + " dispatches per decode token\n"
+                "trace arm B: 1020.5 dispatches, " + "9" * 400 + " submissions per decode token\n")
+        run, = token_ab.parse(text)
+        self.assertIsNone(run.load)
+        self.assertIsNone(run.die)
+        self.assertEqual(run.trace, {"B": (1020.5, None)})
+
+
 if __name__ == "__main__":
     unittest.main()

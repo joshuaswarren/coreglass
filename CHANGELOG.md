@@ -4,6 +4,15 @@
 
 ### Added
 
+- `mas-fault` attributes a multi-agent run's failure to a fault layer
+  (Workbook #378). It scores the five evidence channels of a trace against
+  the task's own contract — `Y` the final answer, `Y^m` each step's output,
+  `K` each handoff's missing-context share `d_e^miss` (a floor of `--miss`,
+  0.15 by default, makes an edge a protocol fault), `F` each tool call, and
+  `J` the judge flags — with no LLM call. Identical signals merge, a signal
+  an earlier missing-context handoff already explains is suppressed as a
+  symptom, and the earliest surviving layer names the attribution:
+  `P` protocol, `X` agent-protocol compatibility, `A` agent, `U` abstain.
 - Air-gapped mode: `COREGLASS_AIR_GAPPED=1` (or true/yes/on) refuses Coreglass's outbound HTTP
   calls before any bytes move. The Hugging Face forensics audit, the range-health and mtp-audit
   remote probes and an export from a remote app URL fail fast with `airgap.AirGapBlocked`, and the
@@ -307,6 +316,11 @@
 
 ### Fixed
 
+- A power or temperature sensor that refuses a read is left out of the sample.
+  The sampler wrote 0 W or 0 °C, which pulled down the phase power, the energy
+  per token and the idle power that `ledger` checks before it counts a rep.
+  amdgpu refuses these reads while the card is suspended. Captures recorded
+  before this keep their zeros.
 - The degeneration gate of an `llmprobe` receipt judges each arm on its own text
   and names the arm in its flag. The completions of both arms were pooled and the
   empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`

@@ -131,6 +131,8 @@ def findings(b):
                 else f"{m['label']} · ceiling {m['ceiling']:g}{ref_txt}",
                 ref["value"] / m["value"] if ref else None))
     for p in b["paired"]:
+        if not p["macos_ms"]:
+            continue
         gap = p["linux_ms"] / p["macos_ms"]
         out.append(_lever(
             p, p["id"], "os-gap", p["component"],
@@ -147,12 +149,15 @@ def findings(b):
     if t:
         gpu_ms = sum(p["ms"] for p in t["parts"] if p["lane"] == "gpu")
         host_ms = t["total_ms"] - gpu_ms
-        out.append(_lever(
-            t, "token.host", "host-overhead", "cpu",
-            f"Host share of each decode token: {host_ms:.2f} of {t['total_ms']:.2f} ms ({t['label']})",
-            t["total_ms"] / gpu_ms, f"{100 * host_ms / t['total_ms']:.0f}%",
-            f"of every decode token is host + submit · {t['total_ms']:.2f} ms/token"))
+        if gpu_ms > 0 and t["total_ms"] > 0:  # a token with no GPU part or no time has no host-share factor
+            out.append(_lever(
+                t, "token.host", "host-overhead", "cpu",
+                f"Host share of each decode token: {host_ms:.2f} of {t['total_ms']:.2f} ms ({t['label']})",
+                t["total_ms"] / gpu_ms, f"{100 * host_ms / t['total_ms']:.0f}%",
+                f"of every decode token is host + submit · {t['total_ms']:.2f} ms/token"))
     for q in b["queues"]:
+        if not q["budget_ms"]:
+            continue
         out.append(_lever(
             q, q["id"], "constraint", q["component"],
             f"{q['label']}: {q['observed_ms']:g} ms observed vs {q['budget_ms']:g} ms budget",
