@@ -876,6 +876,16 @@ latency of exchanges between Macs, for payloads up to 64 KiB and above, per link
 | ``traces` (argument)` | file | `-` | stderr of an AGX Mesh rank with GGML_AGX_COMM_STATS=2, or coreglass/comm-trace/v1 JSON |
 | `--json` | flag | - | print the report as JSON |
 
+### `check-specs`
+
+check the spec pack in specs/ by machine: ULP and rounding contracts, GPU spill and occupancy ceilings, and Neural Engine timeout and register bounds, against themselves, against the constants in the code, and against a file of measurements; no GPU needed; exit 1 on violations
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``evidence` (argument)` | file | `-` | a coreglass/spec-evidence/v1 file of observations to judge; without it only the pack is checked |
+| `--specs` | file | `-` | the folder of spec files; without it, the specs/ folder of the checkout |
+| `--json` | flag | - | print the report as JSON |
+
 ## Guards
 
 ### `guard recompiles`

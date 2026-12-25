@@ -1,0 +1,93 @@
+{
+  "schema": "coreglass/spec-pack/v1",
+  "pack": "ane-safety",
+  "title": "Neural Engine hardware safety and anti-hang bounds under Linux",
+  "invariants": [
+    {
+      "id": "ANE-TM-TIMEOUT-RANGE",
+      "kind": "limits",
+      "statement": "The task-manager timeout of the H13 driver, tm_timeout_ms, is from 100 to 10000 ms. The driver refuses any other value and writes nothing.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, ane/test/tm_timeout_warn_test.py (the contract of issue 447)",
+      "metrics": {"tm_timeout_ms": {"min": 100, "max": 10000}}
+    },
+    {
+      "id": "ANE-TM-HEADROOM",
+      "kind": "relation",
+      "statement": "A call completes within three quarters of its timeout. The driver warns about one that takes longer, however little.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, ane/test/tm_timeout_warn_test.py (ane_tm_slow_complete)",
+      "notes": "elapsed_us is in microseconds and tm_timeout_ms in milliseconds, so the ratio is 750.",
+      "left": "elapsed_us",
+      "right": "tm_timeout_ms",
+      "max_ratio": 750
+    },
+    {
+      "id": "ANE-TM-REGRESSION-WINDOW",
+      "kind": "limits",
+      "statement": "The H13 timeout regression runs with tm_timeout_ms from 5000 to 10000 and one call that takes more than 2 seconds. Its tool stops after 30 seconds.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, tests/H13_TM_TIMEOUT.md",
+      "metrics": {"tm_timeout_ms": {"min": 5000, "max": 10000}, "call_ms": {"above": 2000, "max": 30000}}
+    },
+    {
+      "id": "ANE-TM-ABORT-LATENCY",
+      "kind": "limits",
+      "statement": "With the timeout at its minimum of 100 ms, a call that cannot finish is aborted in under 2 seconds, and the device is not wedged after it.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, tests/H13_TM_TIMEOUT.md (Recovery trace)",
+      "metrics": {"abort_ms": {"min": 0, "below": 2000}, "wedged": {"min": 0, "max": 0}}
+    },
+    {
+      "id": "ANE-TM-RECOVERY",
+      "kind": "sequence",
+      "statement": "After a timeout the kernel log has the timeout line and then the line of the recovery to idle, and no line of a deferred recovery.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, tests/H13_TM_TIMEOUT.md (Recovery trace)",
+      "in_order": ["tm completion failed: -110", "tm recovered: idle"],
+      "forbid": ["recovery deferred"]
+    },
+    {
+      "id": "ANE-WDT-TIMEOUT-RANGE",
+      "kind": "limits",
+      "statement": "The watchdog of the hang test is armed for 5 to 120 seconds.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, tools/wdt-hang-test/README.md (Parameters)",
+      "metrics": {"wdt_timeout_sec": {"min": 5, "max": 120}}
+    },
+    {
+      "id": "ANE-WDT-PET-INTERVAL",
+      "kind": "relation",
+      "statement": "The watchdog is petted at least twice in each timeout.",
+      "prov": "documented",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, tools/wdt-hang-test/README.md (Parameters)",
+      "left": "ping_interval_sec",
+      "right": "wdt_timeout_sec",
+      "max_ratio": 0.5
+    },
+    {
+      "id": "ANE-ENGINE-READ-GATE",
+      "kind": "bitfield",
+      "statement": "The engine window is read only while all eight ANE power islands are on: bits 7 to 4 (ACTUAL) of each pmgr word are 0xf. A read with the islands off wedges the fabric.",
+      "prov": "measured",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, docs/t6021-ane-bringup-findings.md, sections 4 and 7 (T6021 and T6001)",
+      "words": 8,
+      "shift": 4,
+      "mask": 15,
+      "equals": 15
+    },
+    {
+      "id": "ANE-FORBIDDEN-ACCESS",
+      "kind": "forbidden-access",
+      "statement": "Nothing reads or writes engine + 0x1010000 (CoreSight). Nothing writes RVBAR at engine + 0x1050000. Nothing opens /dev/mem.",
+      "prov": "measured",
+      "source": "joshuaswarren/omarchy-ane@945b8817da7a, docs/t6021-ane-bringup-findings.md, sections 4 and 7",
+      "notes": "The source gives these two offsets and no size for either block, so only the offsets themselves are forbidden here.",
+      "offsets": [
+        {"offset": "0x1010000", "ops": ["read", "write"]},
+        {"offset": "0x1050000", "ops": ["write"]}
+      ],
+      "paths": ["/dev/mem"]
+    }
+  ]
+}
