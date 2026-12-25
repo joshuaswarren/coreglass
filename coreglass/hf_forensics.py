@@ -97,7 +97,7 @@ def _get_json(url, timeout=20):
     airgap.guard(url)
     req = urllib.request.Request(url, headers={"User-Agent": "coreglass-hf-forensics"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with airgap.open(req, timeout=timeout) as resp:
             body = resp.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         raise ForensicsError(f"{url}: HTTP {exc.code}") from exc

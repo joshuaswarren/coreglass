@@ -274,7 +274,7 @@ class _Remote:
         with self.lock:
             self.requests += 1
         try:
-            with urllib.request.urlopen(request, timeout=left) as response:
+            with airgap.open(request, timeout=left) as response:
                 if response.status != 206:  # a 200 would be the whole file
                     raise ValueError(f"{name}: the server answered {response.status} to a Range request, not 206, so the "
                                      "file cannot be read in parts")

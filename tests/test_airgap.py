@@ -2,8 +2,11 @@
 
 import io
 import os
+import threading
 import unittest
+import urllib.request
 from contextlib import redirect_stderr
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from coreglass import __main__ as cli
@@ -33,6 +36,45 @@ def refusing_client(url):
     raise hf.ForensicsError(f"{url}: HTTP 404")
 
 
+class _RedirectServer:
+    """A loopback server: /out 302s to an outbound address, /jump 302s to /ok, /ok answers 200."""
+
+    def __init__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/out":
+                    self.send_response(302)
+                    self.send_header("Location", "http://192.0.2.1/")  # TEST-NET-1: never routable
+                    self.end_headers()
+                elif self.path == "/jump":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{outer.port}/ok")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+        return False
+
+
 class Mode(unittest.TestCase):
     def test_it_is_off_when_the_variable_is_absent(self):
         with env(None):
@@ -45,7 +87,7 @@ class Mode(unittest.TestCase):
                 self.assertTrue(airgap.enabled(), value)
 
     def test_any_other_value_leaves_it_off(self):
-        for value in ("", "0", "false", "no", "off", "air-gapped"):
+        for value in ("", "0", "false", "no", "off", "2", "enabled", "air-gapped"):
             with env(value):
                 self.assertFalse(airgap.enabled(), value)
 
@@ -74,6 +116,34 @@ class Guard(unittest.TestCase):
         with env("1"):
             with self.assertRaises(airgap.AirGapBlocked):
                 airgap.guard("weights.example/m.safetensors")
+
+    def test_qualified_and_mapped_loopback_names_stay_allowed(self):
+        self.assertTrue(airgap.is_loopback("http://LOCALHOST./x"))
+        self.assertTrue(airgap.is_loopback("http://[::ffff:127.0.0.1]/x"))
+
+    def test_a_spelling_that_is_not_an_ip_literal_fails_closed(self):
+        self.assertFalse(airgap.is_loopback("http://127.000.0.1/"))
+
+
+class Redirects(unittest.TestCase):
+    """A redirect is a request for its target: in air-gapped mode it obeys the guard too."""
+
+    def test_an_outbound_redirect_is_refused_before_it_connects(self):
+        with _RedirectServer() as server, env("1"):
+            with self.assertRaises(airgap.AirGapBlocked):
+                airgap.open(f"http://127.0.0.1:{server.port}/out")
+
+    def test_a_loopback_redirect_still_follows_in_air_gapped_mode(self):
+        with _RedirectServer() as server, env("1"):
+            with airgap.open(f"http://127.0.0.1:{server.port}/jump") as response:
+                self.assertEqual(response.status, 200)
+
+    def test_mode_off_keeps_the_plain_urlopen_path(self):
+        with _RedirectServer() as server, env(None):
+            with patch("urllib.request.urlopen", wraps=urllib.request.urlopen) as urlopen:
+                with airgap.open(f"http://127.0.0.1:{server.port}/jump") as response:
+                    self.assertEqual(response.status, 200)
+            self.assertTrue(urlopen.called)
 
 
 class Surfaces(unittest.TestCase):

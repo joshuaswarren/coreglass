@@ -7,9 +7,10 @@
 - Air-gapped mode: `COREGLASS_AIR_GAPPED=1` (or true/yes/on) refuses Coreglass's outbound HTTP
   calls before any bytes move. The Hugging Face forensics audit, the range-health and mtp-audit
   remote probes and an export from a remote app URL fail fast with `airgap.AirGapBlocked`, and the
-  CLI refuses with a clean message instead of a traceback. Loopback addresses (127.0.0.0/8, ::1,
-  localhost names) are the machine talking to itself and stay allowed, so the dashboard's own
-  state check and a locally served engine keep working.
+  CLI refuses with a clean message instead of a traceback. A redirect is a request for its target,
+  so the guarded fetches route through an opener whose redirects obey the guard too. Loopback
+  addresses (127.0.0.0/8, ::1, localhost names) are the machine talking to itself and stay
+  allowed, so the dashboard's own state check and a locally served engine keep working.
 - `memory-pareto` checks an evaluation of agent memory systems (Workbook
   #357). A question that gets credit with an empty memory tests the answer
   model and not the memory: it is left out of the QA, and more of them than

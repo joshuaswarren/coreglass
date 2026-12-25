@@ -52,7 +52,7 @@ def http_fetch_range(url: str, start: int, end: int) -> bytes:
     airgap.guard(url)
     request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
     want = end - start + 1
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with airgap.open(request, timeout=60) as response:
         if response.status != 206:
             # a 200 answer here would have downloaded the whole file
             raise RangeUnsupported(
@@ -442,6 +442,8 @@ def run(
     for url in urls:
         try:
             reports.append(probe(url, max_probe_bytes=max_probe_bytes))
+        # AirGapBlocked (a RuntimeError) passes through on purpose: air-gapped mode refuses the
+        # probe instead of reporting it as one failed URL among others.
         except (OSError, ValueError, json.JSONDecodeError, RangeUnsupported) as exc:
             reports.append(
                 {

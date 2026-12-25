@@ -212,7 +212,7 @@ def live_state(app_url):
     Outside the try: an air-gap refusal is not a dead app, and keeps its own error."""
     airgap.guard(f"{app_url.rstrip('/')}/api/state")
     try:
-        with urllib.request.urlopen(f"{app_url.rstrip('/')}/api/state", timeout=5) as r:
+        with airgap.open(f"{app_url.rstrip('/')}/api/state", timeout=5) as r:
             return json.loads(r.read())
     except (OSError, ValueError) as e:  # ValueError: no URL, or an answer that is no JSON
         raise SystemExit(f"no coreglass app answers at {app_url} ({getattr(e, 'reason', e)}). Start `coreglass app`, or give "
