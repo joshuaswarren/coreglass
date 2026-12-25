@@ -1281,26 +1281,23 @@ def cuda_resources(text):
     """Key ptxas and SASS data by (name, arch) so one SM never overwrites another's flags."""
     kernels = {}
     cur = None
-    cur_arch = None
+    ptxas_arch = sass_arch = None
     for number, line in enumerate(text.splitlines(), 1):
-        a = _CU_SASS_ARCH.search(line)
-        if a:
-            cur_arch = a.group(1)
-        m = _CU_COMPILING.search(line) or _CU_PROPS.search(line) or _CU_SASS_FN.match(line)
+        if a := _CU_SASS_ARCH.search(line):
+            sass_arch = a.group(1)
+            cur = None  # a new cubin image has not announced its function yet
+            continue
+        # Compiler and disassembler sections carry their own target. A ptxas
+        # properties line (including a device helper) belongs to its active
+        # compilation, not the most recent cubin or same-named function.
+        if m := _CU_COMPILING.search(line):
+            ptxas_arch = m.group(2)
+            cur = (m.group(1), ptxas_arch)
+        elif m := _CU_PROPS.search(line):
+            cur = (m.group(1), ptxas_arch)
+        elif m := _CU_SASS_FN.match(line):
+            cur = (m.group(1), sass_arch)
         if m:
-            name = m.group(1)
-            arch = (m.group(2) if m.re is _CU_COMPILING else None) or cur_arch
-            if arch is None:
-                # "Function properties for X" / SASS headers repeat the name
-                # without an arch: keep the kernel in flight when it is the
-                # same name, else fold onto the most recent same-name kernel —
-                # never a phantom (name, None) row.
-                if cur is not None and cur[0] == name:
-                    continue
-                cur = next((kk for kk in reversed(kernels) if kk[0] == name),
-                           (name, None))
-            else:
-                cur = (name, arch)
             if cur not in kernels:
                 kernels[cur] = {"line": number, "sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
             continue
