@@ -234,14 +234,13 @@ def describe(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Dory 2.0 GDP drift and prefix-salt isolation checks")
-    parser.add_argument("receipt", help="JSON receipt (GDP or salt), or - for stdin")
+    parser.add_argument("receipt", help="JSON receipt (GDP or salt)")
     parser.add_argument("--kind", choices=("gdp", "salt"), required=True,
                         help="which check the receipt carries")
     parser.add_argument("--tolerance", type=float, default=DEFAULT_GDP_TOLERANCE,
                         help="GDP agreement tolerance (default 1e-3)")
     args = parser.parse_args(argv)
-    raw = sys.stdin.read() if args.receipt == "-" else Path(args.receipt).read_text()
-    receipt = json.loads(raw)
+    receipt = json.loads(Path(args.receipt).read_text())
     if args.kind == "gdp":
         report = check_gdp_drift(receipt["single"], receipt["chunked"],
                                  tolerance=args.tolerance)
