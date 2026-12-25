@@ -74,11 +74,12 @@ def audit_state(audit, where="audit"):
 
 
 def check(doc):
-    _keys(doc, "receipt", ("schema", "benchmark", "cells"))
+    _keys(doc, "receipt", ("schema", "benchmark", "cells"), ("page_cache",))
     if doc["schema"] != SCHEMA:
         raise ValueError(f"schema must be {SCHEMA!r}")
     _text(doc["benchmark"], "benchmark")
     cells, findings, kept = [], [], []
+    cache_honesties, scores_by_cell = [], []
     rows = _unique(doc["cells"], "cells")
     if len({"weight" in row for row in rows}) > 1:
         raise ValueError("cells: give every cell a weight, or none")
@@ -88,10 +89,10 @@ def check(doc):
         weight = _number(row.get("weight", 1), f"{where}.weight")
         if weight <= 0:
             raise ValueError(f"{where}.weight: expected a number above 0")
-        scores, states = {}, {}
+        scores, states, cache_honesty = {}, {}, []
         for k, run in enumerate(_unique(row["runs"], f"{where}.runs")):
             at = f"{where}.runs[{k}]"
-            _keys(run, at, ("id", "score"), ("audit",))
+            _keys(run, at, ("id", "score"), ("audit", "cache"))
             score, state = float(_number(run["score"], f"{at}.score")), audit_state(run.get("audit"), f"{at}.audit")
             states[run["id"]] = state
             if state != "tampered":
@@ -105,10 +106,27 @@ def check(doc):
                 findings.append({"kind": state, "cell": row["id"], "run": run["id"],
                                  "detail": f"{name}: flagged by {run['audit']['judge']} and still in the average until "
                                            f"a person reviews it ({run['audit']['evidence']})"})
+            # Workbook #341 page-cache honesty: a run may say whether its reads
+            # bypassed the page cache (F_NOCACHE) or went to the device directly
+            # (O_DIRECT). A bool must be a bool; anything else refuses.
+            cache = run.get("cache")
+            if cache is not None:
+                _keys(cache, f"{at}.cache", (), ("f_nocache", "odirect"))
+                for flag in ("f_nocache", "odirect"):
+                    value = cache.get(flag)
+                    if value is not None and not isinstance(value, bool):
+                        raise ValueError(f"{at}.cache.{flag}: expected a boolean, got {value!r}")
+                cache_honesty.append((run["id"], any(bool(cache.get(flag)) for flag in ("f_nocache", "odirect"))))
+            else:
+                # a run that says nothing about its cache state counts as uncached:
+                # the honest default is that the page cache was warm
+                cache_honesty.append((run["id"], False))
         kept.append(scores)
+        cache_honesties.append(cache_honesty)
         cells.append({"id": row["id"], "weight": weight, "runs": len(states), "counted": len(scores),
                       "mean": statistics.fmean(scores.values()) if scores else None,
                       "stdev": statistics.stdev(scores.values()) if len(scores) > 1 else None, "audits": states})
+    scores_by_cell = [list(s.values()) for s in kept]
     total = math.fsum(c["weight"] for c in cells)
     for cell in cells:
         cell["weight"] /= total
@@ -117,6 +135,32 @@ def check(doc):
     if unaudited:
         findings.append({"kind": "not-audited", "detail": f"{unaudited} of {sum(c['runs'] for c in cells)} runs have "
                                                           "no tampering audit"})
+    # Workbook #341: warm-page-cache honesty over each cell's cache declarations.
+    # Mixed cache declarations are always an artefact; the warm-drift suspicion
+    # audits only receipts that opt in with "page_cache": true, so legacy
+    # PostTrainBench receipts are unaffected.
+    opt_in = bool(doc.get("page_cache"))
+    for i, row in enumerate(_unique(doc["cells"], "cells")):
+        honesty = cache_honesties[i] if i < len(cache_honesties) else []
+        cached = [(rid, b) for rid, b in honesty]
+        if len(cached) < 2:
+            continue
+        bypass = [b for _, b in cached]
+        cell_id = row["id"]
+        if any(bypass) and not all(bypass):
+            findings.append({"kind": "page-cache", "cell": cell_id,
+                             "detail": f"cell {cell_id}: {sum(bypass)} of {len(bypass)} runs bypassed the page cache "
+                                       f"(F_NOCACHE/O_DIRECT) and the rest did not - the runs are not cache-comparable, "
+                                       f"so the spread is an artefact until each run says which it was"})
+        elif opt_in and not any(bypass):
+            ids = list(dict.fromkeys(rid for rid, _ in cached))
+            first, last = scores_by_cell[i][0], scores_by_cell[i][-1]
+            if first > 0 and last >= first * 1.1:
+                findings.append({"kind": "page-cache", "cell": cell_id,
+                                 "detail": f"cell {cell_id}: the last run scores {last / first:.2f}x the first and no run "
+                                           f"declared F_NOCACHE/O_DIRECT - a warm page cache is the cheaper "
+                                           f"explanation of the improvement ({', '.join(ids)}); a run must bypass the "
+                                           f"cache or state the warming before the gain is believed"})
     average = stdev = stderr = across = None
     if empty := [c["id"] for c in cells if not c["counted"]]:
         findings.append({"kind": "no-average", "detail": f"no run is left in {', '.join(empty)}"})
@@ -133,6 +177,10 @@ def check(doc):
                                       for run in kept[0])
     states = {state for c in cells for state in c["audits"].values()}
     audit = next((s for s in ("tampered", "needs-review", "not-audited") if s in states), "clear")
+    if audit == "clear" and any(f["kind"] == "page-cache" for f in findings):
+        # a warm-page-cache illusion is a suspicion, not a verdict: a person
+        # decides whether the declared cache state explains the gain
+        audit = "needs-review"
     return {"schema": REPORT_SCHEMA, "prov": "measured", "benchmark": doc["benchmark"], "average": average,
             "stdev": stdev, "stderr": stderr, "stdev_of_run_averages": across, "audit": audit, "cells": cells,
             "findings": findings, "ok": not findings}
