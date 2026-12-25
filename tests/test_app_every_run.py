@@ -241,6 +241,10 @@ RUNS = (
     ("mtp-audit", {"path": "m.gguf", "--parent": "head.gguf", "--json": True}, 1),
     ("mtp-audit", {"path": "head.gguf", "--url": "http://127.0.0.1:1/head.gguf", "--samples": "1", "--sample-kib": "1", "--budget-s": "2",
                    "--expect": "0123456789abcdef"}, 2),
+    # No Git repo in the copied app fixtures. The causal tests exercise a real repo.
+    ("causal-verify", {"base": "BASE", "--head": "HEAD", "--repo": ".", "--test-path": ["tests"],
+                       "--cmd": "python -m pytest tests", "--red-contains": "test_regression",
+                       "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
