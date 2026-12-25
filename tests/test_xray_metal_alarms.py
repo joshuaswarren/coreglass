@@ -157,6 +157,22 @@ class DiffAlarms(unittest.TestCase):
         self.assertIsNotNone(worst)  # a 0 -> 2928 B spill move is an infinite-percent trip
         self.assertEqual(worst[1]["label"], "register spill")
 
+    def test_a_whole_number_beyond_float_range_diffs_without_overflow(self):
+        # w71: a JSON receipt can carry code_size_bytes = 10**400. The exact
+        # int survives ingest and the byte delta stays exact; only the
+        # percentage is unrepresentable as a float, so it is withheld and the
+        # row names why - the whole report must not stop with OverflowError
+        # in the delta_pct arithmetic.
+        big = dict(CLEAN, code_size_bytes=10 ** 400)
+        d = self.diff(receipt(**CLEAN), receipt(**big))
+        code_rows = [r for r in d["deltas"] if r["label"] == "shader code size"]
+        self.assertTrue(code_rows)
+        row = code_rows[0]
+        self.assertEqual(row["after"], 10 ** 400)
+        self.assertIsNone(row["delta_pct"])
+        self.assertIn("beyond float range", row["note"])
+        self.assertNotIn("code_size_cliff", alarm_kinds(d))
+
     def test_pso_cap_drop_is_a_named_register_spill_alarm(self):
         d = self.diff(receipt(**CLEAN), receipt(**{**CLEAN, "pso_threads": 512}))
         self.assertEqual(alarm_kinds(d), ["register_spill"])
