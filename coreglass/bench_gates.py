@@ -196,16 +196,21 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
     same weights. Fails closed: a receipt with no `weight_buffer_rotation`
     declaration is a hot-cache illusion risk, never a clean pass. The
     declaration is one object or a non-empty list of them (one per swept
-    kernel, quench `tuning.c` style), at the top level or once per entry of
-    `runs`/`benchmarks`. `slc_bytes` is required in each block: the gate
-    cannot prove a rotation defeats an SLC whose size was never declared."""
+    kernel, quench `tuning.c` style). Give one receipt, an array of
+    receipts, or exactly one of `runs` and `benchmarks` containing an
+    array of receipts. Every receipt in an array needs its own declaration.
+    `slc_bytes` is required in each block: the gate cannot prove a rotation
+    defeats an SLC whose size was never declared."""
     reasons: list[str] = []
     if isinstance(doc, list):
         docs = doc
-    elif isinstance(doc, dict) and isinstance(doc.get("runs"), list):
-        docs = doc["runs"]
-    elif isinstance(doc, dict) and isinstance(doc.get("benchmarks"), list):
-        docs = doc["benchmarks"]
+    elif isinstance(doc, dict) and ("runs" in doc or "benchmarks" in doc):
+        if "runs" in doc and "benchmarks" in doc:
+            return False, ["receipt: use either runs or benchmarks, not both"]
+        key = "runs" if "runs" in doc else "benchmarks"
+        docs = doc[key]
+        if not isinstance(docs, list):
+            return False, [f"receipt.{key} must be an array of receipts"]
     else:
         docs = [doc]
     if not docs:
