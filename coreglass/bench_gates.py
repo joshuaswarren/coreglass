@@ -213,18 +213,55 @@ def slc_rotation_gate(doc) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
-_CU_LOCAL = re.compile(r"^\s*LOCAL\s*:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
+_CU_RESOURCE_ROW = re.compile(
+    r"^\s*(?:REG|STACK|SHARED|LOCAL|CONSTANT\[[0-9]+\]|TEXTURE|SURFACE|SAMPLER)\s*:", re.I)
+_CU_RESOURCE_FUNCTION = re.compile(r"^\s*Function\s+(\S+)\s*:\s*$", re.I)
+_CU_SECTION = re.compile(r"^\s*(?:Fatbin\b|arch\s*=|Function\s*:|ptxas\b|Resource usage:)", re.I)
+_CU_LOCAL = re.compile(r"(?<!\S)LOCAL[ \t]*:[ \t]*([^ \t]*)", re.I)
 
 
-def cuobjdump_local_zero_gate(text: str) -> tuple[bool, list[str]]:
-    """cuobjdump --dump-resource-usage: every LOCAL slot must be 0 (no local-memory spill)."""
-    locals_ = [int(m.group(1)) for m in _CU_LOCAL.finditer(text)]
-    if not locals_:
-        return True, []
-    bad = [n for n in locals_ if n != 0]
-    if not bad:
-        return True, []
-    return False, [f"cuobjdump LOCAL != 0 on {len(bad)} function(s) (values include {sorted(set(bad))[:5]})"]
+def cuobjdump_local_zero_gate(text: str) -> tuple[bool | None, list[str]]:
+    """Check LOCAL in packed or wrapped cuobjdump resource rows.
+
+    True requires zero in every observed resource block; False means a
+    nonzero, malformed, or omitted value in a named block. None means this
+    input carries no applicable local-memory evidence (e.g. SASS only).
+    """
+    reasons = []
+    scope = None
+    named_blocks = {}
+    nonzero = set()
+    bad_blocks = set()
+    observed = False
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if match := _CU_RESOURCE_FUNCTION.match(line):
+            scope = (line_no, match[1])
+            continue
+        if _CU_SECTION.match(line):
+            scope = None
+        if not _CU_RESOURCE_ROW.match(line):
+            continue
+        if scope is not None:
+            named_blocks.setdefault(scope, False)
+        for match in _CU_LOCAL.finditer(line):
+            observed = True
+            if scope is not None:
+                named_blocks[scope] = True
+            token = match[1]
+            digits = token.lstrip("0") or "0"
+            if not token.isascii() or not token.isdecimal() or len(digits) > 20 or int(digits) >= 2**64:
+                reasons.append(f"cuobjdump line {line_no}: invalid LOCAL count {token[:40]!r}")
+                continue
+            if value := int(digits):
+                nonzero.add(value)
+                bad_blocks.add(scope if scope is not None else (line_no, None))
+    for (_, name), has_local in named_blocks.items():
+        if not has_local:
+            reasons.append(f"cuobjdump {name}: missing LOCAL count")
+    if nonzero:
+        reasons.append(f"cuobjdump LOCAL != 0 on {len(bad_blocks)} function(s) "
+                       f"(values include {sorted(nonzero)[:5]})")
+    return (False if reasons else True if observed else None), reasons
 
 
 # Workbook #248 clean-room transfer — Author-Model: Devin (SWE-2 High).
