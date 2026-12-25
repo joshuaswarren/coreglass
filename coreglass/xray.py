@@ -5643,7 +5643,13 @@ def _parse(path):
         except json.JSONDecodeError:
             d = None
         if d is not None:
-            d = _scrub_huge(d)
+            # a cuda-xray profile or metal-analyze row renders a whole number
+            # past the float range as its digits, so those parsers must see the
+            # receipt's own value: a scrubbed None would claim the counter was
+            # never captured
+            if not (isinstance(d, dict)
+                    and _detect_json(d) in ("cuda-profile", "metal-analyze")):
+                d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
         if isinstance(d, dict):
