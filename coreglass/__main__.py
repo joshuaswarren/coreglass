@@ -760,7 +760,12 @@ def _causal_parser(sub):
     cv.add_argument("--cmd", metavar="COMMAND",
                     help="same targeted test command for both worktrees, quoted, no implicit shell")
     cv.add_argument("--red-contains", metavar="TEXT",
-                    help="literal marker of the expected regression failure in the last 32 KiB of test output")
+                    help="literal marker of the expected regression failure in the last 32 KiB of test output; pytest "
+                         "echoes the failing source line, so prefer a marker only the exception prints, e.g. start "
+                         "it with 'AssertionError: ', over text copied from the assert in the test")
+    cv.add_argument("--green-contains", metavar="TEXT",
+                    help="literal proof that the run on HEAD executed the test and passed (e.g. pytest's \"1 passed\") "
+                         "in the last 32 KiB of test output; exit 0 alone is also what a skipped test prints")
     cv.add_argument("--red-exit-code", type=_positive_int, default=1, metavar="N",
                     help="expected normal RED exit status, 1–125 (default %(default)s; Cargo typically uses 101)")
     cv.add_argument("--timeout", type=_positive_float, default=causal_verify.DEFAULT_TIMEOUT, metavar="SECONDS",
@@ -769,7 +774,8 @@ def _causal_parser(sub):
     cv.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     cv.set_defaults(fn=lambda a: _emit_report(a, cv, lambda: causal_verify.verify(
         a.repo, a.base, a.head, test_paths=a.test_path, command=a.cmd, red_contains=a.red_contains,
-        red_exit_code=a.red_exit_code, timeout=a.timeout), causal_verify.describe))
+        green_contains=a.green_contains, red_exit_code=a.red_exit_code, timeout=a.timeout),
+        causal_verify.describe))
 
 
 def _race_parsers(sub):

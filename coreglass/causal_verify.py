@@ -21,7 +21,11 @@ DEFAULT_TIMEOUT = 120.0
 _OUTPUT_LIMIT = 32_768
 _MODES = {"exempt": 0, "advisory": 1, "strict": 2}
 _TRAILER_KEYS = {"causal-mode", "causal-justification"}
-_CAUSAL_LINE = re.compile(r"^[ \t]*causal[-_ \t]*(?:mode|justification)(?![\w-])", re.I)
+# Hyphenated keys are reserved. Spaced variants count only with a separator,
+# so prose starting with "Causal mode ..." is not mistaken for a trailer.
+_CAUSAL_LINE = re.compile(
+    r"^[ \t]*causal(?:-(?:mode|justification)(?![\w-])|[_ \t]+(?:mode|justification)[ \t]*[:=])", re.I,
+)
 
 
 def _git(cwd, *args, data=None, allowed=(0,)):
@@ -151,12 +155,17 @@ def _run(path, argv, timeout, phase):
 
 
 def verify(repo, base, head="HEAD", *, test_paths=(), command=None, red_contains=None,
-           red_exit_code=1, timeout=DEFAULT_TIMEOUT):
+           green_contains=None, red_exit_code=1, timeout=DEFAULT_TIMEOUT):
     """Run a caller-specified command on detached BASE+test_diff, then detached HEAD.
 
     A RED needs both the chosen normal exit code and a literal failure marker
     emitted by the targeted test. Use a marker specific to that regression,
-    not boilerplate that compilation or setup errors also print.
+    not boilerplate that compilation or setup errors also print; pytest echoes
+    the failing source line, so text copied from the assert itself can match
+    that echo without a real exception.
+
+    A GREEN needs exit 0 plus a literal success marker proving the test ran:
+    a skipped test also exits 0.
     """
     root = _git(repo, "rev-parse", "--show-toplevel").stdout
     repo = Path(os.fsdecode(root.removesuffix(b"\n")))
@@ -172,8 +181,10 @@ def verify(repo, base, head="HEAD", *, test_paths=(), command=None, red_contains
     if mode == "exempt":
         return result
 
-    if not test_paths or not command or not red_contains or not red_contains.strip():
-        raise ValueError("--test-path, --cmd and a nonblank --red-contains are required outside exempt mode")
+    if not test_paths or not command or not red_contains or not red_contains.strip() \
+            or not green_contains or not green_contains.strip():
+        raise ValueError("--test-path, --cmd and nonblank --red-contains and --green-contains "
+                         "are required outside exempt mode")
     argv = shlex.split(command)
     if not argv or any("\0" in arg for arg in argv):
         raise ValueError("--cmd must be a nonempty executable and its arguments")
@@ -207,6 +218,8 @@ def verify(repo, base, head="HEAD", *, test_paths=(), command=None, red_contains
             findings.append("BASE+test_diff did not produce the expected failure exit code and marker")
         if green["exit_code"] != 0:
             findings.append(f"HEAD failed (exit {green['exit_code']}): no GREEN")
+        elif green_contains not in green["output"]:
+            findings.append("HEAD exited 0 without the green success marker: a skipped test is not a verified fix")
     result["status"] = "failed" if findings else "verified"
     result["ok"] = not findings or mode == "advisory"
     return result

@@ -11,6 +11,7 @@ from coreglass import app_tools, causal_verify
 from coreglass.__main__ import build_parser
 
 MARKER = "planted fault: expected saturation at zero"
+SUCCESS = "clamp holds zero: saturation proved by a run"
 REGRESSION = f"""\
 from pathlib import Path
 from runpy import run_path
@@ -21,6 +22,23 @@ Path('test-run-output').write_text('generated')
 if run_path('clamp.py')['clamp'](-3) != 0:
     print({MARKER!r})
     raise SystemExit(1)
+print({SUCCESS!r})
+"""
+# A real unittest skip on HEAD: exit 0 with a skip count and no runtime marker.
+SKIPPED_REGRESSION = f"""\
+import unittest
+from pathlib import Path
+from runpy import run_path
+
+class Regression(unittest.TestCase):
+    @unittest.skipIf(Path('skip-flag').exists(), 'the fix commit also skips this regression on HEAD')
+    def test_clamp(self):
+        if run_path('clamp.py')['clamp'](-3) != 0:
+            print({MARKER!r})
+            self.fail('clamp did not saturate at zero')
+        print({SUCCESS!r})
+
+unittest.main()
 """
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,13 +81,13 @@ class CausalVerification(unittest.TestCase):
 
     def gate(self, **kwargs):
         options = {"test_paths": ["tests"], "command": shlex.join([sys.executable, "tests/check file.py"]),
-                   "red_contains": MARKER, "timeout": 5}
+                   "red_contains": MARKER, "green_contains": SUCCESS, "timeout": 5}
         return causal_verify.verify(self.repo, self.base, **(options | kwargs))
 
     def cli(self, **overrides):
         values = {"base": self.base, "--repo": str(self.repo), "--test-path": ["tests/check file.py"],
                   "--cmd": shlex.join([sys.executable, "tests/check file.py"]), "--red-contains": MARKER,
-                  "--timeout": "5", "--json": True} | overrides
+                  "--green-contains": SUCCESS, "--timeout": "5", "--json": True} | overrides
         argv = app_tools.argv(build_parser(), "causal-verify", values)
         return subprocess.run([sys.executable, "-m", "coreglass", *argv], cwd=ROOT,
                               text=True, capture_output=True, timeout=15)
@@ -123,6 +141,39 @@ class CausalVerification(unittest.TestCase):
         self.assertTrue(self.gate(red_exit_code=101)["ok"])
         self.assertFalse(self.gate(red_exit_code=101, red_contains="some other test")["ok"])
 
+    def test_exit_zero_skip_on_head_is_not_a_verified_fix(self):
+        self.write("clamp.py", "def clamp(x):\n    return max(0, x)\n")
+        self.write("tests/check file.py", SKIPPED_REGRESSION)
+        self.write("skip-flag", "a file the fix commit adds outside the selected test paths")
+        self.commit("Repair clamp but skip its regression on HEAD")
+        result = self.gate(green_contains=SUCCESS)
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["red"]["exit_code"], result["green"]["exit_code"]), (1, 0))
+        self.assertIn("skipped=1", result["green"]["output"])
+        self.assertIn("without the green success marker", result["findings"][0])
+
+    def test_a_markerless_head_pass_is_also_not_verified(self):
+        self.candidate()
+        result = self.gate(green_contains="1 passed")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["green"]["exit_code"], 0)
+        self.assertIn("without the green success marker", result["findings"][0])
+
+    def test_blank_markers_are_refused_before_any_run(self):
+        self.candidate()
+        for key in ("red_contains", "green_contains"):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, "--green-contains"):
+                    self.gate(**{key: "   "})
+        self.assert_only_original_worktree()
+
+    def test_prose_starting_with_causal_mode_is_not_a_trailer(self):
+        self.candidate(message="Repair clamp\n\nCausal mode and its trailers are described in the README, "
+                               "with a Causal-Justification example.")
+        proc = self.cli()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "verified")
+
     def test_strict_then_exempt_downgrade_fails_before_running(self):
         self.commit("Declare strict\n\nCausal-Mode: strict")
         self.commit("Ordinary intervening commit")
@@ -135,6 +186,7 @@ class CausalVerification(unittest.TestCase):
     def test_malformed_unrecognized_and_unjustified_trailers_fail_closed(self):
         for text, diagnostic in (
             ("Subject\n\nCausal-Mode = exempt", "malformed causal trailer"),
+            ("Subject\n\nCausal-Mode exempt", "malformed causal trailer"),
             ("Subject\n\nCausal-Mode: strict\n\nnot a final trailer", "misplaced causal trailer"),
             ("Subject\n\nCausal-Mode: bogus", "unknown Causal-Mode"),
             ("Subject\n\nCausal-Mode: strict\nCausal-Mode: advisory", "duplicate causal-mode"),

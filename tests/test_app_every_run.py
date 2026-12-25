@@ -244,7 +244,7 @@ RUNS = (
     # No Git repo in the copied app fixtures. The causal tests exercise a real repo.
     ("causal-verify", {"base": "BASE", "--head": "HEAD", "--repo": ".", "--test-path": ["tests"],
                        "--cmd": "python -m pytest tests", "--red-contains": "test_regression",
-                       "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
+                       "--green-contains": "1 passed", "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
