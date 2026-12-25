@@ -75,6 +75,15 @@ class VulkanTrace(unittest.TestCase):
         self.assertEqual(rec["timeline"], [])
         self.assertIn("the trace holds no timed spans", rec["flags"])
 
+    def test_a_span_with_a_non_numeric_timestamp_skips_not_sinks(self):
+        # one malformed span used to raise int() and forfeit the whole receipt
+        spans = VULKAN_TRACE["spans"] + [{"track": "gpu", "name": "lost", "ts_ns": "never", "dur_ns": 100},
+                                       {"track": "gpu", "name": "also lost", "ts_ns": 5, "dur_ns": [1]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "vk.json", {**VULKAN_TRACE, "spans": spans}))
+        tracks = {t["track"]: t for t in rec["timeline"]}
+        self.assertEqual(tracks["gpu"]["spans"], 3)  # the well-formed gpu spans still landed
+
 
 class VulkanCompileStats(unittest.TestCase):
     def test_compile_rows_cache_share_and_attribution(self):
@@ -99,6 +108,13 @@ class VulkanCompileStats(unittest.TestCase):
             rec = xray.parse(write(tmp, "vkc.json", {**VULKAN_COMPILE, "pipelines": []}))
         self.assertEqual(rec["compile"], [])
         self.assertIn("no pipeline rows in the receipt", rec["flags"])
+
+    def test_a_non_numeric_compile_ms_reads_as_zero_not_a_crash(self):
+        rows = VULKAN_COMPILE["pipelines"] + [{"stage": "compute", "module": "bad", "compile_ms": "soon"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "vkc.json", {**VULKAN_COMPILE, "pipelines": rows}))
+        self.assertEqual(rec["meta"]["pipelines"], 5)
+        self.assertEqual(rec["meta"]["total_compile_ms"], 47.2)  # the stray row adds nothing
 
 
 class UnifiedDispatch(unittest.TestCase):
