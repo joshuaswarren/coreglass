@@ -135,6 +135,19 @@ class MeasuredOnM1(unittest.TestCase):
     def test_a_0_without_overflow_on_both_sides_stays_unexplained(self):
         self.assertEqual(kinds(abp.check(receipt(case([2048, 1], [1, 1], [(20, 0), (4, 2048)])))), ["unexplained"])
 
+    def test_two_runs_of_one_k_order_differ_even_when_it_is_not_the_first(self):
+        """At a B where the K order may move the sum, two runs of another order that disagree are still a repeat."""
+        lhs, rhs = [2048, -2048, 1024, -1024, 1.0], [1, 1, 1, 1, 2.0 ** -11]
+        runs = [(20, INF), (16, 2.0 ** -11), (4, 0.0),
+                {"b": 20, "order": "big first", "out": INF},
+                {"b": 20, "order": "small first", "out": 2.0 ** -11},
+                {"b": 16, "order": "small first", "out": 2.0 ** -11},
+                {"b": 4, "order": "small first", "out": 0.0},
+                {"b": 20, "order": "small first", "out": -INF}]
+        report = abp.check(receipt(case(lhs, rhs, runs)))
+        self.assertEqual([(f["kind"], f.get("b")) for f in report["findings"]], [("repeat", 20)])
+        self.assertIn("two runs of the K order small first differ", report["findings"][0]["detail"])
+
     def test_the_error_of_the_matmul_against_double_precision(self):
         report = abp.check(self.doc, use=16, max_error=3e-4)
         self.assertNotIn("error", kinds(report))

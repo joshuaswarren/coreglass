@@ -825,6 +825,40 @@ class Exl3(unittest.TestCase):
         # with config.json alone a side model at 3 bits cannot be told apart, and 3 is one of the labels
         self.assertEqual((unlisted["findings"], unlisted["exl3"]["tensors_labelled"]), ([], None))
 
+    def test_a_side_model_labelled_without_bits_still_compares_the_mean_with_its_one_rate(self):
+        with TemporaryDirectory() as tmp:
+            side = exl3_model(Path(tmp) / "side", {key: (*shape, 2) for key, shape in LAYERS.items()},
+                              relabel=exl3_layers(4), mtp_bits=4)
+            (side / "quantization_config.json").unlink()  # config.json alone, and it names no `bits`
+            report = ra.inspect(side)
+        self.assertFalse(report["ok"])
+        self.assertEqual([f["kind"] for f in report["findings"]], ["bits-not-as-labelled"])
+        self.assertEqual([f["detail"] for f in report["findings"]],
+                         ["the trellises hold 2.00 bits per weight without the output layer, and the label says 4"])
+        self.assertEqual((report["exl3"]["bits_mean"], report["exl3"]["bits_label"]), (2.0, None))
+
+    def test_a_tensor_storage_in_config_json_alone_still_compares_each_tensor(self):
+        with TemporaryDirectory() as tmp:
+            side = exl3_model(Path(tmp) / "side",
+                              {"model.layers.0.self_attn.q_proj": (64, 128, 4),
+                               "model.layers.0.mlp.down_proj": (192, 64, 3)},
+                              relabel={"model.layers.0.self_attn.q_proj": (64, 128, 4),
+                                       "model.layers.0.mlp.down_proj": (192, 64, 4)},
+                              bits=3.4)  # the mean of 4 and 3, so only the per-tensor row can catch the lie
+            embedded = json.loads((side / "quantization_config.json").read_text())
+            (side / "config.json").write_text(json.dumps({"quantization_config": embedded}))
+            (side / "quantization_config.json").unlink()
+            report = ra.inspect(side)
+            (side / "config.json").write_text(json.dumps({"quantization_config": [embedded]}))
+            with self.assertRaisesRegex(ValueError, "config.json: quantization_config: expected an object"):
+                ra.inspect(side)
+        self.assertFalse(report["ok"])
+        self.assertEqual([f["kind"] for f in report["findings"]], ["bits-not-as-labelled"])
+        self.assertEqual([f["detail"] for f in report["findings"]],
+                         ["model.layers.0.mlp.down_proj: the trellis holds 3 bits per weight, and config.json says 4"])
+        self.assertEqual(report["exl3"]["tensors_labelled"], 2)
+        self.assertEqual((report["exl3"]["bits_mean"], report["exl3"]["bits_label"]), (3.4, 3.4))
+
     def test_a_tensor_that_lost_its_trellis_is_caught_and_a_trellis_with_no_label_is_counted(self):
         with TemporaryDirectory() as tmp:
             layers = exl3_layers(4)

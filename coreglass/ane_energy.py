@@ -157,14 +157,18 @@ def _engine(rows, patterns, seconds):
             break
     else:
         return {"joules": None, "watts": None, "step_joules": None, "channels": []}
+    # A summary can be duplicated in another unit. Prefer its finest resolution, independent of row order.
+    units = {}
     for name, unit, _ in found:
         if unit not in UNITS:
             raise ValueError(f"channel {name}: unknown unit {unit!r}, expected {', '.join(UNITS)}")
-    joules = sum(change * UNITS[unit] for _, unit, change in found)
+        units[name] = min(units.get(name, UNITS[unit]), UNITS[unit])
+    kept = [row for row in found if UNITS[row[1]] == units[row[0]]]
+    joules = sum(change * UNITS[unit] for _, unit, change in kept)
     if not math.isfinite(joules / seconds):
-        raise ValueError(f"seconds: {seconds:g} is too short to give the power of {found[0][0]}")
-    return {"joules": joules, "watts": joules / seconds, "step_joules": max(UNITS[unit] for _, unit, _ in found),
-            "channels": [{"name": name, "joules": change * UNITS[unit]} for name, unit, change in found]}
+        raise ValueError(f"seconds: {seconds:g} is too short to give the power of {kept[0][0]}")
+    return {"joules": joules, "watts": joules / seconds, "step_joules": max(UNITS[unit] for _, unit, _ in kept),
+            "channels": [{"name": name, "joules": change * UNITS[unit]} for name, unit, change in kept]}
 
 
 def check(doc, *, expect_ane=False):

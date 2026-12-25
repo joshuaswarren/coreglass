@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from .bench_receipt import _keys, _text, _unique
@@ -71,14 +72,16 @@ def sweep(row, where):
     if long["q_len"] <= short["q_len"] or long["q_len"] * short["k_len"] != short["q_len"] * long["k_len"]:
         raise ValueError(f"{where}: the long run must have more queries than the short run, and keys that grew by "
                          "the same ratio")
-    ratio = long["q_len"] / short["q_len"]
+    # Keep byte comparisons exact; a rounded ratio of 1 erases the contribution
+    # of a score matrix when distinct lengths are close.
+    ratio = Fraction(long["q_len"], short["q_len"])
     score = cell * long["q_len"] * long["k_len"]
     per_matrix = score * (1 - 1 / ratio)
     excess = long["peak_bytes"] - short["peak_bytes"] * ratio
     verdict = ("score-matrix" if excess >= per_matrix / 2
                else "too-short" if short["peak_bytes"] * (ratio - 1) > per_matrix / 2 else "linear")
-    return {"id": row["id"], "short": short, "long": long, "ratio": ratio, "score_bytes": score,
-            "excess_bytes": excess, "matrices": excess / per_matrix, "verdict": verdict}
+    return {"id": row["id"], "short": short, "long": long, "ratio": float(ratio), "score_bytes": score,
+            "excess_bytes": float(excess), "matrices": float(excess / per_matrix), "verdict": verdict}
 
 
 def _lengths(run):
@@ -107,9 +110,10 @@ def differ(ref, got, tol):
         change = abs(b - a)
         if math.isfinite(change):
             worst = max(worst, change)
-        if not change <= limit:
-            outside += 1
-            first = i if first is None else first
+            if change <= limit:
+                continue
+        outside += 1
+        first = i if first is None else first
     return first, outside, worst
 
 

@@ -263,7 +263,8 @@ class _Remote:
         return left
 
     def get(self, url, start, end):
-        """Bytes start to end of the file, both included, or fewer when the file ends before."""
+        """Bytes start to end of the file, both included, or fewer when the file ends before. A read that brings fewer
+        than the bytes that its range advertises, or that says the file changed between reads, is refused."""
         file = self.files.get(url, {})
         request = urllib.request.Request(file.get("served_from", url),
                                          headers={"Range": f"bytes={start}-{end}", "User-Agent": "coreglass mtp-audit"})
@@ -279,21 +280,36 @@ class _Remote:
                 if not span or int(span[1]) != start or not start <= int(span[2]) <= end:
                     raise ValueError(f"{name}: the server answered with the range {response.headers.get('Content-Range')!r}, "
                                      f"not with bytes {start}-{end}")
-                want, chunks = int(span[2]) - start + 1, []
-                while want:
+                last, size = int(span[2]), None if span[3] == "*" else int(span[3])
+                if size is not None and last >= size:
+                    raise ValueError(f"{name}: the range ends at byte {last}, past the end of a {size}-byte file")
+                want, chunks, got = last - start + 1, [], 0
+                while got < want:
                     self._left()
-                    chunk = response.read(min(want, _CHUNK))
+                    chunk = response.read(min(want - got, _CHUNK))
                     if not chunk:
                         break
                     chunks.append(chunk)
-                    want -= len(chunk)
+                    got += len(chunk)
                     with self.lock:
                         self.bytes += len(chunk)
+                if got < want:
+                    raise ValueError(f"{name}: the server sent {got} of the {want} bytes of the range bytes {start}-{last}")
+                fresh = {"served_from": getattr(response, "url", None) or url, "size": size,
+                         "etag": response.headers.get("ETag"), "last_modified": response.headers.get("Last-Modified")}
                 with self.lock:
+                    previous = self.files.get(url, {})
+                    for key in ("size", "etag", "last_modified"):
+                        known = previous.get(key)
+                        if fresh[key] is None:
+                            fresh[key] = known  # a reply without a validator cannot erase an earlier one
+                        elif known is not None and known != fresh[key]:
+                            raise ValueError(f"{name}: the file changed while it was read ({key} was {known!r}, "
+                                             f"then {fresh[key]!r})")
+                    if size is None and fresh["size"] is not None and last >= fresh["size"]:
+                        raise ValueError(f"{name}: the range ends at byte {last}, past the end of a {fresh['size']}-byte file")
                     # A redirect to a storage server is followed once: later ranges go straight there.
-                    self.files[url] = {"served_from": getattr(response, "url", None) or url,
-                                       "size": int(span[3]) if span[3] != "*" else None,
-                                       "etag": response.headers.get("ETag"), "last_modified": response.headers.get("Last-Modified")}
+                    self.files[url] = fresh
                 return b"".join(chunks)
         except urllib.error.HTTPError as exc:
             raise ValueError(f"{name}: the server answered {exc.code} {exc.reason}") from None
@@ -629,9 +645,9 @@ def _lint(command, model, head):
                          "MTP head and the command names no draft file (-md)"})
     no_gpu = next((f"{last[kind][0]} {none}" for kind, none in (("gpu-layers", "0"), ("device", "none"))
                    if kind in last and last[kind][1].strip() == none), None)
-    if drafts_with == "head" and on_cpu and no_gpu:
-        notes.append(f"{no_gpu} keeps every tensor on the CPU, so the overrides move nothing: the head "
-                     "drafts from system memory like the rest")
+    if drafts_with == "head" and no_gpu:
+        notes.append(f"{no_gpu} keeps every tensor on the CPU{', so the overrides move nothing' if on_cpu else ''}: "
+                     "the head drafts from system memory like the rest")
     elif drafts_with == "head" and on_cpu:
         by = list(dict.fromkeys(row["from"] for row in on_cpu))
         moe = [option for option in by if "moe" in option.lower()]

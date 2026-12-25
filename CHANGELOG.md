@@ -253,6 +253,19 @@
   mean in both arms (10.1 and 16.6 against 12.7 and 14.0) was `reversed`, "trails
   it by 0.0". The means were summed in binary floating point, where 20.1 + 22.9 is
   42.99999999999999. They are worked out on the scores as they are written now.
+- `ane-energy` uses the finest-resolution reading when IOReport lists a summary
+  channel in two units, instead of adding both to the engine's energy.
+- `ane-binary-point` checks repeatability within every K order, even when an
+  overflow could legitimately make different orders produce different sums.
+- `attn-grad` uses exact length ratios to classify peak-memory growth and
+  rejects non-finite gradient differences even if the tolerance scale overflows.
+- `mtp-audit` refuses incomplete Range responses and inconsistent remote file
+  metadata across reads. Its server lint also explains CPU-only drafting when
+  no tensor override is involved.
+- `requant-audit` reads per-tensor EXL3 labels embedded in `config.json` and
+  checks the mean against the applicable rate even if no main-model rate is given.
+- A replaced live or replay session can no longer put the app back in idle or
+  post its failure to the new session.
 - The **Receipt types** screen of the app named `guard recompiles --json`,
   `guard ptx --json`, `guard iso --json` and `guard quant-manifest --json` as what
   makes four receipts. `--json` prints the verdict of a guard, and X-Ray refuses

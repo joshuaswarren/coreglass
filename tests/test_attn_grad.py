@@ -206,6 +206,14 @@ class Sweep(unittest.TestCase):
         self.assertEqual(seen, {(0, "linear"), (0, "too-short"), (1, "score-matrix"), (1, "too-short"),
                                 (3, "score-matrix"), (3, "too-short")})
 
+    def test_distinct_large_lengths_do_not_round_to_a_zero_growth_interval(self):
+        short, long = 2 ** 53, 2 ** 53 + 1
+        row = {"id": "adjacent", "batch": 1, "heads": 1, "itemsize": 1,
+               "short": {"q_len": short, "k_len": short, "peak_bytes": short},
+               "long": {"q_len": long, "k_len": long, "peak_bytes": long}}
+        result = ag.sweep(row, "s")
+        self.assertEqual((result["verdict"], result["excess_bytes"], result["matrices"]), ("linear", 0, 0))
+
     def test_queries_and_keys_may_differ_when_they_grow_together(self):
         row = {**SWEEP, "short": {"q_len": 1024, "k_len": 4096, "peak_bytes": 50 * 2 ** 20},
                "long": {"q_len": 4096, "k_len": 16384, "peak_bytes": 200 * 2 ** 20}}
@@ -264,6 +272,14 @@ class Slices(unittest.TestCase):
                            ([float("nan"), 2.0], [float("nan"), 2.0])):
             with self.subTest(view=view):
                 report = ag.check(receipt([SWEEP], [{**SLICE, "grads": grad(copy, view)}]), tol=1e9)
+                self.assertEqual(kinds(report), ["slice-mismatch"])
+                json.dumps(report, allow_nan=False)
+
+    def test_a_nonfinite_gradient_still_fails_when_the_tolerance_scale_overflows(self):
+        for view in (float("inf"), -1e308):
+            with self.subTest(view=view):
+                doc = receipt([SWEEP], [{**SLICE, "grads": grad([1e308], [view])}])
+                report = ag.check(doc, tol=2)
                 self.assertEqual(kinds(report), ["slice-mismatch"])
                 json.dumps(report, allow_nan=False)
 
