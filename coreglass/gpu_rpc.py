@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import sys
 from pathlib import Path
 
 CONTRACT = "coreglass/gpu-block/v1"
@@ -74,6 +75,13 @@ def _finite(value):
     return isinstance(value, int) and not isinstance(value, bool) or isinstance(value, float) and math.isfinite(value)
 
 
+def _reading(value):
+    """A number a float can hold. Whole numbers pass _finite at any size, but statistics.fmean raises
+    OverflowError on one past the float range — inside a request that kills the block — so a counter
+    that big is not captured, the same way a non-finite one is."""
+    return _finite(value) and (not isinstance(value, int) or abs(value) <= sys.float_info.max)
+
+
 def _check_args(schema, params):
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object with named arguments")
@@ -95,11 +103,11 @@ def _gpus(sample):
     """id -> (driver, name, readings) for the GPUs of one sample."""
     out = {}
     for gpu, g in (sample.get("gpu") or {}).items():
-        out[gpu] = g.get("driver") or "", g.get("name") or gpu, {k: g[k] for k in UNITS if _finite(g.get(k))}
+        out[gpu] = g.get("driver") or "", g.get("name") or gpu, {k: g[k] for k in UNITS if _reading(g.get(k))}
     for engine, g in (sample.get("eng") or {}).items():
         if engine.startswith("gpu"):  # the driver's own busy counter; `ane` engines are not GPUs
-            readings = {"jobs_s": g.get("jobs_s"), "busy_pct": 100 * g["busy"] if _finite(g.get("busy")) else None}
-            out[f"engine:{engine}"] = "agx_stats", engine, {k: v for k, v in readings.items() if _finite(v)}
+            readings = {"jobs_s": g.get("jobs_s"), "busy_pct": 100 * g["busy"] if _reading(g.get("busy")) else None}
+            out[f"engine:{engine}"] = "agx_stats", engine, {k: v for k, v in readings.items() if _reading(v)}
     return out
 
 
