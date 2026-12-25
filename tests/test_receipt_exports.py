@@ -32,7 +32,7 @@ from test_model_stats import make_gguf
 from test_receipt_endings import ODD, changed, no_constant, places
 
 from coreglass import __main__ as cli
-from coreglass import app_tools, fused_pass
+from coreglass import ane_binary_point, app_tools, fused_pass, requant_audit
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
@@ -171,6 +171,65 @@ class Exports(Forms):
         here = {command for command, _, _ in (*RUNS, *app_runs.RUNS)}
         self.assertEqual(sorted(writes - here - ELSEWHERE.keys()), [], "Add a run of it to RUNS")
         self.assertEqual(sorted(ELSEWHERE.keys() & here), [])
+
+
+class AppRuns(Forms):
+    """The commands whose runs live only in tests/test_app_cli_runs.py (what the app runs is what the CLI runs): the
+    text and the JSON still end alike, the JSON is still something any program reads, and the file a run writes is
+    that JSON. Those runs are the ones that suite already makes, so no command is run twice to fill a second table.
+
+    mtp-audit is not here: it writes a receipt file and has its run in RUNS above.
+    """
+
+    def setUp(self):
+        for name, content in app_runs.FILES.items():
+            Path(name).write_bytes(content)
+
+    def runs(self):
+        """(command, what is typed, exit code, the option that writes a file) of every run of a command that answers
+        --json and has no run in RUNS. What is typed keeps the file the run writes, so that it ends as that suite says."""
+        leaves = dict(app_tools.leaves(self.parser))
+        in_runs = {command for command, _, _ in RUNS}
+        rows = []
+        for command, values, code in app_runs.RUNS:
+            options = app_tools.options(leaves[command]) if command in leaves else {}
+            if command in in_runs or "--json" not in options:
+                continue
+            typed = {k: v for k, v in values.items() if k != "--json"}
+            rows.append((command, typed, code, next((k for k in typed if k in WRITERS), None)))
+        return rows
+
+    def test_the_text_the_json_and_the_file_end_alike(self):
+        rows = self.runs()
+        # ane-binary-point, requant-audit and roofline are the commands this audit was asked about
+        self.assertLessEqual({"ane-binary-point", "requant-audit", "roofline"}, {command for command, _, _, _ in rows})
+        with tempfile.TemporaryDirectory() as tools, app_runs.fake_ssh(Path(tools)):
+            for command, typed, code, writer in rows:
+                with self.subTest(command=command, values=typed):
+                    said, text, why = self.run_form(command, typed)
+                    Path("out.json").unlink(missing_ok=True)
+                    ended, printed, also = self.run_form(command, {**typed, "--json": True})
+                    self.assertEqual((said, ended), (code, code), why)
+                    self.assertNotIn("Traceback", why + also)
+                    self.assertEqual(Path("out.json").exists(), writer is not None and code != 2)
+                    if code == 2:
+                        continue
+                    self.assertTrue(text.strip(), "the text says nothing")
+                    json.loads(printed, parse_constant=no_constant)
+                    if writer is None:
+                        continue
+                    written = Path("out.json").read_text().strip()
+                    json.loads(written, parse_constant=no_constant)
+                    if writer == "--emit":  # --save and --out write a receipt of their own, not the report
+                        self.assertEqual(written, printed.strip())
+
+    def test_the_report_of_a_command_without_a_receipt_file_names_its_schema(self):
+        for command, module in (("ane-binary-point", ane_binary_point), ("requant-audit", requant_audit)):
+            with self.subTest(command=command):
+                typed = next(t for c, t, code, _ in self.runs() if c == command and code != 2)
+                ended, printed, why = self.run_form(command, {**typed, "--json": True})
+                self.assertNotEqual(ended, 2, why)
+                self.assertEqual(json.loads(printed)["schema"], module.REPORT_SCHEMA)
 
 
 class OddValues(Forms):
