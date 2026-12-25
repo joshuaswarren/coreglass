@@ -129,6 +129,11 @@ def _channels(rows, where):
         _keys(row, f"{where}[{i}]", ("name", "unit", "change"))
         if type(row["change"]) is not int:
             raise ValueError(f"{where}[{i}].change: expected a whole number")
+        if not -(2 ** 53) < row["change"] < 2 ** 53:
+            # the counters are joules inside one window; past the float-exact
+            # integer range the joules product raises OverflowError instead of
+            # an answer, so the receipt is unusable data, not a measurement
+            raise ValueError(f"{where}[{i}].change: whole number is past the float range")
         if not isinstance(row["unit"], str):
             raise ValueError(f"{where}[{i}].unit: expected a string")  # noqa: TRY004 - the CLI reports ValueError as bad input
         found.append((_text(row["name"], f"{where}[{i}].name"), row["unit"], row["change"]))
