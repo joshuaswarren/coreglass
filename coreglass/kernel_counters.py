@@ -40,8 +40,12 @@ COUNTERS = {
 
 
 def _number(value):
-    return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) else None)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def total(*values):
