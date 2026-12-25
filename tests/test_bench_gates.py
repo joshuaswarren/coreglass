@@ -120,3 +120,92 @@ class BenchGates(unittest.TestCase):
         self.assertEqual(reasons, [])
         self.assertIsNone(norm["context_limit"])
         self.assertIsNone(norm["compaction_enabled"])
+
+
+class SlcRotation(unittest.TestCase):
+    """Workbook #359 (DeeStiz/quench): an 8-weight-buffer rotation keeps a
+    repeated-pass weight benchmark off the SLC — hot passes otherwise measure
+    cache bandwidth and report a tok/s the cold path never delivers."""
+
+    MIB = 1024 * 1024
+
+    def test_plan_math_and_slc_comparison(self):
+        plan = bench_gates.slc_rotation_plan(12 * self.MIB, slc_bytes=32 * self.MIB)
+        self.assertEqual(plan["buffers"], 8)
+        self.assertEqual(plan["total_bytes"], 96 * self.MIB)
+        self.assertTrue(plan["exceeds_slc"])
+        self.assertTrue(plan["defeats_slc"])
+        self.assertEqual(plan["prov"], "modeled")
+
+    def test_plan_with_unknown_slc_stays_honest(self):
+        plan = bench_gates.slc_rotation_plan(4 * self.MIB)
+        self.assertIsNone(plan["exceeds_slc"])
+        # deep rotation, unknown SLC: still a rotation, just not proven to exceed it
+        self.assertTrue(plan["defeats_slc"])
+
+    def test_plan_too_shallow_to_defeat(self):
+        plan = bench_gates.slc_rotation_plan(1 * self.MIB, buffers=4)
+        self.assertFalse(plan["defeats_slc"])
+        plan = bench_gates.slc_rotation_plan(1 * self.MIB, buffers=8, slc_bytes=16 * self.MIB)
+        self.assertFalse(plan["exceeds_slc"])
+        self.assertFalse(plan["defeats_slc"])
+
+    def test_plan_rejects_garbage(self):
+        for kwargs in ({"weight_bytes": 0}, {"weight_bytes": -1}, {"weight_bytes": True},
+                       {"weight_bytes": 1024, "buffers": 1}, {"weight_bytes": 1024, "buffers": True},
+                       {"weight_bytes": 1024, "slc_bytes": 0}):
+            with self.assertRaises(ValueError):
+                bench_gates.slc_rotation_plan(**kwargs)
+
+    def test_rotation_index_wraps_and_rejects_negatives(self):
+        self.assertEqual([bench_gates.rotation_index(i) for i in range(10)],
+                         [0, 1, 2, 3, 4, 5, 6, 7, 0, 1])
+        self.assertEqual(bench_gates.rotation_index(9, buffers=3), 0)
+        with self.assertRaises(ValueError):
+            bench_gates.rotation_index(-1)
+        with self.assertRaises(ValueError):
+            bench_gates.rotation_index(0, buffers=1)
+
+    def test_gate_fails_closed_without_a_declaration(self):
+        ok, reasons = bench_gates.slc_rotation_gate({"decode_tok_s": 120.0})
+        self.assertFalse(ok)
+        self.assertTrue(any("no weight_buffer_rotation" in r for r in reasons))
+        ok, reasons = bench_gates.slc_rotation_gate({})
+        self.assertFalse(ok)
+
+    def test_gate_accepts_a_clean_declaration(self):
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 12 * self.MIB, "slc_bytes": 32 * self.MIB}})
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+
+    def test_gate_rejects_a_shallow_rotation(self):
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 2, "weight_bytes": 12 * self.MIB}})
+        self.assertFalse(ok)
+        self.assertTrue(any("too shallow" in r for r in reasons))
+
+    def test_gate_rejects_a_rotation_that_fits_the_slc(self):
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": {
+            "buffers": 8, "weight_bytes": 1 * self.MIB, "slc_bytes": 32 * self.MIB}})
+        self.assertFalse(ok)
+        self.assertTrue(any("still fits the declared SLC" in r for r in reasons))
+
+    def test_gate_accepts_a_per_kernel_sweep_list(self):
+        doc = {"weight_buffer_rotation": [
+            {"buffers": 8, "weight_bytes": 3 * self.MIB},
+            {"buffers": 8, "weight_bytes": 5 * self.MIB}]}
+        ok, reasons = bench_gates.slc_rotation_gate(doc)
+        self.assertTrue(ok)
+        ok, reasons = bench_gates.slc_rotation_gate({"weight_buffer_rotation": [
+            {"buffers": 8, "weight_bytes": 3 * self.MIB}, {}]})
+        self.assertFalse(ok)
+        self.assertTrue(any("[1]" in r for r in reasons))
+
+    def test_gate_checks_every_run_of_a_multi_run_receipt(self):
+        good = {"weight_buffer_rotation": {"buffers": 8, "weight_bytes": 12 * self.MIB}}
+        ok, _ = bench_gates.slc_rotation_gate({"runs": [good, good]})
+        self.assertTrue(ok)
+        ok, reasons = bench_gates.slc_rotation_gate({"runs": [good, {"label": "hot"}]})
+        self.assertFalse(ok)
+        self.assertTrue(any("receipts[1]" in r for r in reasons))

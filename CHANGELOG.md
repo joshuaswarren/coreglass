@@ -22,6 +22,19 @@
   drift check requires the 128K context it certifies (smaller receipts are
   `gdp-context-under-run`), and missing receipt keys raise a structured
   validation error (exit 2) instead of a bare KeyError.
+- the Workbook #359 transfer from DeeStiz/quench. `coreglass guard slc-rotation`
+  gates (or plans) the 8-weight-buffer SLC rotation a repeated-pass weight
+  microbenchmark needs to measure cold-DRAM bandwidth instead of SLC-resident
+  cache bandwidth; receipts must declare `weight_buffer_rotation` and fail
+  closed without one. `guard macos-thermal` and the daily ledger's macOS
+  reference now run the pre-rep thermal abort guard — a rep sampled in the
+  serious/critical NSProcessInfo state (or whose thermlog tail shows one) is
+  aborted and the row is marked contaminated, never recorded as a baseline.
+  And metal-xray receipts gain explicit `register spill` / `shader code size`
+  rows, whose diff regressions surface as named alarms — spill appearing or
+  growing, a PSO maxThreadsPerThreadgroup drop, a threadgroup-SRAM residency
+  tier drop, or a code-size cliff — in the CLI JSON and markdown, the
+  `--ci-gate` verdict, and the app's diff view.
 
 - `eval` reports the **at-cap rate** of the host's probe steps — the share the
   engine cut at the output token cap (`finish_reason: length`, or `gen_tokens`

@@ -36,12 +36,12 @@ GROUPS = {
                 "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure"),
     "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
-    "System": ("cgroup", "comm-trace"),
+    "System": ("cgroup", "comm-trace", "check-specs"),
     "Guards": tuple(f"guard {name}" for name in (
         "recompiles", "iso", "quant-manifest", "ptx", "spec-cliff", "ne00", "dflash-copy", "vulkan-ts", "gdn-split", "spark-sync",
         "fp16-promote", "vision-enc", "kv-bf16", "moe-war", "affine-scale", "dequant-roofline", "lora-fusion-break", "spde",
         "bench-card", "license-lint", "sycl-prof", "cuda-barrier", "nan", "weight-residency", "spec-ctx", "staging-reset",
-        "anec-quant", "macos-thermal")),
+        "anec-quant", "macos-thermal", "slc-rotation")),
 }
 READS_STDIN = {"gpu-rpc"}
 # The form ticks --json. X-Ray --diff prints JSON by itself and refuses --json, so the default box does not count there.

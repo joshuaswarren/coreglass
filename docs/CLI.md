@@ -876,6 +876,16 @@ latency of exchanges between Macs, for payloads up to 64 KiB and above, per link
 | ``traces` (argument)` | file | `-` | stderr of an AGX Mesh rank with GGML_AGX_COMM_STATS=2, or coreglass/comm-trace/v1 JSON |
 | `--json` | flag | - | print the report as JSON |
 
+### `check-specs`
+
+check the spec pack in specs/ by machine: ULP and rounding contracts, GPU spill and occupancy ceilings, and Neural Engine timeout and register bounds, against themselves, against the constants in the code, and against a file of measurements; no GPU needed; exit 1 on violations
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``evidence` (argument)` | file | `-` | a coreglass/spec-evidence/v1 file of observations to judge; without it only the pack is checked |
+| `--specs` | file | `-` | the folder of spec files; without it, the specs/ folder of the checkout |
+| `--json` | flag | - | print the report as JSON |
+
 ## Guards
 
 ### `guard recompiles`
@@ -1133,4 +1143,17 @@ Workbook #224 macOS silent-throttle guard: PMU/CLPC speed-limit + GPU clock evid
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``path` (argument)` | file | `-` | probe capture: {samples: [...]} JSON or raw CGT_*/thermlog text |
+| `--abort-at` | choice | `2` | abort when a sample's NSProcessInfo thermal state is at or above this (0 nominal, 1 fair, 2 serious, 3 critical; Workbook #359 default 2 — the quench `thermal >= 2` rule); one of `0`, `1`, `2`, `3` |
+| `--json` | flag | - | print the verdict and the findings as JSON |
+
+### `guard slc-rotation`
+
+Workbook #359 (DeeStiz/quench) hot-cache guard: a decode microbenchmark that re-reads one weight buffer runs SLC-resident and reports cache bandwidth as tok/s — require an 8-buffer weight rotation in the receipt, or plan one
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | receipt JSON with weight_buffer_rotation block(s) — a path decides; the plan options below are for planning without one |
+| `--weight-bytes` | number | `-` | plan mode: one weight buffer's bytes |
+| `--buffers` | number | `8` | plan mode: rotation depth (default 8) |
+| `--slc-bytes` | number | `-` | plan mode: SLC size for the exceeds-SLC check |
 | `--json` | flag | - | print the verdict and the findings as JSON |
