@@ -177,7 +177,7 @@ class TestGdpDrift(unittest.TestCase):
         chunked = _picture("chunked", FLAT, 0.9, 0.45)
         for bad in (float("nan"), float("inf"), float("-inf"), -0.5,
                     "wide", True, None):
-            with pytest.raises(dory2.DoryError, match="tolerance"):
+            with self.assertRaisesRegex(dory2.DoryError, "tolerance"):
                 dory2.check_gdp_drift(single, chunked, tolerance=bad)
         report = dory2.check_gdp_drift(single, chunked)
         assert [f["rule"] for f in report["findings"]][:2] == \
@@ -196,7 +196,7 @@ class TestGdpDrift(unittest.TestCase):
         pictures = (_picture("single", 4), _picture("chunked", 4))
         # 0 does not quietly mean "no coverage check" - pass None for that
         for bad in (0, -1, 4.5, True, "128k"):
-            with pytest.raises(dory2.DoryError, match="required_tokens"):
+            with self.assertRaisesRegex(dory2.DoryError, "required_tokens"):
                 dory2.check_gdp_drift(*pictures, required_tokens=bad)
 
 

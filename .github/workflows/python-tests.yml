@@ -44,8 +44,8 @@ jobs:
           tests/test_gui_output.py tests/test_gui_state.py tests/test_gui_views.py tests/test_app_every_run.py
           tests/test_app_eval_and_flags.py
       # Not left to test selection either. This test reads every test file and no test file imports it, so for a pull request
-      # that adds a test file selection does not run it. Five files that only pytest can run reached main that way in one
-      # day (#230, #255, #256, #276, #279), and main failed after each of them until the file was rewritten.
+      # that adds a test file selection does not run it. Six files that only pytest can run reached main that way in one
+      # day (#230, #255, #256, #276, #279, #282), and main failed after each of them until the file was rewritten.
       - name: every test runs with the documented command
         run: .venv/bin/python -m pytest -q tests/test_suite_is_unittest.py
       - name: unpack pinned squeal
