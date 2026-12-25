@@ -153,6 +153,45 @@ class Compare(unittest.TestCase):
         row = report["decode"][0]
         self.assertAlmostEqual(row["speedup"], 254.72 / 130.5, places=2)
 
+    def test_decode_pairs_each_variant_independently_in_reordered_sweeps(self):
+        def decode(kv_fmt, mtp, rate, tag="RUN2_WARM"):
+            return {"case": "c11", "kv_fmt": kv_fmt, "mtp": mtp, "decode_tok_s": rate, "tag": tag}
+
+        baseline = dict(M2_MAX, decode=[
+            decode("fp16", 0, 999, "RUN1_COLD"),
+            decode("fp16", 5, 300),
+            decode("int8", 0, 200),
+            decode("fp16", 0, 100),
+        ])
+        candidate = dict(M5_MAX, decode=[
+            decode("fp16", 0, 150),
+            decode("int8", 0, 220),
+            decode("fp16", 5, 600),
+        ])
+        report = forge_profile.compare(baseline, candidate)
+        rates = {(r["case"], r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
+                 for r in report["decode"]}
+        self.assertEqual(len(report["decode"]), 3)
+        self.assertEqual(rates, {
+            ("c11", "fp16", 0): (100, 150, 1.5),
+            ("c11", "fp16", 5): (300, 600, 2.0),
+            ("c11", "int8", 0): (200, 220, 1.1),
+        })
+        md = forge_profile.render_markdown(report)
+        self.assertIn("| KV format | MTP depth |", md)
+        self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
+        self.assertIn("| c11 | 300.00 | 600.00 | 2.00x | ? | ? | fp16 | 5 |", md)
+
+    def test_decode_different_or_missing_settings_stay_unpaired(self):
+        a_row = {"case": "c11", "kv_fmt": "fp16", "mtp": 0, "decode_tok_s": 100}
+        for kv_fmt, mtp in (("int8", 0), ("fp16", 5), ("fp16", None)):
+            with self.subTest(kv_fmt=kv_fmt, mtp=mtp):
+                b_row = dict(a_row, kv_fmt=kv_fmt, mtp=mtp, decode_tok_s=400)
+                report = forge_profile.compare(dict(M2_MAX, decode=[a_row]), dict(M5_MAX, decode=[b_row]))
+                rates = {(r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
+                         for r in report["decode"]}
+                self.assertEqual(rates, {("fp16", 0): (100, None, None), (kv_fmt, mtp): (None, 400, None)})
+
     def test_thermal_verdicts_pair(self):
         report = forge_profile.compare(M2_MAX, M5_MAX)
         self.assertEqual(report["thermal"], {"a": "drift", "b": "stable"})
@@ -205,6 +244,7 @@ class Cli(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual((code, report["thermal"]), (0, {"a": "drift", "b": "stable"}))
         self.assertEqual([r["prompt_size"] for r in report["prefill"]], ["4K", "16K", "64K"])
+        self.assertEqual([(row["kv_fmt"], row["mtp"]) for row in report["decode"]], [("fp16", 5)])
 
     def test_one_profile_prints_the_summary(self):
         code, out, _ = self.run_cli(self.baseline)
