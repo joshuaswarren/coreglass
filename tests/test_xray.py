@@ -1283,6 +1283,30 @@ class Malformed(unittest.TestCase):
         rec = parsed({"traceEvents": [{"ph": "X", "pid": 1, "cat": "gpu", "name": "k", "ts": 10.0, "dur": -4.0}]})
         self.assertEqual((rec["timeline"][0]["spans"], rec["timeline"][0]["busy_ms"]), (1, 0.0))
 
+    def test_a_whole_number_past_the_float_range_is_uncaptured_not_a_crash(self):
+        # JSON integers have no size limit, and math.isfinite raises OverflowError
+        # on one past the float range: parse crashed, so ingest listed the whole
+        # receipt under skipped. Unmeasured means uncaptured, never a lost receipt.
+        rec = parsed({**CUDA_PROFILE, "timeline": {**CUDA_PROFILE["timeline"],
+                                                   "top_kernels": [{"kernel": "k", "short_name": "k",
+                                                                    "total_us": 10 ** 400, "calls": 1}]}})
+        self.assertEqual([a["label"] for a in rec["attribution"]], ["memcpy HtoD"])
+        self.assertEqual(rec["evidence"]["unknowns"][0]["values"], ["k"])
+
+    def test_cpu_xray_memory_probe_bandwidth_past_the_float_range_is_flagged(self):
+        # stream_read_gbs flows through _positive -> _finite; a huge JSON integer
+        # OverflowError'd the parse instead of taking the "not a bandwidth" branch.
+        doc = dict(CPU_XRAY, memory_probe=dict(CPU_XRAY["memory_probe"], stream_read_gbs=10 ** 400))
+        rec = parsed(doc)
+        self.assertNotIn("stream read bandwidth", [h["label"] for h in rec["headroom"]])
+        self.assertTrue(any("not a bandwidth above 0" in f for f in rec["flags"]))
+
+    def test_tok_s_row_past_the_float_range_stays_unpriced(self):
+        # the tco-diff path prices tok/s attribution rows; a huge JSON integer
+        # OverflowError'd math.isfinite inside _tok_s_rate.
+        self.assertIsNone(xray._tok_s_rate({"unit": "tok/s", "value": 10 ** 400}))
+        self.assertEqual(xray._tok_s_rate({"unit": "tok/s", "value": 1234.5}), 1234.5)
+
     def test_ingest_reports_these_instead_of_skipping_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             rep = xray.ingest([write(tmp, "a.json", {"schema": "cuda-xray-profile/1", "chip": "x"}),

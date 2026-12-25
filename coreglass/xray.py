@@ -224,7 +224,14 @@ def _src(path):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        # a JSON whole number has no size limit; past the float range it
+        # is not a finite reading
+        return False
 
 
 def _us_to_ms(us):
@@ -269,12 +276,12 @@ def _dicts(value):
 
 def _positive(v):
     """A measured rate, size or duration only counts as a finite number above zero."""
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+    return v if _finite(v) and v > 0 else None
 
 
 def _share01(v):
     """A share only counts as a finite number in [0, 1]; a producer bug must not skew rankings."""
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else None
+    return v if _finite(v) and 0 <= v <= 1 else None
 
 
 def _comp(target, label, value, unit, src, note=None):
@@ -5602,7 +5609,7 @@ def _tok_s_rate(row):
     if row.get("unit") != "tok/s":
         return None
     value = row.get("value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _finite(value):
         return None
     return value if value > 0 else None
 
