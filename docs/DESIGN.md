@@ -139,7 +139,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 | `meta` (line 1) | `/proc/device-tree/model`, cpufreq policies, hwmon, `/proc/interrupts` | host, clusters (E/P0/P1 by max clock; several clusters at the lowest clock are E0/E1), rails, IRQ names |
 | `cpu[i]` | `/proc/stat` | busy fraction of core `i` over the tick |
 | `khz{cluster}` | `scaling_cur_freq` | cluster clock |
-| `w{rail}`, `c{sensor}` | hwmon `power*_input`, `temp*_input` | SMC power rails (W), temperatures (°C) |
+| `w{rail}`, `c{sensor}` | hwmon `power*_input`, `temp*_input` | SMC power rails (W), temperatures (°C); a sensor that refuses the read is absent from the sample |
 | `irq{name}` | `/proc/interrupts` | events/s on the GPU firmware mailbox (`<gpu base + 0x8000>.mbox-recv`) and any ANE line |
 | `psi`, `mem_gb` | `/proc/pressure/*`, `/proc/meminfo` | pressure and free memory |
 | `sys` | `/proc/stat`, `/proc/vmstat`, `/proc/diskstats` | context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk read/write MB/s |

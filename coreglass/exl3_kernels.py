@@ -175,8 +175,14 @@ def _arms(row, where):
     out = []
     for arm in "AB":
         values = samples.get(arm) if isinstance(samples, dict) else None
-        if not isinstance(values, list) or not values or any(
-                type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values):
+        def bad(v):
+            if type(v) not in (int, float):
+                return True
+            try:
+                return not math.isfinite(v) or v <= 0
+            except OverflowError:
+                return True
+        if not isinstance(values, list) or not values or any(bad(v) for v in values):
             raise ValueError(f"{where}: samples_us.{arm} must be a list of times above 0")
         out.append(statistics.median(values))
     return out

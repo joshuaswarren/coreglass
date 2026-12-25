@@ -674,7 +674,7 @@ def phases(capture):
                "p_busy": mean([mean([s["cpu"][i] for i in p_cpus]) for s in ss]),
                "e_busy": mean([mean([s["cpu"][i] for i in e_cpus]) for s in ss]) if e_cpus else None,
                "gpu_fw_irq_s": mean([s["irq"].get("gpu_fw", 0.0) for s in ss]) if "gpu_fw" in meta["irq"] else None,
-               "heatpipe_w": mean([s["w"].get(rail, 0.0) for s in ss]) if rail else None,
+               "heatpipe_w": mean([s["w"].get(rail) for s in ss]) if rail else None,
                "ctx_s": sy("ctx_s"), "run_q": sy("run"), "disk_rd_mb_s": sy("rd_mb_s"), "majflt_s": sy("majflt_s"),
                "proc_cpu": pr("cpu"), "proc_wait": pr("wait")}
         for e in meta.get("engines", []):

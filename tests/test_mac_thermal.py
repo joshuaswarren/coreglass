@@ -82,6 +82,19 @@ class ParseProbe(unittest.TestCase):
         self.assertEqual(mac_thermal.parse_probe(""), {})
         self.assertEqual(mac_thermal.parse_probe("ssh: connect: Connection refused"), {})
 
+    def test_malformed_clock_value_is_unknown_not_a_crash(self):
+        # _CLOCK_KEY accepts [0-9.]+, which admits text float() refuses; the
+        # same malformed number on the "field=" path is kept as text. A bad
+        # clock line must not kill the whole probe — and its text must not sit
+        # in an evidence field, or the guard counts the sample as evidence.
+        for value in ("1.2.3", "..", "."):
+            s = mac_thermal.parse_probe(f'CGT_BEGIN\nclock:"gpu_clock_hz"={value}\nCGT_END')
+            self.assertNotIn("gpu_mhz", s)
+            self.assertEqual(s["unreadable"], {"gpu_clock_hz": value})
+        s = mac_thermal.parse_probe('CGT_BEGIN\nclock:"soc clock"=1.2.3\nclock:"gpu_clock_hz"=1398\nCGT_END')
+        self.assertEqual(s["unreadable"], {"soc_clock": "1.2.3"})
+        self.assertEqual(s["gpu_mhz"], 1398.0)
+
 
 class Analyze(unittest.TestCase):
     def test_clean_samples_silent(self):
@@ -335,6 +348,28 @@ class ThermalGuard(unittest.TestCase):
         self.assertTrue(mac_thermal.thermal_guard(serious, abort_at=3)["verdict"] == "flagged")
         with self.assertRaises(ValueError):
             mac_thermal.thermal_guard([], abort_at=9)
+
+    def test_a_window_past_the_clock_range_is_refused_not_an_overflow(self):
+        # inf/nan/a whole number too large for timedelta all passed the
+        # positive-number check, then raised out of timedelta() instead of
+        # the guard's named ValueError
+        for bad in (float("inf"), float("nan"), 10 ** 20, 1e30):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mac_thermal.thermal_guard([], thermlog_window_s=bad)
+
+    def test_a_timestamp_the_clock_cannot_hold_is_refused(self):
+        # fromtimestamp(1e300) raised OverflowError out of the guard; a
+        # datetime is the documented shape, a real timestamp is the other one
+        for bad in (1e300, float("inf"), float("nan"), "noon"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mac_thermal.thermal_guard([], now=bad)
+
+    def test_state_index_refuses_the_same_bad_clock_inputs(self):
+        # state_index reaches the same conversions through _thermlog_states
+        with self.assertRaises(ValueError):
+            mac_thermal.state_index({"thermal_pressure": 99}, now=1e300)
+        with self.assertRaises(ValueError):
+            mac_thermal.state_index({"thermal_pressure": 99}, thermlog_window_s=float("inf"))
 
     def test_thermlog_serious_aborts_the_next_rep(self):
         s = mac_thermal.parse_probe(PROBE_THERMLOG_SERIOUS)

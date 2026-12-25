@@ -168,6 +168,15 @@ def hwmon():
     return rails
 
 
+def rail_values(rails, kind):
+    """{label: W} ("w") or {label: deg C} ("c") of the sensors that gave a reading. A driver can refuse the read:
+    amdgpu does while the card is suspended or in a reset. Such a sensor is left out, because a 0 would be averaged
+    into the power and the energy per token as if it was measured."""
+    unit, digits = (1e6, 2) if kind == "w" else (1e3, 1)
+    raw = {label: _num(read(path)) for (k, label), path in rails.items() if k == kind}
+    return {label: round(value / unit, digits) for label, value in raw.items() if value is not None}
+
+
 def irq_names():
     want = set()
     for card in glob.glob("/sys/class/drm/card*/device"):
@@ -500,8 +509,7 @@ def main():
         sample = {
             "t": round(now - t0, 3), "cpu": cpu_busy(prev_cpu, cpu, width),
             "khz": {c["label"]: int(read(c["path"] + "/scaling_cur_freq", "0") or 0) for c in cl},
-            "w": {lab: round(int(read(p, "0") or 0) / 1e6, 2) for (k, lab), p in rails.items() if k == "w"},
-            "c": {lab: round(int(read(p, "0") or 0) / 1e3, 1) for (k, lab), p in rails.items() if k == "c"},
+            "w": rail_values(rails, "w"), "c": rail_values(rails, "c"),
             "irq": {k: round((v - prev_irq.get(k, v)) / dt, 1) for k, v in irq.items()},
             "psi": psi(),
             "mem_gb": darwin_mem_gb() if DARWIN else

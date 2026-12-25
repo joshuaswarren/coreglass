@@ -107,9 +107,11 @@ def capture(path, cols=320):
     src = Path(path).name
     step = max(len(samples) // 300, 1)
     rails = [r for r in meta["rails"] if any(s["w"].get(r, 0.0) > 0 for s in samples)][:4]
+    # A sample without a rail has no reading of it. Absent stays absent, as for a card's busy counter above.
+    watts = {r: [(s["t"], s["w"][r]) for s in samples if r in s["w"]] for r in rails}
     power = [{"label": f"{rail} · {meta['host']}", "component": "soc", "unit": "W",
               "metric": "hwmon power (live capture)", "host": meta["host"],
-              "series": [[round(s["t"] - t0, 2), s["w"].get(rail, 0.0)] for s in samples[::step]],
+              "series": [[round(t - t0, 2), w] for t, w in watts[rail][::step]],
               "prov": "measured", "src": src} for rail in rails]
 
     def peak(series):
@@ -133,7 +135,7 @@ def capture(path, cols=320):
                               for e in engines if e.startswith("ane")), default=0.0)
                           for s in samples]) if any(e.startswith("ane") for e in engines)
         else None,
-        "rails": {r: peak([s["w"].get(r, 0.0) for s in samples]) for r in rails},
+        "rails": {r: peak([w for _, w in watts[r]]) for r in rails},
         "temp_max": max((v for s in samples for v in s["c"].values()), default=None),
     }
     # Clusters with max_khz 0 (the macOS pseudo-cluster) have an unknown clock,

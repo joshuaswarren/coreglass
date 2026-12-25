@@ -7,15 +7,15 @@ protocol abuse, not a measurement. Also pins the bar/inflation arithmetic and
 the finding boundary so the gate stays a gate.
 """
 import math
-import unittest
 import sys
+import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from coreglass.abba_stats import stats, stats_text, AUDIT_SCHEMA  # noqa: E402
 
 
-class TestAbbaStatsGuards(unittest.TestCase):
+class AbbaStatsGuardTest(unittest.TestCase):
     def test_bool_sigma_and_advantage_are_refused_by_name(self):
         for kwargs in ({"sigma": True}, {"sigma": False},
                        {"sigma": 1.0, "advantage": True}, {"sigma": 1.0, "advantage": False},

@@ -12,6 +12,18 @@
   opener uses no proxy, because a proxy is an outbound hop. Loopback addresses (127.0.0.0/8, ::1,
   the name localhost) are the machine talking to itself and stay allowed, so the dashboard's own
   state check and a locally served engine keep working.
+- `specs/ane-hardware.json`, a fourth pack in the spec pack: the ANE hardware
+  address facts per chip pinned exactly (40 invariants) — the engine-node
+  unit address each omarchy-ane device-tree overlay creates (incl. the Ultra
+  die-1 nodes), the ADT `engine` and `ane` register-window bases from the
+  SoC JSON receipts, and the engine base a data-only overlay carries in
+  `ane-reg`, and the first `reg` entry base of each overlay node. Every invariant is `prov: documented` with the omarchy-ane
+  commit and file it was frozen from. joshuaswarren/omarchy-ane gates its
+  `packaging/dt/**` and `data/ane-soc/**` changes on this pack in CI
+  (`coreglass check-specs evidence.json --specs …` against the evidence its
+  tools/coreglass_hw_claims.py extracts), so an address cannot drift in
+  either repo silently. The shipped-pack counts in `tests/test_spec_pack.py`
+  grow 24 → 64 and every new invariant has its hold/violation case.
 - `memory-pareto` checks an evaluation of agent memory systems (Workbook
   #357). A question that gets credit with an empty memory tests the answer
   model and not the memory: it is left out of the QA, and more of them than
@@ -295,6 +307,11 @@
 
 ### Fixed
 
+- A power or temperature sensor that refuses a read is left out of the sample.
+  The sampler wrote 0 W or 0 °C, which pulled down the phase power, the energy
+  per token and the idle power that `ledger` checks before it counts a rep.
+  amdgpu refuses these reads while the card is suspended. Captures recorded
+  before this keep their zeros.
 - The degeneration gate of an `llmprobe` receipt judges each arm on its own text
   and names the arm in its flag. The completions of both arms were pooled and the
   empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`
