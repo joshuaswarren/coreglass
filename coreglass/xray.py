@@ -6158,7 +6158,11 @@ def _diff_alarms(before_groups, after_groups):
         a = after_rows[0]
         b = before_rows[0] if before_rows else None
         av, bv = a.get("value"), (b or {}).get("value")
-        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        # Non-finite receipt numbers must not fire cliff alarms: json.loads
+        # admits bare NaN/Infinity, and without the finite gate a -Infinity PSO
+        # count or an Infinity code size raised real register-spill /
+        # code-size alarms (and tripped --ci-gate) on fabricated evidence.
+        num = _finite
         if label == SPILL_LABEL:
             av, bv = _metal_byte_count(av), _metal_byte_count(bv)
             if av is None or av == 0:

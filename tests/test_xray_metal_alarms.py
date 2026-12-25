@@ -165,6 +165,24 @@ class DiffAlarms(unittest.TestCase):
         self.assertEqual(d["alarms"][0]["before"], 640)
         self.assertEqual(d["alarms"][0]["after"], 512)
 
+    def test_non_finite_receipt_values_fire_no_cliff_alarm(self):
+        """json.loads admits bare NaN/Infinity, the metal attribution rows keep
+        them (`is not None` gates), and the diff alarm gate used to accept any
+        int/float-shaped value — so a -Infinity PSO count fired the register-spill
+        occupancy-cliff alarm (-inf < 640) and an Infinity code size fired the
+        code-size cliff with an `(xinf)` note, tripping --ci-gate on fabricated
+        evidence. Non-finite values are not judgements; they fire nothing, while
+        the finite control still alarms."""
+        before = receipt(**CLEAN)
+        for junk in (float("-inf"), float("nan")):
+            d = self.diff(before, receipt(**{**CLEAN, "pso_threads": junk}))
+            self.assertEqual(alarm_kinds(d), [])
+        d = self.diff(before, receipt(**{**CLEAN, "code_size_bytes": float("inf")}))
+        self.assertEqual(alarm_kinds(d), [])
+        # the finite control still alarms, so the gate stays honest for real moves
+        d = self.diff(before, receipt(**{**CLEAN, "pso_threads": 512}))
+        self.assertEqual(alarm_kinds(d), ["register_spill"])
+
     def test_tg_growth_crossing_a_residency_tier_alarms(self):
         d = self.diff(receipt(**CLEAN), receipt(**{**CLEAN, "static_tg_bytes": 12288}))
         self.assertEqual(alarm_kinds(d), ["tg_residency_cliff"])
