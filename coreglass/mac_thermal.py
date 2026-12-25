@@ -12,6 +12,7 @@ a fabricated zero, per the anti-fabrication rule.
 """
 
 import datetime
+import math
 import re
 
 from . import remote
@@ -324,6 +325,20 @@ def _state_label(sample) -> str:
     return "thermal state not captured"
 
 
+def _fits_float(v) -> bool:
+    """True for a number a float ratio can hold. A JSON whole number one past
+    the float range reads fine but overflows at the first multiply, which the
+    CLI would report as "not what this guard reads" — the receipt IS readable,
+    one sample just carries an impossible wattage, so that sample is judged
+    unmeasured instead of taking the whole run down."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
 def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_RATIO,
             ac_sag=AC_SAG_RATIO) -> list[str]:
     """Findings over a list of samples (before/during/after a rep, or a JSON
@@ -362,14 +377,14 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
                 f"power [{i}]: on '{src}' — battery runs cap sustained "
                 "wattage; a rep off AC is not comparable to AC numbers")
     watts = [s["ac_watts"] for s in samples
-             if isinstance(s, dict) and isinstance(s.get("ac_watts"), (int, float))]
+             if isinstance(s, dict) and _fits_float(s.get("ac_watts"))]
     if len(watts) >= 2 and watts[0] > 0 and watts[-1] < ac_sag * watts[0]:
         findings.append(
             f"AC wattage sag: adapter input fell {watts[0]:g} W -> {watts[-1]:g} W "
             f"across the rep (>{round(100 * (1 - ac_sag))}% drop) — the budget "
             "shrank under the run")
     clocks = [s["gpu_mhz"] for s in samples
-              if isinstance(s, dict) and isinstance(s.get("gpu_mhz"), (int, float))]
+              if isinstance(s, dict) and _fits_float(s.get("gpu_mhz"))]
     if len(clocks) >= 2 and clocks[0] > 0 and clocks[-1] < clock_drop * clocks[0]:
         nominal = all(_nominal(s) for s in samples if isinstance(s, dict))
         tag = "silent CLPC GPU clock throttle" if nominal else "GPU clock drop"

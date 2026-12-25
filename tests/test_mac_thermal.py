@@ -162,6 +162,28 @@ class Analyze(unittest.TestCase):
     def test_gpu_clock_absent_never_fabricated(self):
         s = {"thermal_pressure": 0, "cpu_speed_limit": 100}
         self.assertEqual(mac_thermal.analyze([s, s]), [])
+    def test_whole_number_past_the_float_range_is_unmeasured_not_a_crash(self):
+        # A JSON whole number one past the float range read fine but overflowed
+        # at the sag ratio: the CLI then called the whole file unreadable
+        # (exit 2). The sample is unmeasured instead; a real sag still flags.
+        huge = 10 ** 400
+        self.assertEqual(
+            mac_thermal.analyze([{"ac_watts": huge, "thermal_state": "nominal"},
+                                 {"ac_watts": 20, "thermal_state": "nominal"}]), [])
+        self.assertEqual(
+            mac_thermal.analyze([{"gpu_mhz": huge, "thermal_state": "nominal"},
+                                 {"gpu_mhz": 900.0, "thermal_state": "nominal"}]), [])
+        self.assertTrue(any("AC wattage sag" in f for f in mac_thermal.analyze(
+            [{"ac_watts": 140, "thermal_state": "nominal"},
+             {"ac_watts": 20, "thermal_state": "nominal"}])))
+
+    def test_nan_watts_are_unmeasured_too(self):
+        self.assertEqual(
+            mac_thermal.analyze([{"ac_watts": float("nan")}, {"ac_watts": 1},
+                                 {"ac_watts": 2}]), [])
+        self.assertEqual(
+            mac_thermal.analyze([{"gpu_mhz": float("inf")}, {"gpu_mhz": 1.0},
+                                 {"gpu_mhz": 2.0}]), [])
 
 
 PROBE_THERMLOG_SERIOUS = """CGT_BEGIN
