@@ -196,6 +196,21 @@ class Form(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node runs the script of the page")
 class View(unittest.TestCase):
+    def test_a_requant_probability_does_not_appear_to_exceed_its_threshold(self):
+        # log10(p) is -2.37, so p is about 0.0043, below alpha=0.006.
+        receipt = tra.receipt({"id": "quant", "bits": 8, "groups": [[0, 6, 12]] * 6})
+        report = requant_audit.check(receipt, alpha=0.006)
+        self.assertEqual(report["tensors"][0]["lattice"]["log10_p"], -2.37)
+        self.assertFalse(report["ok"])
+        self.assertIn("chance ≈ 4.3e-3", requant_audit.describe(report))
+        (markup,) = gui.rendered([report])
+        self.assertIn("chance ≈ 4.3e-3", words(markup))
+        self.assertIn("4.3e-3", cells(markup))
+        # Formatting in log space also represents a probability below the float range.
+        report["tensors"][0]["lattice"]["log10_p"] = -400.25
+        (markup,) = gui.rendered([report])
+        self.assertIn("5.6e-401", cells(markup))
+
     def assert_calm(self, page):
         self.assertEqual([t for t in tiles(page) if t[2]], [])
         self.assertEqual(cells(page, "hot"), [])
@@ -419,8 +434,9 @@ class View(unittest.TestCase):
         self.assertEqual([(r[0], r[1], r[4]) for r in rows], [("kv", "YES", ""), ("said", "yes, declared", "promoted from the 4-bit tier"),
                                                              ("t0", "no", "")])
         lattice = report["tensors"][1]["lattice"]
-        self.assertEqual(rows[0][5:13], ["8", f"{report['tensors'][1]['elements']:,}", str(lattice["groups"]), str(lattice["coarse_groups"]),
-                                         str(lattice["codes_used_max"]), f"1e{round(lattice['log10_p'])}", str(lattice["gap"]),
+        self.assertEqual(rows[0][5:13], ["8", f"{report['tensors'][1]['elements']:,}", str(lattice["groups"]),
+                                         str(lattice["coarse_groups"]), str(lattice["codes_used_max"]),
+                                         requant_audit._chance(lattice["log10_p"]), str(lattice["gap"]),
                                          str(lattice["source_bits"])])
 
     def test_a_report_with_declared_findings_only_passes_and_is_not_marked(self):

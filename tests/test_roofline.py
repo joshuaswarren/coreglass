@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from coreglass import roofline
+from test_app_output import printed
 
 
 class Roofline(unittest.TestCase):
@@ -69,6 +70,17 @@ class Roofline(unittest.TestCase):
         ):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"^{field}"):
                 call()
+
+    def test_an_explicit_context_is_refused_only_when_it_changes_the_default(self):
+        for other in (("--list",), ("--gpu", "b60", "--flops", "1e12", "--bytes", "1e9")):
+            with self.subTest(other=other):
+                code, _, error = printed("roofline", *other, "--context", "4096")
+                self.assertEqual(code, 2)
+                self.assertIn("--list takes only --json" if other[0] == "--list" else "--context only applies to --model",
+                              error)
+                # A form may send the default explicitly: it is the same as not sending it.
+                code, _, _ = printed("roofline", *other, "--context", "8192")
+                self.assertEqual(code, 0)
 
     def test_model_bounds_units(self):
         stats = {"schema": "coreglass/model-stats/v1", "per_token_bytes": 9e9,

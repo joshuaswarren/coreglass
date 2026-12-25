@@ -15,9 +15,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
+
+from . import roofline
 
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
@@ -41,9 +44,9 @@ GROUPS = {
         "anec-quant", "macos-thermal")),
 }
 READS_STDIN = {"gpu-rpc"}
-# The form ticks --json. These options choose another output, so with one of them the box does not count: --diff prints JSON
-# by itself and refuses --json, and --json would hide what --term prints.
-OWN_OUTPUT = {"xray": ("--diff", "--term")}
+# The form ticks --json. X-Ray --diff prints JSON by itself and refuses --json, so the default box does not count there.
+# Unlike --diff, --term can be used with --json: the CLI gives explicit JSON priority.
+OWN_OUTPUT = {"xray": ("--diff",)}
 
 # Receipt type -> (name, what makes it). The keys are the `kind` of a record of xray.parse. An entry that starts with
 # "coreglass" is a command line: tests/test_app_every_run.py runs it and gives the file to xray. A guard prints its
@@ -201,8 +204,16 @@ def catalog(parser):
     menu = [(group, [n for n in names if n in have]) for group, names in GROUPS.items()]
     menu.append(("Other", [n for n in have if n not in grouped]))
     return [{"group": group, "commands": [{"command": n, "help": about.get(n, ""), "stdin": n in READS_STDIN,
-                                           "fields": [field(k, a, _others(have[n], a)) for k, a in options(have[n]).items()]} for n in names]}
+                                           "fields": list(_fields(n, have[n]))} for n in names]}
             for group, names in menu if names]
+
+
+def _fields(command, parser):
+    for name, action in options(parser).items():
+        spec = field(name, action, _others(parser, action))
+        if command == "roofline" and name == "--gpu":
+            spec["suggestions"] = roofline.profiles()  # a calibration file is also a valid value
+        yield spec
 
 
 def _others(parser, action):
@@ -324,8 +335,13 @@ class Tools:
             job = str(self.count)
             out, err = logs / f"{job}.out", logs / f"{job}.err"
             path = [str(Path(__file__).resolve().parent.parent), *filter(None, [os.environ.get("PYTHONPATH")])]
-            with out.open("wb") as o, err.open("wb") as e:
-                proc = subprocess.Popen([sys.executable, "-m", "coreglass", *args], stdin=subprocess.PIPE, stdout=o, stderr=e,
+            # The form submits a finite input, not an interactive stream.
+            # A pipe write here can hold the request before it returns a job
+            # id, while the command opens its capture or otherwise is not reading.
+            with tempfile.TemporaryFile() as source, out.open("wb") as o, err.open("wb") as e:
+                source.write(stdin.encode())
+                source.seek(0)
+                proc = subprocess.Popen([sys.executable, "-m", "coreglass", *args], stdin=source, stdout=o, stderr=e,
                                         cwd=self.folder, start_new_session=True,
                                         env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(path)})
             self.jobs[job] = {"proc": proc, "command": command, "line": shlex.join(["coreglass", *args]), "out": out, "err": err,
@@ -335,11 +351,6 @@ class Tools:
                     gone = self.jobs.pop(old)
                     gone["out"].unlink(missing_ok=True)
                     gone["err"].unlink(missing_ok=True)
-        try:
-            proc.stdin.write(stdin.encode())
-            proc.stdin.close()
-        except BrokenPipeError:  # the command ended without reading it
-            pass
         return self.status(job)
 
     def runs(self):
@@ -362,8 +373,8 @@ class Tools:
         """Write all that a command printed to a file, as `coreglass ... > FILE` does in a shell (`2> FILE` for the
         errors). Many commands print their receipt and have no option that writes it, and other commands read those
         receipts: `tco-diff` the JSON of `tco`, of `eval --device` and of `xray --device`. A relative name is in the
-        folder of the commands. Without a name the file is named after the command and is a new one. A name that
-        exists is replaced."""
+        folder of the commands. With an empty name the file is named after the command and is a new one. Spaces
+        in a supplied name are kept. The exact name is replaced if it exists."""
         if stream not in ("out", "err"):
             raise ValueError(f"no such output: {stream}")
         j = self._job(job)
@@ -372,8 +383,8 @@ class Tools:
             raise ValueError(f"the output of this command is gone: {log}")
         if not log.stat().st_size:
             raise ValueError("the command printed nothing" if stream == "out" else "the command printed no errors")
-        if name.strip():
-            dest = self.folder / Path(name.strip()).expanduser()
+        if name:
+            dest = self.folder / Path(name).expanduser()
             if dest.is_dir():
                 raise ValueError(f"{dest} is a folder. Give the name of a file")
             if dest.resolve().parent == log.resolve().parent:

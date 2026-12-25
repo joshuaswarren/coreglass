@@ -5,12 +5,14 @@ out by hand from the rules of llama.cpp: 2 bytes for each KV element, 4 for each
 
 import contextlib
 import io
+import itertools
 import json
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +24,8 @@ from test_model_stats import make_gguf
 U32, STR, BOOL, ARRAY = 4, 8, 7, 9
 GEMMA3 = {"block_count": 62, "embedding_length": 5376, "attention.head_count": 32, "attention.head_count_kv": 16,
           "attention.key_length": 128, "attention.value_length": 128, "attention.sliding_window": 1024}
+ALL_WINDOW = {"block_count": 2, "embedding_length": 512, "attention.head_count": 8, "attention.head_count_kv": 2,
+              "attention.sliding_window": 128, "attention.sliding_window_pattern": [True, True]}
 NEXT = {"block_count": 48, "embedding_length": 2048, "attention.head_count": 16, "attention.head_count_kv": 2,
         "attention.key_length": 256, "attention.value_length": 256, "ssm.conv_kernel": 4, "ssm.state_size": 128,
         "ssm.group_count": 16, "ssm.time_step_rank": 32, "ssm.inner_size": 4096}
@@ -43,10 +47,10 @@ def read(arch, keys, tensors=BODY):
 
 
 def bounds():
-    """Reports for tests/test_gui_output.py: a window, a file that names no head sizes, and a looped model."""
+    """Mixed, bounded, unknown and looped caches for tests/test_gui_output.py."""
     profile = roofline.load_profile("m5-max")
     return [roofline.model_bounds(profile, stats, 4096) for stats in (
-        read("gemma3", GEMMA3), read("llama", {"block_count": 4}), looped())]
+        read("gemma3", GEMMA3), read("llama", ALL_WINDOW), read("llama", {"block_count": 4}), looped())]
 
 
 def looped():
@@ -55,7 +59,8 @@ def looped():
 
 def meters():
     out = []
-    for keys, arch, context, memory in ((GEMMA3, "gemma3", 32768, 64), (GEMMA3, "gemma3", 131072, 1), ({"block_count": 4}, "llama", 8, 1)):
+    for keys, arch, context, memory in ((GEMMA3, "gemma3", 32768, 64), (GEMMA3, "gemma3", 131072, 1),
+                                        (ALL_WINDOW, "llama", 4096, 1), ({"block_count": 4}, "llama", 8, 1)):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "m.gguf"
             path.write_bytes(make_gguf({"general.architecture": (STR, arch), **{f"{arch}.{k}": entry(v) for k, v in keys.items()}}, BODY))
@@ -109,6 +114,61 @@ class Windows(unittest.TestCase):
         self.assertEqual([(b["layers"], b["bytes_per_token"], b.get("window")) for b in banks], [(1, 1024, None), (5, 5120, 1024)])
         self.assertIsNone(model_stats._config_memory({**cfg, "use_sliding_window": False}, dims))
         self.assertIn("not modeled", model_stats._config_memory({"sliding_window": 4096}, dims)["assumptions"][0])
+
+    def test_explicit_all_window_topology_saturates_in_every_roofline(self):
+        stats = read("llama", ALL_WINDOW)
+        self.assertEqual(stats["kv_bytes_per_token"], 0)
+        (bank,) = stats["kv_banks"]
+        self.assertEqual((bank["layers"], bank["window"], bank["bytes_per_token"]), (2, 128, 1024))
+        for key in roofline.profiles():
+            rates = roofline.load_profile(key)
+            for context in (64, 128, 129, 8192):
+                with self.subTest(profile=key, context=context):
+                    kept = min(context, 128)
+                    kv_bytes = 1024 * kept
+                    report = roofline.model_bounds(rates, stats, context)
+                    self.assertEqual(report["kv_bytes_at"][str(context)], kv_bytes)
+                    decode = report["decode"]
+                    self.assertEqual(decode["bytes"], stats["per_token_bytes"] + kv_bytes)
+                    self.assertEqual(decode["flops"], 2 * stats["per_token_params"] + 4096 * kept)
+                    self.assertAlmostEqual(decode["floor_ms"], 1000 * max(
+                        decode["flops"] / rates["F"], decode["bytes"] / rates["BW"]))
+
+    def test_config_can_name_an_all_window_topology_but_missing_types_are_unknown(self):
+        dims = {"layers": 2, "heads": 8, "kv_heads": 2, "head_dim": 64}
+        cfg = {"sliding_window": 128}
+        (bank,) = model_stats._config_memory({**cfg, "layer_types": ["sliding_attention"] * 2}, dims)["cache"]
+        self.assertEqual((bank["layers"], bank["window"], bank["bytes_per_token"]), (2, 128, 1024))
+        self.assertIsNone(model_stats._config_memory({**cfg, "layer_types": ["sliding_attention", "mystery"]}, dims)["cache"])
+        self.assertIsNone(model_stats._config_memory(cfg, dims)["cache"])
+
+    def test_context_meter_can_fit_below_or_above_window_saturation(self):
+        stats = read("llama", ALL_WINDOW)
+        weights = stats["weight_bytes"]
+        with mock.patch.object(context_meter.model_stats, "model_stats", return_value=stats), \
+                mock.patch.object(context_meter.sampler, "darwin_gpus", return_value={}):
+            for arch_limit, spare, expect, fits in ((None, 128 * 1024 - 1, 127, False),
+                                                  (None, 128 * 1024, None, True),
+                                                  (4096, 128 * 1024, 4096, True)):
+                with self.subTest(arch_limit=arch_limit, spare=spare):
+                    stats["max_positions"] = arch_limit
+                    report = context_meter.meter("model.gguf", 2048, (weights + spare) / context_meter.GIB)
+                    self.assertEqual((report["kv_bytes"], report["max_context"], report["ok"]), (131072, expect, fits))
+                    message = context_meter.text(report)
+                    self.assertIn("last 128 tokens only", message)
+                    self.assertNotIn("KV cache not captured", message)
+
+    def test_capacity_solver_matches_exhaustive_two_window_sizes(self):
+        banks = tuple(itertools.product(range(1, 5), range(1, 4)))
+        for growth, (w1, b1), (w2, b2), budget in itertools.product(range(4), banks, banks, range(-1, 31)):
+            windows = [{"window": w1, "bytes_per_token": b1}, {"window": w2, "bytes_per_token": b2}]
+            bounded = growth == 0 and budget >= w1 * b1 + w2 * b2
+            # With at least one byte of growth per token and at most 30 spare bytes,
+            # no finite answer can exceed 30 tokens.
+            want = None if bounded else max((n for n in range(31)
+                                             if n * growth + min(n, w1) * b1 + min(n, w2) * b2 <= budget), default=0)
+            self.assertEqual(context_meter._largest_context(budget, growth, windows), want,
+                             (growth, windows, budget))
 
 
 class States(unittest.TestCase):

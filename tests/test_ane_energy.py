@@ -52,6 +52,16 @@ class Report(unittest.TestCase):
         report = ane_energy.check(receipt([row for row in ULTRA if row[0] != "GPU Energy"]))
         self.assertAlmostEqual(report["engines"]["gpu"]["joules"], 195.519)
 
+    def test_a_summary_that_is_there_twice_in_mj_and_nj_is_used_once(self):
+        """Select the more precise reading, whichever unit comes first."""
+        rest = [row for row in ULTRA if row[0] != "GPU Energy"]
+        gpu_rows = [("GPU Energy", "mJ", 196_066), ("GPU Energy", "nJ", 196_065_949_580)]
+        for ordered in (gpu_rows, gpu_rows[::-1]):
+            gpu = ane_energy.check(receipt(rest + ordered))["engines"]["gpu"]
+            self.assertAlmostEqual(gpu["joules"], 196.06594958)
+            self.assertEqual(gpu["step_joules"], 1e-9)
+            self.assertEqual(len(gpu["channels"]), 1)
+
     def test_a_chip_with_one_die(self):
         report = ane_energy.check(receipt([("CPU Energy", "mJ", 10), ("GPU Energy", "nJ", 5_000_000), ("ANE", "mJ", 7), ("DRAM", "mJ", 3)]))
         self.assertEqual([round(e["joules"], 6) for e in report["engines"].values()], [0.007, 0.01, 0.005, 0.003])
@@ -207,6 +217,24 @@ class Traffic(unittest.TestCase):
         report = ane_energy.check(receipt(traffic=[{"name": "ANE DCS RD", "unit": "B", "change": -1}]))
         self.assertEqual([f["kind"] for f in report["findings"]], ["counter-went-back"])
         self.assertIsNone(report["ane_traffic"]["dram_read"])
+
+    def test_a_reset_discards_only_its_direction_across_all_dies(self):
+        rows = [("ANE0 DCS RD", -1), ("ANE1 DCS RD", 3_000_000),
+                ("ANE0 DCS WR", 5_000_000), ("ANE0 RD", 7_000_000), ("ANE1 WR", 9_000_000)]
+        report = ane_energy.check(receipt(traffic=[{"name": n, "unit": "B", "change": v} for n, v in rows]))
+        traffic = report["ane_traffic"]
+        self.assertEqual([traffic[k] for k in ("dram_read", "dram_written", "fabric_read", "fabric_written")],
+                         [None, 5_000_000, 7_000_000, 9_000_000])
+        self.assertEqual([f["kind"] for f in report["findings"]], ["counter-went-back"])
+        self.assertFalse(report["ok"])
+        self.assertIn("ANE in DRAM: read not captured, written 5 MB", ane_energy.describe(report))
+        self.assertIn("ANE on the fabric: read 7 MB, written 9 MB", ane_energy.describe(report))
+        if shutil.which("node"):
+            page, = gui.rendered([report])
+            cells = tac.cells(page)
+            at = cells.index("fabric") - 3
+            self.assertEqual(cells[at:at + 6], ["DRAM", "not captured", "5 MB", "fabric", "7 MB", "9 MB"])
+
 
     def test_damaged_rows_are_refused(self):
         for bad in ({}, None, [1], [{"name": "ANE DCS RD", "unit": "B"}], [{"name": "ANE DCS RD", "unit": "B", "change": 1.5}]):

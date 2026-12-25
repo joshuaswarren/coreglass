@@ -280,7 +280,9 @@ class Page(unittest.TestCase):
         self.assertIn('id="screens"', self.page)
 
     def test_a_dedicated_screen_names_real_commands_and_options(self):
-        have = {c["command"]: {f["name"] for f in c["fields"]} for g in app_tools.catalog(build_parser()) for c in g["commands"]}
+        parser = build_parser()
+        have = {c["command"]: {f["name"] for f in c["fields"]} for g in app_tools.catalog(parser) for c in g["commands"]}
+        actions = {command: app_tools.options(sub) for command, sub in cli(parser)}
         screens = [s for m in app_screens.MODULES for s in m.SCREENS] + app_screens.SCREENS
         self.assertEqual(len({s["id"] for s in screens}), len(screens))
         for screen in screens:
@@ -288,6 +290,15 @@ class Page(unittest.TestCase):
                 with self.subTest(screen=screen["id"], card=card["title"]):
                     if card["command"] in have:
                         self.assertLessEqual({*card["fields"], *card.get("values", {})}, have[card["command"]])
+                        for name, value in card.get("values", {}).items():
+                            action = actions[card["command"]][name]
+                            if isinstance(action, argparse._StoreTrueAction):
+                                self.assertIs(type(value), bool)
+                                continue
+                            for item in value if isinstance(value, list) else [value]:
+                                self.assertTrue(takes(action, str(item)), (name, item))
+                                if action.choices is not None:
+                                    self.assertIn((action.type or str)(str(item)), action.choices)
                     else:
                         self.assertIn(card["command"], app_tools.COMING)
 

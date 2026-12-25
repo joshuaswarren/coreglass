@@ -35,7 +35,7 @@ function saveBar(i,j){const out=j.json!==undefined||!!j.text,err=!!String(j.erro
   ${out?`<button type="button" onclick="saveJob(${i},'out')" title="Write all that the command printed to a file, as COMMAND &gt; FILE does in a shell">Save output</button>`:''}
   ${err?`<button type="button" onclick="saveJob(${i},'err')" title="Write the errors of the command to a file, as COMMAND 2&gt; FILE does in a shell">Save errors</button>`:''}<span class="hx saved"></span></div>`}
 async function saveJob(i,stream=cards[i]&&cards[i].saves){const box=$('#card'+i),c=cards[i];if(!box||!c||!c.job)return;
-  const name=box.querySelector('.savename')?.value?.trim()||'';
+  const name=box.querySelector('.savename')?.value??'';
   const r=await keyed(`/api/tools/save?id=${encodeURIComponent(c.job)}&stream=${stream}&name=${encodeURIComponent(name)}`,{});if(r.error)return;
   const said=box.querySelector('.saved');
   if(said)said.textContent=`${r.replaced?'replaced':'saved'} ${r.file} · ${r.bytes} bytes${r.running?' · the command still runs, so this is a part':''}`;

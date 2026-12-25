@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 
 from .bench_receipt import _keys, _text, _unique
@@ -130,6 +131,14 @@ def _setting(value, where):
     return value
 
 
+def _check_output(value, where):
+    """Keep NaN/Inf measurements as outcomes, but reject integers too big to compare."""
+    if type(value) not in (int, float):
+        raise ValueError(f"{where}: expected a number")
+    if type(value) is int and abs(value) > sys.float_info.max:
+        raise ValueError(f"{where}: the number is too large")
+
+
 def _runs(case, where):
     """[(fractional bits or None, name of the K order, output)] in the order of the receipt."""
     if not isinstance(case["runs"], list) or not case["runs"]:
@@ -138,8 +147,7 @@ def _runs(case, where):
     for i, run in enumerate(case["runs"]):
         at = f"{where}.runs[{i}]"
         _keys(run, at, ("b", "out"), ("order",))
-        if type(run["out"]) not in (int, float):
-            raise ValueError(f"{at}.out: expected a number")
+        _check_output(run["out"], f"{at}.out")
         b = None if run["b"] is None else _setting(run["b"], f"{at}.b")
         runs.append((b, _text(run["order"], f"{at}.order") if "order" in run else "as listed", run["out"]))
     return runs
@@ -180,7 +188,7 @@ def _case(case, where, use, findings):
     def found(kind, b, detail):
         findings.append({"kind": kind, "case": name, "b": b, "detail": f"{name}: {detail}"})
 
-    rows, first = [], {}
+    rows, first, again = [], {}, {}
     for b, order, out in _runs(case, where):
         limit = None if b is None else limits(products, b)
         verdict = _verdict(limit, out, near)
@@ -198,13 +206,14 @@ def _case(case, where, use, findings):
                                     f"that an accumulator with {b} fractional bits can give")
         elif b is not None and b == use and verdict != "exact":
             found("setting", b, f"at B={b}, the setting in use, the output is {out:g}: {_loss(limit, out, exact)}")
-        known, before = first.setdefault(b, (order, out))
-        if out != before and not (math.isnan(out) and math.isnan(before)):
-            if order == known:
-                found("repeat", b, f"with {_bits(b)}, two runs of one order differ ({before:g} and {out:g})")
-            elif limit is None or not (limit["up"] or limit["down"]):
-                found("order", b, f"with {_bits(b)}, the K order {order} gives {out:g} and the K order {known} gives "
-                                  f"{before:g}: a fixed-point sum that does not overflow is the same in every order")
+        seen, first_out = first.setdefault(b, (order, out))
+        if (out != first_out and order != seen and not (math.isnan(out) and math.isnan(first_out))
+                and (limit is None or not (limit["up"] or limit["down"]))):
+            found("order", b, f"with {_bits(b)}, the K order {order} gives {out:g} and the K order {seen} gives "
+                              f"{first_out:g}: a fixed-point sum that does not overflow is the same in every order")
+        again_out = again.setdefault((b, order), out)
+        if out != again_out and not (math.isnan(out) and math.isnan(again_out)):
+            found("repeat", b, f"with {_bits(b)}, two runs of the K order {order} differ ({again_out:g} and {out:g})")
     if use is not None and use not in first:
         found("setting-not-run", use, f"no run at B={use}, the setting in use")
     return {"id": name, "k": len(products), "exact": exact, "runs": rows}
@@ -227,8 +236,10 @@ def _matmul(doc, use, max_error, findings):
         b, out = None if run["b"] is None else _setting(run["b"], f"{at}.b"), run["out"]
         if b in rows:
             raise ValueError(f"{at}: a second run with {_bits(b)}")
-        if not isinstance(out, list) or len(out) != len(reference) or any(type(v) not in (int, float) for v in out):
+        if not isinstance(out, list) or len(out) != len(reference):
             raise ValueError(f"{at}.out: expected {len(reference)} numbers, one for each of the reference")
+        for j, value in enumerate(out):
+            _check_output(value, f"{at}.out[{j}]")
         overflow = sum(not math.isfinite(v) for v in out)
         # The outputs that are left after an overflow say nothing about the error of the matmul.
         error = None if overflow else math.dist(out, reference) / norm

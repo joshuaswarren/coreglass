@@ -238,8 +238,10 @@ def _windows(arch, get, layers, attention):
         every, first = _FULL_EVERY[arch]
         every = listed if type(listed) is int and listed > 0 else every
         each = [i % every != (0 if first else every - 1) for i in range(layers)]
-    if each is None or all(each[i] for i in attention):
+    if each is None:
         return None, [False] * layers, _no_window(window)
+    if not any(each[i] for i in attention):
+        return None, [False] * layers, None
     return window, [bool(w) for w in each], None
 
 
@@ -587,20 +589,21 @@ def _config_memory(cfg, dims):
     if type(window) is not int or window < 1 or cfg.get("use_sliding_window") is False or not layers:
         return None
     every = cfg.get("sliding_window_pattern")
-    if isinstance(kinds, list) and len(kinds) == layers:
+    if isinstance(kinds, list):
+        if len(kinds) != layers or any(k not in ("sliding_attention", "full_attention") for k in kinds):
+            return {"cache": None, "assumptions": [_no_window(window)]}
         windowed = kinds.count("sliding_attention")
+    elif type(every) is int and every > 0:
+        windowed = layers - layers // every
     else:
-        windowed = layers - layers // every if type(every) is int and every > 0 else 0
+        return {"cache": None, "assumptions": [_no_window(window)]}
     heads, kv_heads, size = dims["heads"], dims["kv_heads"] or dims["heads"], dims["head_dim"]
-    if not (heads and size):
+    if not (heads and size and windowed):
         return None
-    if not 0 < windowed < layers or isinstance(kinds, list) and set(kinds) - {"sliding_attention", "full_attention"}:
-        # not a mix of the two that the config spells out
-        return {"cache": None, "assumptions": [] if isinstance(kinds, list) and not windowed else [_no_window(window)]}
     return {"cache": [{"bank": name, "layers": count, "bytes_per_token": 4 * size * kv_heads * count,
                        "flops_per_token": 4 * size * heads * count, "reads": 1, **more}
                       for name, count, more in (("full attention", layers - windowed, {}),
-                                                ("sliding window", windowed, {"window": window}))],
+                                                ("sliding window", windowed, {"window": window})) if count],
             "assumptions": ["kv_bytes_per_token assumes an F16 KV cache",
                             f"{windowed} of {layers} layers keep their last {window:,} tokens only"]}
 
@@ -655,7 +658,7 @@ def _report(path, fmt, tensors, elements, byt, ele, dims, label, unmodeled, recu
     if memory and memory["cache"]:
         banks = memory["cache"]
         kv = sum(b["bytes_per_token"] for b in banks if "window" not in b)
-        if len(banks) > 1 or banks[0]["reads"] != 1:
+        if len(banks) > 1 or banks[0]["reads"] != 1 or "window" in banks[0]:
             report["kv_banks"] = banks
         else:
             report["attention_flops_per_token"] = banks[0]["flops_per_token"]

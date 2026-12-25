@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from .bench_receipt import _keys, _text, _unique
@@ -71,14 +72,16 @@ def sweep(row, where):
     if long["q_len"] <= short["q_len"] or long["q_len"] * short["k_len"] != short["q_len"] * long["k_len"]:
         raise ValueError(f"{where}: the long run must have more queries than the short run, and keys that grew by "
                          "the same ratio")
-    ratio = long["q_len"] / short["q_len"]
+    # Keep byte comparisons exact; a rounded ratio of 1 erases the contribution
+    # of a score matrix when distinct lengths are close.
+    ratio = Fraction(long["q_len"], short["q_len"])
     score = cell * long["q_len"] * long["k_len"]
     per_matrix = score * (1 - 1 / ratio)
     excess = long["peak_bytes"] - short["peak_bytes"] * ratio
     verdict = ("score-matrix" if excess >= per_matrix / 2
                else "too-short" if short["peak_bytes"] * (ratio - 1) > per_matrix / 2 else "linear")
-    return {"id": row["id"], "short": short, "long": long, "ratio": ratio, "score_bytes": score,
-            "excess_bytes": excess, "matrices": excess / per_matrix, "verdict": verdict}
+    return {"id": row["id"], "short": short, "long": long, "ratio": float(ratio), "score_bytes": score,
+            "excess_bytes": float(excess), "matrices": float(excess / per_matrix), "verdict": verdict}
 
 
 def _lengths(run):
@@ -107,9 +110,10 @@ def differ(ref, got, tol):
         change = abs(b - a)
         if math.isfinite(change):
             worst = max(worst, change)
-        if not change <= limit:
-            outside += 1
-            first = i if first is None else first
+            if change <= limit:
+                continue
+        outside += 1
+        first = i if first is None else first
     return first, outside, worst
 
 
@@ -136,7 +140,7 @@ def check(doc, *, tol=None):
                              "detail": f"{s['id']}: the short run holds {_size(s['short']['peak_bytes'])} and one "
                                        f"score matrix at the long length is {_size(s['score_bytes'])}: overhead of "
                                        "that size can hide a score matrix. Measure a longer length"})
-    copies, repeats = {}, 0
+    copies, unstable, repeats = {}, {}, 0
     for i, row in enumerate(_unique(doc["slices"], "slices")):
         where = f"slices[{i}]"
         _keys(row, where, ("id", "offset", "grads"))
@@ -147,25 +151,29 @@ def check(doc, *, tol=None):
             _keys(grad, f"{where}.grads.{name}", ("copy", "view"), ("again",))
             for key in grad:
                 _values(grad, key, f"{where}.grads.{name}")
-            copies[row["id"], name] = grad["copy"]
+            key = row["id"], name
+            copies[key] = grad["copy"]
+            if "again" in grad:
+                repeats += 1
+                first, *_ = differ(grad["copy"], grad["again"], tol)
+                if first is not None:
+                    unstable[key] = first
     slices = []
     for row in doc["slices"]:
         grads = {}
         for name, grad in row["grads"].items():
             label = f"{row['id']}.{name}"
-            if "again" in grad:
-                repeats += 1
-                first, *_ = differ(grad["copy"], grad["again"], tol)
-                if first is not None:
-                    findings.append({"kind": "copy-unstable", "slice": row["id"], "grad": name,
-                                     "detail": f"{label}: two runs of the copy differ at value {first}; a "
-                                               "difference in the view says nothing about slicing"})
+            control = unstable.get((row["id"], name))
+            if control is not None:
+                findings.append({"kind": "copy-unstable", "slice": row["id"], "grad": name,
+                                 "detail": f"{label}: two runs of the copy differ at value {control}; a "
+                                           "difference in the view says nothing about slicing"})
             first, outside, worst = differ(grad["copy"], grad["view"], tol)
             equals = None
-            if first is not None:
+            if first is not None and control is None:
                 equals = next((other for (other, wrt), copy in copies.items()
-                               if other != row["id"] and wrt == name and len(copy) == len(grad["view"])
-                               and differ(copy, grad["view"], tol)[0] is None), None)
+                               if other != row["id"] and wrt == name and (other, wrt) not in unstable
+                               and len(copy) == len(grad["view"]) and differ(copy, grad["view"], tol)[0] is None), None)
                 findings.append({"kind": "slice-mismatch", "slice": row["id"], "grad": name,
                                  "detail": f"{label}: the view at offset {row['offset']} differs from its copy in "
                                            f"{outside} of {len(grad['copy'])} values, first at value {first}, by up "
@@ -173,6 +181,8 @@ def check(doc, *, tol=None):
                                            + (f"; it is the gradient of the copy of {equals}" if equals else "")})
             grads[name] = {"values": len(grad["copy"]), "outside": outside, "first": first,
                            "max_abs_change": worst, "equals": equals}
+            if control is not None:
+                grads[name]["copy_unstable"] = True
         slices.append({"id": row["id"], "offset": row["offset"], "grads": grads})
     if not any(s["offset"] for s in slices):
         findings.append({"kind": "no-offset", "detail": "every view starts at the first element of its buffer: a "

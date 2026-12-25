@@ -55,15 +55,20 @@ def local_memory():
 
 
 def _largest_context(spare, per_token, windows):
-    """Tokens whose KV cache fits in ``spare`` bytes. A bank with a window grows up to it and is a fixed cost after."""
+    """Tokens whose KV cache fits in ``spare`` bytes, or None if all windows fit and no bank keeps growing."""
+    if spare < 0:
+        return 0
     for b in sorted(windows, key=lambda b: b["window"], reverse=True):
-        beyond = (spare - sum(w["bytes_per_token"] * w["window"] for w in windows)) // per_token
-        if beyond >= b["window"]:
+        extra = spare - sum(w["bytes_per_token"] * w["window"] for w in windows)
+        if not per_token:
+            if extra >= 0:
+                return None
+        elif (beyond := extra // per_token) >= b["window"]:
             return beyond
         # below this window the bank grows with the context like any other
         per_token += b["bytes_per_token"]
         windows = [w for w in windows if w is not b]
-    return max(0, spare // per_token)
+    return spare // per_token if per_token else None
 
 
 def meter(path, context, memory_gb=None):
@@ -73,18 +78,19 @@ def meter(path, context, memory_gb=None):
     stats = model_stats.model_stats(path)
     limit, limit_src = (int(memory_gb * GIB), "--memory-gb") if memory_gb else local_memory()
     weights, per_token = stats["weight_bytes"], stats["kv_bytes_per_token"]
-    kv = model_stats.kv_bytes(stats, context) if per_token else None
+    kv = model_stats.kv_bytes(stats, context) if per_token is not None else None
     windows = [b for b in stats.get("kv_banks") or [] if "window" in b]
-    most = stats.get("max_positions") or 2**63
+    most = stats.get("max_positions")
     in_use = [g["vram_used_gb"] for g in sampler.darwin_gpus().values() if "vram_used_gb" in g]
-    most_fit = _largest_context(limit - weights, per_token, windows) if per_token else None
+    limits = [n for n in (most, _largest_context(limit - weights, per_token, windows) if kv is not None else None)
+              if n is not None]
     fits = weights + (kv or 0) <= limit
-    known = per_token and not stats["unmodeled"]  # a partial total can prove a miss, never a fit
+    known = kv is not None and not stats["unmodeled"]  # a partial total can prove a miss, never a fit
     return {"schema": SCHEMA, "prov": "modeled", "model": stats["model"], "src": stats["file"], "context": context,
             "limit_bytes": limit, "limit_src": limit_src, "weight_bytes": weights, "kv_bytes_per_token": per_token,
             "kv_bytes": kv, "used_pct": round(100 * (weights + (kv or 0)) / limit, 1),
-            "max_context": min(most_fit, most) if known else None,
-            "max_positions": stats.get("max_positions"),
+            "max_context": min(limits, default=None) if known else None,
+            "max_positions": most,
             "ok": fits if known or not fits else None,
             "gpu_in_use_gib": sum(in_use) if in_use else None,
             "loop": stats.get("loop"),
@@ -121,13 +127,16 @@ def text(r, width=48):
     weights = cells(r["weight_bytes"])
     kv = cells(r["weight_bytes"] + (r["kv_bytes"] or 0)) - weights
     state = {True: "fits", False: "OVER the limit", None: "or more: cannot tell"}[r["ok"]]
+    rate = r["kv_bytes_per_token"]
+    kv_note = ("modeled, bounded by the listed windows" if rate == 0 and r.get("kv_banks") else
+               f"{rate / 1024:,.1f} KiB/token, modeled" if rate is not None else "")
     lines = [f"context meter: {r['model'] or r['src']} at {r['context']:,} tokens",
              f"[{'█' * weights}{'▒' * kv}{'·' * (width - weights - kv)}] {r['used_pct']}% {state}",
              f"  █ weights  {r['weight_bytes'] / GIB:8.2f} GiB",
-             f"  ▒ KV cache {r['kv_bytes'] / GIB:8.2f} GiB  ({r['kv_bytes_per_token'] / 1024:,.1f} KiB/token, modeled)"
-             if r["kv_bytes"] else "  ▒ KV cache not captured: the model file does not name its layer and head sizes",
+             f"  ▒ KV cache {r['kv_bytes'] / GIB:8.2f} GiB  ({kv_note})"
+             if r["kv_bytes"] is not None else "  ▒ KV cache not captured: the model file does not name its layer and head sizes",
              f"  limit      {r['limit_bytes'] / GIB:8.2f} GiB  ({r['limit_src']})"]
-    if r["kv_bytes"] and r.get("kv_banks"):
+    if r["kv_bytes"] is not None and r.get("kv_banks"):
         lines[4:4] = _bank_text(r)
     if r.get("loop"):
         lines[3:3] = _loop_text(r)

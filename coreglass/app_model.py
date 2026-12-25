@@ -23,10 +23,12 @@ const inGib=n=>n>=GIB/100?`${(n/GIB).toFixed(2)} GiB`:n>=2**20/100?`${(n/2**20).
 const percent=n=>`${(100*n).toFixed(1)}%`;
 const bigCards=(rows)=>`<div class="results">${rows.map(([value,label,warn])=>`<div class="res ${warn?'warn':''}"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('')}</div>`;
 RENDER['coreglass/model-roofline']=r=>{const m=r.model,d=r.decode,p=r.prefill,kv=m.kv_bytes_per_token,precision=r.profile.tensor_gemm_dtype;
+  const known=kv!=null,windows=(m.kv_banks||[]).some(b=>b.window!=null);
   return `<div class="sub">${esc(m.model||m.file)} on ${esc(r.profile.name)} · ${esc(precision?`${precision} calibration`:'calibration precision not specified')} · ${esc(r.prov)}, no GPU was used</div>`
   +bigCards([[short(d.tps_ceiling),`tok/s at most for decode, ${d.bound} limit`],[short(p.tps_ceiling),`tok/s at most for prefill, ${p.bound} limit`],
     [inGib(m.weight_bytes),'weights'],[inGib(m.per_token_bytes),'weights read for a token'],
-    [kv==null?'not captured':`${short(kv/1e3)} KB`,'KV cache that a token adds',kv==null]])
+    [known?`${short(kv/1e3)} KB`:'not captured',
+      windows?'KV cache that a token adds beyond the sliding windows':'KV cache that a token adds',!known]])
   +(m.unmodeled||[]).map(u=>`<div class="why"><b>not modeled</b> · ${esc(u)}</div>`).join('')
   +(m.loop?`<div class="sub">${esc(m.loop.stored_layers)} stored layers, ${esc(m.loop.layer_passes)} layer passes for each token</div>`:'')
   +xTable(`floors at ${r.context} tokens of context`,['','limit','tok/s','ms','FLOP','bytes'],
@@ -35,13 +37,16 @@ RENDER['coreglass/model-roofline']=r=>{const m=r.model,d=r.decode,p=r.prefill,kv
   +xTable('assumptions',['the limits take this as given'],(m.assumptions||[]).map(a=>[esc(a)]))
   +restView({...r,model:restOf(m,['assumptions','unmodeled','loop'])},['schema','prov','context','decode','prefill','kv_bytes_at'])};
 RENDER['coreglass/context-meter']=r=>{
-  const kv=r.kv_bytes||0,part=n=>Math.min(100,100*n/r.limit_bytes),w=part(r.weight_bytes),k=Math.min(100-w,part(kv));
+  const known=r.kv_bytes!=null,kv=r.kv_bytes??0,part=n=>Math.min(100,100*n/r.limit_bytes),w=part(r.weight_bytes),k=Math.min(100-w,part(kv));
+  const kvLabel=!known?'KV cache: the model file does not name its layer and head sizes'
+    :r.kv_bytes_per_token===0&&r.kv_banks?.length?'KV cache, bounded by the listed windows'
+    :`KV cache, ${short(r.kv_bytes_per_token/1024)} KiB for each more token`;
   const state={true:'fits',false:'OVER the limit',null:'or more: cannot tell'}[r.ok];
   const strip=(width,color)=>`<span style="display:inline-block;height:100%;width:${width}%;background:var(${color})"></span>`;
   return `<div class="sub">${esc(r.model||r.src)} at ${esc(r.context)} tokens · ${esc(r.prov)}</div>`
   +`<div role="img" aria-label="${esc(r.used_pct)}% ${state}" title="weights, then KV cache, of the limit" style="height:22px;border:1px solid var(--edge);border-radius:8px;overflow:hidden;font-size:0;margin-bottom:12px">${strip(w,'--sun-mid')}${strip(k,'--sun-top')}</div>`
   +bigCards([[`${r.used_pct}%`,state,r.ok!==true],[inGib(r.weight_bytes),'weights'],
-    [r.kv_bytes?inGib(kv):'not captured',r.kv_bytes?`KV cache, ${short(r.kv_bytes_per_token/1024)} KiB for each more token`:'KV cache: the model file does not name its layer and head sizes',!r.kv_bytes],
+    [known?inGib(kv):'not captured',kvLabel,!known],
     [inGib(r.limit_bytes),`limit: ${r.limit_src}`],
     ...(r.max_context===null?[]:[[String(r.max_context),r.max_context===r.max_positions?'tokens, the most this model takes':'tokens fit in memory, before runtime buffers and other apps']]),
     ...(r.gpu_in_use_gib===null?[]:[[`${r.gpu_in_use_gib.toFixed(2)} GiB`,'in use now, measured, all GPU clients; not in the bar']])])

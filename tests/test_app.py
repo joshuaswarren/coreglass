@@ -95,6 +95,40 @@ def post(port, path, headers=None):
 
 
 class Sessions(unittest.TestCase):
+    def test_a_late_failure_cannot_replace_the_current_session_state(self):
+        waiting = []
+
+        class Worker:
+            def __init__(self, *, target, daemon):
+                self.target = target
+
+            def start(self):
+                waiting.append(self.target)
+
+        class Sampler:
+            def __init__(self, host, *args):
+                self.host = host
+                self.hub = mock.Mock(count=1)
+
+            def start(self):
+                if self.host == "first":
+                    # Replace the first sampler while its connection is still being made.
+                    a.start_live("second")
+                    waiting.pop(0)()
+                    raise SystemExit("the old sampler did not connect")
+                return self
+
+        with tempfile.TemporaryDirectory() as tmp, fixture_app(tmp) as (a, _, _), \
+                mock.patch.object(appmod.threading, "Thread", Worker), \
+                mock.patch.object(appmod, "Session", Sampler), \
+                mock.patch.object(appmod.remote, "resolve", lambda name: {"ssh": name}):
+            a.start_live("first")
+            waiting.pop(0)()
+            state = a.state()
+            self.assertEqual((state["mode"], state["target"], state["samples"], state["error"]),
+                             ("live", "second", 1, None))
+            self.assertNotIn("old sampler", "\n".join(state["log"]))
+
     def test_a_session_still_connecting_when_replaced_is_stopped_not_leaked(self):
         """Switching target while the first sampler connects must stop the first stream, not keep it recording."""
         made = []
@@ -121,6 +155,8 @@ class Sessions(unittest.TestCase):
                 mock.patch.object(appmod, "Session", Slow), \
                 mock.patch.object(appmod.remote, "resolve", lambda n: {"name": n, "ssh": n}):
             a.start_live("first")
+            until(lambda: len(made) == 1)
+            self.assertEqual(len(made), 1, "the first sampler must already be connecting")
             a.start_live("second")
             until(lambda: len(made) == 2)
             made[1].gate.set()

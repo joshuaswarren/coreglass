@@ -88,8 +88,12 @@ class Server:
             return Response(200, {}, body, served)
         last = min(end, len(body) - 1)
         span = self.faults.get("span") or f"bytes {start}-{last}/{len(body)}"
+        part = body[start:last + 1]
+        short = self.faults.get("short_body")
+        if short is not None and last + 1 < len(body):  # a hub that drops the connection inside the file
+            part = part[:short]
         return Response(206, {"Content-Range": span, "ETag": '"abc123"', "Last-Modified": "Sat, 05 Dec 2026 10:00:00 GMT"},
-                        body[start:last + 1], served)
+                        part, served)
 
     def data_read(self, body):
         """The bytes of the tensor data of a file that were asked for."""
@@ -305,6 +309,14 @@ class RemoteTest(Case):
                 with self.assertRaisesRegex(ValueError, f"model.gguf: .*{message}"):
                     mtp_audit.inspect(url=self.URL)
 
+    def test_a_remote_header_parser_depth_error_names_the_file(self):
+        server = self.serve({"model.gguf": model()})
+        with mock.patch.object(model_stats, "_gguf_parse", side_effect=RecursionError):
+            with self.assertRaisesRegex(ValueError, r"model\.gguf: GGUF metadata arrays nested too deep"):
+                mtp_audit.inspect(url=self.URL)
+        self.assertEqual(len(server.requests), 1)  # not a short read to retry
+
+
     def test_what_is_refused(self):
         whole = model()
         cases = [({"no_ranges": True}, self.URL, "answered 200 to a Range request, not 206"),
@@ -329,6 +341,44 @@ class RemoteTest(Case):
             with self.subTest(url), self.assertRaisesRegex(ValueError, message):
                 mtp_audit.inspect(url=url)
         self.assertEqual(server.requests, [])
+
+    def test_a_read_that_the_server_cannot_honor(self):
+        """A range that advertises more bytes than it sends is a fault of the read, not of the file; and a file that
+        changes between the reads is refused, not a receipt that mixes the two and still says fresh."""
+        with self.assertRaisesRegex(ValueError, r"model\.gguf: the server sent 40 of the 96 bytes of the range bytes \d+-\d+"):
+            with stopped_clock(), mock.patch.object(mtp_audit.urllib.request, "urlopen", Server({self.URL: model()}, short_body=40)):
+                mtp_audit.inspect(url=self.URL)
+        wider, url = gguf({name: tensor(name, 128 if name == HEAD[0] else 96) for name in (*TRUNK, *HEAD)}), self.URL
+
+        class Changed(Server):
+            def __call__(self, request, timeout=None):
+                if len(self.requests) == 1:  # the file was replaced after the header read saw it
+                    self.files[url] = wider
+                return super().__call__(request, timeout=timeout)
+
+        with self.assertRaisesRegex(ValueError, r"model\.gguf: the file changed while it was read \(size was \d+, then \d+\)"):
+            with stopped_clock(), mock.patch.object(mtp_audit.urllib.request, "urlopen", Changed({self.URL: model()})):
+                mtp_audit.inspect(url=self.URL)
+
+    def test_the_last_range_still_has_to_arrive_in_full(self):
+        response = Response(206, {"Content-Range": "bytes 0-3/4"}, b"abc", self.URL)
+        with stopped_clock(), mock.patch.object(mtp_audit.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(ValueError, "the server sent 3 of the 4 bytes"):
+                mtp_audit._Remote(1).get(self.URL, 0, 5)
+
+    def test_a_response_without_an_etag_does_not_erase_an_earlier_one(self):
+        responses = [
+            Response(206, {"Content-Range": "bytes 0-0/3", "ETag": '"a"'}, b"a", self.URL),
+            Response(206, {"Content-Range": "bytes 1-1/*"}, b"b", self.URL),
+            Response(206, {"Content-Range": "bytes 2-2/3", "ETag": '"b"'}, b"c", self.URL),
+        ]
+        with stopped_clock(), mock.patch.object(mtp_audit.urllib.request, "urlopen", side_effect=responses):
+            net = mtp_audit._Remote(1)
+            self.assertEqual(net.get(self.URL, 0, 0), b"a")
+            self.assertEqual(net.get(self.URL, 1, 1), b"b")
+            self.assertEqual((net.files[self.URL]["size"], net.files[self.URL]["etag"]), (3, '"a"'))
+            with self.assertRaisesRegex(ValueError, "the file changed while it was read"):
+                net.get(self.URL, 2, 2)
 
     def test_a_local_file_that_is_not_whole(self):
         self.serve({"model.gguf": model()})
@@ -561,6 +611,17 @@ class ServerCommandTest(Case):
             self.assertEqual(self.lint(f"LLAMA_ARG_DEVICE=none llama-server -m model.gguf {device} --cpu-moe --spec-type draft-mtp")[1],
                              ["cpu-mtp"], device)
         self.assertEqual(self.lint("llama-server -m model.gguf -ngl auto --cpu-moe --spec-type draft-mtp")[1], ["cpu-mtp"])
+
+    def test_a_gpu_of_zero_says_what_the_head_gets_by_itself(self):
+        """The note does not wait for an override that it can call pointless: -ngl 0 alone puts the head on the CPU."""
+        report, kinds = self.lint("llama-server -m model.gguf -ngl 0 --spec-type draft-mtp")
+        self.assertEqual((kinds, report["notes"]),
+                         ([], ["-ngl 0 keeps every tensor on the CPU: the head drafts from system memory like the rest"]))
+        report, _ = self.lint("llama-server -m model.gguf -dev none --spec-type draft-mtp")
+        self.assertEqual(report["notes"], ["-dev none keeps every tensor on the CPU: the head drafts from system "
+                                           "memory like the rest"])
+        report, kinds = self.lint("llama-server -m model.gguf --spec-type draft-mtp")
+        self.assertEqual((kinds, report["notes"]), ([], []))
 
     def test_a_backslash_that_a_shell_would_take(self):
         """As pasted from cmd.exe, where a backslash is itself: here it is an escape, and the pattern is another one."""

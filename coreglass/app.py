@@ -63,76 +63,84 @@ class App:
         PREFS.parent.mkdir(parents=True, exist_ok=True)
         PREFS.write_text(json.dumps({"theme": self.theme_name}))
 
-    def say(self, msg):
+    def say(self, msg, *, cancel=None):
         with self.lock:
-            self.log.append(f"{datetime.now():%H:%M:%S}  {msg}")
+            if cancel is None or (self.cancel is cancel and not cancel.is_set()):
+                self._log_locked(msg)
+
+    def _log_locked(self, msg):
+        self.log.append(f"{datetime.now():%H:%M:%S}  {msg}")
 
     # -- sessions ----------------------------------------------------------------------------
-    def _begin(self, mode, target):
+    def _begin(self, mode, target, capture=None):
         self.stop()
         with self.lock:
-            self.mode, self.target, self.error, self.log = mode, target, None, []
+            self.mode, self.target, self.capture, self.error, self.log = mode, target, capture, None, []
             self.cancel = threading.Event()
+            return self.cancel
 
     def _record(self, name):
         return str(DATA / "captures" / f"{name}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.jsonl")
 
-    def _thread(self, fn):
+    def _thread(self, fn, cancel=None):
+        cancel = self.cancel if cancel is None else cancel
+
         def wrapped():
-            failed = True
+            failed, error = True, None
             try:
-                fn()
+                if not cancel.is_set():
+                    fn()
                 failed = False
             except SystemExit as e:
-                self.error = str(e)
-                self.say(str(e))
+                error = str(e)
             except Exception as e:  # surface any failure in the UI instead of a dead thread
-                self.error = f"{type(e).__name__}: {e}"
-                self.say(self.error)
+                error = f"{type(e).__name__}: {e}"
                 traceback.print_exc()  # the page has the reason; where it happened is in the output of the app
             finally:
                 with self.lock:
-                    if failed or self.mode not in ("live", "replay"):
-                        self.mode = "idle"
+                    # A cancelled worker may return after another target is already streaming.
+                    if self.cancel is cancel and not cancel.is_set():
+                        if error is not None:
+                            self.error = error
+                            self._log_locked(error)
+                        if failed or self.mode not in ("live", "replay"):
+                            self.mode = "idle"
         threading.Thread(target=wrapped, daemon=True).start()
 
     def start_live(self, name):
-        self._begin("live", name)
-        host, cancel = remote.resolve(name), self.cancel
-        record = self._record(name)
-        self.capture = Path(record).name
+        host, record = remote.resolve(name), self._record(name)
+        cancel = self._begin("live", name, Path(record).name)
 
         def go():
-            self.say(f"connecting to {host['ssh']} …")
+            self.say(f"connecting to {host['ssh']} …", cancel=cancel)
             if self._adopt(Session(host["ssh"], 10, record).start(), cancel):
-                self.say("streaming · recording " + Path(record).name)
-        self._thread(go)
+                self.say("streaming · recording " + Path(record).name, cancel=cancel)
+        self._thread(go, cancel)
 
     def start_run(self, name):
-        self._begin("run", name)
-        record, cancel = self._record(name), self.cancel
-        self.capture = Path(record).name
+        record = self._record(name)
+        cancel = self._begin("run", name, Path(record).name)
         # the run stops its own session when cancelled, so a late one is only left unshown
         self._thread(lambda: remote.run_cmd(name, [], [], True, 10, None, False, False, 8, 4, 10, record,
-                                            attach=lambda s: self._adopt(s, cancel, own=False), log=self.say,
-                                            cancel=cancel, wait=600))
+                                            attach=lambda s: self._adopt(s, cancel, own=False),
+                                            log=lambda msg: self.say(msg, cancel=cancel), cancel=cancel, wait=600),
+                     cancel)
 
     def start_replay(self, capture):
-        if not (DATA / "captures" / Path(capture).name).is_file():  # else it waits 30 s and blames the sampler
-            raise SystemExit(f"no such capture: {Path(capture).name}")
-        self._begin("replay", Path(capture).stem)
-        self.capture, cancel = Path(capture).name, self.cancel
-        path = DATA / "captures" / self.capture
+        path = DATA / "captures" / Path(capture).name
+        if not path.is_file():  # else it waits 30 s and blames the sampler
+            raise SystemExit(f"no such capture: {path.name}")
+        cancel = self._begin("replay", path.stem, path.name)
 
         def go():
             if self._adopt(Session("replay", 10, None, None, str(path), 1.0).start(), cancel):
-                self.say(f"replaying {path.name}")
-        self._thread(go)
+                self.say(f"replaying {path.name}", cancel=cancel)
+        self._thread(go, cancel)
 
     def _adopt(self, s, cancel, own=True):
         """Show `s` unless the user moved on while it connected; a cancelled session we own is stopped, not leaked."""
         with self.lock:
-            if not cancel.is_set():
+            if self.cancel is cancel and not cancel.is_set():
                 self.session = s
                 return True
         if own:
@@ -140,15 +148,14 @@ class App:
         return False
 
     def stop(self):
-        self.cancel.set()
         with self.lock:
+            self.cancel.set()
             s, self.session = self.session, None
+            was_live, self.mode = self.mode == "live", "idle"
+            if was_live:
+                self._log_locked("stopped")
         if s:
             s.stop()
-        with self.lock:
-            was_live, self.mode = self.mode == "live", "idle"
-        if was_live:
-            self.say("stopped")
 
     # -- data --------------------------------------------------------------------------------
     def hosts(self):
@@ -318,8 +325,7 @@ class App:
                 raise SystemExit(f"no such capture: {p['name']}")
             spec = {"view": view, "capture": str(cap)}
         elif view == "compare":
-            spec = {"view": "compare",
-                    "names": [str(DATA / "captures" / Path(n).name) for n in p["names"].split(",")]}
+            spec = {"view": "compare", "names": p["names"].split(","), "capture_dir": DATA / "captures"}
         elif view == "xray":
             spec = {"view": "xray", "name": str(self._xray_path(p["name"])), "top": _rows(p.get("top"))}
         elif view == "diff":
