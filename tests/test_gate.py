@@ -295,16 +295,54 @@ class NumericalTests(unittest.TestCase):
         self.assertFalse(c["ok"])
         self.assertGreater(c["max_kl"], 0.0)
 
+    @staticmethod
+    def kl_of(cand, ref, **spec):
+        shape = [len(ref), len(ref[0])] if isinstance(ref[0], list) else [len(ref)]
+        flat = [[v for row in rows for v in row] if len(shape) == 2 else rows for rows in (cand, ref)]
+        return gate.kl_check(base_case(kl={"candidate": tensor("f32", shape, flat[0]),
+                                           "reference": tensor("f32", shape, flat[1]), **spec}))
+
     def test_kl_top_k_limits_support(self):
-        # a difference only outside the top-k support must not count
-        ref = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, -100.0]
-        cand = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 50.0]
-        case = base_case(kl={"candidate": tensor("f32", [8], cand),
-                             "reference": tensor("f32", [8], ref),
-                             "top_k": 7})
-        self.assertTrue(gate.kl_check(case)["ok"])
-        case["kl"]["top_k"] = 8
-        self.assertFalse(gate.kl_check(case)["ok"])
+        # how the probability outside the top-k is spread over its tokens must not count
+        ref = [5.0, 4.5, 4.0, 3.9, 1.0]
+        cand = [5.0, 4.5, 4.0, 1.0, 3.9]
+        c = self.kl_of(cand, ref, top_k=3)
+        self.assertTrue(c["ok"], c)
+        self.assertAlmostEqual(c["max_kl"], 0.0, places=12)
+        self.assertFalse(self.kl_of(cand, ref, top_k=5)["ok"])
+
+    def test_kl_counts_probability_that_moves_to_a_token_outside_the_top_k(self):
+        # the default top 20 of 40 tokens agree exactly; the candidate would still emit token 30
+        ref = [10.0 - 0.3 * i for i in range(20)] + [0.0] * 20
+        cand = list(ref)
+        cand[30] = 30.0
+        c = self.kl_of(cand, ref)
+        self.assertFalse(c["ok"], c)
+        self.assertGreater(c["max_kl"], 1.0)
+
+    def test_kl_counts_probability_that_leaves_the_tokens_outside_the_top_k(self):
+        # the reference gives e/(e + e^2), 27 %, to the last three tokens and the candidate nothing
+        c = self.kl_of([2.0, 2.0, 2.0, -50.0, -50.0, -50.0], [2.0, 2.0, 2.0, 1.0, 1.0, 1.0], top_k=3)
+        self.assertFalse(c["ok"], c)
+        self.assertAlmostEqual(c["max_kl"], math.log(1 + math.exp(-1)), places=12)
+
+    def test_kl_refuses_nan_in_any_row_and_any_column(self):
+        not_refused = []
+        for row in range(3):
+            for col in range(4):
+                clean = [[3.0, 2.0, 1.0, 0.0] for _ in range(3)]
+                bad = [list(r) for r in clean]
+                bad[row][col] = math.nan
+                for side, cand, ref in (("candidate", bad, clean), ("reference", clean, bad)):
+                    c = self.kl_of(cand, ref, top_k=2)
+                    if c["ok"] or c["max_kl"] != "nan":
+                        not_refused.append((side, row, col))
+        self.assertEqual(not_refused, [])
+
+    def test_kl_of_a_token_masked_on_both_sides_is_zero(self):
+        row = [3.0, 2.0, 1.0, -math.inf, -math.inf]
+        checks = [self.kl_of(row, list(row), top_k=k) for k in (2, 3, 4, 20)]
+        self.assertEqual([(c["ok"], c["max_kl"]) for c in checks], [(True, 0.0)] * 4)
 
     def test_kl_multi_row(self):
         spec = {"candidate": tensor("f32", [2, 8],

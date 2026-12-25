@@ -11,7 +11,9 @@ the gate certifies five cheap checks without touching a GPU:
   2. accuracy    — candidate vs reference outputs within `tolerance_ulp` ULPs
   3. determinism — every captured run of one input is bitwise identical
   4. kl          — top-`top_k` logprob forward KL of candidate vs the BF16
-                   reference, per row, must stay under `kl_max`
+                   reference, plus the KL of the probability that each gives
+                   to all other tokens together, per row, must stay under
+                   `kl_max`
   5. batch       — the c=1 output equals its row inside a c=N batch run
 
 Case file schema "coreglass/gate-case/1" (all sections required unless
@@ -404,6 +406,30 @@ def _forward_kl(cand_row, ref_row, top_k):
     return kl
 
 
+def _logsumexp(values):
+    m = max(values)
+    return m if m == -math.inf else m + math.log(sum(math.exp(v - m) for v in values))
+
+
+def _outside_kl(cand_row, ref_row, top_k):
+    """Forward KL of how each side splits its probability between the top_k reference tokens and all others.
+
+    _forward_kl scales both sides to 1 inside the top_k, so on its own it is 0 for a candidate that agrees there and
+    puts nearly everything on another token. How the rest is spread among the other tokens counts in neither."""
+    idx = sorted(range(len(ref_row)), key=lambda i: ref_row[i], reverse=True)
+    if top_k >= len(idx):
+        return 0.0
+    total_c, total_r = _logsumexp(cand_row), _logsumexp(ref_row)
+    kl = 0.0
+    for part in (idx[:top_k], idx[top_k:]):
+        log_p = _logsumexp([cand_row[i] for i in part]) - total_c
+        log_q = _logsumexp([ref_row[i] for i in part]) - total_r
+        p = math.exp(log_p)
+        if p != 0.0:
+            kl += p * (log_p - log_q)
+    return kl
+
+
 def kl_check(case):
     spec = case.get("kl")
     if not isinstance(spec, dict):
@@ -424,8 +450,9 @@ def kl_check(case):
     for c_row, r_row in zip(cr, rr):
         if len(c_row) != len(r_row):
             return {"ok": False, "detail": "kl: ragged rows"}
-        kls.append(_forward_kl(c_row, r_row, k))
-    max_kl = max(kls) if kls else math.inf
+        kls.append(_forward_kl(c_row, r_row, k) + _outside_kl(c_row, r_row, k))
+    # max() keeps a NaN only when it comes first
+    max_kl = math.nan if any(map(math.isnan, kls)) else max(kls, default=math.inf)
     mean_kl = sum(kls) / len(kls) if kls else math.inf
     ok = max_kl <= bound
     return {"ok": ok, "check": "kl", "top_k": k, "rows": len(kls),

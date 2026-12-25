@@ -316,6 +316,12 @@
 
 ### Fixed
 
+- The `kl` check of `coreglass gate` counts probability that moves between the
+  reference's top-k tokens and the others. It compared the two sides inside the
+  top-k only, each scaled to 1, so a kernel that put nearly everything on a
+  token outside the reference's top 20 passed with a KL of 0. A NaN logit now
+  fails the check in any row and at any token. It failed only in the first row,
+  and only inside the top-k. A case where nothing moves has the same KL as before.
 - A power or temperature sensor that refuses a read is left out of the sample.
   The sampler wrote 0 W or 0 °C, which pulled down the phase power, the energy
   per token and the idle power that `ledger` checks before it counts a rep.
