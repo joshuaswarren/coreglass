@@ -126,6 +126,19 @@ class Analyze(unittest.TestCase):
         self.assertTrue(any("serious" in f for f in findings))
         self.assertFalse(any("not captured" in f for f in findings))
 
+    def test_a_boolean_limit_is_not_a_throttle(self):
+        # JSON true/false are ints in Python, so `true` passed the numeric gate
+        # and _g(True) printed "1%": a receipt carrying a boolean fabricated a
+        # realistic 1%-throttle finding against a clean run. Every other gate
+        # in this module refuses bools; these two comparisons do too now.
+        for s in ({"cpu_speed_limit": True, "thermal_pressure": "nominal"},
+                  {"thermal_pressure": "nominal",
+                   "thermlog": [{"cpu_speed_limit": True}, {"cpu_scheduler_limit": False}]}):
+            self.assertEqual(mac_thermal.analyze([s]), [])
+        # a real drop at the same shape is still a finding
+        findings = mac_thermal.analyze([{"cpu_speed_limit": 95, "thermal_pressure": "nominal"}])
+        self.assertTrue(any("cpu_speed_limit=95" in f for f in findings))
+
     def test_thermlog_mid_run_drop_flagged(self):
         s = mac_thermal.parse_probe(PROBE_TEXT)
         s["thermlog"] = [{"stamp": "12/21/26 07:33:00", "cpu_speed_limit": 70}]
@@ -162,6 +175,28 @@ class Analyze(unittest.TestCase):
     def test_gpu_clock_absent_never_fabricated(self):
         s = {"thermal_pressure": 0, "cpu_speed_limit": 100}
         self.assertEqual(mac_thermal.analyze([s, s]), [])
+    def test_whole_number_past_the_float_range_is_unmeasured_not_a_crash(self):
+        # A JSON whole number one past the float range read fine but overflowed
+        # at the sag ratio: the CLI then called the whole file unreadable
+        # (exit 2). The sample is unmeasured instead; a real sag still flags.
+        huge = 10 ** 400
+        self.assertEqual(
+            mac_thermal.analyze([{"ac_watts": huge, "thermal_state": "nominal"},
+                                 {"ac_watts": 20, "thermal_state": "nominal"}]), [])
+        self.assertEqual(
+            mac_thermal.analyze([{"gpu_mhz": huge, "thermal_state": "nominal"},
+                                 {"gpu_mhz": 900.0, "thermal_state": "nominal"}]), [])
+        self.assertTrue(any("AC wattage sag" in f for f in mac_thermal.analyze(
+            [{"ac_watts": 140, "thermal_state": "nominal"},
+             {"ac_watts": 20, "thermal_state": "nominal"}])))
+
+    def test_nan_watts_are_unmeasured_too(self):
+        self.assertEqual(
+            mac_thermal.analyze([{"ac_watts": float("nan")}, {"ac_watts": 1},
+                                 {"ac_watts": 2}]), [])
+        self.assertEqual(
+            mac_thermal.analyze([{"gpu_mhz": float("inf")}, {"gpu_mhz": 1.0},
+                                 {"gpu_mhz": 2.0}]), [])
 
 
 PROBE_THERMLOG_SERIOUS = """CGT_BEGIN
@@ -196,6 +231,47 @@ class ThermalGuard(unittest.TestCase):
         self.assertEqual(mac_thermal.state_index({"thermal_state": "2.0"}), None)  # text that is not a state name stays unknown
         self.assertIsNone(mac_thermal.state_index({}))
         self.assertIsNone(mac_thermal.state_index("CGT"))
+
+    def test_state_index_whole_number_past_the_float_range_is_unmeasured(self):
+        # A JSON integer has no size limit: float(10**400) is an OverflowError,
+        # and the conversion used to run before the 0-3 range check, so one
+        # impossible thermal_state crashed the guard. Such a state is
+        # unmeasured — the sample falls through to thermlog and pressure.
+        huge = 10 ** 400
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": huge}))
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": huge,
+                                                   "thermal_pressure": 40}))
+        # a real 0-3 state still reads, and NaN/Infinity never did
+        self.assertEqual(mac_thermal.state_index({"thermal_state": 3}), 3)
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": float("nan")}))
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": float("inf")}))
+
+    def test_a_huge_thermal_state_does_not_crash_the_findings(self):
+        # the same poisoned sample reached _nominal and _state_label through
+        # analyze and thermal_guard before
+        s = {"thermal_state": 10 ** 400, "thermal_pressure": 40}
+        mac_thermal.analyze([s])
+        guard = mac_thermal.thermal_guard([s])
+        self.assertEqual("flagged", guard["verdict"])  # pressure 40: elevated, ungraded
+
+    def test_a_pressure_past_the_float_range_still_reports_its_digits(self):
+        # int.__format__('g') converts through float too — a pressure past
+        # the float range crashed the line that was reporting it
+        s = {"thermal_state": 10 ** 400, "thermal_pressure": 10 ** 400,
+             "cpu_speed_limit": 50}
+        findings = mac_thermal.analyze([s])  # _state_label reads the pressure
+        self.assertTrue(any("pressure" in f for f in findings))
+        guard = mac_thermal.thermal_guard([{"thermal_pressure": 10 ** 400}])
+        self.assertEqual("flagged", guard["verdict"])
+        self.assertIn(str(10 ** 400), guard["flags"][0])
+
+    def test_a_limit_past_the_float_range_below_the_cap_still_reports(self):
+        # a negative limit passes `v < speed_full` — before, formatting it
+        # crashed the throttle finding itself
+        s = {"thermal_state": 2, "cpu_speed_limit": -(10 ** 400)}
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("PMU throttle" in f for f in findings))
+        self.assertIn(str(-(10 ** 400)), findings[0])
 
     def test_state_index_pressure_maps_only_its_nominal_band(self):
         self.assertEqual(mac_thermal.state_index({"thermal_pressure": 0}), 0)

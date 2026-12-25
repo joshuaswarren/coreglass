@@ -12,6 +12,7 @@ a fabricated zero, per the anti-fabrication rule.
 """
 
 import datetime
+import math
 import re
 
 from . import remote
@@ -156,6 +157,28 @@ def parse_thermlog(text) -> list[dict]:
     return rows
 
 
+def _g(v) -> str:
+    """v for a finding line. int.__format__('g') converts through float, so
+    a whole number past the float range raises OverflowError — its digits
+    still say what was measured."""
+    try:
+        return f"{v:g}"
+    except OverflowError:
+        return str(v)
+
+
+def _state0_3(v):
+    """v as a 0-3 state on the NSProcessInfo scale, else None: an int or
+    integral float inside the range. The range check runs before float() —
+    a JSON whole number past the float range compares fine but crashes the
+    conversion; such a state is unmeasured, not fatal."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if 0 <= v <= 3 and float(v).is_integer():
+        return int(v)
+    return None
+
+
 def state_index(sample, *, now=None, thermlog_window_s=THERMLOG_WINDOW_S):
     """The sample's thermal state as 0-3 on the NSProcessInfo scale, or None
     when unknown. An explicit state (text or 0-3 integer) wins; of the
@@ -168,9 +191,8 @@ def state_index(sample, *, now=None, thermlog_window_s=THERMLOG_WINDOW_S):
         return None
     st = sample.get("thermal_state")
     named = _state_from_text(st)
-    if named is None and isinstance(st, (int, float)) and not isinstance(st, bool) \
-            and float(st).is_integer() and 0 <= st <= 3:
-        named = int(st)
+    if named is None:
+        named = _state0_3(st)
     if named is not None:
         return named
     fresh, _ = _thermlog_states(sample.get("thermlog"), now=_anchor(sample, now),
@@ -233,7 +255,7 @@ def thermal_guard(samples, *, abort_at=STATE_SERIOUS,
             p = s.get("thermal_pressure")
             if isinstance(p, (int, float)) and not isinstance(p, bool) and p > NOMINAL_PRESSURE_MAX:
                 flags.append(
-                    f"thermal [{i}]: pressure {p:g} is above the nominal band "
+                    f"thermal [{i}]: pressure {_g(p)} is above the nominal band "
                     f"(> {NOMINAL_PRESSURE_MAX}) but ungraded — the state is not "
                     "captured; treat the rep as elevated, not clean")
             continue
@@ -300,9 +322,9 @@ def _nominal(sample) -> bool:
     state = sample.get("thermal_state")
     if isinstance(state, str):
         return state.strip().lower() in ("nominal", "normal", "0")
-    if isinstance(state, (int, float)) and not isinstance(state, bool) \
-            and float(state).is_integer() and 0 <= state <= 3:
-        return int(state) == STATE_NOMINAL
+    named = _state0_3(state)
+    if named is not None:
+        return named == STATE_NOMINAL
     p = sample.get("thermal_pressure")
     return isinstance(p, (int, float)) and not isinstance(p, bool) and p <= NOMINAL_PRESSURE_MAX
 
@@ -315,13 +337,27 @@ def _state_label(sample) -> str:
     state = sample.get("thermal_state")
     if isinstance(state, str) and state.strip():
         return state.strip().lower()
-    if isinstance(state, (int, float)) and not isinstance(state, bool) \
-            and float(state).is_integer() and 0 <= state <= 3:
-        return THERMAL_STATES[int(state)]
+    named = _state0_3(state)
+    if named is not None:
+        return THERMAL_STATES[named]
     p = sample.get("thermal_pressure")
     if isinstance(p, (int, float)) and not isinstance(p, bool):
-        return f"pressure {p:g}"
+        return f"pressure {_g(p)}"
     return "thermal state not captured"
+
+
+def _fits_float(v) -> bool:
+    """True for a number a float ratio can hold. A JSON whole number one past
+    the float range reads fine but overflows at the first multiply, which the
+    CLI would report as "not what this guard reads" — the receipt IS readable,
+    one sample just carries an impossible wattage, so that sample is judged
+    unmeasured instead of taking the whole run down."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_RATIO,
@@ -334,25 +370,27 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
         if not isinstance(s, dict):
             continue
         limits = [(k, s[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
-                  if isinstance(s.get(k), (int, float)) and s[k] < speed_full]
+                  if isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool)
+                  and s[k] < speed_full]
         if limits:
             k, v = limits[0]
             if _nominal(s):
                 findings.append(
-                    f"silent PMU throttle [{i}]: {k}={v:g}% under a nominal "
+                    f"silent PMU throttle [{i}]: {k}={_g(v)}% under a nominal "
                     "thermal state — CLPC pulled the limit without telling "
                     "the thermal level")
             else:
                 findings.append(
-                    f"PMU throttle [{i}]: {k}={v:g}% ({_state_label(s)})")
+                    f"PMU throttle [{i}]: {k}={_g(v)}% ({_state_label(s)})")
         for row in s.get("thermlog") or []:
             hit = next(
                 ((k, row[k]) for k in ("cpu_speed_limit", "cpu_scheduler_limit")
-                 if isinstance(row.get(k), (int, float)) and row[k] < speed_full),
+                 if isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)
+                 and row[k] < speed_full),
                 None)
             if hit:
                 findings.append(
-                    f"thermlog [{i}]: {hit[0]} dropped to {hit[1]:g}% at "
+                    f"thermlog [{i}]: {hit[0]} dropped to {_g(hit[1])}% at "
                     f"{row.get('stamp', '?')} — a mid-run throttle the "
                     "current reading alone would miss")
                 break  # one line per sample is enough evidence
@@ -362,14 +400,14 @@ def analyze(samples, *, speed_full=SPEED_LIMIT_FULL, clock_drop=GPU_CLOCK_DROP_R
                 f"power [{i}]: on '{src}' — battery runs cap sustained "
                 "wattage; a rep off AC is not comparable to AC numbers")
     watts = [s["ac_watts"] for s in samples
-             if isinstance(s, dict) and isinstance(s.get("ac_watts"), (int, float))]
+             if isinstance(s, dict) and _fits_float(s.get("ac_watts"))]
     if len(watts) >= 2 and watts[0] > 0 and watts[-1] < ac_sag * watts[0]:
         findings.append(
             f"AC wattage sag: adapter input fell {watts[0]:g} W -> {watts[-1]:g} W "
             f"across the rep (>{round(100 * (1 - ac_sag))}% drop) — the budget "
             "shrank under the run")
     clocks = [s["gpu_mhz"] for s in samples
-              if isinstance(s, dict) and isinstance(s.get("gpu_mhz"), (int, float))]
+              if isinstance(s, dict) and _fits_float(s.get("gpu_mhz"))]
     if len(clocks) >= 2 and clocks[0] > 0 and clocks[-1] < clock_drop * clocks[0]:
         nominal = all(_nominal(s) for s in samples if isinstance(s, dict))
         tag = "silent CLPC GPU clock throttle" if nominal else "GPU clock drop"

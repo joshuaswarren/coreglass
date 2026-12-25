@@ -5,8 +5,9 @@ the page-cache audit walks an in-memory receipt. Standard library only.
 """
 
 import json
-
-import pytest
+import tempfile
+import unittest
+from pathlib import Path
 
 from coreglass import bench_receipt, metal_nax
 
@@ -27,7 +28,13 @@ def run(rid, score, cache=None, audit=None):
     return row
 
 
-class TestNaxExecution:
+class TestNaxExecution(unittest.TestCase):
+    def tmp(self):
+        """A new empty folder that goes when the test is over."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
     def test_apple10_is_hardware(self):
         assert metal_nax.nax_execution("MTLGPUFamilyApple10")["mode"] == "hardware"
 
@@ -44,7 +51,8 @@ class TestNaxExecution:
         absent = metal_nax.nax_execution(None)
         assert absent["mode"] == "absent" and absent["family"] is None
 
-    def test_inspect_wires_execution_into_the_receipt(self, tmp_path):
+    def test_inspect_wires_execution_into_the_receipt(self):
+        tmp_path = self.tmp()
         # A minimal-but-real MTLB container so scan() succeeds, then the family
         # adds the execution verdict without touching the GPU.
         p = _metallib(tmp_path)
@@ -53,7 +61,8 @@ class TestNaxExecution:
         plain = metal_nax.inspect(p)
         assert "nax_execution" not in plain
 
-    def test_describe_renders_the_execution_line(self, tmp_path):
+    def test_describe_renders_the_execution_line(self):
+        tmp_path = self.tmp()
         text = metal_nax.describe(metal_nax.inspect(_metallib(tmp_path), gpu_family="apple9"))
         assert "execution: emulated on apple9" in text
 
@@ -66,7 +75,7 @@ def _metallib(tmp_path):
     return p
 
 
-class TestPageCacheHonesty:
+class TestPageCacheHonesty(unittest.TestCase):
     def test_warm_cache_drift_is_flagged_for_review(self):
         # Two clean-audited runs, no cache declaration, last run 2x the first:
         # the cheaper explanation is a warm page cache, so the audit needs review.
@@ -106,20 +115,20 @@ class TestPageCacheHonesty:
 
     def test_non_finite_and_overflow_scores_fail_closed(self):
         doc = receipt_doc([{"id": "c1", "runs": [run("r1", float("nan"))]}])
-        with pytest.raises(ValueError, match="finite"):
+        with self.assertRaisesRegex(ValueError, "finite"):
             bench_receipt.check(doc)
         doc = receipt_doc([{"id": "c1", "runs": [run("r1", 10 ** 400)]}])
-        with pytest.raises(ValueError, match="finite|large"):
+        with self.assertRaisesRegex(ValueError, "finite|large"):
             bench_receipt.check(doc)
 
     def test_cache_flags_must_be_booleans(self):
         doc = receipt_doc([{"id": "c1", "runs": [run("r1", 10.0, {"f_nocache": "yes"})]}])
-        with pytest.raises(ValueError, match="boolean"):
+        with self.assertRaisesRegex(ValueError, "boolean"):
             bench_receipt.check(doc)
 
     def test_unknown_cache_keys_refuse(self):
         doc = receipt_doc([{"id": "c1", "runs": [run("r1", 10.0, {"ubc": True})]}])
-        with pytest.raises(ValueError):
+        with self.assertRaises(ValueError):
             bench_receipt.check(doc)
 
     def test_declared_false_runs_still_flag_the_drift(self):
@@ -135,3 +144,7 @@ class TestPageCacheHonesty:
         doc = receipt_doc([{"id": "c1", "runs": [run("r1", 10.0), run("r2", 10.5)]}])
         report = bench_receipt.check(doc)
         assert not [f for f in report["findings"] if f["kind"] == "page-cache"]
+
+
+if __name__ == "__main__":
+    unittest.main()

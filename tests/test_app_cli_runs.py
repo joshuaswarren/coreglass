@@ -20,6 +20,7 @@ import test_b_sweep as tbs
 import test_batch_parity as tbp
 import test_gui_parity as gui
 import test_hard_strata as ths
+import test_memory_pareto as tmpar
 import test_requant_audit as tra
 from test_app_xray_cost import KEY, KSLAB, shader_log
 from test_attunekv import ATTENTION, MESSAGES, VALUES, attention_event
@@ -41,6 +42,7 @@ FILES |= {name: json.dumps(doc).encode() for name, doc in {
     "rows.json": tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 6]}]),
     "energy.json": tae.receipt(),  # its ANE used nothing
     "scores.json": ths.doc(("easy", 90, 88), ("hard", 50, 20)),
+    "memory.json": tmpar.LEAKY,
 }.items()}
 with tempfile.TemporaryDirectory() as made:
     for i, name in enumerate(("old.gguf", "new.gguf")):
@@ -81,6 +83,8 @@ RUNS = (
     ("ane-binary-point", {"path": "point.json", "--use": "32"}, 2),
     ("hard-strata", {"path": "scores.json"}, 1),
     ("hard-strata", {"path": "scores.json", "--floor": "0.4", "--json": True, "--emit": "out.json"}, 0),
+    ("memory-pareto", {"path": "memory.json"}, 1),
+    ("memory-pareto", {"path": "memory.json", "--candidate": "compact", "--max-leaks": "1", "--json": True, "--emit": "out.json"}, 0),
 )
 
 

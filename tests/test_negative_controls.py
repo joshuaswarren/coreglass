@@ -8,14 +8,17 @@ refactor that quietly makes a checker vacuous fails this file before it can
 merge. Broken witnesses are deliberately artificial - that is the point of a
 negative control.
 
-Offline: no GPU, no network. `pytest tests/test_negative_controls.py -q`
+Offline: no GPU, no network. `python3 -m unittest tests.test_negative_controls`
 """
+import contextlib
 import copy
+import io
 import json
 import sys
+import tempfile
+import types
+import unittest
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -39,40 +42,16 @@ def evidence(tmp_path, *observations):
     return path
 
 
-def run(capsys, *argv):
-    with pytest.raises(SystemExit) as exit_:
-        main(["check-specs", *map(str, argv)])
-    return exit_.value.code, capsys.readouterr()
+def run(*argv):
+    """The exit code of `check-specs` and what it printed, as `.out` and `.err`."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            main(["check-specs", *map(str, argv)])
+        except SystemExit as exit_:
+            return exit_.code, types.SimpleNamespace(out=out.getvalue(), err=err.getvalue())
+    raise AssertionError("check-specs returned and did not exit")
 
-
-# --- spec_check, through the real CLI (exit codes are the contract) -------
-
-
-def test_spec_check_passes_its_clean_witness(tmp_path, capsys):
-    path = evidence(tmp_path, VALID_BITS)
-    code, out = run(capsys, path, "--specs", SPECS, "--json")
-    assert code == 0 and json.loads(out.out)["ok"] is True
-
-
-def test_spec_check_refuses_the_broken_witness_and_names_the_fault(tmp_path, capsys):
-    path = evidence(tmp_path, BROKEN_BITS)
-    code, out = run(capsys, path, "--specs", SPECS, "--json")
-    report = json.loads(out.out)
-    assert code == 1 and report["ok"] is False
-    assert report["violations"][0]["detail"] == \
-        "0x1.006p+0 was stored as 0x3c01; nearest-even gives 0x3c02"
-
-
-def test_the_pair_differs_only_by_the_injected_fault():
-    """The negative-control property: clean and broken are the same witness
-    with exactly one field flipped, so the exit-code flip is caused by the
-    injected fault and not by a different fixture."""
-    assert VALID_BITS["invariant"] == BROKEN_BITS["invariant"]
-    assert VALID_BITS["input"] == BROKEN_BITS["input"]
-    assert copy.deepcopy(VALID_BITS) | {"bits": BROKEN_BITS["bits"]} == BROKEN_BITS
-
-
-# --- bench_gates: one control pair per gate --------------------------------
 
 # (gate, clean witness, broken witness, a substring the refusal must name).
 # Witness shapes follow each gate's contract; the broken witness injects
@@ -95,37 +74,80 @@ GATE_CONTROLS = [
 ]
 
 
-@pytest.mark.parametrize("gate,clean,broken,fault", GATE_CONTROLS,
-                         ids=[g.__name__ for g, _, _, _ in GATE_CONTROLS])
-def test_gate_controls(gate, clean, broken, fault):
-    ok, reasons = gate(clean)
-    assert ok is True and reasons == [], f"the CLEAN control failed: {reasons}"
-    ok, reasons = gate(broken)
-    assert ok is False, f"the BROKEN control passed - {gate.__name__} went vacuous"
-    assert any(fault in r for r in reasons), reasons
+class NegativeControlsTest(unittest.TestCase):
+    def tmp(self):
+        """A new empty folder that goes when the test is over."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    # --- spec_check, through the real CLI (exit codes are the contract) -------
+
+    def test_spec_check_passes_its_clean_witness(self):
+        tmp_path = self.tmp()
+        path = evidence(tmp_path, VALID_BITS)
+        code, out = run(path, "--specs", SPECS, "--json")
+        assert code == 0 and json.loads(out.out)["ok"] is True
 
 
-def test_context_integrity_gate_controls():
-    """A three-tuple gate (ok, reasons, normalized); unknown stays unknown,
-    so the clean control is the empty fields map and the fault is a real
-    injected-headroom measurement."""
-    ok, reasons, normalized = bench_gates.context_integrity_gate({})
-    assert ok is True and reasons == [] and normalized["remaining_tokens_injected"] is None
-    ok, reasons, normalized = bench_gates.context_integrity_gate(
-        {"remaining_tokens_injected": 512})
-    assert ok is False
-    assert any("remaining_tokens_injected=512" in r for r in reasons)
-    assert normalized["remaining_tokens_injected"] == 512
+    def test_spec_check_refuses_the_broken_witness_and_names_the_fault(self):
+        tmp_path = self.tmp()
+        path = evidence(tmp_path, BROKEN_BITS)
+        code, out = run(path, "--specs", SPECS, "--json")
+        report = json.loads(out.out)
+        assert code == 1 and report["ok"] is False
+        assert report["violations"][0]["detail"] == \
+            "0x1.006p+0 was stored as 0x3c01; nearest-even gives 0x3c02"
 
 
-def test_cuda_static_checks_controls():
-    """The Workbook #248 static checks: the clean kernel raises no flags; the
-    broken one injects a spill and an SM120 tcgen05 mismatch and both name it."""
-    clean = {"spill_stores": 0, "spill_loads": 0, "local_mem_bytes": 0, "sass_instrs": 1000}
-    assert bench_gates.cuda_static_checks("fa", clean, arch="sm_120", tcgen05_ops=0) == []
-    broken = dict(clean, spill_stores=8, tcgen05_ops=4)
-    flags = bench_gates.cuda_static_checks("fa", broken, arch="sm_120", tcgen05_ops=4)
-    assert any("spill" in f for f in flags) and any("tcgen05" in f for f in flags)
-    over = bench_gates.cuda_static_checks(
-        "fa", dict(clean, sass_instrs=1000 * 1024 * 1024 // 16), arch="sm_120")
-    assert any("past the 128 KiB L1 I-cache" in f for f in over)
+    def test_the_pair_differs_only_by_the_injected_fault(self):
+        """The negative-control property: clean and broken are the same witness
+        with exactly one field flipped, so the exit-code flip is caused by the
+        injected fault and not by a different fixture."""
+        assert VALID_BITS["invariant"] == BROKEN_BITS["invariant"]
+        assert VALID_BITS["input"] == BROKEN_BITS["input"]
+        assert copy.deepcopy(VALID_BITS) | {"bits": BROKEN_BITS["bits"]} == BROKEN_BITS
+
+
+    # --- bench_gates: one control pair per gate --------------------------------
+
+
+
+    def test_gate_controls(self):
+        for gate, clean, broken, fault in GATE_CONTROLS:
+            with self.subTest(gate.__name__):
+                ok, reasons = gate(clean)
+                assert ok is True and reasons == [], f"the CLEAN control failed: {reasons}"
+                ok, reasons = gate(broken)
+                assert ok is False, f"the BROKEN control passed - {gate.__name__} went vacuous"
+                assert any(fault in r for r in reasons), reasons
+
+
+    def test_context_integrity_gate_controls(self):
+        """A three-tuple gate (ok, reasons, normalized); unknown stays unknown,
+        so the clean control is the empty fields map and the fault is a real
+        injected-headroom measurement."""
+        ok, reasons, normalized = bench_gates.context_integrity_gate({})
+        assert ok is True and reasons == [] and normalized["remaining_tokens_injected"] is None
+        ok, reasons, normalized = bench_gates.context_integrity_gate(
+            {"remaining_tokens_injected": 512})
+        assert ok is False
+        assert any("remaining_tokens_injected=512" in r for r in reasons)
+        assert normalized["remaining_tokens_injected"] == 512
+
+
+    def test_cuda_static_checks_controls(self):
+        """The Workbook #248 static checks: the clean kernel raises no flags; the
+        broken one injects a spill and an SM120 tcgen05 mismatch and both name it."""
+        clean = {"spill_stores": 0, "spill_loads": 0, "local_mem_bytes": 0, "sass_instrs": 1000}
+        assert bench_gates.cuda_static_checks("fa", clean, arch="sm_120", tcgen05_ops=0) == []
+        broken = dict(clean, spill_stores=8, tcgen05_ops=4)
+        flags = bench_gates.cuda_static_checks("fa", broken, arch="sm_120", tcgen05_ops=4)
+        assert any("spill" in f for f in flags) and any("tcgen05" in f for f in flags)
+        over = bench_gates.cuda_static_checks(
+            "fa", dict(clean, sass_instrs=1000 * 1024 * 1024 // 16), arch="sm_120")
+        assert any("past the 128 KiB L1 I-cache" in f for f in over)
+
+
+if __name__ == "__main__":
+    unittest.main()
