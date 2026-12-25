@@ -451,7 +451,8 @@ def kl_check(case):
         if len(c_row) != len(r_row):
             return {"ok": False, "detail": "kl: ragged rows"}
         kls.append(_forward_kl(c_row, r_row, k) + _outside_kl(c_row, r_row, k))
-    max_kl = max(kls, default=math.inf)
+    # max() keeps a NaN only when it comes first
+    max_kl = math.nan if any(map(math.isnan, kls)) else max(kls, default=math.inf)
     mean_kl = sum(kls) / len(kls) if kls else math.inf
     ok = max_kl <= bound
     return {"ok": ok, "check": "kl", "top_k": k, "rows": len(kls),
