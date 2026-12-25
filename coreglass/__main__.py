@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -747,6 +747,35 @@ def _memory_parser(sub):
     mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     mp.set_defaults(fn=lambda a: _emit_report(
         a, mp, lambda: memory_pareto.inspect(a.path, a.candidate, a.max_leaks), memory_pareto.describe))
+
+
+def _causal_parser(sub):
+    cv = sub.add_parser("causal-verify", help="prove selected regression tests fail without the code change "
+                                             "(Workbook #351); run only trusted tests or use an external sandbox")
+    cv.add_argument("base", metavar="BASE", help="baseline commit, a strict ancestor of HEAD")
+    cv.add_argument("--head", default="HEAD", metavar="REF", help="candidate commit (default %(default)s)")
+    cv.add_argument("--repo", type=Path, default=Path("."), metavar="DIR", help="Git repository (default current folder)")
+    cv.add_argument("--test-path", action="append", default=[], metavar="PATH",
+                    help="literal repo-relative test file or directory to copy as a diff; repeat for more")
+    cv.add_argument("--cmd", metavar="COMMAND",
+                    help="same targeted test command for both worktrees, quoted, no implicit shell")
+    cv.add_argument("--red-contains", metavar="TEXT",
+                    help="literal marker of the expected regression failure in the last 32 KiB of test output; pytest "
+                         "echoes the failing source line, so prefer a marker only the exception prints, e.g. start "
+                         "it with 'AssertionError: ', over text copied from the assert in the test")
+    cv.add_argument("--green-contains", metavar="TEXT",
+                    help="literal proof that the run on HEAD executed the test and passed (e.g. pytest's \"1 passed\") "
+                         "in the last 32 KiB of test output; exit 0 alone is also what a skipped test prints")
+    cv.add_argument("--red-exit-code", type=_positive_int, default=1, metavar="N",
+                    help="expected normal RED exit status, 1–125 (default %(default)s; Cargo typically uses 101)")
+    cv.add_argument("--timeout", type=_positive_float, default=causal_verify.DEFAULT_TIMEOUT, metavar="SECONDS",
+                    help="per-phase test timeout (default %(default)s seconds)")
+    cv.add_argument("--json", action="store_true", help="print the JSON receipt")
+    cv.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    cv.set_defaults(fn=lambda a: _emit_report(a, cv, lambda: causal_verify.verify(
+        a.repo, a.base, a.head, test_paths=a.test_path, command=a.cmd, red_contains=a.red_contains,
+        green_contains=a.green_contains, red_exit_code=a.red_exit_code, timeout=a.timeout),
+        causal_verify.describe))
 
 
 def _race_parsers(sub):
@@ -1779,6 +1808,7 @@ def build_parser():
     _budget_parser(sub)
     _compression_parsers(sub)
     _memory_parser(sub)
+    _causal_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")

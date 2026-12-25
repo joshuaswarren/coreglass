@@ -1417,6 +1417,37 @@ frontier. The input is
   other input that cannot be read. Findings end with exit `1`.
 - The report has no interval. With few questions a small lead can be noise.
 
+## Verify that regression tests catch the bug
+
+`coreglass causal-verify BASE` (Workbook #351) applies only the diff under explicitly selected test paths to a
+detached checkout of the baseline. It runs the same command there and on a pristine checkout of `HEAD`; the caller's
+checkout isn't used. For example, with the base set to the merge base of the branch:
+
+```sh
+coreglass causal-verify "$(git merge-base origin/main HEAD)" \
+  --test-path tests/test_clamp.py \
+  --cmd 'python -m pytest -q tests/test_clamp.py -k test_negative_clamp' \
+  --red-contains 'AssertionError: negative input must clamp to zero' \
+  --green-contains '1 passed' --json
+```
+
+RED requires the expected exit code (default 1; use `--red-exit-code 101` with Cargo) and a literal failure marker in
+the last 32 KiB of output. Choose a marker specific to the regression, not to compilation or test setup. The marker
+matches printed output, but pytest also echoes the failing source line, so text copied from the assert in the test can
+match that echo without a real exception; prefer a marker that only the failing run prints, and with pytest start it
+with `AssertionError: `. GREEN requires exit 0 plus a literal success marker (`--green-contains`) that proves the test
+ran, because a skipped test also exits 0 (pytest prints `1 skipped`, unittest `OK (skipped=1)`); ask for something only
+a passing run emits, such as pytest's `1 passed`. Use the same file and test selector in both runs, and set the test
+paths, command, and markers outside the candidate patch. The command runs real code with your privileges: use only
+trusted repositories and tests, or run the gate in an external sandbox. Use a checkout with complete history.
+
+Put `Causal-Mode: strict|advisory|exempt` in the final Git trailer block (choose one value). Strict is the default
+without declarations and the strictest declared mode wins across `BASE..HEAD`. A descendant cannot weaken its
+ancestor's declaration. An `exempt` declaration needs a nonempty `Causal-Justification:` trailer in the same
+commit and records a skip, not a verification. Strict findings exit 1; advisory findings are reported but exit 0.
+Bad trailers exit 2 regardless of mode. Worktree errors, process launch errors, and test timeouts also exit 2.
+
+
 ## Output
 
 | File | Reader | Content |
