@@ -326,6 +326,20 @@ class TestAsyncRlPaperMath:
         assert "missing required key 'steps'" in out.stderr
         assert "KeyError" not in out.stderr and "Traceback" not in out.stderr
 
+        for name, content in (("absent.json", None), ("notjson.txt", "not json {"),
+                              ("array.json", "[1, 2]")):
+            path = tmp_path / name
+            if content is not None:
+                path.write_text(content)
+            out = subprocess.run(
+                [sys.executable, "-m", "coreglass.async_rl_balance", str(path),
+                 "--rollout-concurrency", "1", "--batch-groups", "1",
+                 "--queue-depth", "0"],
+                capture_output=True, text=True, cwd=str(ROOT), check=False)
+            assert out.returncode == 2, (name, out.returncode, out.stderr)
+            assert '"error"' in out.stderr
+            assert "Traceback" not in out.stderr
+
     def test_dory_cli_exit_codes(self, tmp_path):
         good = tmp_path / "gdp.json"
         good.write_text(json.dumps({
@@ -352,3 +366,15 @@ class TestAsyncRlPaperMath:
         assert out.returncode == 2  # structured validation error, exit 2
         assert "missing required key 'single'" in out.stderr
         assert "KeyError" not in out.stderr and "Traceback" not in out.stderr
+
+        for name, content in (("absent.json", None), ("notjson.txt", "not json {"),
+                              ("array.json", "[1, 2]")):
+            path = tmp_path / name
+            if content is not None:
+                path.write_text(content)
+            out = subprocess.run(
+                [sys.executable, "-m", "coreglass.dory2", str(path), "--kind", "salt"],
+                capture_output=True, text=True, cwd=str(ROOT), check=False)
+            assert out.returncode == 2, (name, out.returncode, out.stderr)
+            assert '"error"' in out.stderr
+            assert "Traceback" not in out.stderr
