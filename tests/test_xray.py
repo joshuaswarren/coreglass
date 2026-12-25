@@ -1353,7 +1353,10 @@ class Malformed(unittest.TestCase):
             "trace.json")
         tracks = {t["track"]: t for t in rec["timeline"]}
         self.assertEqual((tracks["gpu"]["spans"], tracks["gpu"]["busy_ms"]), (1, 0.004))
-        self.assertEqual(rec["flags"], ["1 record(s) skipped: a declared time was not a number"])
+        # the bad begin holds its stack level, and with no E it is an unclosed
+        # begin: both flags are the honest report, not just the malformed one
+        self.assertEqual(rec["flags"], ["1 begin events without an end: those spans are not counted",
+                                        "1 record(s) skipped: a declared time was not a number"])
 
     def test_sushi_timeline_a_bad_ts_ns_skips_one_record_with_a_flag(self):
         rec = parsed(ndjson(
