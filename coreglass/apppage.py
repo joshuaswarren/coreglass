@@ -307,6 +307,7 @@ const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
 function xCounters(k){if(!k)return'';const share=r=>r.unit==='%',signed=v=>(v>0?'+':'')+v,val=(v,r)=>share(r)&&v!==null&&v!==undefined?esc(v+'%'):cell(v);
   return `<div class="hx">${esc(k.compared)} kernels compared · ${esc(k.worse)} counters worse · ${esc(k.better)} better${k.in_order?`. ${esc(k.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>
   ${k.only_before||k.only_after?`<div class="hx">no counterpart: ${esc(k.only_before)} only before, ${esc(k.only_after)} only after</div>`:''}
+  ${k.no_shared_counters?`<div class="hx">not compared: ${esc(k.no_shared_counters)} matched kernel(s) with no shared numeric counters</div>`:''}
   ${xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
     (k.rows||[]).map(r=>[esc(r.kernel),esc(r.label),val(r.before,r),val(r.after,r),esc(`${signed(r.delta)} ${share(r)?'points':r.unit||''}`),share(r)?'–':pct(r),dirTag(r.change)]),hot(6))}`}
 function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
@@ -320,7 +321,7 @@ function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
   ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),esc(r.label),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${noRows({...d,counters:(kc||{}).rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
-  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','rows'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
+  ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','no_shared_counters','rows'])},['schema','gate','counter_gate','deltas','new','removed'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
 RENDER['coreglass/xray-report']=r=>toolTags(r)+reportTables(r);RENDER['coreglass/xray-diff']=diffTables;
 // -- tools: a form for every command, made from the command line parser -------------------------------------------------

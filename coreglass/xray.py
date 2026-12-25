@@ -6254,6 +6254,8 @@ def counter_gate_failure(d, threshold):
     the app and the exported image all say it with this sentence."""
     compared, worst = counter_gate(d)
     if not compared:
+        if (d.get("kernel_counters") or {}).get("no_shared_counters"):
+            return "matched kernels have no shared numeric counters, so the gate checked nothing"
         return ("no kernel has counters on both sides, so the gate checked nothing "
                 "(a report saved by an older coreglass has none: pass the original receipt)")
     if worst and worst[0] > threshold:

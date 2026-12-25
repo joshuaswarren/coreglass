@@ -136,12 +136,20 @@ def worse_by(row):
     return math.inf if row["before"] == 0 else 100.0 * abs(row["delta"]) / abs(row["before"])
 
 
-def _rows(b, a, how):
-    name = b["kernel"] if b["kernel"] == a["kernel"] else f"{b['kernel']} -> {a['kernel']}"
-    for key, (label, unit, bad) in COUNTERS.items():
+def _shared_counters(b, a):
+    """The known counters with finite measurements on both sides of a kernel match."""
+    for key in COUNTERS:
         old, new = _number(b["counters"].get(key)), _number(a["counters"].get(key))
-        if old is None or new is None or old == new:
+        if old is not None and new is not None:
+            yield key, old, new
+
+
+def _rows(b, a, how, shared):
+    name = b["kernel"] if b["kernel"] == a["kernel"] else f"{b['kernel']} -> {a['kernel']}"
+    for key, old, new in shared:
+        if old == new:
             continue
+        label, unit, bad = COUNTERS[key]
         delta = new - old
         yield {"tool_kind": a.get("tool_kind"), "kernel": name, "paired_by": how, "counter": key, "label": label,
                "unit": unit, "before": old, "after": new, "delta": round(delta, 3),
@@ -156,14 +164,23 @@ def compare(before, after, top=10):
     if not b_all and not a_all:
         return None
     pairs, b_rest, a_rest = _pairs(b_all, a_all)
-    rows, still = [], 0
+    rows = []
+    still = in_order = no_shared = 0
     for b, a, how in pairs:
-        moved = list(_rows(b, a, how))
+        shared = list(_shared_counters(b, a))
+        if not shared:
+            # A name match is not a measurement. For example, ptxas can
+            # report registers while a SASS-only dump has instruction counts.
+            no_shared += 1
+            continue
+        moved = list(_rows(b, a, how, shared))
         rows += moved
         still += not moved
+        in_order += how == "order"
     rows.sort(key=lambda r: ({"worse": 0, "better": 1, "changed": 2}[r["change"]], -(worse_by(r) or 0),
                              r["kernel"]))
-    return {"compared": len(pairs), "unchanged": still, "in_order": sum(how == "order" for *_, how in pairs),
+    return {"compared": len(pairs) - no_shared, "unchanged": still,
+            "no_shared_counters": no_shared, "in_order": in_order,
             "worse": sum(r["change"] == "worse" for r in rows), "better": sum(r["change"] == "better" for r in rows),
             "moved": len(rows), "rows": rows[:top],
             "gate_worst": rows[0] if rows and rows[0]["change"] == "worse" else None,
@@ -197,6 +214,9 @@ def compare_markdown(block):
     if block["in_order"]:
         lines += ["", (f"{count(block['in_order'])} share a name with others and were paired in capture order: "
                        "capture both sides with the same workload.")]
+    if no_shared := block.get("no_shared_counters"):
+        lines += ["", f"Not compared: {count(no_shared, 'matched kernel')} with no shared numeric counters."]
+
     if block["only_before"] or block["only_after"]:
         names = [f"{side}: {', '.join(n.replace('|', '/') for n in block['unpaired'][side])}"
                  for side in ("before", "after") if block["unpaired"][side]]

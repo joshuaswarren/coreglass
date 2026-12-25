@@ -1,4 +1,4 @@
-"""The CLI file and the X-Ray page agree when a regression has no finite percent."""
+"""The CLI and X-Ray page agree on regression and counter-gate evidence."""
 
 import json
 import subprocess
@@ -6,6 +6,7 @@ import sys
 import unittest
 
 import test_gui_parity as gui
+from test_xray_kernel_counters import PTXAS_ONLY, SASS_ONLY
 
 from coreglass import app as appmod
 from coreglass import xray
@@ -41,3 +42,22 @@ class DiffJsonParity(unittest.TestCase):
         self.assertIsNone(report["gate_worst"]["pct_over_before"])
         self.assertTrue(on_page.pop("gate")["tripped"])
         self.assertEqual(report, on_page)
+
+    def test_no_shared_counters_trips_in_cli_and_gui(self):
+        with gui.served() as (_, port):
+            folder = appmod.DATA / "xray"
+            b, a = folder / "ptxas.log", folder / "sass.log"
+            b.write_text(PTXAS_ONLY)
+            a.write_text(SASS_ONLY)
+            cli = subprocess.run(
+                [sys.executable, "-m", "coreglass", "xray", "--diff", str(b), str(a), "--counter-gate", "0"],
+                text=True, capture_output=True, timeout=15, check=False,
+            )
+            code, on_page = gui.call(port, "/api/xray/diff?before=ptxas.log&after=sass.log&counter_gate=0")
+            self.assertEqual(code, 200, on_page)
+            self.assertEqual(cli.returncode, 3, cli.stderr)
+            gate = on_page.pop("counter_gate")
+            self.assertTrue(gate["tripped"])
+            self.assertIn("no shared numeric counters", gate["why"])
+            self.assertEqual(cli.stderr, f"counter-gate: {gate['why']}\n")
+            self.assertEqual(json.loads(cli.stdout), on_page)
