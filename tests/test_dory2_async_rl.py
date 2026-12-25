@@ -318,6 +318,39 @@ class TestAsyncRlPaperMath:
                            match="missing required key 'steps'"):
             balance.profile({}, rollout_concurrency=1, batch_groups=1, queue_depth=0)
 
+    def test_mean_remains_finite_when_sum_would_overflow(self):
+        steps = [{"train_step": 1e308, "rollout_step": 1.0},
+                 {"train_step": 1.0, "rollout_step": 1.6e308}]
+        report = balance.profile(steps, rollout_concurrency=1, batch_groups=1,
+                                 queue_depth=0)
+        assert report["findings"] == []
+        assert report["step_time"] == pytest.approx(1.3e308)
+        assert report["wall_clock_estimate"] == report["step_time"]
+
+    @pytest.mark.parametrize(("timing", "c", "b", "q", "field"), [
+        pytest.param(1, 1, 1e-310, 0, "cb_ratio", id="ratio-overflow"),
+        pytest.param(1, 1e308, 1, 1e308, "staleness_exact", id="staleness-overflow"),
+        pytest.param(1e308, 2, 1, 0, "wall_clock_estimate", id="wall-clock-overflow"),
+        pytest.param(10**400, 1, 1, 0, "steps[0].train_step", id="huge-integer"),
+    ])
+    def test_unrepresentable_values_fail_closed(self, tmp_path, timing, c, b, q, field):
+        steps = [{"train_step": timing, "rollout_step": 1}]
+        with pytest.raises(balance.BalanceError) as error:
+            balance.profile(steps, rollout_concurrency=c, batch_groups=b, queue_depth=q)
+        assert field in str(error.value)
+        assert "finite" in str(error.value)
+
+        path = tmp_path / "overflow.json"
+        path.write_text(json.dumps({"steps": steps}))
+        out = subprocess.run(
+            [sys.executable, "-m", "coreglass.async_rl_balance", str(path),
+             "--rollout-concurrency", str(c), "--batch-groups", str(b),
+             "--queue-depth", str(q)],
+            capture_output=True, text=True, cwd=str(ROOT), check=False)
+        assert out.returncode == 2
+        assert out.stdout == ""
+        assert json.loads(out.stderr) == {"schema": balance.SCHEMA, "error": str(error.value)}
+
     def test_cli_exit_codes_and_errors(self, tmp_path):
         clean = tmp_path / "clean.json"
         clean.write_text(json.dumps({"steps": self._steps()}))
