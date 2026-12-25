@@ -537,7 +537,12 @@ def _label(root, name):
 
 
 def _number(value):
-    return value if type(value) in (int, float) and math.isfinite(value) else None
+    # a JSON integer too large for a float raises OverflowError from math.isfinite, not False: a label that
+    # says 10**400 bits is not a number, and must leave the audit unlabelled instead of crashing it
+    try:
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def _exl3(root, index):
