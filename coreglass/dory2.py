@@ -136,6 +136,8 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     for picture, name in ((single, "single"), (chunked, "chunked")):
         for key in ("tokens", "max_abs_diff", "mean_abs_diff"):
             _field(picture, key, f"gdp {name} picture")
+        picture["tokens"] = _int(picture["tokens"], f"{name} tokens",
+                                 minimum=0)
     if single["tokens"] != chunked["tokens"]:
         report["findings"].append({
             "rule": RULE_PARTIAL_COVERAGE,
@@ -162,6 +164,19 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     single_diffs, chunked_diffs = single.get("diffs"), chunked.get("diffs")
     if single_diffs is not None and chunked_diffs is not None and \
             single["tokens"] == chunked["tokens"]:
+        # The vectors are consumed raw by zip/abs - validate them first so a
+        # malformed entry is a DoryError, never a TypeError traceback.  A
+        # diffs vector shorter than the declared token span would also let
+        # zip silently under-cover the comparison.
+        for name, diffs, declared in (("single", single_diffs, single["tokens"]),
+                                      ("chunked", chunked_diffs, chunked["tokens"])):
+            if not isinstance(diffs, list):
+                raise DoryError(f"gdp {name} picture 'diffs' must be a list")
+            for index, value in enumerate(diffs):
+                _float(value, f"{name} diffs[{index}]")
+            if len(diffs) != declared:
+                raise DoryError(f"gdp {name} picture 'diffs' covers "
+                                f"{len(diffs)} tokens but declares {declared}")
         for index, (a, b) in enumerate(zip(single_diffs, chunked_diffs)):
             if abs(a - b) > tolerance:
                 report["findings"].append({
