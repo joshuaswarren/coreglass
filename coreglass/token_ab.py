@@ -13,6 +13,7 @@ Clean-room implementation: standard library only.
 """
 
 import json
+import math
 import re
 import statistics
 from dataclasses import dataclass, field
@@ -44,6 +45,17 @@ class Run:
     exit: int = 0
 
 
+def _finite(text):
+    """The float of a printed number, or None when it is not a number or it spills past the float range."""
+    if isinstance(text, bool):
+        return None
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _named(label):
     """(group, arm, number) of the words before `load`: `decode 3 arm f`, `decode MODEL 1 venv-x`, `decode icd PATH`."""
     words = label.split()
@@ -65,23 +77,29 @@ def parse(text):
             run = Run()
             if head:
                 die = _DIE.search(head[3])
-                run = Run(*_named(head[1]), load=float(head[2]), die=float(die[1]) if die else None)
+                run = Run(*_named(head[1]), load=_finite(head[2]), die=_finite(die[1]) if die else None)
             runs.append(run)
         elif line.startswith(_TABLE) and run.ms:
             run = Run(run.group, run.arm, run.number, run.load, run.die)
             runs.append(run)
         elif row := _ROW.fullmatch(line):
-            run.ms[row[2], row[1]] = float(row[3])
+            ms = _finite(row[3])
+            if ms is not None:
+                run.ms[row[2], row[1]] = ms
             if row[5] == "False":
                 run.other_tokens.append((row[2], row[1]))
         elif trace := _TRACE.fullmatch(line):
-            run.trace[trace[1]] = (float(trace[2]), float(trace[3]) if trace[3] else None)
+            dispatches = _finite(trace[2])
+            if dispatches is not None:
+                run.trace[trace[1]] = (dispatches, _finite(trace[3]) if trace[3] else None)
         elif done := _EXIT.fullmatch(line):
             run.exit = int(done[1])
         elif line.startswith('{"round"'):
             try:
                 r = json.loads(line)
-                run.rounds.setdefault((r["arm"], r["prompt"]), []).append(float(r["ms_per_token"]))
+                ms = _finite(r["ms_per_token"])
+                if ms is not None:
+                    run.rounds.setdefault((r["arm"], r["prompt"]), []).append(ms)
             except (ValueError, KeyError, TypeError):
                 continue
     runs = [r for r in runs if r.ms or r.trace]
