@@ -173,6 +173,16 @@ class DiffAlarms(unittest.TestCase):
         self.assertIn("beyond float range", row["note"])
         self.assertNotIn("code_size_cliff", alarm_kinds(d))
 
+    def test_a_row_that_grows_from_zero_carries_no_beyond_range_note(self):
+        # w71: bv = 0 withholds delta_pct without any OverflowError, so the
+        # beyond-float-range note must not be stamped on ordinary 0 -> N
+        # growth rows; the note belongs to the overflow branch only.
+        d = self.diff(receipt(**CLEAN), receipt(**{**CLEAN, "spill_bytes": 2928}))
+        row = [r for r in d["deltas"] if r["label"] == "register spill"][0]
+        self.assertIsNone(row["delta_pct"])
+        self.assertNotIn("beyond float range", row["note"] or "")
+
+
     def test_pso_cap_drop_is_a_named_register_spill_alarm(self):
         d = self.diff(receipt(**CLEAN), receipt(**{**CLEAN, "pso_threads": 512}))
         self.assertEqual(alarm_kinds(d), ["register_spill"])

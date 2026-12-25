@@ -6232,12 +6232,14 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
         if bv is None or av is None or av - bv == 0:
             unchanged += 1
             continue
+        overflow = False
         try:
             # An exact JSON int beyond float range (10**400) diffs precisely as
-            # an int; only its percentage is unrepresentable as a float.
+            # an int; only its percentage is unrepresentable as a float. A zero
+            # baseline withholds the percentage too, but that is not overflow.
             pct = round(100.0 * (av - bv) / bv, 2) if bv else None
         except OverflowError:
-            pct = None
+            pct, overflow = None, True
         row = {"component": a.get("component"), "label": a.get("label"),
                "tool": a.get("tool"), "tool_name": a.get("tool_name") or b.get("tool_name"),
                "tool_kind": a.get("tool_kind") or b.get("tool_kind"),
@@ -6249,7 +6251,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
                                                                   a.get("counter") or b.get("counter"))),
                "src_before": b.get("src"), "src_after": a.get("src"),
                "prov": a.get("prov") or b.get("prov"), "note": a.get("note") or b.get("note")}
-        if pct is None:
+        if overflow:
             row["note"] = ((row.get("note") + " — ") if row.get("note") else "") + \
                 "value is an exact integer beyond float range: the percentage is withheld, the byte delta is exact"
         if a.get("kernel"):
