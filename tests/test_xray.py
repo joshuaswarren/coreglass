@@ -3328,13 +3328,20 @@ class V03ParityAndIR(unittest.TestCase):
 
 
 class CudaXrayNonFiniteFailClosed(unittest.TestCase):
-    """NaN in a cuda receipt must not fail open: json.loads admits NaN literals,
-    and a bare isinstance check lets a float NaN through every numeric filter."""
+    """NaN in a cuda receipt must not fail open. _parse neutralizes NaN/Infinity
+    literals in files (parse_constant), but the numeric filters in
+    _cuda_profile/_cuda_trace must fail closed on a non-finite float however it
+    arrives — a programmatic caller can hand the parser a pre-parsed dict whose
+    values are genuine NaN/inf floats — so these tests bypass _parse and pass
+    pre-parsed dicts straight to the cuda parsers."""
 
     def _profile(self, tmp, kernel):
-        p = write(tmp, "profile.json", {"schema": "cuda-xray-profile/1", "kind": "profile",
-                                        "ok": True, "ncu": {"kernels": [kernel]}})
-        return xray.parse(p)
+        # _cuda_profile reads kernel_metrics.kernels (tests/fixtures/xray/cuda-profile.json);
+        # the dict is passed pre-parsed because _parse would neutralize the NaN literals
+        d = {"schema": "cuda-xray-profile/1", "kind": "profile",
+             "ok": True, "kernel_metrics": {"kernels": [kernel]}}
+        p = write(tmp, "profile.json", d)
+        return xray._cuda_profile(d, p)
 
     def test_nan_stall_row_cannot_suppress_the_dominant_stall_flag(self):
         # Old behavior: the NaN row passed the isinstance filter, sorted to the head
@@ -3372,8 +3379,9 @@ class CudaXrayNonFiniteFailClosed(unittest.TestCase):
                "host_gap_pct": float("nan")}
         with tempfile.TemporaryDirectory() as tmp:
             p = write(tmp, "trace.json", doc)
-            rec = xray.parse(p)
-        self.assertIsNone(rec["attribution"][0]["share"])
+            rec = xray._cuda_trace(doc, p)  # pre-parsed: _parse would neutralize the NaN literals
+        # a refused share is omitted from the row entirely (_att keeps only finite shares)
+        self.assertIsNone(rec["attribution"][0].get("share"))
         self.assertFalse(any("GPU idle" in f for f in rec["flags"]))
 
     def test_finite_share_and_host_gap_still_report(self):
