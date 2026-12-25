@@ -3429,5 +3429,140 @@ class CudaXrayNonFiniteFailClosed(unittest.TestCase):
         self.assertIn("no value in the receipt", unknowns)
 
 
+class ReceiptOverflowFailClosed(unittest.TestCase):
+    """A JSON whole number too large for a float is not a measurement. A receipt
+    carrying a 400-digit count or timestamp must not fail open: divisions and
+    float multiplications on it raise OverflowError, so every gate that admits a
+    number to arithmetic routes through _finite/_fnum first. These receipts are
+    raw files through xray.parse (a 400-digit literal parses to a Python int;
+    json.loads does not overflow), exercising the gates end to end."""
+
+    def _raw(self, tmp, name, text):
+        p = Path(tmp) / name
+        p.write_text(text)
+        return xray.parse(p)
+
+    def test_mlx_gpu_profile_huge_dispatch_ticks_refused(self):
+        # t0/t1 are GPU ticks times meta.period_ns. A 400-digit t1 made
+        # t1 * period overflow before the timed filter refused the record.
+        big = "1" + "0" * 400
+        raw = ("\n".join([json.dumps({"k": "meta", "period_ns": 1.0, "valid_bits": 64,
+                                            "device": "Apple", "host_t0": 0}),
+                                 json.dumps({"k": "kn", "names": ["fa"]}),
+                                 '{"k": "d", "s": 0, "e": 0, "t0": ' + big + ', "t1": ' + big + '}',
+                                 json.dumps({"k": "d", "s": 0, "e": 0, "t0": 10, "t1": 60}),
+                                 json.dumps({"k": "end", "t": 1000})]) + "\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._raw(tmp, "profile.jsonl", raw)
+        rows = [t for t in rec["timeline"] if t["track"] == "gpu"]
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]["spans"], 1)  # only the finite dispatch became a span
+
+    def test_sushi_timeline_huge_ts_ns_refused(self):
+        # int(r["ts_ns"]) of a 400-digit stamp kept it; the span arithmetic later
+        # overflowed. The finite gate refuses the record at the filter.
+        big = "1" + "0" * 400
+        raw = ('{"lane": "gpu", "event": "gpu.dispatch", "ts_ns": ' + big + ', "dur_ns": 5, '
+               '"meta": {"kernel": "bad"}}\n'
+               '{"lane": "gpu", "event": "gpu.dispatch", "ts_ns": 100, "dur_ns": 50, '
+               '"meta": {"kernel": "fa"}}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._raw(tmp, "timeline.jsonl", raw)
+        names = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("fa" in n for n in names))
+        self.assertFalse(any("bad" in n for n in names))
+
+    def test_vulkan_trace_huge_span_stamps_refused(self):
+        big = "1" + "0" * 400
+        doc = {"schema": "vulkan-trace/1",
+               "spans": [{"track": "gpu", "name": "bad", "ts_ns": int(big), "dur_ns": 10},
+                         {"track": "gpu", "name": "fa", "ts_ns": 100, "dur_ns": 40}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "trace.json", doc)
+            rec = xray.parse(p)
+        self.assertEqual([a["label"] for a in rec["attribution"]], ["fa"])
+
+    def test_census_huge_totals_refused(self):
+        # gpu_ms_total / gpu_busy_fraction / wall_ms_median feed shares and
+        # percentages: each division overflowed on a 400-digit int.
+        big = int("1" + "0" * 400)
+        doc = {"steady": {"gpu_ms_total": big, "gpu_busy_fraction": big,
+                          "wall_ms_median": big, "gpu_ms_median": 5},
+               "top_kernels_by_gpu_ms": [["fa", big, 3]]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "census.json", doc)
+            rec = xray.parse(p)
+        self.assertEqual(rec["attribution"], [])
+        self.assertEqual(rec["headroom"], [])
+
+    def test_engine_counters_huge_busy_ns_refused(self):
+        # A sysfs counter dump writes raw integers; a 400-digit busy_ns is an
+        # int, so it passed isinstance(int) and then crashed at busy_ns / 1e6.
+        big = "1" + "0" * 400
+        raw = "busy_ns " + big + "\njobs 4\nsubmit_count 2\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._raw(tmp, "agx_stats", raw)
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertFalse(any("engine busy" in l for l in labels))
+        self.assertTrue(any("jobs" in l for l in labels))
+
+    def test_dispatch_profile_huge_share_pct_keeps_row_drops_share(self):
+        big = int("1" + "0" * 400)
+        doc = {"schema_version": "metal_xray.dispatch_profile.v1",
+               "kernels": [{"name": "fa", "gpu_ms": 1.5, "share_pct": big}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "dispatch.json", doc)
+            rec = xray.parse(p)
+        row = rec["attribution"][0]
+        self.assertEqual(row["value"], 1.5)
+        self.assertNotIn("share", row)
+
+    def test_iso_claim_huge_wall_ms_refused(self):
+        # wall_ms / 1000.0 overflowed on a 400-digit int before the arm could be
+        # priced; the finite gate leaves the arm out, the good arm still reports.
+        big = int("1" + "0" * 400)
+        doc = {"schema": "coreglass/iso-claim/v1",
+               "baseline": {"wall_ms": big, "tokens": 50},
+               "candidate": {"wall_ms": 200.0, "tokens": 50}}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "claim.json", doc)
+            rec = xray.parse(p)
+        labels = [a["label"] for a in rec["attribution"]]
+        self.assertTrue(any("candidate" in l for l in labels))
+        self.assertFalse(any("baseline" in l for l in labels))
+
+    def test_diff_gate_huge_delta_is_not_a_regression(self):
+        # abs(a - b) on 400-digit ints overflowed in float multiplication; an
+        # unmeasurable delta is skipped like a non-numeric one, never "infinite".
+        big = int("1" + "0" * 400)
+        worst = xray._gate_worst([
+            {"direction": "regression", "before": big, "after": big * 3, "label": "x"},
+            {"direction": "regression", "before": 10.0, "after": 20.0, "label": "y"}])
+        self.assertEqual(worst[1]["label"], "y")
+        self.assertAlmostEqual(worst[0], 100.0)
+
+    def test_exl3_kslab_huge_samples_refused_with_value_error(self):
+        # samples_us is the arm's raw evidence; a 400-digit sample is refused by
+        # the bench contract (ValueError), not by an OverflowError traceback.
+        big = int("1" + "0" * 400)
+        doc = {"slab_mb": 64,
+               "rows": [{"shape": "4096x4096x4", "bit_diffs": 0,
+                         "samples_us": {"A": [big], "B": [5.0]}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write(tmp, "bench.json", doc)
+            with self.assertRaises(ValueError):
+                xray.parse(p)
+
+    def test_perf_json_huge_counter_refused(self):
+        # perf -j counter-values are strings; "9"*400 floats to inf and then
+        # round(inf) raised OverflowError. The counter is refused, not measured.
+        raw = ('{"counter-value": "' + "9" * 400 + '", "event": "cycles", "metric-unit": "cycles"}\n'
+               '{"counter-value": "1234567", "event": "instructions", "metric-unit": "instructions"}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self._raw(tmp, "perf.jsonl", raw)
+        values = [a["value"] for a in rec["attribution"]]
+        self.assertTrue(all(v is not None and v == v for v in values))
+
+
 if __name__ == "__main__":
     unittest.main()

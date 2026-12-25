@@ -235,6 +235,18 @@ def _finite(v):
         return False
 
 
+def _fnum(v):
+    """v as a finite float, else None. float() of a 400-digit count returns inf, float() of an int
+    one past the float range raises OverflowError: neither is a measurement, so both read as missing."""
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _us_to_ms(us):
     """None stays None: `parse` lists such a row under evidence.unknowns, where a 0.0 would read as measured."""
     return round(us / 1e3, 3) if _finite(us) else None
@@ -277,7 +289,7 @@ def _dicts(value):
 
 def _positive(v):
     """A measured rate, size or duration only counts as a finite number above zero."""
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+    return v if _finite(v) and v > 0 else None
 
 
 def _share01(v):
@@ -344,12 +356,13 @@ def _split_passes(spans):
     """metal-xray's `gpu.pass` encloses the dispatches on its track: keep only the pass time outside them."""
     ran = {}
     for track, name, start, dur in spans:
-        if name != "gpu.pass" and dur > 0 and not _gpu_waits(name):
+        if name != "gpu.pass" and _finite(dur) and dur > 0 and not _gpu_waits(name):
             ran.setdefault(track, []).append((start, start + dur))
     ran = {track: _merged(intervals) for track, intervals in ran.items()}
     out = []
     for track, name, start, dur in spans:
-        free = _outside(start, start + dur, ran.get(track, [])) if name == "gpu.pass" and dur > 0 else None
+        free = _outside(start, start + dur, ran.get(track, [])) \
+            if name == "gpu.pass" and _finite(start) and _finite(dur) and dur > 0 else None
         if free is None or free == [(start, start + dur)]:
             out.append((track, name, start, dur))
         else:
@@ -364,11 +377,15 @@ def _union(intervals):
 
 def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
     durs = sorted(durs_ns)
-    return {"track": track, "label": label, "spans": len(durs), "busy_ms": round(busy_ns / 1e6, 6),
-            "wall_ms": round(wall_ns / 1e6, 6) if wall_ns else None,
-            "busy_pct": round(100.0 * busy_ns / wall_ns, 1) if wall_ns else None,
-            "median_us": round(_quantile(durs, 0.5) / 1e3, 2) if durs else None,
-            "p99_us": round(_quantile(durs, 0.99) / 1e3, 2) if durs else None,
+    pct = 100.0 * busy_ns / wall_ns if wall_ns and _finite(busy_ns) and _finite(wall_ns) else None
+    med = _quantile(durs, 0.5) if durs else None
+    p99 = _quantile(durs, 0.99) if durs else None
+    return {"track": track, "label": label, "spans": len(durs),
+            "busy_ms": round(busy_ns / 1e6, 6) if _finite(busy_ns) else None,
+            "wall_ms": round(wall_ns / 1e6, 6) if wall_ns and _finite(wall_ns) else None,
+            "busy_pct": round(pct, 1) if _finite(pct) else None,
+            "median_us": round(med / 1e3, 2) if _finite(med) else None,
+            "p99_us": round(p99 / 1e3, 2) if _finite(p99) else None,
             "prov": "measured", "src": src}
 
 
@@ -378,9 +395,9 @@ WATERFALL_BINS = 40
 def _waterfall_rows(src, spans, tracks, top):
     """When each track's top names ran: the covered fraction of every bin of the receipt's one shared window."""
     lo, hi = min(t["lo"] for t in tracks.values()), max(t["hi"] for t in tracks.values())
-    step, ran, rows = (hi - lo) / WATERFALL_BINS, {}, []
+    step, ran, rows = ((hi - lo) / WATERFALL_BINS if _finite(hi - lo) else 0), {}, []
     for track, name, start, dur in spans:
-        if dur > 0:
+        if _finite(start) and _finite(dur) and dur > 0:
             ran.setdefault((track, name), []).append((start, start + dur))
     for track, t in tracks.items():
         kernels = []
@@ -389,12 +406,15 @@ def _waterfall_rows(src, spans, tracks, top):
                 continue
             covered, bins = _merged(ran[track, name]), [0.0] * WATERFALL_BINS
             for start, end in covered:
-                a, b = (start - lo) / step, (end - lo) / step
+                a, b = ((start - lo) / step if step and _finite(start - lo) else 0,
+                        (end - lo) / step if step and _finite(end - lo) else 0)
                 for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
                     bins[i] += min(b, i + 1) - max(a, i)
-            kernels.append({"track": track, "name": name, "start_ms": round((covered[0][0] - lo) / 1e6, 6),
-                            "window_ms": round((hi - lo) / 1e6, 6),
-                            "busy_ms": round(sum(b - a for a, b in covered) / 1e6, 6), "spans": count,
+            busy_c = sum(b - a for a, b in covered)
+            kernels.append({"track": track, "name": name,
+                            "start_ms": round((covered[0][0] - lo) / 1e6, 6) if _finite(covered[0][0] - lo) else None,
+                            "window_ms": round((hi - lo) / 1e6, 6) if _finite(hi - lo) else None,
+                            "busy_ms": round(busy_c / 1e6, 6) if _finite(busy_c) else None, "spans": count,
                             "bins": [round(min(1.0, b), 3) for b in bins],  # float sums can pass 1.0 by an ulp
                             "prov": "measured", "src": src})
         rows += sorted(kernels, key=lambda r: r["start_ms"])
@@ -410,7 +430,9 @@ def _spans_record(tool, kind, src, spans, top=12):
     out = {"tool": tool, "kind": kind, "attribution": [], "headroom": [], "flags": [], "meta": {}, "timeline": []}
     tracks = {}
     for track, name, start, dur in spans:
-        dur = max(dur, 0)
+        if not _finite(start):
+            continue
+        dur = max(dur, 0) if _finite(dur) else 0
         t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
         t["durs"].append(dur)
         if dur > 0 and not _gpu_waits(name):
@@ -428,10 +450,11 @@ def _spans_record(tool, kind, src, spans, top=12):
         out["timeline"].append(_track_row(track, src, t["durs"], busy, wall))
         comp = _component(track)
         for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
-            if ns:
-                out["attribution"].append(_att(comp, name, round(ns / 1e6, 6), "ms", src, share=round(ns / total, 4),
+            if ns and _finite(ns):
+                out["attribution"].append(_att(comp, name, round(ns / 1e6, 6), "ms", src,
+                                               share=round(ns / total, 4) if _finite(total) else None,
                                                note=f"{count} spans, avg {ns / count / 1e3:.1f} us"))
-        if comp in ("gpu", "ane") and wall and busy:
+        if comp in ("gpu", "ane") and wall and busy and _finite(wall) and _finite(busy):
             out["headroom"].append(_head(f"{track} busy in the trace window", round(100.0 * busy / wall, 1), 100.0,
                                          "%", src, prov="modeled",
                                          note="time covered by spans / first start to last end"))
@@ -458,7 +481,7 @@ def _optbench_eval(records, bad, path):
     if not rows:
         return None
     def num(v):
-        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        return v if _finite(v) else None
     solved = [r for r in rows if r.get("solved") is True or r.get("verdict") == "pass"]
     tot_tok = sum(num(r.get("total_tokens")) or 0 for r in rows)
     fail_tok = sum(num(r.get("total_tokens")) or 0 for r in rows
@@ -481,7 +504,7 @@ def _optbench_eval(records, bad, path):
     for tier, e in sorted(tiers.items(), key=lambda kv: -kv[1]["tok"]):
         out["attribution"].append(_att(
             "host", f"tokens · {tier}", e["tok"], "tokens", src,
-            share=_share01(e["tok"] / tot_tok) if tot_tok else None,
+            share=_share01(e["tok"] / tot_tok) if tot_tok and _finite(e["tok"]) and _finite(tot_tok) else None,
             note=f"{e['solved']}/{e['tasks']} solved · {round(e['wall_s'], 1)}s wall"))
     if tot_tok:
         out["headroom"].append(_head("failed-task token spend", fail_tok, tot_tok,
@@ -537,10 +560,10 @@ def _mlx_gpu_spans(records, meta, names, period):
     Submissions go in id order, records in the order written. On Honeykrisp the start stamp marks the stream start,
     not the dispatch's, so a dispatch that follows another timed dispatch in its submission runs from that one's end
     to its own end."""
-    timed = [r for r in records if r.get("k") == "d" and "t0" in r and "t1" in r]
+    timed = [r for r in records if r.get("k") == "d" and _finite(r.get("t0")) and _finite(r.get("t1"))]
     chain_ends = any(key in (meta.get("device") or "").lower() for key in ("apple", "honeykrisp"))
     if not timed:  # buffer-level mode: one span per command buffer
-        timed, chain_ends = [r for r in records if r.get("k") == "b" and "t0" in r and "t1" in r], False
+        timed, chain_ends = [r for r in records if r.get("k") == "b" and _finite(r.get("t0")) and _finite(r.get("t1"))], False
     subs = {}
     for r in timed:
         subs.setdefault(r.get("s", 0), []).append(r)
@@ -596,13 +619,16 @@ def _mlx_matmul_rates(out, src, dispatches, top=5):
             total = {"label": f"all {'shapes' if size == 'flop' else 'kernels'}", "calls": sum(r["calls"] for r in rows),
                      "ns": ns, size: [sum(r[size][i] for r in rows) for i in (0, 1)]}
             for r in [total, *rows[:top]] if len(rows) > 1 else rows:
+                if not (_finite(r["ns"]) and r["ns"] and all(_finite(x) for x in r[size])):
+                    continue
                 value, most, note = _at_least(*(x / r["ns"] for x in r[size]), unit)
                 kernels = ", ".join(k for k, _ in r["kernels"].most_common(2)) if r.get("kernels") else ""
                 out["attribution"].append(_att(
                     "gpu", f"{name}, {r['label']}", value, unit, src, prov="modeled", at_most=most,
                     note=f"{note}; {r['calls']} calls, {r['ns'] / 1e6:.3f} ms" + (f"; {kernels}" if kernels else "")))
-        if missing:
-            out["flags"].append(f"{name}: no rate for {missing / 1e6:.3f} of {(ns + missing) / 1e6:.3f} ms, because the "
+        if missing and _finite(missing) and _finite(ns + missing):
+            out["flags"].append(f"{name}: no rate for {missing / 1e6:.3f} of "
+                                f"{(ns + missing) / 1e6:.3f} ms, because the "
                                 f"record does not bound the shape: {', '.join(k for k, _ in left.most_common(3))}")
 
 
@@ -620,16 +646,21 @@ def _mlx_exl3(out, src, dispatches, device, top=5):
     """EXL3 GEMVs by the trellis that they read, and the fused sandwich RMSNorm. exl3_kernels states the rules."""
     rows, left = exl3_kernels.gemv(dispatches)
     names = ["EXL3 GEMV, " + (_plural(r["rows"], "row") + ", " if r["rows"] else "")
-             + f"{r['outputs']} out, {r['bytes'][1] / 2 ** 20:.4g} MiB" for r in rows]
+             + f"{r['outputs']} out, "
+             + f"{r['bytes'][1] / 2 ** 20 if _finite(r['bytes'][1]) else math.nan:.4g} MiB" for r in rows]
     for name, r in zip(names[:top], rows, strict=False):
         if names.count(name) > 1:  # one profile holds two ways to read this trellis
             name += f", {r['way']}"
-        value, most, note = _at_least(*(calls * size / r["ns"] for calls, size in zip(r["calls"], r["bytes"])), "GB/s")
+        if not (_finite(r["ns"]) and r["ns"] and all(_finite(x) for x in (*r["calls"], *r["bytes"]))):
+            continue
+        value, most, note = _at_least(*(calls * size / r["ns"] for calls, size in zip(r["calls"], r["bytes"])
+                                        if _finite(calls * size)), "GB/s")
         calls = _plural(r["calls"][0], "call") if r["calls"][0] == r["calls"][1] else f"{r['calls'][0]} to {r['calls'][1]} calls"
         note += f"; {r['way']}, {calls}, {_plural(r['dispatches'], 'dispatch', 'dispatches')}, {r['ns'] / 1e6:.3f} ms"
-        if r["way"] == "K-slabs" and r["calls"][0] == r["calls"][1]:
+        if r["way"] == "K-slabs" and r["calls"][0] == r["calls"][1] and r["calls"][0]:
             each = r["dispatches"] // r["calls"][0]
-            note += f"; {each} slabs of at most {math.ceil(r['bytes'][1] / each / 2 ** 20)} MiB"
+            if each and _finite(each):
+                note += f"; {each} slabs of at most {math.ceil(r['bytes'][1] / each / 2 ** 20)} MiB"
         note += f"; {_grid_note(r['workgroups'], device)}"
         step = exl3_kernels.STEP
         if r["way"] == "single pass" and r["bytes"][1] > step["at"]:
@@ -640,13 +671,16 @@ def _mlx_exl3(out, src, dispatches, device, top=5):
         if peak:
             out["headroom"].append(_head(f"{name}: trellis read rate", value, peak[0], "GB/s", src, prov="modeled",
                                          note=f"ceiling: read bandwidth measured on an {peak[1]}"))
-    if left:
+    if left and _finite(left):
         out["flags"].append(f"EXL3 GEMV: no rate for {left / 1e6:.3f} ms, because a dispatch of the call has no measured "
                             "time or the record is incomplete")
     for r in exl3_kernels.sandwich(dispatches)[:top]:
+        rate = r["ns"] / r["calls"] / 1e3 if _finite(r["ns"]) and _finite(r["calls"]) and r["calls"] else None
         out["attribution"].append(_att(
-            "gpu", f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}", round(r["ns"] / r["calls"] / 1e3, 3),
-            "us/boundary", src, note=f"{_plural(r['calls'], 'boundary', 'boundaries')}, {r['ns'] / 1e6:.3f} ms; "
+            "gpu", f"sandwich RMSNorm, {_plural(r['rows'], 'row')} x {r['width']}",
+            round(rate, 3) if _finite(rate) else None,
+            "us/boundary", src, note=f"{_plural(r['calls'], 'boundary', 'boundaries')}, "
+                                     f"{r['ns'] / 1e6 if _finite(r['ns']) else math.nan:.3f} ms; "
                                      f"{_grid_note(r['rows'], device)}"))
 
 
@@ -768,24 +802,25 @@ def _mlx_gpu_profile(records, bad, path):
         k = r.get("k")
         if k in _MLX_HOST:
             key, label = _MLX_HOST[k]
-            host[label] = host.get(label, 0) + (r.get(key) or 0)
-        elif k == "d" and r.get("h"):
+            host[label] = host.get(label, 0) + (r.get(key) if _finite(r.get(key)) else 0)
+        elif k == "d" and _finite(r.get("h")):
             record.append(r["h"])
         if k == "end":
             end = r
         elif k == "cal":
             floor = r.get("floor_ns")
     out = _spans_record("omarchy-mlx", "gpu-profile", src, spans)
-    host_wall = end["t"] - meta["host_t0"] if "t" in end and "host_t0" in meta else 0
+    host_wall = (end["t"] - meta["host_t0"]
+                 if _finite(end.get("t")) and _finite(meta.get("host_t0")) else 0)
     for label, ns in host.items():
-        if ns:
+        if ns and _finite(ns):
             # Each host cost is summed over the window's records, so on a short or
             # misaligned window the sum can pass the window itself (a 5 ms
             # command-buffer begin inside a 4 ms host window, say). That is a
             # broken receipt, not a 1250% share: `_share01` drops the share
             # instead of letting it skew a ranking, and the overflow is flagged.
-            share = _share01(ns / host_wall) if host_wall else None
-            if host_wall and share is None:
+            share = _share01(ns / host_wall) if host_wall and _finite(host_wall) else None
+            if host_wall and _finite(host_wall) and share is None:
                 out["flags"].append(
                     f"host {label} {round(ns / 1e6, 3)} ms exceeds the "
                     f"{round(host_wall / 1e6, 3)} ms host window: the receipt's host "
@@ -836,7 +871,7 @@ def _sushi_timeline(records, bad, path):
     dropped = 0
     capped = {}
     for r in records:
-        if "ts_ns" not in r or not r.get("event"):
+        if not _finite(r.get("ts_ns")) or not r.get("event") or not _finite(r.get("dur_ns") or 0):
             continue
         meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
         kernel = meta.get("kernel") if r["event"] == "gpu.dispatch" else None
@@ -894,9 +929,10 @@ def _chrome_trace(events, path):
             stack.setdefault(key, []).append(e)
         elif ph == "E" and "ts" in e and stack.get(key):
             begin = stack[key].pop()
-            raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
+            if _finite(e["ts"]) and _finite(begin["ts"]):
+                raw.append((begin, begin["ts"], e["ts"] - begin["ts"]))
     spans = [(str(procs.get(e.get("pid")) or e.get("cat") or f"pid {e.get('pid')}"), str(e.get("name") or "?"),
-              ts * 1e3, dur * 1e3) for e, ts, dur in raw]
+              ts * 1e3, dur * 1e3) for e, ts, dur in raw if _finite(ts) and _finite(dur)]
     out = _spans_record("chrome-trace", "trace-events", _src(path), spans)
     unclosed = sum(len(v) for v in stack.values())
     if unclosed:
@@ -914,7 +950,7 @@ def _vulkan_trace(d, path):
     src = _src(path)
     spans = []
     for s in _dicts(d.get("spans")):
-        if "ts_ns" in s and "dur_ns" in s:
+        if _finite(s.get("ts_ns")) and _finite(s.get("dur_ns")):
             spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
                           int(s["ts_ns"]), int(s["dur_ns"])))
     out = _spans_record("vulkan", "timeline", src, spans)
@@ -932,12 +968,12 @@ def _vulkan_compile(d, path):
     out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
     rows = _dicts(d.get("pipelines"))
-    total_ms = sum(float(p.get("compile_ms") or 0) for p in rows)
+    total_ms = sum(_fnum(p.get("compile_ms")) or 0.0 for p in rows)
     hits = sum(1 for p in rows if p.get("cache_hit"))
     per_stage = {}
-    for p in sorted(rows, key=lambda p: -float(p.get("compile_ms") or 0)):
+    for p in sorted(rows, key=lambda p: -(_fnum(p.get("compile_ms")) or 0.0)):
         stage = str(p.get("stage") or "shader")
-        ms = float(p.get("compile_ms") or 0)
+        ms = _fnum(p.get("compile_ms")) or 0.0
         per_stage.setdefault(stage, [0.0, 0])
         per_stage[stage][0] += ms
         per_stage[stage][1] += 1
@@ -981,16 +1017,21 @@ def _latency_rows(out, s, src, component="ane", share=None):
     """One per-call latency summary -> a timeline row, an attribution row, tail and throughput headroom."""
     label = s["label"] or "exec"
     out["timeline"].append({"track": "ane", "label": label, "spans": s["calls"],
-                            "busy_ms": round(s["mean"] * s["samples"], 3) if s.get("mean") else None,
-                            "wall_ms": None, "busy_pct": None, "median_us": round(s["median"] * 1e3, 2),
-                            "p99_us": round(s["p99"] * 1e3, 2), "prov": "measured", "src": src})
-    out["attribution"].append(_att(component, label, s["median"], "ms/call", src, share=share,
+                            "busy_ms": round(s["mean"] * s["samples"], 3)
+                            if _finite(s.get("mean")) and _finite(s.get("samples")) else None,
+                            "wall_ms": None, "busy_pct": None,
+                            "median_us": round(s["median"] * 1e3, 2) if _finite(s.get("median")) else None,
+                            "p99_us": round(s["p99"] * 1e3, 2) if _finite(s.get("p99")) else None,
+                            "prov": "measured", "src": src})
+    out["attribution"].append(_att(component, label, s["median"] if _finite(s["median"]) else None,
+                                   "ms/call", src, share=share,
                                    note=f"{s['samples']} samples, min {s['min']:g}, p99 {s['p99']:g}, "
                                         f"max {s['max']:g} ms"))
-    if s["samples"] >= 20 and s["median"] and s["p99"] > 1.5 * s["median"]:
+    if s["samples"] >= 20 and s["median"] and _finite(s["median"]) and _finite(s["p99"]) \
+            and s["p99"] > 1.5 * s["median"]:
         out["flags"].append(f"{label}: p99 {s['p99']:g} ms is {s['p99'] / s['median']:.1f}x the median "
                             f"{s['median']:g} ms — tail latency")
-    if s.get("mean") and s["min"] and s["samples"] > 1:
+    if s.get("mean") and s["min"] and s["samples"] > 1 and _finite(s["mean"]) and _finite(s["min"]):
         out["headroom"].append(_head(f"{label} calls/s", round(1e3 / s["mean"], 2), round(1e3 / s["min"], 2),
                                      "calls/s", src, prov="modeled",
                                      note="ceiling: every call as fast as the fastest observed call"))
@@ -1010,7 +1051,8 @@ def _ane_text(text, path):
     labelled = len(runs) > 1 and all(r["label"] for r in runs)  # one line per program of one model
     total = sum(r["median"] for r in runs)
     for r in sorted(runs, key=lambda r: -r["median"])[:16]:
-        _latency_rows(out, r, src, share=round(r["median"] / total, 4) if labelled and total else None)
+        share = r["median"] / total if labelled and total and _finite(r["median"]) else None
+        _latency_rows(out, r, src, share=round(share, 4) if _finite(share) else None)
     if len(runs) > 16:
         out["flags"].append(f"{len(runs)} exec summaries in the log; the 16 slowest are shown")
     for m in _ANE_WALL.finditer(text):
@@ -1053,10 +1095,12 @@ def _ane_call_rows(text):
             exec_ms = float(m.group(5))
         except ValueError:
             exec_ms = math.nan
-        if not math.isfinite(exec_ms) or exec_ms < 0:  # "None", "nan", "inf": the run printed no usable exec time
+        wall_ms = float(m.group(4))
+        if not math.isfinite(exec_ms) or exec_ms < 0 or not math.isfinite(wall_ms) or wall_ms < 0:
+            # "None", "nan", "inf": the run printed no usable exec or wall time
             missing += 1
         else:
-            calls.append(((m.group(1), int(m.group(2))), int(m.group(3)), float(m.group(4)), exec_ms))
+            calls.append(((m.group(1), int(m.group(2))), int(m.group(3)), wall_ms, exec_ms))
     return calls, missing, len(lines)
 
 
@@ -1125,22 +1169,25 @@ def _hwxc_benchmark(d, path):
     out = {"tool": "mil-hwxc", "kind": "benchmark", "attribution": [], "headroom": [], "flags": [], "timeline": [],
            "meta": {"package": d.get("package"), "iterations": d.get("iterations"), "warmup": d.get("warmup"),
                     "kernel": (d.get("host") or {}).get("kernel")}}
-    end = ((d.get("endToEnd") or {}).get("medianSeconds") or 0) * 1e3
+    e2e = (d.get("endToEnd") or {}).get("medianSeconds")
+    end = e2e * 1e3 if _finite(e2e) else 0
     for p in _dicts(d.get("programs")):
         name = f"{p.get('operation', '?')} ({p.get('file', '?')})"
         submit = p.get("submitSeconds") or {}
         samples = [v * 1e3 for v in submit.get("samples") or [] if _finite(v)]
         if samples:
             s = _latency(f"{name} submit", samples)
-            if submit.get("medianSeconds") is not None:  # the producer's own median, as for transfer and readback
+            if _finite(submit.get("medianSeconds")):  # the producer's own median, as for transfer and readback
                 s["median"] = round(submit["medianSeconds"] * 1e3, 4)
-            _latency_rows(out, s, src, share=round(s["median"] / end, 4) if end else None)
+            share = s["median"] / end if end and _finite(end) and _finite(s["median"]) else None
+            _latency_rows(out, s, src, share=round(share, 4) if _finite(share) else None)
         for part, label in (("transferSeconds", "transfer"), ("readbackSeconds", "readback")):
             med = (p.get(part) or {}).get("medianSeconds")
-            if med is not None:
+            if _finite(med):
+                share = med * 1e3 / end if end and _finite(end) else None
                 out["attribution"].append(_att("host", f"{name} {label}", round(med * 1e3, 4), "ms/call", src,
-                                               share=round(med * 1e3 / end, 4) if end else None))
-    if end:
+                                               share=round(share, 4) if _finite(share) else None))
+    if end and _finite(end):
         out["attribution"].append(_att("host", "end to end", round(end, 4), "ms/iteration", src,
                                        note="first transfer to last readback; includes host composition "
                                             "between programs"))
@@ -1542,14 +1589,14 @@ def _cuda_profile(d, path):
         share = k.get("raw_share_pct") if share is None else share
         out["attribution"].append(_att(
             "gpu", k.get("short_name") or k.get("kernel") or "?", _us_to_ms(k.get("total_us")), "ms", src,
-            share=round(share / 100.0, 4) if share is not None else None,
+            share=round(share / 100.0, 4) if _finite(share) else None,
             note=f"{k.get('calls')} calls, avg {k.get('avg_us')} us; share of the GPU trace span"))
     for m in _dicts(tl.get("memory_ops"))[:4]:
         share = m.get("share_pct")
         out["attribution"].append(_att("gpu", m.get("name") or "memory op", _us_to_ms(m.get("total_us")),
-                                       "ms", src, share=round(share / 100.0, 4) if share is not None else None,
+                                       "ms", src, share=round(share / 100.0, 4) if _finite(share) else None,
                                        note=f"{m.get('calls')} calls"))
-    if tl.get("wall_span_us"):
+    if tl.get("wall_span_us") and _finite(tl.get("wall_span_us")):
         busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
         out["timeline"].append({"track": "gpu", "label": None,
                                 "spans": kernel_counters.total(*(k.get("calls") for k in kernels)),
@@ -1805,7 +1852,7 @@ def _cuda_analyze(d, path):
     for name, (narrow, gl_total) in narrow_by_name.items():
         # A narrow-access share is the coalescing smell the producer's heuristic names
         # but does not quantify: loads narrower than 128 b as a share of all global loads.
-        if not (narrow and gl_total):
+        if not (narrow and gl_total and _finite(narrow) and _finite(gl_total)):
             continue
         out["attribution"].append(_att(
             "gpu", f"{name} narrow global loads", narrow, "loads", src,
@@ -2569,12 +2616,11 @@ def _metal_analyze(d, path):
                 ("loop_int_bitops", "loop int/bit ops"),
                 ("loop_fdiv_transcendentals", "loop div/transcendental ops"),
                 ("loop_dtype_conversions", "loop dtype conversions")]
-    mix = [(label, air[key]) for key, label in loop_mix if isinstance(air.get(key), (int, float))
-           and not isinstance(air.get(key), bool)]
+    mix = [(label, air[key]) for key, label in loop_mix if _finite(air.get(key))]
     if mix:
         total_ops = sum(v for _, v in mix) or 1
         for label, n in mix:
-            if n:
+            if n and _finite(total_ops):
                 out["attribution"].append(_att(
                     "gpu", label, n, "ops", src, share=round(n / total_ops, 4),
                     note=f"{round(100.0 * n / total_ops, 1)}% of counted loop ops; "
@@ -2626,14 +2672,14 @@ def _metal_analyze(d, path):
     wcs = [w for w in _dicts(est.get("workload_costs")) if _finite(w.get("est_total_us"))]  # no total, no share
     if wcs:
         total = sum(w.get("est_total_us") or 0 for w in wcs)
-        if total > 0:
+        if total > 0 and _finite(total):
             for part in ("est_mem_us", "est_compute_us", "est_launch_us"):
                 s = kernel_counters.total(*(w.get(part) for w in wcs))
                 lane = {"est_mem_us": "mem", "est_compute_us": "compute",
                         "est_launch_us": "launch"}[part]
                 out["attribution"].append(_att(
                     "gpu", f"{lane} regime", None if s is None else round(s, 1), "us", src,
-                    prov="modeled", share=None if s is None else round(s / total, 3),
+                    prov="modeled", share=round(s / total, 3) if s is not None and _finite(s) else None,
                     note="sum over modeled workloads; rule: cost_model regime split"))
     out["meta"]["primary_bottleneck"] = est.get("primary_bottleneck")
     out["meta"]["geomean_est_us"] = est.get("geomean_est_us")
@@ -2701,7 +2747,7 @@ def _metal_shader_profile(d, path):
                     "excluded_rows": d.get("excluded_rows"),
                     "suggested_steady_state_start_s": d.get("suggested_steady_state_start_s")}}
     total_s = d.get("total_seconds")
-    if isinstance(total_s, (int, float)) and total_s > 0:
+    if _finite(total_s) and total_s > 0:
         out["attribution"].append(_att("gpu", "sampled GPU total",
                                        round(total_s * 1e3, 3), "ms", src))
     kernels = _dicts(d.get("kernels"))
@@ -2759,7 +2805,7 @@ def _metal_dispatch_profile(d, path):
         emitted += 1
         name = str(k.get("name") or "?")
         pct = k.get("share_pct")
-        share = _share01(pct / 100.0) if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None
+        share = _share01(pct / 100.0) if _finite(pct) else None
         bits = [f"{k.get('calls')} calls"]
         if isinstance(k.get("avg_us"), (int, float)):
             bits.append(f"avg {k['avg_us']} us")
@@ -2830,7 +2876,7 @@ def _metal_stream_xray(d, path):
         if not isinstance(ms, (int, float)):
             continue
         pct = cp.get(pct_key)
-        share = _share01(pct / 100.0) if isinstance(pct, (int, float)) else None
+        share = _share01(pct / 100.0) if _finite(pct) else None
         out["attribution"].append(_att(comp, label, round(ms, 3), "ms", src,
                                        share=round(share, 4) if share is not None else None))
     if isinstance(cp.get("gpu_busy_pct"), (int, float)):
@@ -2860,7 +2906,7 @@ def _metal_stream_xray(d, path):
             if not isinstance(ms, (int, float)):
                 continue
             pct = st.get("share_of_gpu_busy_pct")
-            share = _share01(pct / 100.0) if isinstance(pct, (int, float)) else None
+            share = _share01(pct / 100.0) if _finite(pct) else None
             note_bits = [f"{st.get('count')} events"]
             if isinstance(st.get("p95_us"), (int, float)):
                 note_bits.append(f"p95 {st['p95_us']} us")
@@ -2874,7 +2920,7 @@ def _metal_stream_xray(d, path):
     names = [k.get("name") for k in kernels]
     for i, k in enumerate(kernels):
         name, secs = k.get("name"), k.get("seconds")
-        if name and isinstance(secs, (int, float)):
+        if name and _finite(secs):
             if names.count(name) > 1 and isinstance(k.get("fc_values"), dict):  # one row per pipeline variant
                 name = f"{name} [{', '.join(f'{c}={v}' for c, v in sorted(k['fc_values'].items()))}]"
             note = f"{k.get('samples')} dispatches, avg {k.get('avg_us')} us"
@@ -3030,7 +3076,7 @@ def _cpu_xray(d, path):
         ("static_scan", "static_entry"))
     for h in _dicts(disc.get("hotspots"))[:8]:
         pct = h.get("exclusive_pct")
-        if not isinstance(pct, (int, float)) or isinstance(pct, bool):
+        if not _finite(pct):
             continue
         ceiling = h.get("amdahl_max_ceiling")
         note = h.get("source_location") or None
@@ -3079,7 +3125,7 @@ def _cpu_xray(d, path):
             out["flags"].append(f"{tag}: PMU counters unavailable in this run — wall time only")
         for h in _dicts(rep.get("hotspots"))[:4]:
             pct = h.get("exclusive_pct")
-            if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+            if _finite(pct):
                 out["attribution"].append(_att(
                     "cpu", f"{tag} {h.get('bare_name') or h.get('symbol') or '?'}", pct, "%", src,
                     share=_share01(pct / 100.0),
@@ -3828,26 +3874,29 @@ def _omarchy_census(d, path):
            "flags": [], "meta": {}}
     steady = d.get("steady") or {}
     top = d.get("top_kernels_by_gpu_ms") or []
-    total_ms = steady.get("gpu_ms_total") or sum(t[1] for t in top if len(t) > 1)
-    if total_ms:
+    total_ms = steady.get("gpu_ms_total") or sum(t[1] for t in top if len(t) > 1 and _finite(t[1]))
+    if _finite(total_ms) and total_ms:
         for name, ms, *rest in top[:12]:
+            if not _finite(ms):
+                continue
             count = rest[0] if rest else None
-            share = ms / total_ms if total_ms else None
+            share = ms / total_ms
             out["attribution"].append(_att(
                 "gpu", name, round(ms, 3), "gpu-ms", src,
                 share=round(share, 4) if share else None,
                 note=f"{count} dispatches" if count else None))
     busy = steady.get("gpu_busy_fraction")
-    if busy is not None:
+    if _finite(busy):
         out["headroom"].append(_head("GPU busy fraction", busy * 100, 100.0, "%", src,
                                      note=f"steady tok/s {steady.get('tok_s_from_wall')}, "
                                           f"{steady.get('dispatches_per_token_median')} dispatches/token"))
     wall = steady.get("wall_ms_median")
     gpu = steady.get("gpu_ms_median")
-    if wall and gpu:
+    if wall and gpu and _finite(wall) and _finite(gpu):
+        share = (wall - gpu) / wall if _finite(wall - gpu) else None
         out["attribution"].append(_att(
             "host", "host+submit share per token", round(wall - gpu, 3), "ms", src,
-            prov="modeled", share=round((wall - gpu) / wall, 4),
+            prov="modeled", share=round(share, 4) if _finite(share) else None,
             note="wall median minus GPU median; rule: steady window"))
     out["meta"].update({"tok_s": steady.get("tok_s_from_wall"),
                         "tokens": d.get("tokens")})
@@ -4002,8 +4051,8 @@ def _cpuxray_pprof_text(text, path):
         m = _PPROF_ROW.match(line.strip())
         if not m:
             continue
-        rows.append({"function": m.group(2), "attributed_pct": float(m.group(3)),
-                     "flat_pct": float(m.group(4)), "cumulative_pct": float(m.group(5)),
+        rows.append({"function": m.group(2), "attributed_pct": _fnum(m.group(3)),
+                     "flat_pct": _fnum(m.group(4)), "cumulative_pct": _fnum(m.group(5)),
                      "where": m.group(6)})
     if not rows:
         return None
@@ -4015,7 +4064,7 @@ def _cpuxray_pprof_text(text, path):
         # renormalize over the listed subset.
         out["attribution"].append(_att(
             "cpu", r["function"], r["flat_pct"], "%", src,
-            share=round(r["flat_pct"] / 100.0, 4),
+            share=_share01(r["flat_pct"] / 100.0) if r["flat_pct"] is not None else None,
             note=(f"{r['where']}; attributed {r['attributed_pct']}%, "
                   f"cumulative {r['cumulative_pct']}%") if r["where"] else
                  f"attributed {r['attributed_pct']}%, cumulative {r['cumulative_pct']}%"))
@@ -4083,7 +4132,7 @@ def _engine_stats(text, path):
         out["flags"].append("the shared counter keys name no engine: save the dump under "
                             "agx_stats or ane_stats so it lands on the right row")
     busy_ns, jobs = counters.get("busy_ns"), counters.get("jobs")
-    if isinstance(busy_ns, int):
+    if isinstance(busy_ns, int) and _finite(busy_ns):
         out["attribution"].append(_att(comp, "cumulative engine busy", round(busy_ns / 1e6, 3),
                                        "ms", src, note="counter since boot", monotonic=True))
     if isinstance(jobs, int):
@@ -4095,14 +4144,15 @@ def _engine_stats(text, path):
                             "gives the raw since-boot deltas (e.g. delta ms and delta jobs), "
                             "not a fraction or a rate")
     gbusy, gtotal = counters.get("gpu_busy_ns"), counters.get("gpu_total_ns")
-    if isinstance(gbusy, int):
+    if isinstance(gbusy, int) and _finite(gbusy):
         out["attribution"].append(_att(comp, "GPU busy in the sampled window",
                                        round(gbusy / 1e6, 3), "ms", src))
-    if isinstance(gbusy, int) and isinstance(gtotal, int) and gtotal > 0:
+    if isinstance(gbusy, int) and _finite(gbusy) and isinstance(gtotal, int) and _finite(gtotal) and gtotal > 0:
         out["headroom"].append(_head("GPU busy fraction of the sampled window",
-                                     round(100.0 * gbusy / gtotal, 1), 100.0, "%", src,
+                                     round(100.0 * gbusy / gtotal, 1) if _finite(100.0 * gbusy / gtotal) else None,
+                                     100.0, "%", src,
                                      prov="modeled", note="gpu_busy_ns / gpu_total_ns"))
-    if isinstance(gtotal, int):
+    if isinstance(gtotal, int) and _finite(gtotal):
         out["attribution"].append(_att(comp, "sampled window", round(gtotal / 1e6, 3), "ms", src))
     for key, label, unit, mono in (("submit_count", "submissions", "submissions", True),
                                    ("kick_count", "kicks", "kicks", True),
@@ -4182,9 +4232,10 @@ _PERF_ELAPSED = re.compile(r"([\d.]+)(?:\s+\+-\s+[\d.]+)?\s+seconds time elapsed
 
 def _perf_num(s):
     try:
-        return float(str(s).replace(",", ""))
-    except ValueError:
+        v = float(str(s).replace(",", ""))
+    except (ValueError, TypeError, OverflowError):
         return None  # <not counted> / <not supported>
+    return v if math.isfinite(v) else None  # a count too long for a float is no count
 
 
 def _perf_row(value, event, pct, var=None):
@@ -4208,7 +4259,7 @@ def _perf_text_rows(text):
         rows.append(_perf_row(m.group(1), m.group(3), pct and pct.group(1), var and var.group(1)))
     runs = re.search(r"\((\d+) runs\)", text)
     el = _PERF_ELAPSED.search(text)
-    return rows, int(runs.group(1)) if runs else 1, float(el.group(1)) if el else None
+    return rows, int(runs.group(1)) if runs else 1, _perf_num(el.group(1)) if el else None
 
 
 def _perf_csv_rows(text):
@@ -4228,7 +4279,7 @@ def _perf_csv_rows(text):
 
 def _perf_json_rows(records):
     rows = [_perf_row(r["counter-value"], r["event"], r.get("pcnt-running"),
-                      None if r.get("variance") is None else f"{r['variance']:.2f}")
+                      f"{r['variance']:.2f}" if _finite(r.get("variance")) else None)
             for r in records if "counter-value" in r and "event" in r]
     return rows, None if any(r["var"] for r in rows) else 1, None
 
@@ -4271,7 +4322,10 @@ def _perf_stat(parsed, path):
             if r["value"] is None:
                 continue
             if split or pct >= 100.0:
-                value = round(r["value"] * pct / 100.0)
+                scaled = r["value"] * pct / 100.0
+                if not _finite(scaled):
+                    continue
+                value = round(scaled)
                 prov = "modeled" if runs != 1 and pct < 100.0 else "measured"
             else:
                 value, prov = round(r["value"]), "modeled"
@@ -4292,7 +4346,8 @@ def _perf_stat(parsed, path):
         ins, cyc = counts.get(("instructions", pmu)), counts.get(("cycles", pmu))
         br, bm = counts.get(("branches", pmu)), counts.get(("branch-misses", pmu))
         if ins:
-            bits = [f"{100.0 * ins[0] / total_ins:.1f}% of instructions retired" if total_ins else None,
+            bits = [f"{100.0 * ins[0] / total_ins:.1f}% of instructions retired"
+                    if total_ins and _finite(total_ins) else None,
                     f"counted {ins[2]:.2f}% of task time" if ins[2] < 100.0 else None,
                     f"+-{ins[3]}% over {runs or 'repeated'} runs" if ins[3] else None]
             out["attribution"].append(_att("cpu", f"instructions, {label}", ins[0], "instrs", src,
@@ -4952,16 +5007,15 @@ def _iso_claim(d, path):
                                        prov="measured"))
     for name, arm in (("baseline", d.get("baseline")), ("candidate", d.get("candidate"))):
         if isinstance(arm, dict):
-            wall = arm.get("wall_s") if isinstance(arm.get("wall_s"), (int, float)) \
-                and not isinstance(arm.get("wall_s"), bool) else None
-            if wall is None and isinstance(arm.get("wall_ms"), (int, float)) \
-                    and not isinstance(arm.get("wall_ms"), bool):
+            wall = arm.get("wall_s") if _finite(arm.get("wall_s")) else None
+            if wall is None and _finite(arm.get("wall_ms")):
                 wall = arm["wall_ms"] / 1000.0
-            if isinstance(arm.get("tokens"), (int, float)) \
-                    and not isinstance(arm.get("tokens"), bool) and wall:
-                out["attribution"].append(_att(
-                    "host", f"{name} wall-clock throughput",
-                    round(arm["tokens"] / wall, 2), "tok/s", src))
+            if _finite(arm.get("tokens")) and wall:
+                rate = arm["tokens"] / wall
+                if _finite(rate):
+                    out["attribution"].append(_att(
+                        "host", f"{name} wall-clock throughput",
+                        round(rate, 2), "tok/s", src))
     return out
 
 
@@ -5178,9 +5232,14 @@ def _exl3_kslab_bench(d, path):
            "meta": {"provenance": d.get("provenance")}}
     around = "noise not known" if noise is None else f"the controls move by up to {noise:.2f}%"
     for s in found["shapes"]:
+        if not all(_finite(s.get(k)) for k in ("bytes", "single_us", "slab_us", "change_pct")) \
+                or not s["single_us"] or not s["slab_us"]:
+            continue
         name = f"EXL3 GEMV, {s['inputs']} in, {s['outputs']} out, {s['bits']} bits"
         size = f"{s['bytes'] / 2 ** 20:.1f} MiB"
         single, slab = (float(f"{s['bytes'] / s[key] / 1e3:.4g}") for key in ("single_us", "slab_us"))
+        if not (_finite(single) and _finite(slab)):
+            continue
         control = "" if s["slabs"] > 1 else f"; control: one pass in both arms, {s['change_pct']:+.2f}%"
         out["attribution"].append(_att("gpu", f"{name}, single pass", single, "GB/s", src,
                                        note=f"{size}, {s['single_us']:.1f} us{control}"))
@@ -5192,16 +5251,18 @@ def _exl3_kslab_bench(d, path):
                                          prov="modeled", note=f"ceiling: read bandwidth measured on an {peak[1]}"))
     if found["step"]:
         below, above = found["step"]
-        rates = [s["bytes"] / s["single_us"] / 1e3 for s in (below, above)]
-        change, step = 100 * (rates[1] / rates[0] - 1), exl3_kernels.STEP
-        lost = noise is not None and change < -noise
-        out["attribution"].append(_att(
-            "gpu", "EXL3 GEMV, single pass: change of the read rate above the slab limit", round(change, 2), "%", src, prov="modeled",
-            note=f"{rates[0]:.1f} GB/s at {below['bytes'] / 2 ** 20:.1f} MiB, {rates[1]:.1f} GB/s at "
-                 f"{above['bytes'] / 2 ** 20:.1f} MiB; {around}. K-slabs can only win back a loss. {step['source']}: "
-                 f"{100 * (step['above'] / step['below'] - 1):.1f}%"))
-        if noise is not None and not lost:
-            out["flags"].append("the single pass loses no read rate above the slab limit, so K-slabs have nothing to win back here")
+        rates = [s["bytes"] / s["single_us"] / 1e3 for s in (below, above)
+                 if _finite(s["bytes"]) and _finite(s["single_us"]) and s["single_us"]]
+        if len(rates) == 2 and rates[0] and _finite(rates[0]) and _finite(rates[1]):
+            change, step = 100 * (rates[1] / rates[0] - 1), exl3_kernels.STEP
+            lost = noise is not None and change < -noise
+            out["attribution"].append(_att(
+                "gpu", "EXL3 GEMV, single pass: change of the read rate above the slab limit", round(change, 2), "%", src, prov="modeled",
+                note=f"{rates[0]:.1f} GB/s at {below['bytes'] / 2 ** 20:.1f} MiB, {rates[1]:.1f} GB/s at "
+                     f"{above['bytes'] / 2 ** 20:.1f} MiB; {around}. K-slabs can only win back a loss. {step['source']}: "
+                     f"{100 * (step['above'] / step['below'] - 1):.1f}%"))
+            if noise is not None and not lost:
+                out["flags"].append("the single pass loses no read rate above the slab limit, so K-slabs have nothing to win back here")
     return out
 
 
@@ -5613,7 +5674,7 @@ def _tok_s_rate(row):
     if row.get("unit") != "tok/s":
         return None
     value = row.get("value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _finite(value):
         return None
     return value if value > 0 else None
 
@@ -6230,8 +6291,8 @@ def _gate_worst(deltas):
     for r in deltas:
         if r.get("direction") != "regression":
             continue
-        b, a = r.get("before"), r.get("after")
-        if not isinstance(b, (int, float)) or not isinstance(a, (int, float)):
+        b, a = _fnum(r.get("before")), _fnum(r.get("after"))
+        if b is None or a is None:
             continue
         pct = float("inf") if b == 0 else 100.0 * abs(a - b) / abs(b)
         candidates.append((pct, r))
