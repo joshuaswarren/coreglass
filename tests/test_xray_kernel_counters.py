@@ -17,6 +17,18 @@ from coreglass.__main__ import main
 FIXTURES = Path(__file__).with_name("fixtures") / "xray"
 AGX = FIXTURES / "shaderdb-agx.log"
 GPUDEBUG = FIXTURES / "metal-counters-gpudebug.json"
+PTXAS_ONLY = (
+    "ptxas info    : Compiling entry function 'k' for 'sm_89'\n"
+    "ptxas info    : Function properties for k\n"
+    "    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\n"
+    "ptxas info    : Used 40 registers\n"
+)
+SASS_ONLY = (
+    "Fatbin elf code:\n"
+    "arch = sm_89\n"
+    "    Function : k\n"
+    "    /*0000*/ MOV R1, R2;\n"
+)
 
 
 def analyze(*kernels, arch="sm_120"):
@@ -78,6 +90,23 @@ class Cuda(Case):
                     f"ptxas info    : Used {registers} registers, {spill} bytes spill stores, {spill} bytes spill loads\n")
         self.assertEqual(self.moved(ptxas(64, 0), ptxas(96, 32)),
                          {"registers": (64, 96, "worse"), "spill_bytes": (0, 64, "worse")})
+
+
+    def test_same_cuda_kernel_with_disjoint_counters_is_not_compared(self):
+        d = self.diff(PTXAS_ONLY, SASS_ONLY)
+        block = d["kernel_counters"]
+        self.assertEqual((block["compared"], block["unchanged"], block["only_before"], block["only_after"]),
+                         (0, 0, 0, 0))
+        self.assertEqual(block["no_shared_counters"], 1)
+        self.assertIn("1 matched kernel with no shared numeric counters", xray.diff_markdown(d))
+
+    def test_disjoint_pair_does_not_erase_comparable_unchanged_kernel(self):
+        before = PTXAS_ONLY + PTXAS_ONLY.replace("'k'", "'h'").replace("for k", "for h")
+        after = SASS_ONLY + PTXAS_ONLY.replace("'k'", "'h'").replace("for k", "for h")
+        d = self.diff(before, after, top=1)
+        block = d["kernel_counters"]
+        self.assertEqual((block["compared"], block["unchanged"], block["no_shared_counters"]), (1, 1, 1))
+        self.assertIsNone(xray.counter_gate_failure(d, 0))
 
 
 class Vulkan(Case):
@@ -210,6 +239,19 @@ class Gate(Case):
         code, err = self.run_gate(before, after, "--counter-gate", "20")
         self.assertEqual(code, 3)
         self.assertIn("register pressure influence", err)
+
+    def test_same_kernel_name_with_no_shared_counters_fails_the_cli_gate(self):
+        code, err = self.run_gate(PTXAS_ONLY, SASS_ONLY, "--counter-gate", "0")
+        self.assertEqual(code, 3)
+        self.assertIn("no shared numeric counters", err)
+
+    def test_measured_metal_can_supply_comparable_counters_when_cuda_does_not(self):
+        before = xray.ingest([self.file("before", PTXAS_ONLY), GPUDEBUG])
+        after = xray.ingest([self.file("after", SASS_ONLY), GPUDEBUG])
+        diff = xray.diff(before, after)
+        self.assertEqual(diff["kernel_counters"]["no_shared_counters"], 1)
+        self.assertTrue(diff["metal_counters"])
+        self.assertIsNone(xray.counter_gate_failure(diff, 0))
 
     def test_nothing_to_compare_is_not_a_pass(self):
         trace = (FIXTURES / "vulkan-trace.json").read_text()

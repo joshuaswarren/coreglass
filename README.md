@@ -279,9 +279,10 @@ occupancy, waves, warps or threads, read as worse. Instruction count, code size 
 judged, because unrolling and larger tiles raise them on purpose.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
-  percentage), when a kernel spills for the first time, or when no kernel could be compared. It also judges the measured
-  Metal counters below. `--ci-gate` keeps judging times and rates only. The app's X-Ray diff has a box for each gate
-  and lists the counters that moved.
+  percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal
+  scopes have a shared numeric counter. For example, ptxas registers and SASS-only instruction counts on the same
+  kernel do not form a comparison. `--ci-gate` keeps judging times and rates only. The app's X-Ray diff has a box for
+  each gate and lists the counters that moved.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
 - Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:

@@ -397,7 +397,7 @@ class Views(unittest.TestCase):
             return {"kernel": "k", "label": "Occupancy", "unit": "%", "before": 80, "after": 60, "delta": -20, "delta_pct": -25.0, "change": change, **more}
 
         counters = {"compared": 1, "unchanged": 0, "worse": 1, "better": 0, "moved": 1, "in_order": 0, "only_before": 2, "only_after": 3,
-                    "rows": [row("worse")]}
+                    "no_shared_counters": 1, "rows": [row("worse")]}
         diff = {"schema": "coreglass/xray-diff/v1", "deltas": [], "new": [], "removed": [], "kernel_counters": counters}
         why = "'k' occupancy 80% -> 60%"
         tripped, clear = rendered([{**diff, "counter_gate": {"threshold": 5, "tripped": True, "why": why}},
@@ -405,7 +405,8 @@ class Views(unittest.TestCase):
         self.assertIn("COUNTER GATE TRIPPED — " + html.escape(why, quote=False), tripped)
         self.assertIn("counter gate clear at 50%", clear)
         self.assertNotIn("TRIPPED", clear)
-        for text in ("<td class=\"\">80%</td>", "<td class=\"\">-20 points</td>", "no counterpart: 2 only before, 3 only after"):
+        for text in ("<td class=\"\">80%</td>", "<td class=\"\">-20 points</td>", "no counterpart: 2 only before, 3 only after",
+                     "not compared: 1 matched kernel(s) with no shared numeric counters"):
             self.assertIn(text, tripped)
 
     def test_a_report_of_any_other_command_is_shown_and_escaped(self):
