@@ -174,6 +174,19 @@ class CausalVerification(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "verified")
 
+    def test_a_space_before_the_trailer_colon_is_git_valid_not_malformed(self):
+        # git's trailer parser trims the token, so "Causal-mode : strict" is a
+        # real declaration %(trailers:only,unfold) normalizes to
+        # "Causal-mode: strict"; the raw-message scan must agree instead of
+        # refusing a declaration git itself accepted.
+        head = self.candidate(message="Repair clamp\n\nCausal-mode : strict")
+        proc = self.cli()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["status"], "verified")
+        self.assertEqual(report["trailers"][-1]["mode"], "strict")
+        self.assertEqual(report["trailers"][-1]["commit"], head)
+
     def test_strict_then_exempt_downgrade_fails_before_running(self):
         self.commit("Declare strict\n\nCausal-Mode: strict")
         self.commit("Ordinary intervening commit")
