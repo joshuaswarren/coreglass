@@ -27,7 +27,7 @@ GROUPS = {
                           "ingest-lab"),
     "Receipts and counters": ("xray", "roofline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
-    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata"),
+    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
                                 "mtp-audit"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
@@ -36,7 +36,7 @@ GROUPS = {
                 "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure"),
     "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
-    "System": ("cgroup", "comm-trace", "check-specs"),
+    "System": ("cgroup", "comm-trace", "check-specs", "causal-verify"),
     "Guards": tuple(f"guard {name}" for name in (
         "recompiles", "iso", "quant-manifest", "ptx", "spec-cliff", "ne00", "dflash-copy", "vulkan-ts", "gdn-split", "spark-sync",
         "fp16-promote", "vision-enc", "kv-bf16", "moe-war", "affine-scale", "dequant-roofline", "lora-fusion-break", "spde",

@@ -367,6 +367,18 @@ does a mean score hide a loss on hard reasoning? Compares each stratum of benchm
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `memory-pareto`
+
+is a memory system worth its tokens? Leaves out the questions that get credit with an empty memory, then compares QA and serialized memory tokens (Workbook #357); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"systems": [{"system", "tokens"}], "questions": [{"question", "empty", "scores"}]}, with scores from 0 to 1; "empty" is the score with an empty memory |
+| `--candidate` | text | `-` | the system that must be on the Pareto frontier (default: "candidate" of the file, else every system) |
+| `--max-leaks` | number | `0` | questions that may get credit with an empty memory; more is a finding (default 0). They are left out of the QA in any case |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Models and quantization
 
 ### `inspect-gguf`
@@ -885,6 +897,24 @@ check the spec pack in specs/ by machine: ULP and rounding contracts, GPU spill 
 | ``evidence` (argument)` | file | `-` | a coreglass/spec-evidence/v1 file of observations to judge; without it only the pack is checked |
 | `--specs` | file | `-` | the folder of spec files; without it, the specs/ folder of the checkout |
 | `--json` | flag | - | print the report as JSON |
+
+### `causal-verify`
+
+prove selected regression tests fail without the code change (Workbook #351); run only trusted tests or use an external sandbox
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``base` (argument)` | text | `-` | baseline commit, a strict ancestor of HEAD |
+| `--head` | text | `HEAD` | candidate commit (default HEAD) |
+| `--repo` | file | `.` | Git repository (default current folder) |
+| `--test-path` | file | `-` | literal repo-relative test file or directory to copy as a diff; repeat for more |
+| `--cmd` | text | `-` | same targeted test command for both worktrees, quoted, no implicit shell |
+| `--red-contains` | text | `-` | literal marker of the expected regression failure in the last 32 KiB of test output; pytest echoes the failing source line, so prefer a marker only the exception prints, e.g. start it with 'AssertionError: ', over text copied from the assert in the test |
+| `--green-contains` | text | `-` | literal proof that the run on HEAD executed the test and passed (e.g. pytest's "1 passed") in the last 32 KiB of test output; exit 0 alone is also what a skipped test prints |
+| `--red-exit-code` | number | `1` | expected normal RED exit status, 1–125 (default 1; Cargo typically uses 101) |
+| `--timeout` | number | `120.0` | per-phase test timeout (default 120.0 seconds) |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
 
 ## Guards
 

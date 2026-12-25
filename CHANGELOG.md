@@ -4,6 +4,14 @@
 
 ### Added
 
+- `memory-pareto` checks an evaluation of agent memory systems (Workbook
+  #357). A question that gets credit with an empty memory tests the answer
+  model and not the memory: it is left out of the QA, and more of them than
+  `--max-leaks` is a finding. The systems are then compared by QA and by
+  serialized memory tokens, and a dominated one is a finding. So are a
+  question that was not tried with an empty memory and a system without a
+  token count. NaN, infinity and numbers past the float range end with
+  exit 2.
 - `dory2` carries the Dory 2.0 checks: the 128K single-vs-chunked GDP drift
   check (`coreglass/dory2-gdp-drift/v1` — both schedules must cover the same
   token span and agree on max and mean drift within tolerance, or the reported

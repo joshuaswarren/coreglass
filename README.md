@@ -453,7 +453,10 @@ growth that crosses an Apple7/8 residency tier (4/3/2/1 TGs/core at 8/10.9/16/32
 mirror-image cliff: 217 KB code / 2,928 B spill → 6.6 KB / 0 spill). Each alarm is a diff row
 under `alarms` (CLI JSON and markdown, the app's diff view) with its cause named, and a matched
 alarm re-tags its delta row as that regression so `--ci-gate` trips on the shape, not just the
-milliseconds. An improvement cliff never alarms.
+milliseconds. Shape rows are paired by kernel name; duplicate observations of the same metric
+for one kernel and rows without a kernel name are listed as unchecked, not treated as cliffs.
+Older saved reports without kernel names on their shape rows can be re-ingested from the original receipts.
+An improvement cliff never alarms.
 `xray --audit-weights DIR` is a zero-GPU weight audit, not a receipt parse: it SHA-256s every
 weight artifact under DIR (safetensors shards, bin/ckpt/pt/pth/gguf blobs, the safetensors index),
 honors git-LFS pointer files by their promised `oid sha256` instead of hashing the stub, and audits
@@ -1378,6 +1381,75 @@ of options, for variables and for types come from the source of that build.
 - The command is read as a POSIX shell reads it. Put a pattern or a Windows path in single quotes. It may have several
   lines with a backslash at the end of each, and comments. A line break without the backslash would end the command in a
   shell: the check reads on, and a note says so.
+
+## Is a memory system worth its tokens?
+
+`coreglass memory-pareto eval.json` checks an evaluation of memory systems for agents (Workbook #357). It asks two
+questions: do the questions need the memory at all, and does a system earn the tokens that it stores?
+
+```
+$ coreglass memory-pareto eval.json
+QA over 2 of 3 questions. Left out: 1 with credit for an empty memory, 0 not tried with one, 0 without a score for each system
+  full     1,000 tokens  QA 100.0% (66.7% before the check)  on the frontier
+  compact    400 tokens  QA  50.0% (66.7% before the check)  on the frontier
+  bulky    1,500 tokens  QA  50.0% (66.7% before the check)  dominated by full, compact
+empty-memory-leak: credit with an empty memory on 1 of 3 questions, 0 allowed: q2. Such a question tests what the answer model knows and not the memory, and is left out of the QA
+dominated: bulky gets a QA of 50.0% for 1,500 tokens, and full gets 100.0% for 1,000
+```
+
+These numbers are made up. Before the check all three systems look equal, so only the cheapest one would be on the
+frontier. The input is
+
+```json
+{"systems": [{"system": "full", "tokens": 1000}, {"system": "compact", "tokens": 400}, {"system": "bulky", "tokens": 1500}],
+ "questions": [{"question": "q0", "empty": 0, "scores": {"full": 1, "compact": 1, "bulky": 1}},
+               {"question": "q1", "empty": 0, "scores": {"full": 1, "compact": 0, "bulky": 0}},
+               {"question": "q2", "empty": 1, "scores": {"full": 0, "compact": 1, "bulky": 1}}]}
+```
+
+- `empty` is the score of the same answer model on the question with an empty memory. MemoraX W1 (arXiv:2612.37536)
+  discards each question that gets any credit this way, and so does this. `--max-leaks N` allows N of them, so that a CI
+  job fails when a change adds more. They are in no mean in any case.
+- `tokens` is the size of the serialized memory that the answers came from. Count it with one tokenizer for all systems.
+- A system is on the Pareto frontier when no other one has at least its QA for at most its tokens, and is better in one of
+  the two. `--candidate SYSTEM`, or `"candidate"` in the file, names the one that must be there. Without it, each
+  dominated system is a finding.
+- What was not measured never passes: `leak-not-checked` is a question without `empty`, `not-scored` one that a system has
+  no score for, and `no-token-count` a system without `tokens`. `nothing-counted` means that no question is left.
+- Scores are from 0 to 1. NaN, infinity and a number that is too large for a float end with exit `2`, and so does any
+  other input that cannot be read. Findings end with exit `1`.
+- The report has no interval. With few questions a small lead can be noise.
+
+## Verify that regression tests catch the bug
+
+`coreglass causal-verify BASE` (Workbook #351) applies only the diff under explicitly selected test paths to a
+detached checkout of the baseline. It runs the same command there and on a pristine checkout of `HEAD`; the caller's
+checkout isn't used. For example, with the base set to the merge base of the branch:
+
+```sh
+coreglass causal-verify "$(git merge-base origin/main HEAD)" \
+  --test-path tests/test_clamp.py \
+  --cmd 'python -m pytest -q tests/test_clamp.py -k test_negative_clamp' \
+  --red-contains 'AssertionError: negative input must clamp to zero' \
+  --green-contains '1 passed' --json
+```
+
+RED requires the expected exit code (default 1; use `--red-exit-code 101` with Cargo) and a literal failure marker in
+the last 32 KiB of output. Choose a marker specific to the regression, not to compilation or test setup. The marker
+matches printed output, but pytest also echoes the failing source line, so text copied from the assert in the test can
+match that echo without a real exception; prefer a marker that only the failing run prints, and with pytest start it
+with `AssertionError: `. GREEN requires exit 0 plus a literal success marker (`--green-contains`) that proves the test
+ran, because a skipped test also exits 0 (pytest prints `1 skipped`, unittest `OK (skipped=1)`); ask for something only
+a passing run emits, such as pytest's `1 passed`. Use the same file and test selector in both runs, and set the test
+paths, command, and markers outside the candidate patch. The command runs real code with your privileges: use only
+trusted repositories and tests, or run the gate in an external sandbox. Use a checkout with complete history.
+
+Put `Causal-Mode: strict|advisory|exempt` in the final Git trailer block (choose one value). Strict is the default
+without declarations and the strictest declared mode wins across `BASE..HEAD`. A descendant cannot weaken its
+ancestor's declaration. An `exempt` declaration needs a nonempty `Causal-Justification:` trailer in the same
+commit and records a skip, not a verification. Strict findings exit 1; advisory findings are reported but exit 0.
+Bad trailers exit 2 regardless of mode. Worktree errors, process launch errors, and test timeouts also exit 2.
+
 
 ## Output
 

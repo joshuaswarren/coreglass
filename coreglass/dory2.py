@@ -48,12 +48,20 @@ class DoryError(ValueError):
 
 
 def _float(value: Any, name: str, *, minimum: float = 0.0) -> float:
+    """A finite number a float can hold. A JSON whole number one past the
+    float range reads fine but `math.isfinite` skips ints, so it passed here
+    and OverflowErrored later at the first float conversion — the CLI then
+    reported an unreadable receipt instead of a malformed row."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or (
             isinstance(value, float) and not math.isfinite(value)):
         raise DoryError(f"row {name} must be a finite number, got {value!r}")
+    try:
+        value = float(value)
+    except OverflowError:
+        raise DoryError(f"row {name} must be a finite number, got {value!r}") from None
     if value < minimum:
         raise DoryError(f"row {name} must be >= {minimum}, got {value!r}")
-    return float(value)
+    return value
 
 
 def _int(value: Any, name: str, *, minimum: int = 1) -> int:
@@ -125,6 +133,11 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     itself a finding - a 3-token receipt cannot certify a 128K snapshot.
     Pass ``required_tokens=None`` to audit small-scale fixtures explicitly.
     """
+    # Every comparison is abs(diff) > tolerance: a NaN or infinite tolerance
+    # makes each one False, so the check would pass a drifting receipt.
+    if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) \
+            or not math.isfinite(tolerance) or tolerance < 0:
+        raise DoryError(f"tolerance must be a finite number >= 0, got {tolerance!r}")
     report: dict[str, Any] = {"schema": GDP_SCHEMA, "findings": []}
     for picture, name in ((single, "single"), (chunked, "chunked")):
         if not isinstance(picture, dict) or picture.get("schedule") != name:
@@ -133,6 +146,14 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     single, chunked = dict(single), dict(chunked)
     single["schedule"] = "single"
     chunked["schedule"] = "chunked"
+    # the agreement comparison is abs(a - b) > tolerance: a NaN or infinite
+    # tolerance makes it always False and every disagreement audits clean,
+    # so the bound is validated like every receipt field, not trusted.
+    tolerance = _float(tolerance, "tolerance")
+    if required_tokens is not None:
+        # an int check, not int(): "129000.5" and False must not quietly
+        # pass, and only None disables the coverage requirement.
+        required_tokens = _int(required_tokens, "required_tokens")
     for picture, name in ((single, "single"), (chunked, "chunked")):
         for key in ("tokens", "max_abs_diff", "mean_abs_diff"):
             _field(picture, key, f"gdp {name} picture")

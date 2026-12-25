@@ -21,6 +21,7 @@ import test_budget_cdf as tbc
 import test_gui_forms as forms
 import test_hard_strata as ths
 import test_gui_parity as gui
+import test_memory_pareto as tmpar
 import test_model_kinds as tmk
 import test_mtp_audit_remote as tmr
 from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, mtp_audit
@@ -70,8 +71,8 @@ def xray_change():
 
 
 def views():
-    """{schema of a report: (reports, the function that prints a report)}. Each view in RENDER is here. `hard-strata` has
-    none, and the page shows its report as tables."""
+    """{schema of a report: (reports, the function that prints a report)}. Each view in RENDER is here. `hard-strata` and
+    `memory-pareto` have none, and the page shows their reports as tables."""
     lost_token = tac.tbp.mixed(a={"tokens": tac.moved(tac.tbp.A, 4), "logprobs": [-1.0] * 12})
     runs = [{"result": {"finish_reason": "length"}},
             {"result": {"finish_reason": "stop", "prompt_tokens": 145, "gen_tokens": 11}}]
@@ -99,6 +100,9 @@ def views():
         "coreglass/tco-diff": ([tco_change()], tco_diff.markdown),
         "coreglass/hard-strata": ([ths.hard_strata.analyze(doc) for doc in (ths.PAPER, ths.doc(("easy", 90, 88), ("hard", 0, 20)))],
                                   ths.hard_strata.describe),
+        "coreglass/memory-pareto": ([tmpar.memory_pareto.analyze(tmpar.LEAKY, candidate="full"),
+                                     tmpar.memory_pareto.analyze(tmpar.doc((None, 1, 1, 1), (0, 1, None, 1)))],
+                                    tmpar.memory_pareto.describe),
         "coreglass/xray-diff": ([xray_change()], xray.diff_markdown),
         "coreglass/xray-report": ([xray.ingest([files[0]]) for files in examples().values()], xray.markdown),
     }

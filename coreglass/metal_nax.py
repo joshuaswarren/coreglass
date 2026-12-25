@@ -177,10 +177,48 @@ def scan(path) -> dict:
     }
 
 
-def inspect(path) -> dict:
+def inspect(path, gpu_family=None) -> dict:
     report = scan(path)
     report["file"] = str(path)
+    if gpu_family is not None:
+        report["nax_execution"] = nax_execution(gpu_family)
     return report
+
+
+# Workbook #341: which devices run the NAX op families this census finds, and which
+# emulate them. MTLGPUFamilyApple10 (M5 class, G17G) carries the matrix unit in
+# hardware; Apple9 (M4) compiles the cooperative-tensor and simdgroup-matrix ops but
+# executes them on the SIMD-group units; nothing earlier reaches either op family.
+FAMILY_NAX = {
+    "mtlgpufamilyapple10": "hardware",
+    "mtlgpufamilyapple9": "emulated",
+    "apple10": "hardware",
+    "apple9": "emulated",
+}
+
+
+def nax_execution(gpu_family):
+    """Hardware-NAX vs emulated-NAX for a device family (Workbook #341).
+
+    Accepts the Metal spelling (``MTLGPUFamilyApple10``), the short name
+    (``apple10``), any letter case. The census says which NAX ops a metallib
+    uses; this says what executes them.
+    """
+    name = str(gpu_family or "").strip().lower()
+    if not name:
+        return {"mode": "absent", "family": None,
+                "reason": "no GPU family given; the census alone says which NAX ops "
+                          "the metallib uses, not what executes them"}
+    mode = FAMILY_NAX.get(name)
+    if mode is None:
+        return {"mode": "absent", "family": str(gpu_family),
+                "reason": "unknown family: the G17G NAX families are apple9 (emulated) "
+                          "and apple10 (hardware)"}
+    return {"mode": mode, "family": str(gpu_family),
+            "reason": ("the M5-class G17G matrix unit executes matmul2d and "
+                       "tensor-ops in hardware" if mode == "hardware" else
+                       "M4-class compiles the NAX ops but executes them on the "
+                       "SIMD-group units")}
 
 
 def describe(report: dict) -> str:
@@ -205,4 +243,7 @@ def describe(report: dict) -> str:
         lines.append(f"  kernel {fam}: {n} mentions")
     if not mods["nax_ops_present"]:
         lines.append("no NAX/matrix-unit ops found")
+    nax_exec = report.get("nax_execution")
+    if nax_exec:
+        lines.append(f"  execution: {nax_exec['mode']} on {nax_exec['family']} — {nax_exec['reason']}")
     return "\n".join(lines)
