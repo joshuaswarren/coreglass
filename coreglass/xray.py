@@ -1661,8 +1661,8 @@ def _cuda_profile(d, path):
                                        "ms", src, share=round(share / 100.0, 4) if _finite(share) else None,
                                        note=f"{m.get('calls')} calls"))
     wall = tl.get("wall_span_us")
-    if isinstance(wall, (int, float)) and not isinstance(wall, bool) and wall:
-        busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
+    busy_ms = _us_to_ms(tl.get("gpu_busy_us"))
+    if busy_ms is not None or (isinstance(wall, (int, float)) and not isinstance(wall, bool) and wall):
         out["timeline"].append({"track": "gpu", "label": None,
                                 "spans": kernel_counters.total(*(k.get("calls") for k in kernels)),
                                 "busy_ms": busy_ms, "wall_ms": _us_to_ms(wall),
@@ -1692,7 +1692,7 @@ def _cuda_profile(d, path):
             if _finite(k.get("l2_hit_pct")):
                 bits.append(f"L2 hit {k['l2_hit_pct']}%")
             dram = k.get("dram_bytes")
-            if isinstance(dram, (int, float)) and not isinstance(dram, bool):
+            if type(dram) is int or _finite(dram):
                 bits.append(_bytes_note(dram))
             out["headroom"].append(_head(f"SOL headroom {name}", max(sol), 100.0, "% SOL", src,
                                          note="; ".join(bits) or None))
@@ -5657,7 +5657,11 @@ def _parse(path):
         except json.JSONDecodeError:
             d = None
         if d is not None:
-            d = _scrub_huge(d)
+            # a cuda-xray profile row renders a whole number past the float range
+            # as its digits, so that parser must see the receipt's own value:
+            # a scrubbed None would claim the counter was never captured
+            if not (isinstance(d, dict) and _detect_json(d) == "cuda-profile"):
+                d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
         if isinstance(d, dict):
