@@ -4,6 +4,31 @@
 
 ### Added
 
+- `dory2` carries the Dory 2.0 checks: the 128K single-vs-chunked GDP drift
+  check (`coreglass/dory2-gdp-drift/v1` — both schedules must cover the same
+  token span and agree on max and mean drift within tolerance, or the reported
+  drift is a chunking artifact) and the multi-depth prefix-cache salt audit
+  (`coreglass/dory2-prefix-salt/v1` — keyed HMAC derivation per depth, with
+  cross-depth replay, salt collision and unkeyed salt as findings). Exit 1 on
+  findings, like `prefix_cache_probe`.
+- `async_rl_balance` profiles a 12-step NVIDIA Async RL schedule
+  (@rosinality, arXiv:2612.39594): `C` is the rollout concurrency and `B` the
+  batch group count (not compute/bytes); the balance point is the
+  train-vs-rollout node ratio `max(train_step, rollout_step)` per step, and
+  the staleness is the paper's Eq. 3, `h + C/λ + Q/λ` with λ in **groups per
+  step** (one group admitted per pipeline step) so every term is a
+  dimensionless step count — wall-clock lag is the labeled
+  `wall_clock_estimate`, never mixed into the step count — compared against
+  the admitted ceiling unfloored before any rounding
+  (`coreglass/async-rl-balance/v1`).
+- `dory2` compares the two schedules' per-token drift vectors elementwise,
+  not only by scalar max/mean: a reordered (swapped) drift vector has the
+  same max and mean and is caught as `gdp-token-drift-mismatch` at the first
+  diverging token.
+- `dory2` fails closed: an empty salt receipt audits to a finding, the GDP
+  drift check requires the 128K context it certifies (smaller receipts are
+  `gdp-context-under-run`), and missing receipt keys raise a structured
+  validation error (exit 2) instead of a bare KeyError.
 - the Workbook #359 transfer from DeeStiz/quench. `coreglass guard slc-rotation`
   gates (or plans) the 8-weight-buffer SLC rotation a repeated-pass weight
   microbenchmark needs to measure cold-DRAM bandwidth instead of SLC-resident
