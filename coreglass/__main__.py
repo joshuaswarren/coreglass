@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
 
 
 def build(args):
@@ -727,6 +727,26 @@ def _compression_parsers(sub):
     ma.set_defaults(fn=lambda a: _emit_report(a, ma, lambda: mtp_audit.inspect(
         a.path, a.parent, url=a.url, block=a.block, fingerprint=a.fingerprint, expect=a.expect, samples=a.samples,
         sample_bytes=a.sample_kib << 10, budget_s=a.budget_s, server_cmd=a.server_cmd), mtp_audit.describe))
+
+
+def _memory_parser(sub):
+    """`memory-pareto` (Workbook #357)."""
+    mp = sub.add_parser("memory-pareto", help="is a memory system worth its tokens? Leaves out the questions that get credit "
+                                              "with an empty memory, then compares QA and serialized memory tokens "
+                                              "(Workbook #357); exit 1 on findings")
+    mp.add_argument("path", type=Path, metavar="EVAL.json",
+                    help='{"systems": [{"system", "tokens"}], "questions": [{"question", "empty", "scores"}]}, with scores '
+                         "from 0 to 1; \"empty\" is the score with an empty memory")
+    mp.add_argument("--candidate", metavar="SYSTEM",
+                    help="the system that must be on the Pareto frontier (default: \"candidate\" of the file, else every "
+                         "system)")
+    mp.add_argument("--max-leaks", type=_non_negative_int, default=0, metavar="N",
+                    help="questions that may get credit with an empty memory; more is a finding (default %(default)s). "
+                         "They are left out of the QA in any case")
+    mp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    mp.set_defaults(fn=lambda a: _emit_report(
+        a, mp, lambda: memory_pareto.inspect(a.path, a.candidate, a.max_leaks), memory_pareto.describe))
 
 
 def _race_parsers(sub):
@@ -1758,6 +1778,7 @@ def build_parser():
     _race_parsers(sub)
     _budget_parser(sub)
     _compression_parsers(sub)
+    _memory_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
         parser.add_argument("--emit", type=Path, help="write a JSON receipt for coreglass xray")
