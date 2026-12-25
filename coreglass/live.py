@@ -1,6 +1,7 @@
 """Live capture: stream the sampler from a host (or replay a capture), record it, serve the dashboard over SSE."""
 
 import json
+import math
 import queue
 import subprocess
 import threading
@@ -130,6 +131,10 @@ class Session:
     """One sampler stream: `ssh` (or a local process, or a replayed file) -> Hub -> capture file + dashboard."""
 
     def __init__(self, ssh, hz=10, record=None, port=None, replay=None, speed=1.0):
+        if not isinstance(hz, (int, float)) or not math.isfinite(hz) or hz <= 0:
+            raise SystemExit(f"live: --hz must be a positive finite number, got {hz!r}")
+        if not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed <= 0:
+            raise SystemExit(f"live: --speed must be a positive finite number, got {speed!r}")
         self.ssh, self.hz, self.record, self.port, self.replay, self.speed = ssh, hz, record, port, replay, speed
         if record:
             Path(record).parent.mkdir(parents=True, exist_ok=True)
