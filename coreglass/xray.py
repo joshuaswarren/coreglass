@@ -2427,6 +2427,26 @@ def _cuda_safe_kernel(d, path):
 # metal-xray
 # ---------------------------------------------------------------------------
 
+def _metal_spill_count(value):
+    """A whole, nonnegative byte count from a compiler receipt, or None."""
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    if type(value) is float and 0 <= value < 2**64 and value.is_integer():
+        return int(value)
+    return None
+
+
+def _metal_spill_total(air):
+    """An explicit total or two measured components, never a one-sided sum."""
+    reported = air.get("spill_bytes")
+    if reported is not None:
+        return _metal_spill_count(reported)
+    stores, loads = (_metal_spill_count(air.get(key)) for key in ("spill_stores", "spill_loads"))
+    if stores is not None and loads is not None:
+        return _metal_spill_count(stores + loads)
+    return None
+
+
 def _metal_analyze(d, path):
     src = _src(path)
     est = d.get("cost_estimate") or {}
@@ -2492,13 +2512,8 @@ def _metal_analyze(d, path):
     # receipt leaves them out, so absence stays an unknown — never a fabricated
     # zero. A measured zero row is still emitted when a producer stamped the
     # field, so a later 0 -> N spill move shows up as a diff alarm, not a new row.
-    spill = air.get("spill_bytes")
-    if spill is None:
-        parts = [v for v in (air.get("spill_stores"), air.get("spill_loads"))
-                 if isinstance(v, (int, float)) and not isinstance(v, bool)]
-        if parts:
-            spill = sum(parts)
-    if isinstance(spill, (int, float)) and not isinstance(spill, bool):
+    spill = _metal_spill_total(air)
+    if spill is not None:
         if spill > 0:
             kernel = out["meta"].get("kernel") or air.get("function_name") or "kernel"
             out["attribution"].append(_att("gpu", "register spill", spill, "B", src,
@@ -2644,6 +2659,14 @@ def _metal_analyze(d, path):
                                          "values": unknown_fields}],
                            "limitations": [f"derived by: {air['field_evidence'][f]}"
                                            for f in unknown_fields[:8]]}
+    if spill is None and any(key in air for key in ("spill_bytes", "spill_stores", "spill_loads")):
+        values = ["need a valid spill_bytes total or both spill_stores and spill_loads"]
+        for key in ("spill_stores", "spill_loads"):
+            if (count := _metal_spill_count(air.get(key))) is not None:
+                values.append(f"{key}: {count} B (partial)")
+        out.setdefault("evidence", {}).setdefault("unknowns", []).append({
+            "what": "register spill total unavailable", "kernel": out["meta"]["kernel"], "values": values,
+        })
     for arr in air.get("bank_conflict_details") or []:
         if isinstance(arr, dict) and arr.get("suggestion"):
             out["flags"].append(f"{arr.get('array', '?')}: {arr['suggestion']}")
@@ -6009,9 +6032,9 @@ def _tg_residency_tier(static_tg_bytes):
     return 0  # above 32 KiB: no fixed-partition residency left at all
 
 
-def _metal_alarm(kind, a, b, note):
+def _metal_alarm(kind, a, b, note, *, direction="regression"):
     """One alarm row, shaped like a diff delta row so tables can render it."""
-    return {"alarm": kind, "direction": "regression",
+    return {"alarm": kind, "direction": direction,
             "component": a.get("component"), "label": a.get("label"),
             "tool": a.get("tool"), "tool_name": a.get("tool_name") or METAL_TOOL,
             "tool_kind": a.get("tool_kind") or a.get("tool"),
@@ -6026,8 +6049,8 @@ def _metal_alarm(kind, a, b, note):
 
 def _diff_alarms(bmap, amap):
     """Metal compile-shape alarms over the full folded row maps (never
-    truncated by --top): spill appearing or growing, a PSO thread-cap drop,
-    a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
+    truncated by --top): new spill observations or measured growth, a PSO
+    thread-cap drop, a TG-SRAM residency-tier drop, and a code-size cliff. Matched alarms also
     tag their delta row below so the gate sees the regression they name."""
     alarms = []
     for key, a in amap.items():
@@ -6037,10 +6060,17 @@ def _diff_alarms(bmap, amap):
         label = str(a.get("label"))
         av, bv = a.get("value"), (b or {}).get("value")
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
-        if label == SPILL_LABEL and num(av) and av > 0 and (b is None or (num(bv) and av > bv)):
-            note = ("register spills grew" if b is not None and num(bv) and bv > 0
-                    else "register spills appeared (the baseline measured none)")
-            alarms.append(_metal_alarm("register_spill", a, b, note))
+        if label == SPILL_LABEL:
+            av, bv = _metal_spill_count(av), _metal_spill_count(bv)
+            if av is None or av == 0:
+                continue
+            if bv is None:
+                alarms.append(_metal_alarm("register_spill", a, None,
+                                           "register spills reported; baseline not captured",
+                                           direction="new"))
+            elif av > bv:
+                note = ("register spills grew" if bv else "register spills appeared (baseline measured zero)")
+                alarms.append(_metal_alarm("register_spill", a, b, note))
         elif label == PSO_THREADS_LABEL and b is not None and num(av) and num(bv) and av < bv:
             alarms.append(_metal_alarm("register_spill", a, b,
                                        "PSO maxThreadsPerThreadgroup dropped — "
