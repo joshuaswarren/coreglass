@@ -38,6 +38,7 @@ RULE_CROSS_DEPTH_REUSE = "prefix-cross-depth-reuse"
 RULE_SALT_COLLISION = "prefix-salt-collision"
 RULE_DEPTH_UNSALTED = "prefix-depth-unsalted"
 RULE_RECEIPT_EMPTY = "prefix-salt-receipt-empty"
+RULE_BASE_SALT_MISSING = "prefix-base-salt-missing"
 
 DEFAULT_GDP_TOLERANCE = 1e-3
 DEFAULT_CONTEXT_TOKENS = 128 * 1024
@@ -253,6 +254,9 @@ def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
     Findings:
       * ``prefix-salt-collision`` - two declared depths derived the same salt.
       * ``prefix-depth-unsalted`` - a declared depth has no derived salt.
+      * ``prefix-base-salt-missing`` - depths and salts are present but
+        ``base_salt`` is not, so the keyed derivation cannot be checked and
+        the salts are unverified.
       * ``prefix-cross-depth-reuse`` - a replay served an entry at a depth
         other than the one it was taken at (salt isolation broken in practice).
     """
@@ -271,6 +275,14 @@ def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
         return report
     seen: dict[str, int] = {}
     base_salt = receipt.get("base_salt")
+    if depths and salts and base_salt is None:
+        report["findings"].append({
+            "rule": RULE_BASE_SALT_MISSING,
+            "detail": "the receipt carries depths and salts but no base_salt "
+                      "- the keyed derivation cannot be checked, so these "
+                      "salts are unverified: a forged salt map would pass "
+                      "this audit silently",
+        })
     for depth in depths:
         derived = salt_for_depth(base_salt, depth) if base_salt is not None else None
         salt = salts.get(str(depth))
