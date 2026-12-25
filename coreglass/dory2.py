@@ -39,6 +39,7 @@ RULE_SALT_COLLISION = "prefix-salt-collision"
 RULE_DEPTH_UNSALTED = "prefix-depth-unsalted"
 RULE_RECEIPT_EMPTY = "prefix-salt-receipt-empty"
 RULE_BASE_SALT_MISSING = "prefix-base-salt-missing"
+RULE_UNDECLARED_SALT = "prefix-salt-undeclared"
 
 DEFAULT_GDP_TOLERANCE = 1e-3
 DEFAULT_CONTEXT_TOKENS = 128 * 1024
@@ -257,6 +258,10 @@ def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
       * ``prefix-base-salt-missing`` - depths and salts are present but
         ``base_salt`` is not, so the keyed derivation cannot be checked and
         the salts are unverified.
+      * ``prefix-salt-undeclared`` - the ``salts`` map carries a depth the
+        receipt never declares, so nothing audits it: a forged entry hides
+        beside the declared ones, or a salts-only receipt passes with no
+        findings at all.
       * ``prefix-cross-depth-reuse`` - a replay served an entry at a depth
         other than the one it was taken at (salt isolation broken in practice).
     """
@@ -307,6 +312,15 @@ def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
                 "detail": f"depth {depth}'s salt does not match the keyed "
                           f"derivation from base_salt - the entry could be "
                           f"re-forged at another depth",
+            })
+    declared = {str(depth) for depth in depths}
+    for key in salts:
+        if key not in declared:
+            report["findings"].append({
+                "rule": RULE_UNDECLARED_SALT,
+                "detail": f"the salts map carries depth {key!r}, which the "
+                          f"receipt never declares - nothing audits that "
+                          f"entry, so the map smuggles an unverified salt",
             })
     for replay in receipt.get("replays", []):
         if not isinstance(replay, dict):
