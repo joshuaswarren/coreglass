@@ -34,6 +34,8 @@ class Rows(HTMLParser):
             return  # A datalist suggests values for an editable input; it does not restrict choices.
         if tag in ("b", "small", "option", "textarea") and self.row is not None:
             self.at = has.get("class", tag) if tag == "small" else tag
+        if tag == "textarea":
+            self.first_textarea_data = True
         if tag == "option" and self.row is not None and self.row["option"] is not None:
             self.row["option"].append(["", "selected" in has, has.get("value")])
         if "data-f" in has:
@@ -48,6 +50,10 @@ class Rows(HTMLParser):
         self.at = None if tag == self.at or tag == "small" and self.at in ("aliases", "choices") else self.at
 
     def handle_data(self, data):
+        if self.at == "textarea" and self.first_textarea_data:
+            # Unlike HTMLParser, browsers discard one LF directly after <textarea>.
+            data = data.removeprefix("\n")
+            self.first_textarea_data = False
         if self.typing == "stdin" and self.at == "textarea":
             self.stdin += data
         elif self.at == "option":
@@ -128,6 +134,14 @@ class Reopened(unittest.TestCase):
                 if shown[command].value(name) not in (value, [value])]  # a command line has a textarea and is one value
         self.assertEqual(lost, [])
         self.assertEqual(shown["gpu-rpc"].stdin, "a <b>\n{}")
+
+    def test_reopened_literal_textareas_keep_a_leading_newline(self):
+        cmd = "\nprintf '%s\\n' ' a < b '\n"
+        stdin = "\n{\"jsonrpc\":\"2.0\"}\n"
+        existing = json.dumps({"typed": True, "stdin": stdin, "values": {"--run": cmd}})
+        shown = opened(existing)
+        self.assertEqual(shown["ane-energy"].value("--run"), cmd.split("\n"))
+        self.assertEqual(shown["gpu-rpc"].stdin, stdin)
 
     def test_a_run_opened_from_the_list_has_what_was_typed(self):
         """The whole way: the form of a run is closed, and the list of runs opens it again."""

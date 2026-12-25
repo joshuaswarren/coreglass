@@ -333,13 +333,15 @@ function renderTools(){if(!menu)return;const w=$('#toolq').value.trim().toLowerC
   $('#tools').innerHTML=menu.groups.map((g,i)=>{const hits=g.commands.map((c,j)=>[c,j]).filter(([c])=>!w||`${c.command} ${c.help} ${c.fields.flatMap(f=>[f.name,...f.aliases]).join(' ')}`.toLowerCase().includes(w));
     return hits.length?`<details class="tg" ${w?'open':''}><summary>${esc(g.group)}<span>${hits.length}</span></summary>${hits.map(([c,j])=>
       `<button class="tool" data-command="${esc(c.command)}" title="${esc(c.help)}" onclick="showTool(${i},${j})">${esc(c.command)}</button>`).join('')}</details>`:''}).join('')||'<div class="hx">no command matches</div>'}
+// The HTML parser discards the first LF after a textarea opening tag.
+const literalTextarea=v=>'\n'+esc(v??'');
 function control(f,v,i){const n=`data-f="${esc(f.name)}"`,hint=esc(f.default!==null?`default ${f.default}`:f.many&&!f.count?`${f.metavar}, one on each line`:f.metavar);
   if(f.kind==='flag')return `<input type="checkbox" ${n} ${v?'checked':''}>`;
   if(f.kind==='choice'&&!f.many)return `<select ${n}><option value="">${hint}</option>${f.choices.map(c=>`<option ${v===c?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   if(f.count)return Array.from({length:f.count},(_,i)=>`<input ${n} list="files" value="${esc((v||[])[i]||'')}" placeholder="${esc(f.metavar.split(' ')[i]||f.metavar)}">`).join('');
   // A multiple select sorts by option order and cannot repeat a choice. An append action needs the typed sequence.
   if(f.many)return `<textarea ${n} rows="2" placeholder="${hint}">${esc((v||[]).join('\n'))}</textarea>${f.choices?`<small class="choices">Choices (one per line): ${esc(f.choices.join(', '))}</small>`:''}`;
-  if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${esc(v??'')}</textarea>`;
+  if(f.lines)return `<textarea ${n} rows="2" spellcheck="false" placeholder="${hint}">${literalTextarea(v)}</textarea>`;
   const hints=f.suggestions?.length?esc(`hints-${i}-${f.name}`):'';
   const list=hints?`list="${hints}"`:f.kind==='file'?'list="files"':f.target?'list="targets"':'';
   return `<input ${f.kind==='number'?'inputmode="decimal"':list} ${n} value="${esc(v??'')}" placeholder="${hint}">`
@@ -352,7 +354,7 @@ function card(c,opt={}){const i=cards.push({command:c.command,fields:c.fields,st
   return `<form class="card" id="card${i}" onsubmit="event.preventDefault();runCard(${i})"${c.command==='xray'?` onchange="xrayOutput(${i},event)"`:''}><h4>${esc(opt.title||c.command)}</h4><div class="sub">${esc(opt.about||c.help)}</div>
   <div class="grid">${main.map(f=>fieldRow(f,vals[f.name],i)).join('')}</div>
   ${rest.length?`<details class="opts"><summary>${rest.length} more option${rest.length>1?'s':''} of <code>coreglass ${esc(c.command)}</code></summary><div class="grid">${rest.map(f=>fieldRow(f,vals[f.name],i)).join('')}</div></details>`:''}
-  ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${esc(opt.stdin||'')}</textarea></label>`:''}
+  ${c.stdin?`<label class="fl"><b>input</b><textarea class="stdin" rows="3" placeholder="text for the standard input of the command">${literalTextarea(opt.stdin)}</textarea></label>`:''}
   <div class="actions"><button class="primary" type="submit" title="run the command line that this form makes">Run</button><button type="button" class="halt" title="end the command and all that it started" onclick="stopCard(${i})" hidden>Stop</button></div><div class="jobout"></div></form>`}
 // Selecting the terminal view switches off the default JSON format; rechecking JSON asks for the CLI's JSON override.
 function xrayOutput(i,event){if(event.target.dataset.f!=='--term'||!event.target.checked)return;
