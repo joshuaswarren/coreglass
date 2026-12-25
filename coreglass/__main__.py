@@ -351,7 +351,7 @@ def _xray_cmd(args, parser):
             worst = xray.diff_gate(d) if args.ci_gate is not None else None
             if worst and worst[0] > args.ci_gate:
                 pct, row = worst
-                failed.append(f"ci-gate: '{row.get('label')}' regressed "
+                failed.append(f"ci-gate: '{xray.diff_label(row)}' regressed "
                               f"{pct:.1f}% of its {row.get('unit')} baseline "
                               f"(threshold {args.ci_gate}%)\n")
             if args.counter_gate is not None:

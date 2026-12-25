@@ -153,7 +153,7 @@ def attribution_row(findings, row, path):
                  f"tool_kind {kind!r} does not start with tool_name {name!r} + ':'")
     _optional(findings, row, "note", path,
               lambda v, p: _field(findings, {"note": v}, "note", path, kinds=_STR_ANY))
-    for key in ("counter", "scope"):  # --diff pairs the rows of a kernel counter by these
+    for key in ("counter", "scope", "kernel"):  # --diff can pair Metal shape rows by kernel
         _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
     modeled = row.get("tco")
     if modeled is not None:

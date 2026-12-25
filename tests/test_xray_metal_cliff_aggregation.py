@@ -43,6 +43,9 @@ class MetalCliffAggregation(unittest.TestCase):
                          (4096, 16_384))
         self.assertIn("4 same-key rows summed", shape["static threadgroup"]["note"])
         self.assertTrue(all(r["direction"] == "changed" for r in shape.values()))
+        self.assertEqual(len(d["flags"]), 4)
+        self.assertTrue(all("[matmul]" in flag and "1 before, 4 after" in flag for flag in d["flags"]))
+        self.assertIn("static threadgroup [matmul]", xray.diff_markdown(d))
 
     def test_fewer_unchanged_captures_do_not_look_like_a_pso_cap_drop(self):
         capture = ("matmul", {"pso_max_threads_per_tg": 512})
@@ -58,6 +61,54 @@ class MetalCliffAggregation(unittest.TestCase):
         )
         # Neither kernel exits the 4-TG tier, even though the sum crosses two tiers.
         self.assertFalse(d.get("alarms"))
+        self.assertFalse(d.get("flags"))
+        self.assertEqual({r["kernel"] for r in d["deltas"]}, {"a", "b"})
+        self.assertIsNone(xray.diff_gate(d))
+
+    def test_a_real_cliff_survives_a_different_kernels_offsetting_change(self):
+        for field, label, before, after, kind, pct in (
+            ("static_tg_bytes", "static threadgroup", 8192, 12_288, "tg_residency_cliff", 50),
+            ("pso_max_threads_per_tg", "PSO max threads/TG", 1024, 256, "register_spill", 75),
+            ("spill_bytes", "register spill", 32, 4096, "register_spill", 12_700),
+            ("code_size_bytes", "shader code size", 8192, 65_536, "code_size_cliff", 700),
+        ):
+            with self.subTest(field=field):
+                d = self.compare(
+                    [("first", {field: before}), ("other", {field: after})],
+                    [("other", {field: before}), ("first", {field: after})],
+                )
+                self.assertFalse(d.get("flags"))
+                self.assertEqual([(a["kernel"], a["label"], a["alarm"]) for a in d["alarms"]],
+                                 [("first", label, kind)])
+                actual, worst = xray.diff_gate(d)
+                self.assertEqual((actual, worst["kernel"], worst["before"], worst["after"]),
+                                 (pct, "first", before, after))
+                self.assertIn(f"{label} [first]", xray.diff_markdown(d))
+
+    def test_warning_on_one_kernel_does_not_hide_another_kernels_cliff(self):
+        helper = ("helper", {"static_tg_bytes": 4096})
+        d = self.compare([("matmul", {"static_tg_bytes": 8192}), helper, helper],
+                         [helper, ("matmul", {"static_tg_bytes": 12_288}), helper])
+        self.assertEqual([(a["alarm"], a["kernel"]) for a in d["alarms"]], [("tg_residency_cliff", "matmul")])
+        self.assertEqual(xray.diff_gate(d)[1]["kernel"], "matmul")
+        self.assertEqual(len(d["flags"]), 1)
+        self.assertIn("static threadgroup [helper]", d["flags"][0])
+
+    def test_missing_kernel_identity_is_reported_not_guessed(self):
+        before = self.report("before", [("matmul", {"static_tg_bytes": 8192})])
+        after = self.report("after", [("matmul", {"static_tg_bytes": 12_288})])
+        for report in (before, after):
+            for row in report["attribution"]:
+                row.pop("kernel", None)  # old saved reports did not carry a row's kernel
+        d = xray.diff(before, after)
+        self.assertFalse(d.get("alarms"))
+        self.assertIsNone(xray.diff_gate(d))
+        self.assertIn("static threadgroup — missing kernel name", d["flags"][0])
+        self.assertIn("Comparison caveats", xray.diff_markdown(d))
+
+    def test_different_kernel_name_has_no_matched_spill_baseline(self):
+        d = self.compare([("old", {"spill_bytes": 1})], [("new", {"spill_bytes": 100})])
+        self.assertEqual([(alarm["direction"], alarm["kernel"]) for alarm in d["alarms"]], [("new", "new")])
         self.assertIsNone(xray.diff_gate(d))
 
     def test_new_spill_rows_need_a_single_measurement_for_an_advisory(self):

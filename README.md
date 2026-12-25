@@ -453,7 +453,10 @@ growth that crosses an Apple7/8 residency tier (4/3/2/1 TGs/core at 8/10.9/16/32
 mirror-image cliff: 217 KB code / 2,928 B spill → 6.6 KB / 0 spill). Each alarm is a diff row
 under `alarms` (CLI JSON and markdown, the app's diff view) with its cause named, and a matched
 alarm re-tags its delta row as that regression so `--ci-gate` trips on the shape, not just the
-milliseconds. An improvement cliff never alarms.
+milliseconds. Shape rows are paired by kernel name; duplicate observations of the same metric
+for one kernel and rows without a kernel name are listed as unchecked, not treated as cliffs.
+Older saved reports without kernel names on their shape rows can be re-ingested from the original receipts.
+An improvement cliff never alarms.
 `xray --audit-weights DIR` is a zero-GPU weight audit, not a receipt parse: it SHA-256s every
 weight artifact under DIR (safetensors shards, bin/ckpt/pt/pth/gguf blobs, the safetensors index),
 honors git-LFS pointer files by their promised `oid sha256` instead of hashing the stub, and audits

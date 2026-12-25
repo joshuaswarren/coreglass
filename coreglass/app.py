@@ -367,9 +367,10 @@ class App:
         said = []
         if gate:
             worst = gate["worst"]
-            said.append(f"ci-gate: '{worst['row'].get('label')}' regressed {worst['pct']:.1f}% of its "
+            said.append(f"ci-gate: '{xray.diff_label(worst['row'])}' regressed {worst['pct']:.1f}% of its "
                         f"{worst['row'].get('unit')} baseline (threshold {gate['threshold']}%)" if gate["tripped"]
-                        else f"ci-gate: clear at {gate['threshold']}%")
+                        else f"ci-gate: clear at {gate['threshold']}%"
+                             + (" on checked comparisons only" if d.get("flags") else ""))
         if counter:
             said.append(f"counter-gate: {counter['why']}" if counter["tripped"]
                         else f"counter-gate: clear at {counter['threshold']}%")
