@@ -102,8 +102,8 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
-    ("looped-moe", {"runs": "loops.json"}, 0),
-    ("looped-moe", {"runs": "loops-mismatch.json"}, 1),
+    ("looped-moe", {"path": "loops.json"}, 0),
+    ("looped-moe", {"path": "loops-mismatch.json"}, 1),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.

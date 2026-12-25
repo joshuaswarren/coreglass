@@ -18,6 +18,7 @@ A loop win is only real when both sides are measured the same way. Three checks,
 
 import json
 import math
+import sys
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -45,9 +46,15 @@ def _regime(value, where):
 
 
 def _count(value, where):
-    """A whole number of loops or prompts: at least 1, no bools, no fractions."""
+    """A whole number of loops or prompts: at least 1, no bools, no fractions.
+
+    The float range is the bound: a larger whole number overflows every
+    downstream division and is refused by name, same class as cg#320.
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{where}: expected a whole number >= 1, got {value!r}")
+    if value > sys.float_info.max:
+        raise ValueError(f"{where}: {value!r} exceeds the float range")
     return value
 
 

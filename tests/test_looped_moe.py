@@ -97,10 +97,13 @@ class LoopedMoe(unittest.TestCase):
 
 
     def test_nll_keys_must_be_consecutive_from_one(self):
-        for series in ({2: 3.0, 3: 2.5}, {1: 3.0, 3: 2.5}, {0: 3.0}):
+        for series in ({2: 3.0, 3: 2.5}, {1: 3.0, 3: 2.5}):
             with self.subTest(series=series), \
                     self.assertRaisesRegex(ValueError, "consecutive from 1"):
                 self.inspect(doc(candidate={"nll_by_loop": series}))
+        # 0 is refused earlier in the walk, by the >= 1 count check
+        with self.assertRaisesRegex(ValueError, "whole number >= 1"):
+            self.inspect(doc(candidate={"nll_by_loop": {0: 3.0}}))
 
     def test_nll_values_must_be_finite(self):
         for bad in (float("nan"), float("inf"), "worse", True):
