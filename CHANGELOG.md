@@ -287,6 +287,10 @@
 
 ### Fixed
 
+- `xray --diff --counter-gate` judges every compute encoder of an Xcode counter
+  CSV. The report kept the rows of the first 12 only, so a regression in encoder
+  13 exited 0, and an encoder added at the front pushed the 12th out. Import a
+  capture with more than 12 encoders again if you saved its report before this.
 - The Tools search and forms show alternate CLI flag spellings. Repeatable
   choices keep their entered order and duplicates, including when a run is
   reopened. The eval form shows the at-cap percentage with its classified-run
