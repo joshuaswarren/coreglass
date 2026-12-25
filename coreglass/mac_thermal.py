@@ -297,8 +297,12 @@ def parse_probe(text) -> dict:
                 try:
                     clock_mhz = float(m[2])
                 except ValueError:
-                    clock_mhz = m[2]
-                if "gpu" in key:
+                    # _CLOCK_KEY admits text float() refuses ("1.2.3", "..").
+                    # The raw text is unreadable, never evidence — a bad clock
+                    # line must not land where the guard counts it as a clean
+                    # sample.
+                    out.setdefault("unreadable", {})[key] = m[2]
+                elif "gpu" in key:
                     out["gpu_mhz"] = clock_mhz
                 elif "nominal" in key or "clpc" in key:
                     out["clpc_nominal_mhz"] = clock_mhz
@@ -315,7 +319,10 @@ def parse_probe(text) -> dict:
         try:
             out[field] = float(v)
         except ValueError:
-            out[field] = v
+            if field in ("power_source", "probe_time"):
+                out[field] = v
+            else:
+                out.setdefault("unreadable", {})[field] = v
     return out
 
 
