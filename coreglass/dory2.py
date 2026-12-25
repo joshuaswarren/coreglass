@@ -51,9 +51,15 @@ def _float(value: Any, name: str, *, minimum: float = 0.0) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or (
             isinstance(value, float) and not math.isfinite(value)):
         raise DoryError(f"row {name} must be a finite number, got {value!r}")
-    if value < minimum:
+    try:
+        number = float(value)
+    except OverflowError:
+        # an int past the float range passes the isinstance/finiteness checks
+        # above; converting it must fail closed, not with a raw OverflowError
+        raise DoryError(f"row {name} must be a finite number, got {value!r}") from None
+    if number < minimum:
         raise DoryError(f"row {name} must be >= {minimum}, got {value!r}")
-    return float(value)
+    return number
 
 
 def _int(value: Any, name: str, *, minimum: int = 1) -> int:

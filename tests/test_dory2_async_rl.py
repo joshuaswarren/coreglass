@@ -92,6 +92,19 @@ class TestGdpDrift(unittest.TestCase):
                                        required_tokens=None)
         assert report["findings"] == []
 
+    def test_an_integer_past_the_float_range_fails_closed(self):
+        # JSON ints are arbitrary precision, and one past the float range
+        # passed the finiteness checks and escaped as a raw OverflowError -
+        # not a ValueError, so the CLI's handler missed it and the audit died
+        # on a traceback instead of refusing the receipt.
+        with self.assertRaisesRegex(dory2.DoryError, "finite number"):
+            dory2.gdp_drift_single([0.0, 10 ** 400])
+        with self.assertRaisesRegex(dory2.DoryError, "finite number"):
+            dory2._float(10 ** 400, "diff")
+        # an integer that still fits converts exactly as before
+        assert dory2._float(10 ** 300, "diff") == 1e300
+
+    def test_swapped_drift_vectors_fail_elementwise(self):
     def test_swapped_drift_vectors_fail_elementwise(self):
         # Fix 2 (w7W): a reordering has the same max and mean, so the scalar
         # comparison alone silently passes a swapped-drift vector.
