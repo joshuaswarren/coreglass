@@ -48,12 +48,20 @@ class DoryError(ValueError):
 
 
 def _float(value: Any, name: str, *, minimum: float = 0.0) -> float:
+    """A finite number a float can hold. A JSON whole number one past the
+    float range reads fine but `math.isfinite` skips ints, so it passed here
+    and OverflowErrored later at the first float conversion — the CLI then
+    reported an unreadable receipt instead of a malformed row."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or (
             isinstance(value, float) and not math.isfinite(value)):
         raise DoryError(f"row {name} must be a finite number, got {value!r}")
+    try:
+        value = float(value)
+    except OverflowError:
+        raise DoryError(f"row {name} must be a finite number, got {value!r}") from None
     if value < minimum:
         raise DoryError(f"row {name} must be >= {minimum}, got {value!r}")
-    return float(value)
+    return value
 
 
 def _int(value: Any, name: str, *, minimum: int = 1) -> int:
