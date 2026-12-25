@@ -17,8 +17,10 @@ reads the dataset the way bench_gates reads a receipt):
    rate: a pre-train set that is mostly disclaimed rollouts is not a
    measurement.
 4. thinking accounting — visible vs billed thinking tokens. Billed must
-   cover visible, so the per-row ratio must lie in (0, 1]: above 1 is
-   accounting drift, 0 billed with visible thinking is unmeasured spend.
+   cover visible, so the per-row ratio must lie in [0, 1]: above 1 is
+   accounting drift, 0 billed with visible thinking is unmeasured spend,
+   and a 0 ratio (visible 0, billed positive) records billed thinking
+   without visible output rather than drift.
    Rows missing either field stay unknown (the context_integrity_gate
    rule) and never flag by themselves.
 
@@ -35,7 +37,11 @@ import math
 
 def _finite(v):
     """The #418 _measurement shape: numbers only, bools excluded, NaN/inf out."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        # a JSON integer too large for a float is nonsense, not a crash
+        return False
 
 
 def _row_id(row, i):
@@ -63,7 +69,7 @@ def gate(rows, *, max_advertised_failures=0, max_missing_dep_frac=0.02,
             "thinking_rows": 0, "max_thinking_ratio": None,
             "zero_billed_rows": 0, "malformed_rows": 0}
 
-    ids = {r.get("task_id") for r in rows if isinstance(r, dict)}
+    ids = {r["task_id"] for r in rows if isinstance(r, dict) and isinstance(r.get("task_id"), str)}
     adv_fail, dep_rows, dangling, unexec, think_rows, zero_billed, malformed = [], 0, 0, 0, 0, 0, 0.0
     max_ratio_seen = None
     for i, row in enumerate(rows):
@@ -72,8 +78,16 @@ def gate(rows, *, max_advertised_failures=0, max_missing_dep_frac=0.02,
             reasons.append(f"row {i}: not an object")
             continue
         rid = _row_id(row, i)
+        tid = row.get("task_id")
+        if tid is not None and not isinstance(tid, str):
+            malformed += 1
+            reasons.append(f"row {i}: task_id must be a string when present, got {tid!r}")
         # 1. advertised failures
-        if row.get("passed") is False:
+        passed = row.get("passed")
+        if passed is not None and not isinstance(passed, bool):
+            malformed += 1
+            reasons.append(f"{rid}: passed must be true or false when present, got {passed!r}")
+        elif passed is False:
             adv = row.get("adv")
             if adv is not None and not _finite(adv):
                 malformed += 1
@@ -91,8 +105,15 @@ def gate(rows, *, max_advertised_failures=0, max_missing_dep_frac=0.02,
                 if any(d not in ids for d in deps):
                     dangling += 1
         # 3. unexecuted disclaimers
-        if row.get("executed") is False or (
-                isinstance(row.get("disclaimer"), str) and row["disclaimer"].strip()):
+        executed = row.get("executed")
+        if executed is not None and not isinstance(executed, bool):
+            malformed += 1
+            reasons.append(f"{rid}: executed must be true or false when present, got {executed!r}")
+        disclaimer = row.get("disclaimer")
+        if disclaimer is not None and not isinstance(disclaimer, str):
+            malformed += 1
+            reasons.append(f"{rid}: disclaimer must be text when present, got {type(disclaimer).__name__}")
+        if executed is False or (isinstance(disclaimer, str) and disclaimer.strip()):
             unexec += 1
         # 4. thinking accounting. Present beats unknown: a field that is
         # present but nonsense is malformed (never a silent skip); a pair
@@ -103,11 +124,11 @@ def gate(rows, *, max_advertised_failures=0, max_missing_dep_frac=0.02,
         elif (vis is not None and not _finite(vis)) or (billed is not None and not _finite(billed)):
             malformed += 1
             reasons.append(f"{rid}: thinking counts must be finite numbers when present")
-        elif vis is None or billed is None:
-            pass
-        elif vis < 0 or billed < 0:
+        elif (vis is not None and vis < 0) or (billed is not None and billed < 0):
             malformed += 1
             reasons.append(f"{rid}: thinking counts must be >= 0")
+        elif vis is None or billed is None:
+            pass
         else:
             think_rows += 1
             if billed == 0:

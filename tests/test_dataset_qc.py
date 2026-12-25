@@ -114,6 +114,58 @@ class ThinkingRatio(unittest.TestCase):
         self.assertEqual(stats["malformed_rows"], 2)
 
 
+class MalformedFields(unittest.TestCase):
+    """w71 CHANGES: a present-but-nonsense field is reported, never silent."""
+
+    def test_passed_that_is_not_a_bool_is_malformed(self):
+        for bad in ("false", 0):
+            ok, reasons, stats = dataset_qc.gate([row(passed=bad, adv=3)])
+            self.assertFalse(ok)
+            self.assertEqual(stats["advertised_failures"], 0)  # not evidence, malformed
+            self.assertTrue(any("passed must be true or false" in r for r in reasons))
+
+    def test_executed_that_is_not_a_bool_is_malformed(self):
+        for bad in ("false", 0):
+            ok, reasons, _ = dataset_qc.gate([row(executed=bad)])
+            self.assertFalse(ok)
+            self.assertTrue(any("executed must be true or false" in r for r in reasons))
+
+    def test_non_text_disclaimer_is_malformed(self):
+        for bad in (["not run"], True):
+            ok, reasons, _ = dataset_qc.gate([row(disclaimer=bad)])
+            self.assertFalse(ok)
+            self.assertTrue(any("disclaimer must be text" in r for r in reasons))
+
+    def test_negative_thinking_count_flags_even_when_the_other_side_is_missing(self):
+        ok, reasons, stats = dataset_qc.gate([row(thinking_visible=None, thinking_billed=-5)])
+        self.assertFalse(ok)
+        self.assertEqual(stats["thinking_rows"], 0)
+        self.assertTrue(any("must be >= 0" in r for r in reasons))
+
+    def test_non_string_task_id_is_malformed_without_a_traceback(self):
+        ok, reasons, _ = dataset_qc.gate([row(task_id=["t1", "t2"], passed=False, adv=1)])
+        self.assertFalse(ok)
+        self.assertTrue(any("task_id must be a string" in r for r in reasons))
+
+    def test_huge_integer_counts_are_malformed_without_a_traceback(self):
+        huge = 10 ** 400
+        ok, reasons, stats = dataset_qc.gate([
+            row(thinking_visible=1.0, thinking_billed=huge),
+            row(task_id="t2", thinking_visible=huge, thinking_billed=1.0),
+            row(task_id="t3", passed=False, adv=huge),
+        ])
+        self.assertFalse(ok)
+        self.assertEqual(stats["malformed_rows"], 3)
+        self.assertEqual(stats["thinking_rows"], 0)
+
+    def test_zero_visible_with_positive_billed_is_accounted_not_drift(self):
+        # the corrected contract: the ratio range is [0, 1]; 0 records billed
+        # thinking without visible output rather than accounting drift
+        ok, _, stats = dataset_qc.gate([row(thinking_visible=0.0, thinking_billed=100)])
+        self.assertTrue(ok)
+        self.assertEqual(stats["max_thinking_ratio"], 0.0)
+
+
 class FailClosed(unittest.TestCase):
     def test_empty_dataset_refuses(self):
         ok, reasons, stats = dataset_qc.gate([])
