@@ -219,6 +219,47 @@ class ThermalGuard(unittest.TestCase):
         self.assertIsNone(mac_thermal.state_index({}))
         self.assertIsNone(mac_thermal.state_index("CGT"))
 
+    def test_state_index_whole_number_past_the_float_range_is_unmeasured(self):
+        # A JSON integer has no size limit: float(10**400) is an OverflowError,
+        # and the conversion used to run before the 0-3 range check, so one
+        # impossible thermal_state crashed the guard. Such a state is
+        # unmeasured — the sample falls through to thermlog and pressure.
+        huge = 10 ** 400
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": huge}))
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": huge,
+                                                   "thermal_pressure": 40}))
+        # a real 0-3 state still reads, and NaN/Infinity never did
+        self.assertEqual(mac_thermal.state_index({"thermal_state": 3}), 3)
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": float("nan")}))
+        self.assertIsNone(mac_thermal.state_index({"thermal_state": float("inf")}))
+
+    def test_a_huge_thermal_state_does_not_crash_the_findings(self):
+        # the same poisoned sample reached _nominal and _state_label through
+        # analyze and thermal_guard before
+        s = {"thermal_state": 10 ** 400, "thermal_pressure": 40}
+        mac_thermal.analyze([s])
+        guard = mac_thermal.thermal_guard([s])
+        self.assertEqual("flagged", guard["verdict"])  # pressure 40: elevated, ungraded
+
+    def test_a_pressure_past_the_float_range_still_reports_its_digits(self):
+        # int.__format__('g') converts through float too — a pressure past
+        # the float range crashed the line that was reporting it
+        s = {"thermal_state": 10 ** 400, "thermal_pressure": 10 ** 400,
+             "cpu_speed_limit": 50}
+        findings = mac_thermal.analyze([s])  # _state_label reads the pressure
+        self.assertTrue(any("pressure" in f for f in findings))
+        guard = mac_thermal.thermal_guard([{"thermal_pressure": 10 ** 400}])
+        self.assertEqual("flagged", guard["verdict"])
+        self.assertIn(str(10 ** 400), guard["flags"][0])
+
+    def test_a_limit_past_the_float_range_below_the_cap_still_reports(self):
+        # a negative limit passes `v < speed_full` — before, formatting it
+        # crashed the throttle finding itself
+        s = {"thermal_state": 2, "cpu_speed_limit": -(10 ** 400)}
+        findings = mac_thermal.analyze([s])
+        self.assertTrue(any("PMU throttle" in f for f in findings))
+        self.assertIn(str(-(10 ** 400)), findings[0])
+
     def test_state_index_pressure_maps_only_its_nominal_band(self):
         self.assertEqual(mac_thermal.state_index({"thermal_pressure": 0}), 0)
         self.assertEqual(mac_thermal.state_index({"thermal_pressure": 30}), 0)
