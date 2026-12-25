@@ -882,7 +882,7 @@ def _sushi_timeline(records, bad, path):
     badrec = 0
     capped = {}
     for r in records:
-        if not _finite(r.get("ts_ns")) or not r.get("event") or not _finite(r.get("dur_ns") or 0):
+        if "ts_ns" not in r or not r.get("event"):
             continue
         meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
         kernel = meta.get("kernel") if r["event"] == "gpu.dispatch" else None

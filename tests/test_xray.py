@@ -431,9 +431,9 @@ class Parse(unittest.TestCase):
             badp = write(tmp, "bad.json", bad)
             rep = xray.ingest([good, badp])
             md = xray.markdown(rep)
-        self.assertEqual(len(rep["records"]), 2)
+        self.assertEqual(len(rep["tools"]), 2)
         self.assertFalse(rep["skipped"])
-        good_rows = {a["label"]: a for a in rep["records"][0]["attribution"]}
+        good_rows = {a["label"]: a for a in rep["attribution"] if "good" in a["src"]}
         self.assertAlmostEqual(good_rows["GPU busy"]["value"], 1400.0)
         self.assertIn("GPU busy", md)
 
