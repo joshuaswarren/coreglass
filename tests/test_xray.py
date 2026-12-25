@@ -419,6 +419,24 @@ class Parse(unittest.TestCase):
             if "gpu-ms" in line:
                 self.assertEqual(line.count("|") - line.count("\\|"), 7)
 
+    def test_a_huge_whole_number_in_one_receipt_does_not_sink_the_good_one(self):
+        # a whole number past the float range is refused at parse entry, so the
+        # bad file degrades to "not captured" and the good file still reports
+        huge = 10 ** 400
+        bad = json.loads(json.dumps(METAL_STREAM_XRAY))
+        for key in ("gpu_busy_pct", "window_ms", "gpu_busy_ms"):
+            bad["critical_path"][key] = huge
+        with tempfile.TemporaryDirectory() as tmp:
+            good = write(tmp, "good.json", METAL_STREAM_XRAY)
+            badp = write(tmp, "bad.json", bad)
+            rep = xray.ingest([good, badp])
+            md = xray.markdown(rep)
+        self.assertEqual(len(rep["records"]), 2)
+        self.assertFalse(rep["skipped"])
+        good_rows = {a["label"]: a for a in rep["records"][0]["attribution"]}
+        self.assertAlmostEqual(good_rows["GPU busy"]["value"], 1400.0)
+        self.assertIn("GPU busy", md)
+
     def test_parser_exception_lands_in_skipped_not_fatal(self):
         # a recognized shape that breaks a parser: a dict-shaped top_kernels
         # reaches the row slice once gpu_ms_total is present

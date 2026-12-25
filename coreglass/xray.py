@@ -5546,6 +5546,23 @@ def parse(path):
     return rec
 
 
+def _scrub_huge(node):
+    """A JSON integer has no size limit: a whole number past the float range
+    parses fine but raises OverflowError at the first isfinite, division or
+    format downstream. Refuse it where it enters, like NaN."""
+    if isinstance(node, dict):
+        return {k: _scrub_huge(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_scrub_huge(v) for v in node]
+    if isinstance(node, bool) or not isinstance(node, int):
+        return node
+    try:
+        float(node)
+    except OverflowError:
+        return None
+    return node
+
+
 def _parse(path):
     path = Path(path)
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
@@ -5561,6 +5578,8 @@ def _parse(path):
             d = json.loads(text, parse_constant=nonfinite.append)
         except json.JSONDecodeError:
             d = None
+        if d is not None:
+            d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
         if isinstance(d, dict):
