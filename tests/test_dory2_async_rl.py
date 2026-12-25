@@ -105,7 +105,6 @@ class TestGdpDrift(unittest.TestCase):
         assert dory2._float(10 ** 300, "diff") == 1e300
 
     def test_swapped_drift_vectors_fail_elementwise(self):
-    def test_swapped_drift_vectors_fail_elementwise(self):
         # Fix 2 (w7W): a reordering has the same max and mean, so the scalar
         # comparison alone silently passes a swapped-drift vector.
         single = dory2.gdp_drift_single([0.0, 0.9, 0.0, 0.1])
