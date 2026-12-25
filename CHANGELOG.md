@@ -12,10 +12,16 @@
   cross-depth replay, salt collision and unkeyed salt as findings). Exit 1 on
   findings, like `prefix_cache_probe`.
 - `async_rl_balance` profiles a 12-step NVIDIA Async RL schedule
-  (@rosinality, arXiv:2612.39594) for the C/B balance point — the first step
-  where cumulative compute exceeds cumulative bytes in flight — and the
-  Little's-law staleness (L = λW in steps and seconds) against an admitted
-  ceiling, per step and as CLI JSON (`coreglass/async-rl-balance/v1`).
+  (@rosinality, arXiv:2612.39594): `C` is the rollout concurrency and `B` the
+  batch group count (not compute/bytes); the balance point is the
+  train-vs-rollout node ratio `max(train_step, rollout_step)` per step, and
+  the staleness is the paper's Eq. 3, `h + C/λ + Q/λ` — a step count,
+  compared against the admitted ceiling unfloored before any rounding
+  (`coreglass/async-rl-balance/v1`).
+- `dory2` fails closed: an empty salt receipt audits to a finding, the GDP
+  drift check requires the 128K context it certifies (smaller receipts are
+  `gdp-context-under-run`), and missing receipt keys raise a structured
+  validation error (exit 2) instead of a bare KeyError.
 
 - `eval` reports the **at-cap rate** of the host's probe steps — the share the
   engine cut at the output token cap (`finish_reason: length`, or `gen_tokens`

@@ -32,9 +32,11 @@ SALT_SCHEMA = "coreglass/dory2-prefix-salt/v1"
 
 RULE_CHUNKED_MISMATCH = "gdp-chunked-mismatch"
 RULE_PARTIAL_COVERAGE = "gdp-partial-coverage"
+RULE_CONTEXT_UNDER_RUN = "gdp-context-under-run"
 RULE_CROSS_DEPTH_REUSE = "prefix-cross-depth-reuse"
 RULE_SALT_COLLISION = "prefix-salt-collision"
 RULE_DEPTH_UNSALTED = "prefix-depth-unsalted"
+RULE_RECEIPT_EMPTY = "prefix-salt-receipt-empty"
 
 DEFAULT_GDP_TOLERANCE = 1e-3
 DEFAULT_CONTEXT_TOKENS = 128 * 1024
@@ -101,13 +103,22 @@ def gdp_drift_chunked(diffs: list[float], chunk: int) -> dict[str, Any]:
     }
 
 
+def _field(obj: dict[str, Any], key: str, where: str) -> Any:
+    if not isinstance(obj, dict) or key not in obj:
+        raise DoryError(f"{where} missing required key {key!r}")
+    return obj[key]
+
+
 def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
-                    tolerance: float = DEFAULT_GDP_TOLERANCE) -> dict[str, Any]:
+                    tolerance: float = DEFAULT_GDP_TOLERANCE,
+                    required_tokens: int | None = DEFAULT_CONTEXT_TOKENS) -> dict[str, Any]:
     """The 128K single-vs-chunked GDP drift check.
 
     Both schedules must cover the same token span and agree on max and mean
-    drift within ``tolerance``; at 128K the chunked schedule must actually
-    cover the context (a partial recompute cannot certify the snapshot).
+    drift within ``tolerance``; a receipt covering fewer than
+    ``required_tokens`` (default the 128K context this check exists for) is
+    itself a finding - a 3-token receipt cannot certify a 128K snapshot.
+    Pass ``required_tokens=None`` to audit small-scale fixtures explicitly.
     """
     report: dict[str, Any] = {"schema": GDP_SCHEMA, "findings": []}
     for picture, name in ((single, "single"), (chunked, "chunked")):
@@ -117,6 +128,9 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
     single, chunked = dict(single), dict(chunked)
     single["schedule"] = "single"
     chunked["schedule"] = "chunked"
+    for picture, name in ((single, "single"), (chunked, "chunked")):
+        for key in ("tokens", "max_abs_diff", "mean_abs_diff"):
+            _field(picture, key, f"gdp {name} picture")
     if single["tokens"] != chunked["tokens"]:
         report["findings"].append({
             "rule": RULE_PARTIAL_COVERAGE,
@@ -137,6 +151,18 @@ def check_gdp_drift(single: dict[str, Any], chunked: dict[str, Any],
                 "single": a,
                 "chunked": b,
             })
+    if required_tokens is not None and \
+            max(int(single["tokens"]), int(chunked["tokens"])) < required_tokens:
+        report["findings"].append({
+            "rule": RULE_CONTEXT_UNDER_RUN,
+            "detail": f"the receipt covers "
+                      f"{max(int(single['tokens']), int(chunked['tokens']))} "
+                      f"tokens, below the required context of "
+                      f"{required_tokens} - the drift check did not run at "
+                      f"the context length it certifies",
+            "tokens": max(int(single["tokens"]), int(chunked["tokens"])),
+            "required_tokens": required_tokens,
+        })
     report["tolerance"] = tolerance
     report["tokens"] = max(int(single["tokens"]), int(chunked["tokens"]))
     return report
@@ -174,6 +200,14 @@ def validate_prefix_salts(receipt: dict[str, Any]) -> dict[str, Any]:
     salts = receipt.get("salts", {})
     if not isinstance(salts, dict):
         raise DoryError("salts must map depth -> salt string")
+    if not depths and not salts and not receipt.get("replays"):
+        report["findings"].append({
+            "rule": RULE_RECEIPT_EMPTY,
+            "detail": "the salt receipt carries no depths, no salts and no "
+                      "replays - there is nothing audited, so the check "
+                      "fails closed rather than passing an empty receipt",
+        })
+        return report
     seen: dict[str, int] = {}
     base_salt = receipt.get("base_salt")
     for depth in depths:
@@ -240,12 +274,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tolerance", type=float, default=DEFAULT_GDP_TOLERANCE,
                         help="GDP agreement tolerance (default 1e-3)")
     args = parser.parse_args(argv)
-    receipt = json.loads(Path(args.receipt).read_text())
-    if args.kind == "gdp":
-        report = check_gdp_drift(receipt["single"], receipt["chunked"],
-                                 tolerance=args.tolerance)
-    else:
-        report = validate_prefix_salts(receipt)
+    try:
+        receipt = json.loads(Path(args.receipt).read_text())
+        if args.kind == "gdp":
+            for key in ("single", "chunked"):
+                _field(receipt, key, f"{args.kind} receipt")
+            report = check_gdp_drift(receipt["single"], receipt["chunked"],
+                                     tolerance=args.tolerance)
+        else:
+            report = validate_prefix_salts(receipt)
+    except DoryError as error:
+        print(json.dumps({"schema": GDP_SCHEMA if args.kind == "gdp" else SALT_SCHEMA,
+                          "error": str(error)}), file=sys.stderr)
+        return 2
     print(json.dumps(report, indent=2, sort_keys=True))
     print(describe(report), file=sys.stderr)
     return 1 if report["findings"] else 0

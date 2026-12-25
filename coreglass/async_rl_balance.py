@@ -1,23 +1,26 @@
 """WB #361: NVIDIA Async RL balance-point and staleness profiler.
 
-Reference: @rosinality, "NVIDIA Async RL", arXiv:2612.39594.  The pipeline
-steps an environment, runs the trainer, and ships weights asynchronously; a
-12-step schedule is the paper's balance case study.  Two quantities decide
-whether the schedule holds:
+Reference: @rosinality, "NVIDIA Async RL", arXiv:2612.39594.  In that paper
+``C`` is the **rollout concurrency** (rollout node count in flight) and ``B``
+the **batch group count** - NOT compute and bytes.  The schedule's balance
+point is the train-vs-rollout node ratio: each pipeline step advances at
+``max(train_step, rollout_step)`` seconds (whichever node group is the
+bottleneck); the C/B knob the paper tunes is the ratio
+``rollout_concurrency / batch_groups``.
 
-1. **C/B balance point** - the first step where accumulated compute (C)
-   exceeds accumulated bytes-in-flight (B).  Before the balance point the
-   pipeline is transport-bound; after it, compute-bound.  A schedule whose
-   balance point lands at step 1 ships weights nobody has consumed yet; one
-   that never balances backlogs the transport.
-2. **Staleness (Little's law)** - the long-run number of in-flight steps is
-   L = lambda * W, with arrival rate lambda = 1/step_time and W the weight
-   shipping wait.  A trainer consuming policy k while k+staleness is being
-   produced is off-policy by that many steps; the profiler reports
-   ``staleness_steps`` (rounded down) and ``staleness_seconds``.
+Staleness is Eq. 3 of the paper: a consumed policy lags production by
 
-Schema ``coreglass/async-rl-balance/v1``; exit 1 when the profile finds the
-schedule over-stale (``--max-staleness``) or never balancing.
+    h + C/lambda + Q/lambda     (steps)
+
+with ``h`` the per-update hook overhead (in steps), ``C`` the rollout
+concurrency, ``Q`` the update queue depth, and ``lambda`` the pipeline
+arrival rate ``1 / step_time``.  ``lambda * (h, C, Q)`` terms are step
+counts - dimensionless, NOT seconds.  The exact float is compared against
+``max_staleness``; it is floored only for reporting, never before the
+threshold comparison (12.97 must fail a ceiling of 12).
+
+Schema ``coreglass/async-rl-balance/v1``; exit 1 on findings, exit 2 on a
+malformed profile.
 """
 
 from __future__ import annotations
@@ -32,7 +35,6 @@ from typing import Any
 SCHEMA = "coreglass/async-rl-balance/v1"
 DEFAULT_STEPS = 12
 
-RULE_NEVER_BALANCES = "async-rl-never-balances"
 RULE_OVER_STALE = "async-rl-over-stale"
 
 
@@ -47,87 +49,97 @@ def _positive(value: Any, name: str) -> float:
     return float(value)
 
 
-def profile(steps: list[dict[str, Any]], *,
-            shipping_wait: float,
-            max_staleness: int = DEFAULT_STEPS,
-            schedule_depth: int = DEFAULT_STEPS) -> dict[str, Any]:
-    """Profile a 12-step (default) Async RL schedule.
+def _nonnegative(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (
+            isinstance(value, float) and not math.isfinite(value)) or value < 0:
+        raise BalanceError(f"{name} must be a finite nonnegative number, got {value!r}")
+    return float(value)
 
-    ``steps``: per-step objects with ``compute`` (trainer step seconds) and
-    ``bytes`` (weight transport, normalized to the same time unit via the
-    link rate).  ``shipping_wait``: seconds from production to consumption
-    of a policy update (the W in Little's law).
+
+def _field(obj: dict[str, Any], key: str, where: str) -> Any:
+    if key not in obj:
+        raise BalanceError(f"{where} missing required key {key!r}")
+    return obj[key]
+
+
+def profile(steps: list[dict[str, Any]], *, rollout_concurrency: float,
+            batch_groups: float, queue_depth: float,
+            hook_overhead: float = 0.0,
+            max_staleness: int = DEFAULT_STEPS) -> dict[str, Any]:
+    """Profile the paper's train-vs-rollout balance and Eq. 3 staleness.
+
+    ``steps``: per-step objects with ``train_step`` and ``rollout_step``
+    (seconds for that step on the training and rollout node groups).  ``C``
+    = ``rollout_concurrency``, ``B`` = ``batch_groups``, ``Q`` =
+    ``queue_depth``, ``h`` = ``hook_overhead`` (steps).
     """
+    if isinstance(steps, dict):
+        raise BalanceError("profile missing required key 'steps' - pass the "
+                           "steps list, not the whole receipt")
     if not isinstance(steps, list) or not steps:
         raise BalanceError("steps must be a non-empty list")
-    shipping_wait = _positive(shipping_wait, "shipping_wait")
+    c = _positive(rollout_concurrency, "rollout_concurrency")
+    b = _positive(batch_groups, "batch_groups")
+    q = _nonnegative(queue_depth, "queue_depth")
+    h = _nonnegative(hook_overhead, "hook_overhead")
     max_staleness = int(max_staleness)
     if max_staleness < 1:
         raise BalanceError("max_staleness must be >= 1")
-    schedule_depth = int(schedule_depth)
-    if schedule_depth < 1:
-        raise BalanceError("schedule_depth must be >= 1")
 
-    acc_c = 0.0
-    acc_b = 0.0
-    balance_step = None
     per_step: list[dict[str, Any]] = []
+    total_step_time = 0.0
     for index, step in enumerate(steps, start=1):
-        c = _positive(step.get("compute"), f"steps[{index - 1}].compute")
-        b = _positive(step.get("bytes"), f"steps[{index - 1}].bytes")
-        acc_c += c
-        acc_b += b
-        crossed = acc_c > acc_b
-        if crossed and balance_step is None:
-            balance_step = index
-        per_step.append({"step": index, "compute": c, "bytes": b,
-                         "cum_compute": acc_c, "cum_bytes": acc_b,
-                         "compute_bound": crossed})
+        where = f"steps[{index - 1}]"
+        train = _positive(_field(step, "train_step", where), f"{where}.train_step")
+        rollout = _positive(_field(step, "rollout_step", where), f"{where}.rollout_step")
+        step_time = max(train, rollout)
+        bottleneck = "train" if train >= rollout else "rollout"
+        total_step_time += step_time
+        per_step.append({"step": index, "train_step": train,
+                         "rollout_step": rollout, "step_time": step_time,
+                         "bottleneck": bottleneck})
 
-    step_time = acc_c / len(steps)
+    step_time = total_step_time / len(steps)
     lam = 1.0 / step_time
-    staleness_seconds = lam * shipping_wait
-    staleness_steps = int(staleness_seconds)
+    # Eq. 3: h + C/lambda + Q/lambda - a step count, never seconds.
+    staleness_exact = h + c / lam + q / lam
+    staleness_steps = math.floor(staleness_exact)
 
     report: dict[str, Any] = {
         "schema": SCHEMA,
         "steps": len(steps),
-        "schedule_depth": schedule_depth,
-        "balance_step": balance_step,
-        "balance_point": f"step {balance_step}" if balance_step else None,
-        "cum_compute": acc_c,
-        "cum_bytes": acc_b,
+        "cb_ratio": c / b,
+        "rollout_concurrency": c,
+        "batch_groups": b,
+        "queue_depth": q,
+        "hook_overhead": h,
         "step_time": step_time,
         "lambdas": lam,
-        "shipping_wait": shipping_wait,
-        "staleness_seconds": staleness_seconds,
+        "balance_point": step_time,
+        "balance_note": "train-vs-rollout node ratio: max(train_step, rollout_step)",
+        "staleness_formula": "h + C/lambda + Q/lambda (arXiv:2612.39594 Eq. 3)",
+        "staleness_exact": staleness_exact,
         "staleness_steps": staleness_steps,
         "per_step": per_step,
         "findings": [],
     }
-    if balance_step is None:
-        report["findings"].append({
-            "rule": RULE_NEVER_BALANCES,
-            "detail": f"cumulative compute never exceeds cumulative bytes in "
-                      f"{len(steps)} steps - the schedule is transport-bound "
-                      f"end to end",
-        })
-    if staleness_steps > max_staleness:
+    # Compare the exact float; flooring before the comparison would hide
+    # staleness of 12.97 under a ceiling of 12.
+    if staleness_exact > max_staleness:
         report["findings"].append({
             "rule": RULE_OVER_STALE,
-            "detail": f"Little's law staleness {staleness_steps} steps "
-                      f"({staleness_seconds:.3g}s in flight) exceeds the "
-                      f"admitted maximum {max_staleness}",
-            "staleness_steps": staleness_steps,
+            "detail": f"Eq. 3 staleness {staleness_exact:.6g} steps exceeds "
+                      f"the admitted maximum {max_staleness}",
+            "staleness_exact": staleness_exact,
             "max_staleness": max_staleness,
         })
     return report
 
 
 def describe(report: dict[str, Any]) -> str:
-    head = (f"{SCHEMA}: {report['steps']} steps, balance at "
-            f"{report['balance_point'] or 'never'}, staleness "
-            f"{report['staleness_steps']} steps")
+    head = (f"{SCHEMA}: {report['steps']} steps, C/B {report['cb_ratio']:.6g}, "
+            f"balance point {report['balance_point']:.6g}s/step, Eq. 3 staleness "
+            f"{report['staleness_exact']:.6g} steps")
     if not report["findings"]:
         return head + " - clean"
     lines = [head + f", {len(report['findings'])} finding(s)"]
@@ -138,19 +150,30 @@ def describe(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Async RL balance-point and Little's-law staleness profiler")
-    parser.add_argument("profile", help="JSON profile: {'steps': [{'compute': s, 'bytes': s}...]}")
-    parser.add_argument("--shipping-wait", type=float, required=True,
-                        help="seconds from update production to consumption (W)")
+        description="Async RL balance-point and Eq. 3 staleness profiler")
+    parser.add_argument("profile", help="JSON profile path: {'steps': [{'train_step': s, 'rollout_step': s}...]}")
+    parser.add_argument("--rollout-concurrency", type=float, required=True,
+                        help="C: rollout concurrency (node count in flight)")
+    parser.add_argument("--batch-groups", type=float, required=True,
+                        help="B: batch group count")
+    parser.add_argument("--queue-depth", type=float, required=True,
+                        help="Q: update queue depth")
+    parser.add_argument("--hook-overhead", type=float, default=0.0,
+                        help="h: per-update hook overhead in steps (default 0)")
     parser.add_argument("--max-staleness", type=int, default=DEFAULT_STEPS,
                         help="admitted staleness ceiling in steps (default 12)")
-    parser.add_argument("--schedule-depth", type=int, default=DEFAULT_STEPS,
-                        help="schedule depth for the report (default 12)")
     args = parser.parse_args(argv)
-    receipt = json.loads(Path(args.profile).read_text())
-    report = profile(receipt["steps"], shipping_wait=args.shipping_wait,
-                     max_staleness=args.max_staleness,
-                     schedule_depth=args.schedule_depth)
+    try:
+        receipt = json.loads(Path(args.profile).read_text())
+        report = profile(_field(receipt, "steps", "profile"),
+                         rollout_concurrency=args.rollout_concurrency,
+                         batch_groups=args.batch_groups,
+                         queue_depth=args.queue_depth,
+                         hook_overhead=args.hook_overhead,
+                         max_staleness=args.max_staleness)
+    except BalanceError as error:
+        print(json.dumps({"schema": SCHEMA, "error": str(error)}), file=sys.stderr)
+        return 2
     print(json.dumps(report, indent=2, sort_keys=True))
     print(describe(report), file=sys.stderr)
     return 1 if report["findings"] else 0
