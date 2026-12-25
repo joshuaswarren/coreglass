@@ -224,7 +224,11 @@ def _src(path):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A real number that is neither NaN nor infinity. An int is always finite, and math.isfinite
+    would raise OverflowError on one past the float range, so it only runs on floats."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and (
+        isinstance(v, int) or math.isfinite(v)
+    )
 
 
 def _us_to_ms(us):
