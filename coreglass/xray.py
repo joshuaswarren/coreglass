@@ -5202,6 +5202,15 @@ def _physical_bounds_report(d, path):
     for item in r["swizzles"]:
         rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
                          note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
+    for item in r["repeat_jitter"]:
+        note = item["note"]
+        if n := item["host_stall_samples"]:
+            note += (f" Host stall measured in {n} of {len(item['repeats'])} repeats: "
+                     f"{item['host_stall_min_us']:.6g} to {item['host_stall_max_us']:.6g} us.")
+        rows.extend((_att("gpu", f"{item['name']} GPU compute CV", item["gpu_compute_cv_pct"], "%", src,
+                          prov="modeled", note=note),
+                     _att("host", f"{item['name']} wall RPS CV", item["wall_rps_cv_pct"], "%", src,
+                          prov="modeled", note=note)))
     return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": [],
             "flags": r["findings"]}
 

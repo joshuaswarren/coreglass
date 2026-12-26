@@ -11,5 +11,12 @@
   ],
   "swizzles": [
     {"name": "synthetic K sharding", "global_k": 1536, "tp": 16, "block_k": 256}
+  ],
+  "repeat_jitter": [
+    {"name": "synthetic serving repeats", "repeats": [
+      {"gpu_compute_us": 1007, "wall_rps": 76, "host_stall_us": 12000},
+      {"gpu_compute_us": 993, "wall_rps": 100},
+      {"gpu_compute_us": 1000, "wall_rps": 124, "host_stall_us": 0}
+    ]}
   ]
 }

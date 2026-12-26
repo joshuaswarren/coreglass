@@ -669,8 +669,8 @@ def _jitter_report(args, parser):
 
 
 def _physical_bounds_parser(sub):
-    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, classify the device roofline, "
-                                              "and flag TP swizzle padding; exit 1 on findings")
+    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
+                                              "and GPU vs wall-clock repeat jitter; exit 1 on findings")
     pb.add_argument("path", type=Path, metavar="PROFILE.json", help="a coreglass/physical-bounds/v1 profile")
     pb.add_argument("--json", action="store_true", help="print the JSON report")
     pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
