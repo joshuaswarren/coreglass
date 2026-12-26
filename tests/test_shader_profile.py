@@ -187,6 +187,38 @@ class ShaderProfile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple symbols"):
             shader_profile.disassembly(asm, apple=False)
 
+    def test_repeated_opcodes_preserve_sites_spelling_and_architecture_specific_classes(self):
+        metal = shader_profile.disassembly(
+            APPLE_ASM + "  ca: WAIT 0\n  d2: wait 0\n  da: stack_load r1, 0\n  e2: s_wait_loadcnt 0\n",
+            apple=True,
+        )
+        self.assertEqual(metal["counts"], {
+            "alu": 1, "matrix": 0, "device": 1, "flat": 0, "shared": 1, "private": 1, "wait": 3, "other": 1,
+        })
+        self.assertEqual(metal["sites"], [
+            {"pc": "0xb8", "op": "wait", "kind": "wait"},
+            {"pc": "0xca", "op": "WAIT", "kind": "wait"},
+            {"pc": "0xd2", "op": "wait", "kind": "wait"},
+            {"pc": "0xda", "op": "stack_load", "kind": "private"},
+        ])
+
+        radeon = shader_profile.disassembly(
+            AMD_ASM + "0000000000000118 <read_f4+0x18>:\n"
+            "  wait 0 // 000000000118: 00000000\n"
+            "  s_wait_loadcnt 0 // 000000000120: BFC00000\n"
+            "  v_wmma_f32_16x16x16_f16 v0, v1, v2 // 000000000124: 00000000\n"
+            "  scratch_load_b32 v0, off // 00000000012C: 00000000\n",
+            apple=False, symbol="read_f4",
+        )
+        self.assertEqual(radeon["counts"], {
+            "alu": 1, "matrix": 1, "device": 1, "flat": 0, "shared": 0, "private": 1, "wait": 2, "other": 2,
+        })
+        self.assertEqual(radeon["sites"], [
+            {"pc": "0x108", "op": "s_wait_loadcnt", "kind": "wait"},
+            {"pc": "0x120", "op": "s_wait_loadcnt", "kind": "wait"},
+            {"pc": "0x12c", "op": "scratch_load_b32", "kind": "private"},
+        ])
+
     def test_arg_names_in_metadata_do_not_break_the_symbol_check(self):
         # make_capture's AMD_META carries two .args entries with their own
         # .name lines; only the kernel-level .name may match.
