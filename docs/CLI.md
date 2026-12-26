@@ -228,7 +228,7 @@ model a GPU throughput ceiling and latency floor without a GPU
 
 ### `physical-bounds`
 
-check collective trace attribution, classify the device roofline, and flag TP swizzle padding; exit 1 on findings
+check collective trace attribution, device roofline, TP swizzle padding, and GPU vs wall-clock repeat jitter; exit 1 on findings
 
 | option | kind | default | what it does |
 |---|---|---|---|
@@ -790,6 +790,17 @@ arch-aware register-pressure lint of a compiler log (AGX_MESA_DEBUG=shaderdb, IN
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``path` (argument)` | file | `-` | stderr of the compile or the cuobjdump/ptxas resource dump |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
+### `optimizer-facts`
+
+explain optimizer refusals by kernel, pass and site, and compare compiler captures (Workbook #389)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| `--facts` | file | `-` | read a Coreglass optimizer facts capture |
+| `--baseline` | file | `-` | compare against a capture from the same producer |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 

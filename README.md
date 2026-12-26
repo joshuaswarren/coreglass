@@ -255,6 +255,23 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
+counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
+
+```sh
+metrics=gpu__time_duration.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed
+metrics=$metrics,launch__registers_per_thread,sm__warps_active.avg.pct_of_peak_sustained_active,sm__maximum_warps_per_active_cycle_pct
+metrics=$metrics,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio
+ncu --csv --page details --metrics "$metrics" -- ./benchmark > ncu.csv
+coreglass xray ncu.csv
+```
+
+SM and DRAM throughput stay separate. Add the `launch__occupancy_limit_{registers,shared_mem,warps,blocks,barriers}`
+metrics supported by the GPU to see the lowest reported cap on resident blocks. Warp-state rows show warp cycles
+spent in a state per issue-active cycle, not percentages. Use them alongside scheduler issue utilization: long scoreboard
+waits can point to exposed memory latency, but are not proof that device memory bandwidth is saturated. Each
+launch is shown separately; these replayed counters are not whole-application timings.
+
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
 and the effective cluster-cost multiplier against the H100/GB300 references, taken at the same tok/s: it is a
@@ -1450,6 +1467,40 @@ explains is suppressed as a symptom. The earliest surviving layer gives the attr
 dropped context — a `d_e^miss` of `--miss F` or more, 0.15 by default), an undeclared edge or a malformed call means
 `X` (agent and protocol do not fit), a step's or the final's own failure means `A` (the agent), and a failure or judge
 flag that no channel explains ends in `U` (abstain). Exit `1` on findings, `2` on input that cannot be read.
+
+## Why did the optimizer refuse a transformation?
+
+Capture the decision at the compiler pass, then inspect or compare the captures offline:
+
+```sh
+coreglass optimizer-facts --facts=facts.json
+coreglass optimizer-facts --facts=after.json --baseline=before.json --json --emit=diff.json
+coreglass xray diff.json
+```
+
+Inspired by [FTLC's `--facts`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed), this
+command reads **Coreglass producer captures**, not FTLC's native C/C++ facts format. Record a refusal where
+a pass makes its decision; Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
+
+```json
+{
+  "schema": "coreglass/optimizer-facts/v1",
+  "producer": "example-gpu-compiler",
+  "prov": "demo",
+  "refusals": [
+    {"kernel": "decode_qkv", "pass": "vectorization", "site": "load-k",
+     "reason": "alignment-unproven", "detail": "16-byte loads require alignment; only 4 bytes proven"}
+  ]
+}
+```
+
+`pass` names the transformation, such as `fusion`, `vectorization`, `swizzle`, or `tiling`. Use a stable
+`site` within each kernel and pass (for example, a named loop or operand), not a changing IR index. Each
+`(kernel, pass, site)` has one refusal per capture; give distinct opportunities distinct sites.
+`reason` is a short machine-readable blocker; `detail` is the compiler's explanation. Record an explicit
+empty `refusals` list when no refusals were captured. Compare the same producer's captures; a changed reason
+or detail at the same site is reported as one change. A missing refusal is **no longer reported**, not proof the
+optimization applied. A valid report exits 0 even when it contains refusals. Invalid input exits 2.
 
 ## Verify that regression tests catch the bug
 

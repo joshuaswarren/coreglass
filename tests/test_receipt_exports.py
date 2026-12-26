@@ -23,6 +23,7 @@ import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
 import test_metal_nax as tmn
 import test_mtp_audit as tma
+import test_optimizer_facts as tof
 import test_prefix_cache_probe as tpc
 import test_race_timing_tools as trt
 import test_repeatability as tre
@@ -36,6 +37,7 @@ from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, 
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
+PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
 FILES = {
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
     "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
@@ -57,8 +59,8 @@ FILES = {
     "stages.json": trt.StageRepeatTest.doc(moe=([100.0, 101.0, 99.0], [140.0, 141.0, 139.0])),
     "physical-clean.json": {"schema": physical_bounds.SCHEMA,
                             "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
-    "physical-gap.json": json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json")
-                                    .read_text(encoding="utf-8")),
+    "physical-gap.json": PHYSICAL,
+    "physical-jitter.json": {key: PHYSICAL[key] for key in ("schema", "repeat_jitter")},
     "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
@@ -80,6 +82,8 @@ FILES = {
                             "prompt_tokens": 512},
     "race.json": RACE,
     "mas.json": RECEIPTS["mas-fault"],
+    "facts.json": tof.CAPTURE,
+    "before-facts.json": tof.EMPTY,
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
     "forge.json": tfp.M2_MAX,
@@ -109,8 +113,11 @@ RUNS = (
     ("stage-repeat", {"path": "stages.json"}, 0),
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
+    ("physical-bounds", {"path": "physical-jitter.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
+    ("optimizer-facts", {"--facts": "facts.json"}, 0),
+    ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json"}, 0),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.

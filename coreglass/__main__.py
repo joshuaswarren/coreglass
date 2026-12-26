@@ -12,7 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import physical_bounds
+from . import optimizer_facts, physical_bounds
 
 
 def build(args):
@@ -669,8 +669,8 @@ def _jitter_report(args, parser):
 
 
 def _physical_bounds_parser(sub):
-    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, classify the device roofline, "
-                                              "and flag TP swizzle padding; exit 1 on findings")
+    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
+                                              "and GPU vs wall-clock repeat jitter; exit 1 on findings")
     pb.add_argument("path", type=Path, metavar="PROFILE.json", help="a coreglass/physical-bounds/v1 profile")
     pb.add_argument("--json", action="store_true", help="print the JSON report")
     pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
@@ -687,6 +687,19 @@ def _looped_moe_parser(sub):
     lm.add_argument("--json", action="store_true", help="print the JSON receipt")
     lm.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     lm.set_defaults(fn=lambda a: _emit_report(a, lm, lambda: looped_moe.inspect(a.path), looped_moe.describe))
+
+
+def _optimizer_facts_parser(sub):
+    facts = sub.add_parser("optimizer-facts", help="explain optimizer refusals by kernel, pass and site, and compare "
+                                                  "compiler captures (Workbook #389)")
+    facts.add_argument("--facts", required=True, type=Path, metavar="FACTS.json",
+                       help="read a Coreglass optimizer facts capture")
+    facts.add_argument("--baseline", type=Path, metavar="BEFORE.json",
+                       help="compare against a capture from the same producer")
+    facts.add_argument("--json", action="store_true", help="print the JSON receipt")
+    facts.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    facts.set_defaults(fn=lambda a: _emit_report(
+        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline), optimizer_facts.describe))
 
 
 def _budget_parser(sub):
@@ -1849,6 +1862,7 @@ def build_parser():
     _race_parsers(sub)
     _physical_bounds_parser(sub)
     _looped_moe_parser(sub)
+    _optimizer_facts_parser(sub)
     _budget_parser(sub)
     _compression_parsers(sub)
     _memory_parser(sub)
