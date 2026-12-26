@@ -12,6 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import physical_bounds
 
 
 def build(args):
@@ -665,6 +666,15 @@ def _jitter_report(args, parser):
         parser.error("give --cmd, or --samples")
     return jitter_race.verify(args.cmd, args.control, runs=args.runs, delay_ns=args.delay_ns, first_seed=args.seed,
                               regex=args.output_regex, timeout=args.timeout)
+
+
+def _physical_bounds_parser(sub):
+    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, classify the device roofline, "
+                                              "and flag TP swizzle padding; exit 1 on findings")
+    pb.add_argument("path", type=Path, metavar="PROFILE.json", help="a coreglass/physical-bounds/v1 profile")
+    pb.add_argument("--json", action="store_true", help="print the JSON report")
+    pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    pb.set_defaults(fn=lambda a: _emit_report(a, pb, lambda: physical_bounds.inspect(a.path), physical_bounds.describe))
 
 
 def _looped_moe_parser(sub):
@@ -1837,6 +1847,7 @@ def build_parser():
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
+    _physical_bounds_parser(sub)
     _looped_moe_parser(sub)
     _budget_parser(sub)
     _compression_parsers(sub)
