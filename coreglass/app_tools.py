@@ -94,6 +94,7 @@ RECEIPTS = {
     "locate-error": ("Error location", "coreglass locate-error --json"),
     "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
+    "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),

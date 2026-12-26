@@ -255,6 +255,23 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
+counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
+
+```sh
+metrics=gpu__time_duration.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed
+metrics=$metrics,launch__registers_per_thread,sm__warps_active.avg.pct_of_peak_sustained_active,sm__maximum_warps_per_active_cycle_pct
+metrics=$metrics,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio
+ncu --csv --page details --metrics "$metrics" -- ./benchmark > ncu.csv
+coreglass xray ncu.csv
+```
+
+SM and DRAM throughput stay separate. Add the `launch__occupancy_limit_{registers,shared_mem,warps,blocks,barriers}`
+metrics supported by the GPU to see the lowest reported cap on resident blocks. Warp-state rows show warp cycles
+spent in a state per issue-active cycle, not percentages. Use them alongside scheduler issue utilization: long scoreboard
+waits can point to exposed memory latency, but are not proof that device memory bandwidth is saturated. Each
+launch is shown separately; these replayed counters are not whole-application timings.
+
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
 and the effective cluster-cost multiplier against the H100/GB300 references, taken at the same tok/s: it is a
