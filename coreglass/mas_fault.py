@@ -239,8 +239,8 @@ def analyze(doc, miss=None, prov="measured"):
             pos, h = runs[-1]
             missing = [k for k in e["requires"] if h["context"].get(k) is None]
         else:
-            # a sender that never ran cannot hand off: the fault precedes the receiver's first step, not the run's end
-            pos = last_step.get(e["from"], first_step.get(e["to"], len(steps)))
+            # The omission is visible by the receiver's first step, even if the sender runs later.
+            pos = min(last_step.get(e["from"], len(steps)), first_step.get(e["to"], len(steps)))
             missing = list(e["requires"])
         d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
         fired = not runs or (bool(e["requires"]) and d >= floor)

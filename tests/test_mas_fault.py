@@ -58,9 +58,10 @@ class ChannelsTest(unittest.TestCase):
 
     def test_an_edge_that_never_fired_misses_everything(self):
         report = mas_fault.analyze(doc(
-            steps=[{"agent": "planner", "output": "plan"}],
+            steps=[{"agent": "planner", "output": "plan"}, {"agent": "reviewer", "output": "done"}],
             edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
         self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["primary"]["pos"], 0)
         self.assertEqual(report["edges"][0]["d_miss"], 1.0)
         self.assertIn("never fired", report["primary"]["detail"])
 
@@ -198,6 +199,27 @@ class SafeguardsTest(unittest.TestCase):
             edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
         self.assertEqual(report["attribution"], "P")
         self.assertEqual([c["kind"] for c in report["suppressed"]], ["step-failed"])
+
+    def test_a_late_sender_cannot_move_a_missing_handoff_after_its_symptoms(self):
+        for sender_started_early in (False, True):
+            with self.subTest(sender_started_early=sender_started_early):
+                prefix = [{"agent": "planner", "output": "plan"}] if sender_started_early else []
+                report = mas_fault.analyze(doc(
+                    steps=prefix + [
+                        {"agent": "coder", "ok": False,
+                         "tools": [{"name": "search", "args": {"q": "draft"}, "ok": False}]},
+                        {"agent": "reviewer", "ok": False},
+                        {"agent": "planner", "output": "cleanup"},
+                    ],
+                    edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}],
+                    tools=[{"name": "search", "required_args": ["q"]}]))
+                pos = len(prefix)
+                self.assertEqual(report["attribution"], "P")
+                self.assertEqual(report["primary"]["kind"], "missing-context")
+                self.assertEqual(report["primary"]["pos"], pos)
+                self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
+                                 [("tool-error", pos), ("step-failed", pos)])
+                self.assertEqual([c["pos"] for c in report["channels"]["Ym"]], [pos + 1])
 
     def test_the_final_is_a_symptom_of_an_earlier_fault(self):
         report = mas_fault.analyze(doc(
