@@ -97,6 +97,7 @@ RECEIPTS = {
     "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
     "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
+    "ncu-source-counters": ("Nsight Compute warp and bank hotspots", "ncu --csv --page source --print-source sass"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),

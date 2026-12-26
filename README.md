@@ -352,6 +352,22 @@ is not a bandwidth measurement. Neither target uses HBM. An increase in confirme
 a measured occupancy drop of at least 10 points alongside increased register allocation exits `1`: check
 launch geometry and shared memory before attributing the drop to registers alone. Open the emitted report
 with `coreglass xray report.json` or the X-Ray app.
+For `sm_80`, `sm_121`, or another GPU supported by the installed Nsight Compute, collect `SourceCounters`
+and export the instruction view from the saved capture:
+
+```sh
+ncu --import capture.ncu-rep --page source --print-source sass --csv > source.csv
+coreglass xray ncu.csv source.csv
+```
+
+X-Ray shows the sum over exported PCs and the top five SASS PCs **per counter and source table**.
+All-cycle warp samples and samples from cycles with no issue overlap; do not add them or interpret
+them as cycles or wall time. The sampled PC may be a waiter rather than the instruction that created
+the dependency. PTX/source lines and virtual registers are not hardware PC or bank assignments.
+The Nsight Details view keeps shared-memory load/store conflicts separate; the Source view keeps
+excess shared wavefronts and supported LDSM/STSM/LDGSTS conflict counters separate. It reports register-file
+bank conflicts only when the producer exports an explicit `register_file_bank_conflicts` count, not from
+L1TEX traffic, spills or register numbering.
 
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
@@ -467,6 +483,11 @@ coreglass xray --diff before.xml after.xml --compare   # what limits it now, and
 ```
 
 `gpudebug` prints one counter at a time, so that JSON is assembled from its per-counter statistics.
+On G18, X-Ray also exposes the difference of matching per-unit limiter and utilization counters as
+points of the unit's peak. Compiler register counts and register-pressure influence are separate from
+bank-conflict events. If the producer supplies `register_file_bank_conflicts` or
+`threadgroup_memory_bank_conflicts` with an explicit count/event unit, the reported average is shown
+in the corresponding domain. Unavailable bank counts are not inferred or substituted with zero.
 
 - A *limiter* counts the time a unit was busy or stalled, a *utilization* only the work it did. The
   difference is the stall. A high Neural Accelerator limiter with a small stall means the matrix units are
@@ -1367,6 +1388,9 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
 - `fused-pass model` gives floors from peak rates, not predictions. It does not check that the model fits. It does not model kernel launches or the shapes a
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
 - The command exits `1` when the sweep has holes or failed cells.
+
+In the app, the **Fused pass** screen has the three commands. It shows the findings first, then the ridge and the cliffs of
+each slice, with the round at each `M` folded below. The **GGUF header** screen has `inspect-gguf`.
 
 ## Solve rate within a token budget
 
