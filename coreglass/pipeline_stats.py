@@ -53,8 +53,10 @@ _SIGNS = (("amd", {"VGPRs", "SGPRs"}), ("intel", {"SENDs"}), ("agx", {"GPRs", "U
           ("nvidia", {"Number of GPRs"}), ("nvidia", {"Register Count"}))
 _NOT_COUNTERS = {"Driver pipeline hash", "Hash", "Source hash", "Max polygons"}
 
-_GGML_HEAD = re.compile(r"^ggml_vulkan: pipeline stats for (.+):$")
-_GGML_STAT = re.compile(r"^ggml_vulkan:   (\S.*?): (\S+)$")
+_GGML_HEAD_PREFIX = "ggml_vulkan: pipeline stats for "
+_GGML_STAT_PREFIX = "ggml_vulkan:   "
+_GGML_HEAD = re.compile(r"(.+):$")
+_GGML_STAT = re.compile(r"(\S.*?): (\S+)$")
 _CSV_HEAD = ["Database", "Pipeline type", "Pipeline hash", "PSO wall duration (ns)", "PSO duration (ns)",
              "Stage duration (ns)", "Executable name", "Subgroup size"]
 
@@ -74,27 +76,36 @@ def _ggml(text):
     """llama.cpp blocks as ([(pipeline, stats, None)], names of the pipelines whose lines were mixed)."""
     blocks = []
     for line in text.splitlines():
-        line = line.rstrip()
-        if head := _GGML_HEAD.match(line):
-            blocks.append((head[1], []))
-        elif blocks and (stat := _GGML_STAT.match(line)):
+        if (blocks and line.startswith(_GGML_STAT_PREFIX)
+                and (stat := _GGML_STAT.match(line.rstrip(), len(_GGML_STAT_PREFIX)))):
             blocks[-1][1].append((stat[1], stat[2]))
+        elif (line.startswith(_GGML_HEAD_PREFIX)
+              and (head := _GGML_HEAD.match(line.rstrip(), len(_GGML_HEAD_PREFIX)))):
+            blocks.append((head[1], []))
     # Every pipeline of one driver prints the same statistics once. A group of blocks is complete when each
     # statistic was printed as often as the group has pipelines; only a group of one says whose lines they are.
-    whole = {names for _, stats in blocks if len(names := frozenset(n for n, _ in stats)) == len(stats)}
+    profiles, name_sets, whole = {}, [], set()
+    for _, stats in blocks:
+        names = frozenset(n for n, _ in stats)
+        names = profiles.setdefault(names, names)
+        name_sets.append(names)
+        if len(names) == len(stats):
+            whole.add(names)
+    expected = {}
     clean, mixed, group, seen, want = [], [], [], Counter(), set()
-    for name, stats in blocks:
-        names = {n for n, _ in stats}
-        group.append((name, stats))
+    for (name, stats), names in zip(blocks, name_sets):
+        if (best := expected.get(names)) is None:
+            best = expected[names] = max((w for w in whole if names <= w), key=len, default=names)
+        if not group and best and len(stats) == len(names) == len(best):
+            clean.append((name, dict(stats), None))
+            continue
+        group.append(name)
         seen.update(n for n, _ in stats)
-        want |= max((w for w in whole if names <= w), key=len, default=names)
+        want.update(best)
         if want and all(seen[n] == len(group) for n in want):
-            if len(group) == 1:
-                clean.append((name, dict(stats), None))
-            else:
-                mixed += [n for n, _ in group]
+            mixed.extend(group)
             group, seen, want = [], Counter(), set()
-    return clean, mixed + [n for n, _ in group]
+    return clean, mixed + group
 
 
 def _fossilize(text):
@@ -107,7 +118,7 @@ def _fossilize(text):
         if len(cells) != len(header):
             bad += 1
             continue
-        executable = re.sub(r"\s*shader$", "", cells[6], flags=re.I)
+        executable = re.sub(r"\s*shader$", "", cells[6], flags=re.IGNORECASE)
         stats = {name: value for name, value in zip(header[fixed:], cells[fixed:]) if value}
         clean.append((f"{executable} {cells[2]}".strip(), stats, _value(cells[7])))
     return clean, bad
@@ -124,7 +135,7 @@ def parse(text):
         if bad:
             flags.append(f"{bad} CSV row{'s' * (bad != 1)} left out: the cells do not match the header "
                          "(a comma in the database path?)")
-    elif re.search(r"^ggml_vulkan: pipeline stats for ", text, re.M):
+    elif text.startswith(_GGML_HEAD_PREFIX) or "\n" + _GGML_HEAD_PREFIX in text:
         source = "llama.cpp"
         found, mixed = _ggml(text)
         if mixed:
@@ -136,15 +147,21 @@ def parse(text):
         return None
     rows, unmapped, unknown = [], set(), {}
     for name, stats, subgroup in found:
-        isa = next((isa for isa, sign in _SIGNS if sign <= set(stats)), None)
+        names = stats.keys()
+        isa = next((isa for isa, sign in _SIGNS if sign <= names), None)
         if isa is None:
             unknown.setdefault(", ".join(sorted(stats)[:6]) or "none", []).append(name)
             continue
         keys = KEYS[isa]
-        fields = {keys[n]: number for n, v in stats.items() if n in keys and (number := _value(v)) is not None}
+        fields = {}
+        for n, v in stats.items():
+            if (field := keys.get(n)) is None:
+                if n not in _NOT_COUNTERS:
+                    unmapped.add(n)
+            elif (number := _value(v)) is not None:
+                fields[field] = number
         if isa == "amd" and subgroup in (32, 64):
             fields["wave"] = subgroup
-        unmapped |= set(stats) - set(keys) - _NOT_COUNTERS
         rows.append({"stage": name, "isa": isa, "fields": fields, "raw": name})
     for names, pipelines in unknown.items():
         flags.append(f"{len(pipelines)} pipeline{'s' * (len(pipelines) != 1)} left out: coreglass does not know this "
