@@ -39,6 +39,7 @@ from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
 PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+VK_DECODE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "vk-decode-xray.json").read_text(encoding="utf-8"))
 KERNEL_ROOFLINE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
 RANKS = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
 FILES = {
@@ -63,6 +64,8 @@ FILES = {
     "stages.json": trt.StageRepeatTest.doc(moe=([100.0, 101.0, 99.0], [140.0, 141.0, 139.0])),
     "physical-clean.json": {"schema": physical_bounds.SCHEMA,
                             "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
+    "vk-decode-clean.json": VK_DECODE,
+    "vk-decode-anomaly.json": {**VK_DECODE, "workload": {**VK_DECODE["workload"], "active_bytes_gb": 12.0}},
     "physical-gap.json": PHYSICAL,
     "physical-jitter.json": {key: PHYSICAL[key] for key in ("schema", "repeat_jitter")},
     "mem.json": {"schema": mc.SCHEMA, "peak_bytes_per_s": 800_000_000_000, "cache": "L2",
@@ -143,6 +146,8 @@ RUNS = (
     ("kernel-roofline", {"path": "kernel-roofline.json"}, 0),
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
+    ("vk-decode-xray", {"inputs": ["vk-decode-clean.json"]}, 0),
+    ("vk-decode-xray", {"inputs": ["vk-decode-anomaly.json"]}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
     ("mem-cliff", {"path": "mem.json"}, 1),
     ("rank-timeline", {"path": "rank-clean.json"}, 0),

@@ -32,7 +32,8 @@ GROUPS = {
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
                                 "mtp-audit", "tensor-xray"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
-                            "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model", "spec-tau"),
+                            "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model", "spec-tau",
+                            "vk-decode-xray"),
     "Kernels": ("verify-ptx", "locate-error", "gate", "kernel-roofline", "dead-scan", "metal-nax", "ane-binary-point", "msl-lint",
                 "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure",
                 "optimizer-facts", "shader-profile"),
@@ -134,6 +135,7 @@ RECEIPTS = {
     "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
     "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
     "verify-sync": ("CUDA sync check", "cuda-xray verify-sync"),
+    "vk-decode-xray": ("Vulkan decode X-Ray", "coreglass vk-decode-xray --emit"),
     "vulkan-timings": ("llama.cpp Vulkan op timings", "GGML_VK_PERF_LOGGER=1"),
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
