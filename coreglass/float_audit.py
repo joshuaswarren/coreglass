@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -66,35 +67,93 @@ _TREE_CONFIG = b"mr-config-v1\x00"
 
 _COUNTS = ("zero_pos", "zero_neg", "sub_pos", "sub_neg", "sub_min",
            "normal", "high", "inf", "nan")
+_COUNT_IDX = {k: i for i, k in enumerate(_COUNTS)}
 
 
 class AuditError(Exception):
     pass
 
 
-def _classify_counts(f16, elems):
-    """Integer-only class counts over an iterable of 16-bit values."""
-    c = {k: 0 for k in _COUNTS}
-    for b in elems:
-        s = b >> 15
-        if f16:
-            e, m = (b >> 10) & 0x1F, b & 0x3FF
-        else:
-            e, m = (b >> 7) & 0xFF, b & 0x7F
-        if e == 0:
-            if m == 0:
-                c["zero_neg" if s else "zero_pos"] += 1
+# Slots are finer than the reported classes so every count is one ``bytes.count``:
+# ``high`` is a subset of ``normal`` and ``sub_min`` a signed subset of the
+# subnormals, so they get their own slots and are folded back at the end.
+_SLOT_ZERO_POS, _SLOT_ZERO_NEG, _SLOT_SUB_POS, _SLOT_SUB_NEG = 0, 1, 2, 3
+_SLOT_NORMAL, _SLOT_HIGH, _SLOT_INF, _SLOT_NAN = 4, 5, 6, 7
+_SLOT_SUB_MIN_POS, _SLOT_SUB_MIN_NEG = 8, 9
+_N_SLOTS = 10
+_CLASS_LUT = {}    # f16 -> bytes, class slot per raw 16-bit value
+_SUB_TRANS = {}    # f16 -> translate table, subnormal slot -> 1, everything else -> 0
+
+
+def _luts(f16):
+    """Precomputed per-value class and subnormal tables for one element format.
+
+    The class table maps each raw value to its slot, so one C-level ``map`` turns
+    a chunk into class bytes that ``bytes.count`` can tally and
+    ``bytes.translate`` can turn into the subnormal mask used for run lengths.
+    """
+    if f16 not in _CLASS_LUT:
+        classes = bytearray(1 << 16)
+        trans = bytearray(256)
+        for b in range(1 << 16):
+            s = b >> 15
+            if f16:
+                e, m = (b >> 10) & 0x1F, b & 0x3FF
             else:
-                c["sub_neg" if s else "sub_pos"] += 1
-                if m == 1:
-                    c["sub_min"] += 1
-        elif e == (0x1F if f16 else 0xFF):
-            c["nan" if m else "inf"] += 1
-        else:
-            c["normal"] += 1
-            if e == 30 if f16 else e >= 253:
-                c["high"] += 1
-    return c
+                e, m = (b >> 7) & 0xFF, b & 0x7F
+            if e == 0:
+                if m == 0:
+                    classes[b] = _SLOT_ZERO_NEG if s else _SLOT_ZERO_POS
+                elif m == 1:
+                    classes[b] = _SLOT_SUB_MIN_NEG if s else _SLOT_SUB_MIN_POS
+                else:
+                    classes[b] = _SLOT_SUB_NEG if s else _SLOT_SUB_POS
+                if m:
+                    trans[classes[b]] = 1
+            elif e == (0x1F if f16 else 0xFF):
+                classes[b] = _SLOT_NAN if m else _SLOT_INF
+            else:
+                classes[b] = _SLOT_HIGH if (e == 30 if f16 else e >= 253) else _SLOT_NORMAL
+        _CLASS_LUT[f16] = bytes(classes)
+        _SUB_TRANS[f16] = bytes(trans)
+    return _CLASS_LUT[f16], _SUB_TRANS[f16]
+
+
+def _class_bytes(f16, elems):
+    """One class slot per element, fetched at C level."""
+    lut, _trans = _luts(f16)
+    return bytes(map(lut.__getitem__, elems))
+
+
+def _slot_counts(f16, cb):
+    """Reported class counts folded out of the per-slot ``bytes.count`` tallies."""
+    n = [cb.count(i) for i in range(_N_SLOTS)]
+    return {"zero_pos": n[_SLOT_ZERO_POS], "zero_neg": n[_SLOT_ZERO_NEG],
+            "sub_pos": n[_SLOT_SUB_POS] + n[_SLOT_SUB_MIN_POS],
+            "sub_neg": n[_SLOT_SUB_NEG] + n[_SLOT_SUB_MIN_NEG],
+            "sub_min": n[_SLOT_SUB_MIN_POS] + n[_SLOT_SUB_MIN_NEG],
+            "normal": n[_SLOT_NORMAL] + n[_SLOT_HIGH], "high": n[_SLOT_HIGH],
+            "inf": n[_SLOT_INF], "nan": n[_SLOT_NAN]}
+
+
+def _classify_counts(f16, elems):
+    """Integer-only class counts over an iterable of 16-bit values.
+
+    Classification is a pure function of the raw value, so the counts are C-level
+    ``bytes.count`` calls over the class slots instead of a per-element ladder.
+    """
+    return _slot_counts(f16, _class_bytes(f16, elems))
+
+
+_RUN_RE = re.compile(b"\x01+")
+
+
+def _sub_runs(cb, f16):
+    """``(prefix, suffix, longest run)`` of subnormal elements in one chunk."""
+    _lut, trans = _luts(f16)
+    mask = cb.translate(trans)
+    return mask.index(0), mask[::-1].index(0), \
+        max((m.end() - m.start() for m in _RUN_RE.finditer(mask)), default=0)
 
 
 def _is_sub(f16, b):
@@ -122,7 +181,8 @@ def _row_join(a, b):
 def _audit_segment(f16, elems, counts):
     """One contiguous piece of one row: class counts + subnormal runs."""
     seg = _new_row()
-    c = _classify_counts(f16, elems)
+    cb = _class_bytes(f16, elems)
+    c = _slot_counts(f16, cb)
     for k in _COUNTS:
         counts[k] += c[k]
     seg["sub"] = c["sub_pos"] + c["sub_neg"]
@@ -134,18 +194,8 @@ def _audit_segment(f16, elems, counts):
     if seg["sub"] == seg["len"]:
         seg["pre"] = seg["suf"] = seg["run"] = seg["len"]
     elif seg["sub"]:
-        cur = 0
-        for i, b in enumerate(elems):
-            if not _is_sub(f16, b):
-                break
-            cur += 1
-        seg["pre"] = cur
-        cur = 0
-        for b in elems:
-            cur = cur + 1 if _is_sub(f16, b) else 0
-            if cur > seg["run"]:
-                seg["run"] = cur
-        seg["suf"] = cur
+        # sub < len here, so a non-subnormal exists on each side to anchor the runs
+        seg["pre"], seg["suf"], seg["run"] = _sub_runs(cb, f16)
     return seg
 
 
