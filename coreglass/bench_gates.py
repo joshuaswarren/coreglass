@@ -238,18 +238,28 @@ _CU_RESOURCE_ROW = re.compile(
 _CU_RESOURCE_FUNCTION = re.compile(r"^\s*Function\s+(\S+)\s*:\s*$", re.I)
 _CU_SECTION = re.compile(r"^\s*(?:Fatbin\b|arch\s*=|Function\s*:|ptxas\b|Resource usage:)", re.I)
 _CU_LOCAL = re.compile(r"(?<!\S)LOCAL[ \t]*:[ \t]*([^ \t]*)", re.I)
+# Substring covering sets for the resource-line regexes: every line that can
+# match the pattern carries one of these (case-folded) tokens, so a failing
+# `in` probe skips the match call. Order of checks below mirrors the old
+# elif chain: function header > section reset > resource row.
+_CU_FUNCTION_GATE = "function"
+_CU_SECTION_GATE = ("fatbin", "arch", "function", "ptxas", "resource")
+_CU_ROW_GATE = ("reg", "stack", "shared", "local", "constant",
+                "texture", "surface", "sampler")
 
 
 def cuobjdump_resource_lines(text: str):
     """Yield (line number, function scope, row text); row text is None at a header."""
     scope = None
     for line_no, line in enumerate(text.splitlines(), 1):
-        if match := _CU_RESOURCE_FUNCTION.match(line):
+        ll = line.lower()
+        if _CU_FUNCTION_GATE in ll and (match := _CU_RESOURCE_FUNCTION.match(line)):
             scope = (line_no, match[1])
             yield line_no, scope, None
-        elif _CU_SECTION.match(line):
+        elif any(g in ll for g in _CU_SECTION_GATE) and _CU_SECTION.match(line):
             scope = None
-        elif _CU_RESOURCE_ROW.match(line):
+        elif ":" in ll and any(g in ll for g in _CU_ROW_GATE) \
+                and _CU_RESOURCE_ROW.match(line):
             yield line_no, scope, line
 
 

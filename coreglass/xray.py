@@ -189,6 +189,7 @@ from coreglass import (
     locate_error,
     looped_moe,
     matmul_rate,
+    mem_cliff,
     metal_counters,
     ncu_counters,
     ncu_source,
@@ -1388,6 +1389,11 @@ def _anec_package(d, path):
 
 # `ptxas -v` / `nvcc -Xptxas=-v` stderr resource blocks (same regexes the
 # cuda-xray analyzer feeds on) and `cuobjdump --dump-sass` Function sections.
+# The old loop ran up to ten regex calls on every line; the loop below gates
+# each line on a cheap substring prefilter against the lowered line ("/*"
+# marks a SASS instruction, the only token kind whose prefix cannot carry a
+# structural token) so a multi-hundred-KLOC dump pays one match + a few `in`
+# probes per instruction instead of a battery of searches.
 _CU_COMPILING = re.compile(r"Compiling entry function\s+'([^']+)'(?:\s+for\s+'([^']+)')?",
                            re.IGNORECASE)
 _CU_PROPS = re.compile(r"Function properties for\s+(\S+)", re.IGNORECASE)
@@ -1405,13 +1411,16 @@ _CU_SASS_ARCH = re.compile(r"\barch\s*=\s*(sm_\S+)", re.IGNORECASE)
 def cuda_resources(text):
     """Key ptxas and SASS data by (name, arch) so one SM never overwrites another's flags."""
     kernels = {}
-    cur = None
-    ptxas_arch = sass_arch = None
-    for number, line in enumerate(text.splitlines(), 1):
+    cur = ptxas_arch = sass_arch = None
+
+    def structural(line, number):
+        """The original check order: arch > compiling > props > function header.
+        True when a structural token matched (counters on that line die)."""
+        nonlocal cur, ptxas_arch, sass_arch
         if a := _CU_SASS_ARCH.search(line):
             sass_arch = a.group(1)
             cur = None  # a new cubin image has not announced its function yet
-            continue
+            return True
         # Compiler and disassembler sections carry their own target. A ptxas
         # properties line (including a device helper) belongs to its active
         # compilation, not the most recent cubin or same-named function.
@@ -1422,29 +1431,35 @@ def cuda_resources(text):
             cur = (m.group(1), ptxas_arch)
         elif m := _CU_SASS_FN.match(line):
             cur = (m.group(1), sass_arch)
-        if m:
-            if cur not in kernels:
-                kernels[cur] = {"line": number, "sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
-            continue
-        if cur is None:
-            continue
-        k = kernels[cur]
-        m = _CU_REGS.search(line)
-        if m:
+        if not m:
+            return False
+        if cur not in kernels:
+            kernels[cur] = {"line": number, "sass_instrs": 0,
+                            "sass_local_ops": 0, "sass_barriers": 0}
+        return True
+
+    def counters(k, line):
+        if m := _CU_REGS.search(line):
             k["registers"] = max(k.get("registers", 0), int(m.group(1)))
-        m = _CU_BARRIERS.search(line)
-        if m:
+        if m := _CU_BARRIERS.search(line):
             k["barriers"] = max(k.get("barriers", 0), int(m.group(1)))
         for num, key in _CU_BYTES.findall(line):
             key = key.lower().replace(" ", "_")
             k[key] = max(k.get(key, 0), int(num))
         for num in _CU_CMEM.findall(line):
             k["cmem"] = max(k.get("cmem", 0), int(num))
-        m = _CU_CTIME.search(line)
-        if m:
+        if m := _CU_CTIME.search(line):
             k["compile_ms"] = float(m.group(1))
-        m = _CU_SASS_LINE.match(line)
-        if m:
+
+    for number, line in enumerate(text.splitlines(), 1):
+        ll = line.lower()
+        if "/*" in line and (m := _CU_SASS_LINE.match(line)):
+            if "arch" in ll or "compiling" in ll or "function" in ll:
+                if structural(line, number):
+                    continue  # a structural token shares the line: it wins
+            if cur is None:
+                continue
+            k = kernels[cur]
             op = m.group(1)
             k["sass_instrs"] += 1
             if op.startswith("LDL") or op.startswith("STL"):
@@ -1459,6 +1474,16 @@ def cuda_resources(text):
                 # knife anti-fabrication: an op the model does not read is
                 # recorded verbatim under evidence.unknowns, never dropped.
                 k.setdefault("unmodeled_ops", []).append(op)
+            if "used" in ll or "bytes" in ll or "compile" in ll:
+                counters(k, line)
+            continue
+        if "arch" in ll or "compiling" in ll or "function" in ll:
+            if structural(line, number):
+                continue
+        if cur is None:
+            continue
+        if "used" in ll or "bytes" in ll or "compile" in ll:
+            counters(kernels[cur], line)
     return kernels
 
 
@@ -3358,12 +3383,33 @@ def _brw_fields(rest):
 
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
-    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows."""
+    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows.
+
+    A real shaderdb dump is mostly disassembly and source listings, and the
+    parser runs last in the ingest chain so every unclaimed receipt pays the
+    scan. Instead of a Python loop over every line, two `str.find` scans jump
+    the cursor straight to the next line containing "shader" or "SHADER" —
+    the only lines any pattern can consume — so the disassembly body costs
+    two memchr passes, not a strip plus a regex battery per line."""
     rows = []
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        stripped = lines[i].strip()
+    n = len(text)
+    pos = 0
+    while True:
+        a = text.find("shader", pos)
+        b = text.find("SHADER", pos)
+        if a < 0:
+            cand = b
+        elif b < 0:
+            cand = a
+        else:
+            cand = min(a, b)
+        if cand < 0:
+            break
+        ls = text.rfind("\n", 0, cand) + 1
+        le = text.find("\n", cand)
+        if le < 0:
+            le = n
+        stripped = text[ls:le].strip()
         # RADV block: "*** SHADER STATS ***", "Name: value" stat rows, then an
         # asterisk closer. Above the open line sits an optional "<name>:" line
         # and — with RADV_DEBUG=shaders — "key: value" header lines
@@ -3371,9 +3417,12 @@ def parse_shaderdb_text(text, path):
         # through that header so it never swallows the block.
         if _RADV_OPEN.match(stripped):
             name, header = "", {}
-            j = i - 1
-            while j >= 0 and i - j <= 6:
-                prev = lines[j].strip()
+            pe = ls - 1
+            for _ in range(6):
+                if pe <= 0:
+                    break
+                ps = text.rfind("\n", 0, pe) + 1
+                prev = text[ps:pe].strip()
                 nm = _RADV_NAME.match(prev)
                 fm = _RADV_FIELD.match(prev)
                 if nm:
@@ -3382,17 +3431,25 @@ def parse_shaderdb_text(text, path):
                     header[fm.group(1).strip().lower()] = fm.group(2)
                 else:
                     break
-                j -= 1
+                pe = ps - 1
             fields = {}
-            j = i + 1
-            while j < len(lines) and not _RADV_CLOSE.match(lines[j].strip()):
-                fm = _RADV_FIELD.match(lines[j].strip())
+            pos = le + 1
+            closed = False
+            while pos < n:
+                be = text.find("\n", pos)
+                if be < 0:
+                    be = n
+                if _RADV_CLOSE.match(text[pos:be].strip()):
+                    pos = be + 1
+                    closed = True
+                    break
+                fm = _RADV_FIELD.match(text[pos:be].strip())
                 if fm and fm.group(1) in _RADV_KEY:
                     try:
                         fields[_RADV_KEY[fm.group(1)]] = int(fm.group(2).replace(",", ""))
                     except ValueError:
                         pass
-                j += 1
+                pos = be + 1
             if fields:
                 if "valu" in fields or "salu" in fields:
                     fields["alu"] = fields.get("valu", 0) + fields.get("salu", 0)
@@ -3408,9 +3465,12 @@ def parse_shaderdb_text(text, path):
                     if header.get(hk):
                         row[hk] = header[hk]
                 rows.append(row)
-            i = j + 1
+            if not closed:
+                pos = n
             continue
-        i += 1
+        pos = le + 1
+        if "shader:" not in stripped:
+            continue  # both row regexes need the literal "shader:" marker
         named = _SHADER_NAME.match(stripped)
         m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
@@ -5294,6 +5354,22 @@ def _physical_bounds_report(d, path):
             "flags": r["findings"]}
 
 
+def _mem_cliff_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = mem_cliff.analyze({**d, "schema": mem_cliff.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["rows"]:
+        note = f"{item['status']}; {r['cache']} hit {item['hit_rate']:.2%} ({item['hit_rate_prov']}). {item['note']}"
+        rows.append(_att("gpu", f"{item['name']} DRAM saturation", item["saturation"], "x", src,
+                         prov="modeled", note=note))
+    if r["cache_capacity_est_bytes"] is not None:
+        rows.append(_att("gpu", "effective cache capacity", r["cache_capacity_est_bytes"], "B", src,
+                         prov="modeled", note="largest swept working set that still hit"))
+    return {"tool": "coreglass", "kind": "mem-cliff", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _rank_timeline_report(d, path):
     # The emitted report retains the trace. Recompute rather than trust saved splits or findings.
     r = rank_timeline.analyze({**d, "schema": rank_timeline.SCHEMA})
@@ -5732,6 +5808,8 @@ def _detect_json(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema in (mem_cliff.SCHEMA, mem_cliff.REPORT_SCHEMA):
+        return "mem-cliff"
     if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
         return "rank-timeline"
     if schema == roofline.SCHEMA:
@@ -5880,6 +5958,7 @@ def _parse(path):
                       "looped-moe": _looped_moe,
                       "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
+                      "mem-cliff": _mem_cliff_report,
                       "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,

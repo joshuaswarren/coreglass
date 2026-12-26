@@ -33,7 +33,7 @@ from test_model_stats import make_gguf
 from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
 
 from coreglass import __main__ as cli
-from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, requant_audit
+from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, physical_bounds, requant_audit
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
@@ -64,6 +64,11 @@ FILES = {
                             "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
     "physical-gap.json": PHYSICAL,
     "physical-jitter.json": {key: PHYSICAL[key] for key in ("schema", "repeat_jitter")},
+    "mem.json": {"schema": mc.SCHEMA, "peak_bytes_per_s": 800_000_000_000, "cache": "L2",
+                 "rows": [{"name": "fit", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 100_000,
+                           "working_bytes": 1_000_000},
+                          {"name": "spill", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 950_000,
+                           "working_bytes": 64_000_000}]},
     "rank-clean.json": {"schema": "coreglass/rank-trace/v1", "link_bytes_per_s": 15e9,
                         "ranks": [{"rank": 0, "spans": [{"kind": "compute", "start_us": 0, "end_us": 100},
                                                        {"kind": "collective", "name": "ar", "payload_bytes": 1000000,
@@ -137,6 +142,7 @@ RUNS = (
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
+    ("mem-cliff", {"path": "mem.json"}, 1),
     ("rank-timeline", {"path": "rank-clean.json"}, 0),
     ("rank-timeline", {"path": "rank-gap.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),

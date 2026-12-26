@@ -14,6 +14,7 @@ import json
 import math
 import statistics
 import sys
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 CONTRACT = "coreglass/gpu-block/v1"
@@ -114,6 +115,7 @@ def _gpus(sample):
 class GpuBlock:
     def __init__(self, capture):
         self.samples, self.gpus = [], {}
+        series = {}
         lines = Path(capture).read_text(encoding="utf-8").splitlines(keepends=True)
         for number, line in enumerate(lines, 1):
             if not line.strip():
@@ -131,16 +133,42 @@ class GpuBlock:
             for gpu, (driver, name, readings) in gpus.items():
                 known = self.gpus.setdefault(gpu, {"id": gpu, "driver": driver, "name": name, "readings": set()})
                 known["readings"] |= set(readings)
+                times, reads = series.setdefault(gpu, ([], []))
+                times.append(row["t"])
+                reads.append(readings)
         if not self.samples:
             raise ValueError(f"{capture}: no samples; expected a capture from coreglass run or live")
+        # gpu -> (times, readings, ordered): the per-gpu event timeline in file order, indexed for
+        # window bisects. A capture is append-ordered by t; a file stitched out of order answers the
+        # same questions by scanning its rows, identical to the pre-index path.
+        self.series = {gpu: (times, reads, all(b >= a for a, b in zip(times, times[1:])))
+                       for gpu, (times, reads) in series.items()}
 
     def _of(self, gpu, start=-math.inf, end=math.inf):
-        if gpu not in self.gpus:
+        if gpu not in self.series:
             raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
-        rows = [(t, gpus[gpu]) for t, gpus in self.samples if start <= t <= end and gpu in gpus]
+        times, reads, ordered = self.series[gpu]
+        if ordered:
+            lo, hi = bisect_left(times, start), bisect_right(times, end)
+            if hi <= lo:
+                raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
+            return list(zip(times[lo:hi], reads[lo:hi]))
+        rows = [(t, r) for t, r in zip(times, reads) if start <= t <= end]
         if not rows:
             raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
         return rows
+
+    def _at(self, gpu, t):
+        """gpu.sample's answer: the last (t, readings) at or before ``t``."""
+        if gpu not in self.series:
+            raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
+        times, reads, ordered = self.series[gpu]
+        if ordered:
+            i = bisect_right(times, t) - 1
+            if i < 0:
+                raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
+            return times[i], reads[i]
+        return self._of(gpu, end=t)[-1]  # file order names the last arrival, not the largest t
 
     def _call(self, method, args):
         if method == "block.inspect":
@@ -150,7 +178,7 @@ class GpuBlock:
             return {"gpus": [{**g, "readings": [k for k in UNITS if k in g["readings"]]} for g in self.gpus.values()]}
         gpu = args["gpu"]
         if method == "gpu.sample":
-            t, readings = self._of(gpu, end=args.get("t", math.inf))[-1]
+            t, readings = self._at(gpu, args.get("t", math.inf))
             return {"gpu": gpu, "t": t, "readings": {
                 k: {"value": readings[k], "unit": unit, "prov": "measured"} if k in readings else
                 {"value": None, "unit": unit, "prov": None, "note": "not captured"} for k, unit in UNITS.items()}}

@@ -12,6 +12,7 @@ measures while it runs. A counter a receipt does not carry stays absent, never z
 """
 
 import math
+from collections import deque
 
 # counter -> (label, unit, the direction that is worse: 1 up, -1 down, 0 neither).
 # Size and memory-layout counters are reported but not judged: unrolling a loop adds
@@ -104,12 +105,22 @@ def _pair(before, after, name):
     for key, (b, a) in groups.items():
         how = "name" if len(b) == len(a) == 1 else "order"
         if key is not None and how == "order":
-            for k in list(b):
-                same = next((x for x in a if x["counters"] == k["counters"]), None)
-                if same is not None:
-                    pairs.append((k, same, how))
-                    b.remove(k)
-                    a.remove(same)
+            # Equal-counters matches first: bucket the after side so each
+            # before kernel does one dict lookup, not a scan — name-colliding
+            # template instantiations make the linear version quadratic.
+            buckets = {}
+            for i, x in enumerate(a):
+                buckets.setdefault(tuple(sorted(x["counters"].items())), deque()).append(i)
+            used_b, used_a = set(), set()
+            for j, k in enumerate(b):
+                bucket = buckets.get(tuple(sorted(k["counters"].items())))
+                if bucket:
+                    i = bucket.popleft()
+                    pairs.append((k, a[i], how))
+                    used_b.add(j)
+                    used_a.add(i)
+            b = [k for j, k in enumerate(b) if j not in used_b]
+            a = [x for i, x in enumerate(a) if i not in used_a]
         if key is not None and len(b) == len(a):
             pairs += [(x, y, how) for x, y in zip(b, a)]
         else:
