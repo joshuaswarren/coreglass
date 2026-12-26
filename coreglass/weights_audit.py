@@ -267,6 +267,14 @@ def _bf16_view(raw, hidden):
     return memoryview(fbuf).cast("f")
 
 
+def _bf16_values(raw, hidden):
+    """Portable bf16 expansion for big-endian hosts, where the memoryview
+    fast path would read the little-endian bytes in the wrong order."""
+    words = struct.unpack(f"<{hidden}H", raw)
+    return tuple(struct.unpack("<f", struct.pack("<I", w << 16))[0]
+                 for w in words)
+
+
 def _row_stream(fh, data_start, meta):
     """Yield every row of a 2-D tensor as a sequence of floats.
 
@@ -288,7 +296,7 @@ def _row_stream(fh, data_start, meta):
         return
     begin = data_start + meta["offsets"][0]
     native = sys.byteorder == "little" and dtype in ("F32", "F64")
-    bf16 = dtype == "BF16" and sys.byteorder == "little"
+    bf16 = dtype == "BF16"
     per = max(1, _ROW_BLOCK // row_bytes)
     fmt = f"<{hidden}{code}"
     for base in range(0, vocab, per):
@@ -305,7 +313,12 @@ def _row_stream(fh, data_start, meta):
         else:
             for i in range(n):
                 raw = buf[i * row_bytes:(i + 1) * row_bytes]
-                yield _bf16_view(raw, hidden) if bf16 else struct.unpack(fmt, raw)
+                if bf16:
+                    yield (_bf16_view(raw, hidden)
+                           if sys.byteorder == "little"
+                           else _bf16_values(raw, hidden))
+                else:
+                    yield struct.unpack(fmt, raw)
 
 
 def _find_tensors(root):
