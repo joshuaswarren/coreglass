@@ -108,6 +108,21 @@ class ParityTest(unittest.TestCase):
         names = {a["name"] for a in r["attribution"]}
         self.assertIn("gpu.pass outside dispatches", names)
 
+    def test_overlapping_passes_split_against_dispatches_only(self):
+        # The first pass extends the dispatch's merged interval in place.
+        # Its uncovered time must not trim the next pass's overlapping span.
+        spans = [
+            ("gpu.0", "k.a", 1_000_000, 2_000_000),
+            ("gpu.0", "gpu.pass", 2_000_000, 5_000_000),
+            ("gpu.0", "gpu.pass", 5_000_000, 4_000_000),
+        ]
+        report = _parity(self, spans)
+        self.assertEqual(report["timeline"][0]["spans"], 3)
+        self.assertEqual(report["timeline"][0]["busy_ms"], 8.0)
+        names = {a["name"] for a in report["attribution"]}
+        self.assertIn("gpu.pass", names)
+        self.assertIn("gpu.pass outside dispatches", names)
+
     def test_out_of_order_spans(self):
         spans = _corpus(seed=3, n=300)
         rng = random.Random(9)

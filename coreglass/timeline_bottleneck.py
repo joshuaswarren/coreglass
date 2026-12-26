@@ -441,8 +441,10 @@ class StreamingBottleneck:
                     t = tracks.get(track)
                     base = t["ivm"] if t is not None else []
                     extras = self._covx.get(track)
+                    # Settling passes extends the live union, including its
+                    # inner endpoints. Split every pass against dispatches only.
                     iv = (_merged([tuple(x) for x in base] + list(extras))
-                          if extras else base)
+                          if extras else [pair.copy() for pair in base])
                     covered[track] = iv
                 free = _outside(start, start + dur, iv)
                 pieces = free if free != [(start, start + dur)] else None
