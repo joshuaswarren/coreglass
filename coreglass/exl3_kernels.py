@@ -129,8 +129,12 @@ def gemv(dispatches):
             calls = [[at, *range(at + 1, min(at + 2, len(dispatches)))] for (at,) in calls]
             left += sum(dispatches[c[0]].ns for c in calls if dispatches[c[-1]].kernel != SPLIT_REDUCE)
             calls = [c for c in calls if dispatches[c[-1]].kernel == SPLIT_REDUCE]
-        timed = [c for c in calls if min(dispatches[at].ns for at in c) > 0]
-        left += sum(dispatches[at].ns for c in calls if c not in timed for at in c)
+        # Split once: looking up each call in the timed list was quadratic
+        # when a long profile repeatedly read the same trellis.
+        timed, untimed = [], []
+        for call in calls:
+            (timed if min(dispatches[at].ns for at in call) > 0 else untimed).append(call)
+        left += sum(dispatches[at].ns for c in untimed for at in c)
         count = (len(timed), len(timed)) if way != "K-slabs" else _chains(timed, dispatches) if timed else None
         ns = sum(dispatches[at].ns for c in timed for at in c)
         if not timed or count is None:
