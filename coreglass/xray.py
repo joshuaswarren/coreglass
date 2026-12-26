@@ -170,7 +170,9 @@ are `measured`.
 
 import bisect
 import contextlib
+import hashlib
 import json
+import os
 import math
 import re
 import statistics
@@ -6208,9 +6210,20 @@ def summarize(report, top=10):
 DIFF_SCHEMA = "coreglass/xray-diff/v1"
 
 
-def load_report(path):
+CACHE_SCHEMA = "coreglass/xray-report-cache/v1"
+
+
+def load_report(path, *, cache_dir=None):
     """One receipt, or a previously written xray-report/v2 JSON, -> a report
-    dict; anything else goes through the normal ingest path."""
+    dict; anything else goes through the normal ingest path.
+
+    `cache_dir` opts into the parse cache: the receipt's bytes are hashed
+    (blake2b-128), and a cache file holding a report whose `sources` prove it
+    was built from exactly these bytes is returned instead of re-running the
+    ingest chain. The first caller parses; everyone after pays one hash. The
+    cache file is written atomically, a corrupt or foreign file is ignored
+    (the parse simply reruns), and `xray_receipts` never lists it because it
+    lives in its own directory."""
     p = Path(path)
     try:
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
@@ -6221,7 +6234,35 @@ def load_report(path):
             raise SystemExit(f"{p}: a saved xray report without its attribution rows "
                              f"(`coreglass xray --validate {p}` checks it)")
         return d
-    return ingest([p])
+    if cache_dir is None:
+        return ingest([p])
+    return _cached_load(p, Path(cache_dir))
+
+
+def _cached_load(p, cache_dir):
+    key = hashlib.blake2b(p.read_bytes(), digest_size=16).hexdigest()
+    cache_path = cache_dir / f"{key}.json"
+    hit = None
+    try:
+        hit = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        hit = None
+    if isinstance(hit, dict) and hit.get("schema") == CACHE_SCHEMA \
+            and hit.get("receipt_sha256") == key:
+        report = hit.get("report")
+        if isinstance(report, dict) and report.get("schema") == REPORT_SCHEMA \
+                and isinstance(report.get("attribution"), list):
+            return report
+    report = ingest([p])
+    payload = {"schema": CACHE_SCHEMA, "receipt_sha256": key, "report": report}
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(f".tmp-{os.getpid()}")
+        tmp.write_text(json.dumps(payload))
+        tmp.replace(cache_path)  # atomic: a reader sees either nothing or a whole cache file
+    except OSError:
+        pass  # a full disk or a read-only dir never breaks the report itself
+    return report
 
 
 @contextlib.contextmanager
