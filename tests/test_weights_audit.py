@@ -117,6 +117,105 @@ class SafetensorsIndex(unittest.TestCase):
                 self.assertAlmostEqual(got, want, places=2)
 
 
+class RowStream(unittest.TestCase):
+    """`_row_stream` / `_row_stats` / `_row_cosines` vs the per-row path."""
+
+    def _ref_stats(self, path, meta, data_start):
+        norms = []
+        with open(path, "rb") as fh:
+            for i in range(meta["shape"][0]):
+                row = wa._row_values(fh, data_start, meta, i)
+                norms.append(math.sqrt(sum(v * v for v in row)))
+        return norms
+
+    def _ref_cosines(self, a, b):
+        (pa, _na, ma, sa), (pb, _nb, mb, sb) = a, b
+        out = []
+        with open(pa, "rb") as fa, open(pb, "rb") as fb:
+            for i in range(ma["shape"][0]):
+                ra = wa._row_values(fa, sa, ma, i)
+                rb = wa._row_values(fb, sb, mb, i)
+                dot = sum(x * y for x, y in zip(ra, rb))
+                na_ = math.sqrt(sum(x * x for x in ra))
+                nb_ = math.sqrt(sum(y * y for y in rb))
+                out.append(dot / (na_ * nb_) if na_ > 0 and nb_ > 0 else None)
+        return out
+
+    def test_stream_matches_row_values(self):
+        # vocab spans several _ROW_BLOCK chunks when the block size is shrunk
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            rows = _alt_rows(24, 7)
+            _write_safetensors(p, {"t": ("F32", [24, 7], _flat(rows))})
+            index, _, ds = wa.safetensors_index(p)
+            meta = index["t"]
+            old = wa._ROW_BLOCK
+            wa._ROW_BLOCK = 3 * 7 * 4 + 1  # not row-aligned: forces small reads
+            try:
+                with open(p, "rb") as fh:
+                    got = list(wa._row_stream(fh, ds, meta))
+            finally:
+                wa._ROW_BLOCK = old
+            self.assertEqual(len(got), 24)
+            for i, row in enumerate(got):
+                for got_v, want_v in zip(row, rows[i]):
+                    self.assertAlmostEqual(got_v, want_v)
+
+    def test_stats_match_per_row_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            for dtype, places in (("F32", 12), ("F16", 3), ("BF16", 2),
+                                  ("F64", 12)):
+                rows = _alt_rows(17, 9)
+                _write_safetensors(p, {"t": (dtype, [17, 9], _flat(rows))})
+                index, _, ds = wa.safetensors_index(p)
+                meta = index["t"]
+                got = wa._row_stats(p, "t", meta, ds)
+                want = self._ref_stats(p, meta, ds)
+                for g, w in zip(got, want):
+                    self.assertAlmostEqual(g, w, places=places)
+
+    def test_cosines_match_per_row_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pa, pb = Path(tmp) / "a.safetensors", Path(tmp) / "b.safetensors"
+            embed, lm = _uniform_rows(20, 8), _alt_rows(20, 8, base=0.07)
+            lm[3] = list(embed[3])  # identical direction: cos = 1.0
+            _write_safetensors(pa, {"e": ("F32", [20, 8], _flat(embed))})
+            _write_safetensors(pb, {"u": ("F32", [20, 8], _flat(lm))})
+            ia, _, sa = wa.safetensors_index(pa)
+            ib, _, sb = wa.safetensors_index(pb)
+            a, b = (pa, "e", ia["e"], sa), (pb, "u", ib["u"], sb)
+            want = self._ref_cosines(a, b)
+            standalone = wa._row_cosines(a, b)
+            norms_a = wa._row_stats(pa, "e", ia["e"], sa)
+            norms_b = wa._row_stats(pb, "u", ib["u"], sb)
+            reused = wa._row_cosines(a, b, norms_a, norms_b)
+            for g1, g2, w in zip(standalone, reused, want):
+                self.assertAlmostEqual(g1, w, places=12)
+                self.assertAlmostEqual(g2, w, places=12)
+            self.assertAlmostEqual(standalone[3], 1.0, places=12)
+
+    def test_stream_short_read_is_audit_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            _write_safetensors(p, {"t": ("F32", [10, 8], [0.5] * 80)})
+            p.write_bytes(p.read_bytes()[:-9])  # truncate the payload
+            index, _, ds = wa.safetensors_index(p)
+            with open(p, "rb") as fh:
+                with self.assertRaises(wa.AuditError):
+                    list(wa._row_stream(fh, ds, index["t"]))
+
+    def test_stream_rejects_unsupported_dtype(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            _write_safetensors(p, {"t": ("F32", [2, 2], [1.0] * 4)})
+            index, _, ds = wa.safetensors_index(p)
+            meta = dict(index["t"], dtype="F8_E4M3")
+            with open(p, "rb") as fh:
+                with self.assertRaises(wa.AuditError):
+                    list(wa._row_stream(fh, ds, meta))
+
+
 class Provenance(unittest.TestCase):
     def test_scan_hashes_and_ignores(self):
         with tempfile.TemporaryDirectory() as tmp:
