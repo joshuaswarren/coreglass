@@ -186,6 +186,7 @@ from coreglass import (
     looped_moe,
     matmul_rate,
     metal_counters,
+    physical_bounds,
     pipeline_stats,
     roofline,
     tco,
@@ -5172,6 +5173,24 @@ def _looped_moe(d, path):
             "attribution": attribution, "headroom": [], "flags": flags}
 
 
+def _physical_bounds_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["collectives"]:
+        rows.append(_att("host", f"{item['name']} trace / byte floor", item["trace_over_floor"], "x", src,
+                         prov="modeled", note=item["note"]))
+    for item in r["rooflines"]:
+        rows.append(_att("gpu", f"{item['name']} arithmetic intensity", item["intensity_flops_per_byte"], "FLOP/B", src,
+                         prov="modeled", note=f"{item['regime']}; device ridge {item['ridge_flops_per_byte']:.6g} FLOP/B"))
+    for item in r["swizzles"]:
+        rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
+                         note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
+    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5548,6 +5567,8 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
+    if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
+        return "physical-bounds"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
@@ -5683,6 +5704,7 @@ def _parse(path):
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
+                      "physical-bounds": _physical_bounds_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,

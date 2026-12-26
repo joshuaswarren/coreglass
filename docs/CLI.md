@@ -226,6 +226,16 @@ model a GPU throughput ceiling and latency floor without a GPU
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `physical-bounds`
+
+check collective trace attribution, classify the device roofline, and flag TP swizzle padding; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `agx-stats`
 
 registers, scratch and spills of every AGX shader in a compiler log (AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings

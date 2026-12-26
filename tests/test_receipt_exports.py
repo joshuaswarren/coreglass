@@ -32,7 +32,7 @@ from test_model_stats import make_gguf
 from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
 
 from coreglass import __main__ as cli
-from coreglass import ane_binary_point, app_tools, fused_pass, requant_audit
+from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, requant_audit
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
@@ -55,6 +55,10 @@ FILES = {
     "alone.json": trt.DivergeTest.KERNEL,
     "decode.json": trt.series(45.0, 0.0, 0.05),
     "stages.json": trt.StageRepeatTest.doc(moe=([100.0, 101.0, 99.0], [140.0, 141.0, 139.0])),
+    "physical-clean.json": {"schema": physical_bounds.SCHEMA,
+                            "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
+    "physical-gap.json": json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json")
+                                    .read_text(encoding="utf-8")),
     "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
@@ -103,6 +107,8 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
+    ("physical-bounds", {"path": "physical-clean.json"}, 0),
+    ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
