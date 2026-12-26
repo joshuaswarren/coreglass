@@ -609,9 +609,10 @@ its numbers, never taken from the receipt's own flags.
 
 ## Remote weight inspection
 
-`coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
-It reads only the header with HTTP byte ranges and refuses a server that returns the whole file. Add `--against REV`
-to compare tensor names, shapes, dtypes, and metadata across revisions; this does not establish weight equality.
+`coreglass tensor-xray` inventories tensors in Hugging Face Safetensors and little-endian GGUF v2/v3 files.
+Pass a `.safetensors.index.json` file to compare a checkpoint or LoRA adapter across all its shards.
+Coreglass reads headers with HTTP byte ranges and refuses a server that returns the whole weight file.
+Add `--against REV` to compare tensor names, shapes, dtypes, and metadata across revisions.
 `HF_TOKEN` can authenticate the initial Hugging Face request, and air-gapped mode blocks the command.
 
 ```sh
@@ -622,7 +623,8 @@ Install the `tensor-xray` extra (`pip install -e '.[tensor-xray]'` from this che
 `--tensor NAME --sample-values N` reads a bounded prefix from that tensor, not the checkpoint. For a diff, the shapes
 must match; `--against-file` and `--against-tensor` can name the matching tensor in another file. Sampling supports
 Safetensors F64/F32/F16/BF16, integer and bool dtypes, and GGUF F64/F32/F16/BF16, integer, Q4_0, Q4_K and Q8_0 tensors.
-It compares stored order without remapping layouts and cannot detect changes beyond the sampled prefix.
+It compares stored order and cannot detect changes beyond the sampled prefix. For LoRA, select a stored factor
+such as `proj.lora_A.weight`; the command does not reconstruct the merged update.
 
 ## Eval receipts
 

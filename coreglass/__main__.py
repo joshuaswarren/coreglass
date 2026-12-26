@@ -790,7 +790,7 @@ def _tensor_xray_parser(sub):
 
     tx = sub.add_parser("tensor-xray", help="inspect Hugging Face weight headers and compare small tensor prefixes")
     tx.add_argument("repo", metavar="OWNER/REPO", help="Hugging Face model repository")
-    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors or .gguf file (one shard)")
+    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors, .safetensors.index.json or .gguf file")
     tx.add_argument("--revision", default="main", help="source revision (default: %(default)s); pin a commit for repeatability")
     tx.add_argument("--against", metavar="REV", help="compare with this revision")
     tx.add_argument("--against-repo", metavar="OWNER/REPO", help="with --against, use a different repo")
