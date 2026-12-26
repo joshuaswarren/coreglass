@@ -810,11 +810,12 @@ def _axis_shaders(shaders, top):
         return {"status": "not-captured", "prov": "measured",
                 "note": "no shaderdb, pipeline-stats, or HK_FRAME_ANATOMY shader records supplied"}
 
-    spilling = [s for s in shaders if (s.get("spills") or 0) > 0 or (s.get("scratch_bytes") or 0) > 0]
+    spilling = [s for s in shaders if (s.get("spills") or 0) > 0]
+    scratch_only = [s for s in shaders if (s.get("spills") or 0) == 0 and (s.get("scratch_bytes") or 0) > 0]
     with_occ = [s for s in shaders if s.get("occupancy")]
     low_occ = [s for s in with_occ if s["occupancy"]["pct"] < AGX_OCC_LOW_PCT]
     reduced_occ = [s for s in with_occ if s["occupancy"]["pct"] < AGX_OCC_REDUCED_PCT]
-    cliffs = [s for s in with_occ if s["occupancy"].get("regs_to_cut_next")]
+    cliffs = [s for s in with_occ if s["isa"] == "agx" and s["occupancy"].get("regs_to_cut_next")]
     cliffs.sort(key=lambda s: (s["occupancy"]["pct"], s["occupancy"]["regs_to_cut_next"], -(s["registers"] or 0)))
 
     loop_cf = [s for s in shaders if ((s.get("agx3") or {}).get("loop_cf_drains") or 0) > 0]
@@ -836,6 +837,8 @@ def _axis_shaders(shaders, top):
 
     if spilling:
         status = "spill-bound"
+    elif scratch_only:
+        status = "scratch-bound"
     elif loop_cf or high_carriers:
         status = "agx3-stall-bound"
     elif low_occ:
@@ -863,6 +866,7 @@ def _axis_shaders(shaders, top):
         "shader_count": len(shaders),
         "isas": sorted({s["isa"] for s in shaders}),
         "spilling_shaders": len(spilling),
+        "scratch_only_shaders": len(scratch_only),
         "total_spill_ops": total_spills if spill_known else None,
         "max_scratch_bytes": max_scratch,
         "max_registers": max_regs_s["registers"] if max_regs_s else None,
@@ -885,7 +889,36 @@ def _axis_shaders(shaders, top):
     }
 
 
-def _synthesize_bottlenecks(axes, physical, top_kernels):
+def _spill_lever(isa):
+    if isa == "agx":
+        return ("Eliminate register spills before micro-tuning: reduce accumulator tile live range or "
+                "unroll factor so peak 16-bit GPRs stay <= 256 (or <= 160 for AGX3 640-thread tier).")
+    if isa == "amd":
+        return ("Eliminate VGPR/SGPR spills before micro-tuning: trim live accumulator/vector register "
+                "ranges or lower unroll depth so register demand fits within the wave register budget.")
+    if isa == "intel":
+        return ("Eliminate GRF spills before micro-tuning: reduce register live ranges or lower SIMD "
+                "width / unroll factor so registers stay within the Xe GRF budget.")
+    return ("Eliminate register spills before micro-tuning: reduce accumulator tile live range or "
+            "unroll factor to fit within the hardware register file.")
+
+
+def _occupancy_lever(isa):
+    if isa == "agx":
+        return ("Trim live register pressure across the AGX occupancy step boundary (104/112/128/136/144/160/"
+                "184/208/232/256 halves) when memory-latency-bound; note matrix/NAX kernels can run well at low "
+                "occupancy if NAX utilization is high.")
+    if isa == "amd":
+        return ("Trim live VGPR/SGPR usage or LDS per workgroup to raise subgroups/SIMD occupancy "
+                "when memory-latency-bound.")
+    if isa == "intel":
+        return ("Trim live GRF usage or SLM per workgroup (or adjust SIMD width) to lift Xe thread "
+                "occupancy when memory-latency-bound.")
+    return ("Trim live register or shared-memory usage per workgroup to increase concurrent "
+            "wave/thread residency when memory-latency-bound.")
+
+
+def _synthesize_bottlenecks(axes, physical, top_kernels, shaders=()):
     """Turn the 5 physical/compiler axes into ranked bottlenecks, findings, and tuning levers."""
     bottlenecks, findings = [], []
     dev_name = physical["name"] if physical else "target GPU"
@@ -900,27 +933,39 @@ def _synthesize_bottlenecks(axes, physical, top_kernels):
         if is_finding:
             findings.append({"axis": axis, "kind": kind, "severity": severity, "detail": detail})
 
-    # 1. Shader spills / scratch (always a critical compiler bottleneck on AGX/Vulkan)
+    # 1. Shader spills / scratch (use the full unfiltered shader list so top-N slicing never drops or undercounts)
     sh = axes["shader_compiler"]
     if sh["status"] != "not-captured":
-        if sh["spilling_shaders"]:
-            top_sp = sh["top_shaders"][0]
+        all_shaders = list(shaders) if shaders else list(sh.get("top_shaders") or [])
+        spilling = [s for s in all_shaders if (s.get("spills") or 0) > 0]
+        if spilling:
+            top_sp = max(spilling, key=lambda s: (s.get("spills") or 0, s.get("scratch_bytes") or 0,
+                                                  s.get("registers") or 0))
             add("shader_compiler", "shader-spill", "critical", None, "measured",
-                (f"{sh['spilling_shaders']} of {sh['shader_count']} shader(s) spill to memory/scratch "
+                (f"{len(spilling)} of {sh['shader_count']} shader(s) spill to memory/scratch "
                  f"(worst: {top_sp['name']} with {top_sp['spills']} spill/fill ops, "
                  f"{top_sp.get('scratch_bytes') or 0} B scratch/thread, {top_sp['registers']} regs)"),
-                ("Eliminate register spills before micro-tuning: reduce accumulator tile live range or "
-                 "unroll factor so peak 16-bit GPRs stay <= 256 (or <= 160 for AGX3 640-thread tier)."))
+                _spill_lever(top_sp.get("isa")))
+        scratch_only = [s for s in all_shaders if (s.get("spills") or 0) == 0 and (s.get("scratch_bytes") or 0) > 0]
+        if scratch_only:
+            top_sc = max(scratch_only, key=lambda s: (s.get("scratch_bytes") or 0, s.get("registers") or 0))
+            add("shader_compiler", "shader-scratch", "high", None, "measured",
+                (f"{len(scratch_only)} of {sh['shader_count']} shader(s) allocate private scratch memory "
+                 f"without register spills (worst: {top_sc['name']} with {top_sc['scratch_bytes']} B "
+                 f"scratch/thread, {top_sc['registers']} regs)"),
+                ("Promote small thread-private arrays to registers or threadgroup/shared memory "
+                 "(or eliminate dynamic private-array indexing) to remove per-thread scratch traffic."))
         agx3 = sh.get("agx3_totals") or {}
-        if agx3.get("loop_cf_drains"):
-            drainers = [s for s in sh["top_shaders"] if ((s.get("agx3") or {}).get("loop_cf_drains") or 0) > 0]
+        drainers = [s for s in all_shaders if ((s.get("agx3") or {}).get("loop_cf_drains") or 0) > 0]
+        if drainers:
             worst_d = max(drainers, key=lambda s: s["agx3"]["loop_cf_drains"])
+            total_drains = agx3.get("loop_cf_drains") or sum(s["agx3"]["loop_cf_drains"] for s in drainers)
             add("shader_compiler", "agx3-loop-cf-drain", "high", None, "measured",
-                (f"{agx3['loop_cf_drains']} AGX3 loop control-flow drain(s) across {len(drainers)} shader(s) "
+                (f"{total_drains} AGX3 loop control-flow drain(s) across {len(drainers)} shader(s) "
                  f"(worst: {worst_d['name']} with {worst_d['agx3']['loop_cf_drains']} loop CF drains)"),
                 ("Eliminate data-independent async drains inside inner loops (hoist uniform predicates, "
                  "unroll/software-pipeline async device/NAX loads across loop iterations)."))
-        high_c = [s for s in sh["top_shaders"]
+        high_c = [s for s in all_shaders
                   if ((s.get("agx3") or {}).get("carriers_pct") or 0) >= AGX3_CARRIER_WARN_PCT]
         if high_c:
             wc = max(high_c, key=lambda s: s["agx3"]["carriers_pct"])
@@ -931,7 +976,10 @@ def _synthesize_bottlenecks(axes, physical, top_kernels):
                  "so Honeykrisp does not emit identity instructions solely to carry scoreboard waits."))
         if sh["low_occupancy_shaders"] or sh["reduced_occupancy_shaders"]:
             sev = "high" if sh["low_occupancy_shaders"] else "medium"
-            cliff = sh["occupancy_cliffs"][0] if sh["occupancy_cliffs"] else None
+            worst_occ_s = min((s for s in all_shaders if s.get("occupancy")),
+                              key=lambda s: s["occupancy"]["pct"], default=None)
+            occ_isa = worst_occ_s["isa"] if worst_occ_s else None
+            cliff = sh["occupancy_cliffs"][0] if (occ_isa == "agx" and sh["occupancy_cliffs"]) else None
             cliff_txt = (f"; cutting {cliff['regs_to_cut_next']} 16-bit GPRs on {cliff['shader']} "
                          f"(to <= {cliff['next_step_max_gprs']}) unlocks {cliff['next_threads']}/1024 threads"
                          if cliff else "")
@@ -939,9 +987,7 @@ def _synthesize_bottlenecks(axes, physical, top_kernels):
                 (f"worst shader occupancy {sh['worst_occupancy_pct']}% on {sh['worst_occupancy_shader']} "
                  f"({sh['low_occupancy_shaders']} below 50%, {sh['reduced_occupancy_shaders']} below 75%)"
                  f"{cliff_txt}"),
-                ("Trim live register pressure across the AGX occupancy step boundary (104/112/128/136/144/160/"
-                 "184/208/232/256 halves) when memory-latency-bound; note matrix/NAX kernels can run well at low "
-                 "occupancy if NAX utilization is high."),
+                _occupancy_lever(occ_isa),
                 is_finding=bool(sh["low_occupancy_shaders"]))
 
     # 2. GPU Activity / Host / Submit / Untimed Gap Wall
@@ -1104,7 +1150,7 @@ def analyze(paths, *, gpu=None, gpu_cores=None, model=None, context=roofline.DEF
         "shader_compiler": _axis_shaders(collected["shaders"], top),
     }
 
-    primary, bottlenecks, findings = _synthesize_bottlenecks(axes, physical, top_kernels)
+    primary, bottlenecks, findings = _synthesize_bottlenecks(axes, physical, top_kernels, collected["shaders"])
 
     return {
         "schema": SCHEMA,
@@ -1213,8 +1259,9 @@ def describe(report):
             agx3_bits = [f"{k}={v}" for k, v in agx3.items() if v]
             if agx3_bits:
                 agx3_s = ", AGX3(" + ", ".join(agx3_bits) + ")"
+        scratch_s = f", {sh['scratch_only_shaders']} scratch-only" if sh.get("scratch_only_shaders") else ""
         lines.append(f"  shader_compiler [{sh['status']}]: {sh['shader_count']} shader(s) ({'/'.join(sh['isas'])}), "
-                     f"{sh['spilling_shaders']} spilling, max regs {sh['max_registers']}{occ}{agx3_s}")
+                     f"{sh['spilling_shaders']} spilling{scratch_s}, max regs {sh['max_registers']}{occ}{agx3_s}")
         for c in sh.get("occupancy_cliffs") or []:
             lines.append(f"    occupancy cliff: {c['shader']} ({c['gprs']} gprs -> {c['threads']}/1024 threads, "
                          f"{c['occupancy_pct']}%) — cut {c['regs_to_cut_next']} gprs for {c['next_threads']} threads")

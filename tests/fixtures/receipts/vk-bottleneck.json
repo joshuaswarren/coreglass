@@ -89,6 +89,7 @@
     "agx"
    ],
    "spilling_shaders": 1,
+   "scratch_only_shaders": 0,
    "total_spill_ops": 12,
    "max_scratch_bytes": 1024,
    "max_registers": 111,

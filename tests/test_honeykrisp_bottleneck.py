@@ -294,6 +294,66 @@ class TraceVsPhysicalBoundReport(unittest.TestCase):
             self.assertTrue(any(h["label"] == "DRAM bandwidth vs physical roof" for h in xray_report["headroom"]))
             self.assertTrue(any(h["label"] == "compute throughput vs physical roof" for h in xray_report["headroom"]))
 
+    def test_drainers_and_carriers_outside_top_n_do_not_crash_or_undercount(self):
+        # 3 spilling shaders fill top=2, while 2 non-spilling shaders carry loop CF drains + high wait carriers.
+        lines = [
+            "-- spill_a: CS shader: 500 instrs, 400 alu, 100 fscib, 10 ic, 2048 code size, 200 gprs, 40 uniforms, 128 scratch, 512 threads, 1 loops, 4:4 spills:fills, 10 preamble inst",
+            "-- spill_b: CS shader: 500 instrs, 400 alu, 100 fscib, 10 ic, 2048 code size, 200 gprs, 40 uniforms, 128 scratch, 512 threads, 1 loops, 3:3 spills:fills, 10 preamble inst",
+            "-- spill_c: CS shader: 500 instrs, 400 alu, 100 fscib, 10 ic, 2048 code size, 200 gprs, 40 uniforms, 128 scratch, 512 threads, 1 loops, 2:2 spills:fills, 10 preamble inst",
+            "-- drain_a: CS shader: 200 instrs, 180 alu, 100 fscib, 10 ic, 1024 code size, 104 gprs, 20 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 5 preamble inst, 200 native, 0 native ldimm, 25 carriers, 5 cf drains, 3 loop cf drains, 0 staging copies, 0 loop immediates, 0 loop uniform copies, 0 texture operations",
+            "-- drain_b: CS shader: 200 instrs, 180 alu, 100 fscib, 10 ic, 1024 code size, 104 gprs, 20 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 5 preamble inst, 200 native, 0 native ldimm, 30 carriers, 4 cf drains, 2 loop cf drains, 0 staging copies, 0 loop immediates, 0 loop uniform copies, 0 texture operations",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = _write(tmp, "many.log", "\n".join(lines) + "\n")
+            report = hb.analyze([sd], top=2)
+        f_by_kind = {f["kind"]: f for f in report["findings"]}
+        self.assertIn("shader-spill", f_by_kind)
+        self.assertIn("3 of 5 shader(s)", f_by_kind["shader-spill"]["detail"])
+        self.assertIn("agx3-loop-cf-drain", f_by_kind)
+        self.assertIn("5 AGX3 loop control-flow drain(s) across 2 shader(s)", f_by_kind["agx3-loop-cf-drain"]["detail"])
+        self.assertIn("agx3-wait-carriers", f_by_kind)
+        self.assertIn("drain_b", f_by_kind["agx3-wait-carriers"]["detail"])
+
+    def test_scratch_only_shader_is_separate_from_register_spills(self):
+        scratch_log = (
+            "-- priv_arr: CS shader: 300 instrs, 250 alu, 120 fscib, 20 ic, 1600 code size, "
+            "80 gprs, 24 uniforms, 512 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 8 preamble inst\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = _write(tmp, "scratch.log", scratch_log)
+            report = hb.analyze([sd])
+        sh = report["axes"]["shader_compiler"]
+        self.assertEqual(sh["status"], "scratch-bound")
+        self.assertEqual(sh["spilling_shaders"], 0)
+        self.assertEqual(sh["scratch_only_shaders"], 1)
+        self.assertEqual(report["primary_bottleneck"]["kind"], "shader-scratch")
+        self.assertNotIn("shader-spill", {f["kind"] for f in report["findings"]})
+        self.assertIn("1 scratch-only", hb.describe(report))
+
+    def test_amd_shader_uses_amd_not_agx_levers(self):
+        amd_pstats = """\
+ggml_vulkan: 0 = AMD Radeon RX 9070 XT (RADV GFX1201)
+ggml_vulkan: pipeline stats for mul_mat_q4_k:
+ggml_vulkan:   SGPRs: 96
+ggml_vulkan:   VGPRs: 192
+ggml_vulkan:   Spilled SGPRs: 0
+ggml_vulkan:   Spilled VGPRs: 8
+ggml_vulkan:   Scratch size: 256
+ggml_vulkan:   LDS size: 32768
+ggml_vulkan:   Code size: 4096
+ggml_vulkan:   Subgroups per SIMD: 4
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _write(tmp, "amd.log", amd_pstats)
+            report = hb.analyze([p])
+        by_kind = {b["kind"]: b for b in report["bottlenecks"]}
+        self.assertIn("shader-spill", by_kind)
+        self.assertIn("VGPR/SGPR", by_kind["shader-spill"]["lever"])
+        self.assertNotIn("16-bit GPRs", by_kind["shader-spill"]["lever"])
+        self.assertIn("shader-occupancy", by_kind)
+        self.assertIn("VGPR/SGPR", by_kind["shader-occupancy"]["lever"])
+        self.assertNotIn("104/112", by_kind["shader-occupancy"]["lever"])
+
 
 if __name__ == "__main__":
     unittest.main()
