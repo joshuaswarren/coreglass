@@ -3309,12 +3309,33 @@ def _brw_fields(rest):
 
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
-    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows."""
+    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows.
+
+    A real shaderdb dump is mostly disassembly and source listings, and the
+    parser runs last in the ingest chain so every unclaimed receipt pays the
+    scan. Instead of a Python loop over every line, two `str.find` scans jump
+    the cursor straight to the next line containing "shader" or "SHADER" —
+    the only lines any pattern can consume — so the disassembly body costs
+    two memchr passes, not a strip plus a regex battery per line."""
     rows = []
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        stripped = lines[i].strip()
+    n = len(text)
+    pos = 0
+    while True:
+        a = text.find("shader", pos)
+        b = text.find("SHADER", pos)
+        if a < 0:
+            cand = b
+        elif b < 0:
+            cand = a
+        else:
+            cand = min(a, b)
+        if cand < 0:
+            break
+        ls = text.rfind("\n", 0, cand) + 1
+        le = text.find("\n", cand)
+        if le < 0:
+            le = n
+        stripped = text[ls:le].strip()
         # RADV block: "*** SHADER STATS ***", "Name: value" stat rows, then an
         # asterisk closer. Above the open line sits an optional "<name>:" line
         # and — with RADV_DEBUG=shaders — "key: value" header lines
@@ -3322,9 +3343,12 @@ def parse_shaderdb_text(text, path):
         # through that header so it never swallows the block.
         if _RADV_OPEN.match(stripped):
             name, header = "", {}
-            j = i - 1
-            while j >= 0 and i - j <= 6:
-                prev = lines[j].strip()
+            pe = ls - 1
+            for _ in range(6):
+                if pe <= 0:
+                    break
+                ps = text.rfind("\n", 0, pe) + 1
+                prev = text[ps:pe].strip()
                 nm = _RADV_NAME.match(prev)
                 fm = _RADV_FIELD.match(prev)
                 if nm:
@@ -3333,17 +3357,25 @@ def parse_shaderdb_text(text, path):
                     header[fm.group(1).strip().lower()] = fm.group(2)
                 else:
                     break
-                j -= 1
+                pe = ps - 1
             fields = {}
-            j = i + 1
-            while j < len(lines) and not _RADV_CLOSE.match(lines[j].strip()):
-                fm = _RADV_FIELD.match(lines[j].strip())
+            pos = le + 1
+            closed = False
+            while pos < n:
+                be = text.find("\n", pos)
+                if be < 0:
+                    be = n
+                if _RADV_CLOSE.match(text[pos:be].strip()):
+                    pos = be + 1
+                    closed = True
+                    break
+                fm = _RADV_FIELD.match(text[pos:be].strip())
                 if fm and fm.group(1) in _RADV_KEY:
                     try:
                         fields[_RADV_KEY[fm.group(1)]] = int(fm.group(2).replace(",", ""))
                     except ValueError:
                         pass
-                j += 1
+                pos = be + 1
             if fields:
                 if "valu" in fields or "salu" in fields:
                     fields["alu"] = fields.get("valu", 0) + fields.get("salu", 0)
@@ -3359,9 +3391,12 @@ def parse_shaderdb_text(text, path):
                     if header.get(hk):
                         row[hk] = header[hk]
                 rows.append(row)
-            i = j + 1
+            if not closed:
+                pos = n
             continue
-        i += 1
+        pos = le + 1
+        if "shader:" not in stripped:
+            continue  # both row regexes need the literal "shader:" marker
         named = _SHADER_NAME.match(stripped)
         m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
