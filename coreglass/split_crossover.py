@@ -99,6 +99,16 @@ def _phase_floor(side, phase):
     return r["floor_ms"]
 
 
+def _measured_ms(value, where):
+    try:
+        timing = _number(value, where)
+    except ValueError as exc:
+        raise CrossoverError(str(exc)) from None
+    if timing <= 0:
+        raise CrossoverError(f"{where}: expected a positive time in ms")
+    return timing
+
+
 def crossover(ane_receipt, gpu_receipt, *, ane_side_receipt=None, gpu_side_receipt=None,
               measured=None):
     """The narrow-vs-wide crossover report of two engine calibrations.
@@ -110,9 +120,8 @@ def crossover(ane_receipt, gpu_receipt, *, ane_side_receipt=None, gpu_side_recei
     `ane-energy`/`xray` record in `measured`).
 
     `measured` optionally carries real run legs: {"prefill_ms": {...engine: ms},
-    "decode_ms": {...}, "tokens": N} — the referee. With it, the report names the engine
-    each measured phase won and whether the split beats the fastest single engine; without
-    it the report says the placement is modeled-only and claims no speedup.
+    "decode_ms": {...}, "_split_ms": ms}. A split speedup needs measured prefill and decode
+    on the same engine for a baseline. Without measured legs, the placement is modeled-only.
     """
     ane, gpu = _side(ane_receipt, "ane receipt"), _side(gpu_receipt, "gpu receipt")
     ane_name, gpu_name = _engine_label(ane, "ane receipt"), _engine_label(gpu, "gpu receipt")
@@ -143,25 +152,28 @@ def crossover(ane_receipt, gpu_receipt, *, ane_side_receipt=None, gpu_side_recei
                              "detail": f"{narrow['winner']} wins both phases at this shape; a split buys "
                                        "nothing here (narrow-vs-wide crossover not reached)"})
     if measured:
+        phase_times = {}
         for phase, legs in sorted(measured.items()):
             if phase.startswith("_"):
                 continue  # _split_ms and other report-internal legs are not phase names
             side = phase.rsplit("_ms", 1)[0]
-            if side not in PHASES or not isinstance(legs, dict):
+            if side not in PHASES or not isinstance(legs, dict) or not legs:
                 raise CrossoverError(f"measured.{phase}: expected prefill_ms/decode_ms legs, {{engine: ms}}")
-            named = {e: _number(ms, f"measured.{phase}.{e}") for e, ms in legs.items()}
+            named = {e: _measured_ms(ms, f"measured.{phase}.{e}") for e, ms in legs.items()}
+            phase_times[side] = named
             best = min(named, key=named.get)
             findings.append({"kind": f"measured-{side}",
                              "detail": f"measured {side}: {best} wins at {named[best]:.6g} ms"
                                        + (f" (modeled favored {floors[side]['winner']})"
                                           if side in floors and floors[side]["winner"] != best else "")})
-        split_leg = measured.get("_split_ms")
-        if isinstance(split_leg, (int, float)) and narrow and wide:
-            solo = min(narrow["ane_ms"], narrow["gpu_ms"]) + min(wide["ane_ms"], wide["gpu_ms"])
-            if split_leg < solo:
+        if "_split_ms" in measured:
+            split_ms = _measured_ms(measured["_split_ms"], "measured._split_ms")
+            prefill, decode = (phase_times.get(phase, {}) for phase in PHASES)
+            solo = min((prefill[e] + decode[e] for e in prefill.keys() & decode.keys()), default=None)
+            if solo is not None and split_ms < solo:
                 findings.append({"kind": "split-measured-win",
-                                 "detail": f"measured split {split_leg:.6g} ms beats the best single-engine "
-                                           f"sum {solo:.6g} ms ({solo / split_leg:.3f}x)"})
+                                 "detail": f"measured split {split_ms:.6g} ms beats the best measured "
+                                           f"single-engine sum {solo:.6g} ms ({solo / split_ms:.3f}x)"})
     else:
         findings.append({"kind": "modeled-only",
                          "detail": "no measured legs in the report: the placement is the roofline's "

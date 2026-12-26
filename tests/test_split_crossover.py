@@ -75,15 +75,40 @@ class Crossover(unittest.TestCase):
         ane_resident = dict(ANE, decode={"flops": ANE["decode"]["flops"], "bytes": 8e6})
         measured = {"prefill_ms": {"Apple M5 Max GPU": 120.0, "Apple ANE (neural)": 340.0},
                     "decode_ms": {"Apple M5 Max GPU": 22.0, "Apple ANE (neural)": 9.0},
-                    "_split_ms": 24.0}
+                    "_split_ms": 134.0}
         r = sc.crossover(ane_resident, GPU, measured=measured)
         kinds = [f["kind"] for f in r["findings"]]
         self.assertIn("measured-prefill", kinds)
         self.assertIn("measured-decode", kinds)
         self.assertEqual(r["prov"], "measured+modeled")
-        # best solo sum = 120 (gpu prefill) + 9 (ane decode) = 129 > 24: the measured split wins
-        self.assertTrue([f for f in r["findings"] if f["kind"] == "split-measured-win"])
+        # The cross-engine 129 ms is not a solo baseline; GPU wins at 142 ms.
+        (win,) = [f for f in r["findings"] if f["kind"] == "split-measured-win"]
+        self.assertIn("single-engine sum 142 ms (1.060x)", win["detail"])
         self.assertIs(r["ok"], True)
+        for elapsed in (142.0, 143.0):
+            with self.subTest(elapsed=elapsed):
+                report = sc.crossover(ane_resident, GPU, measured=dict(measured, _split_ms=elapsed))
+                self.assertNotIn("split-measured-win", [f["kind"] for f in report["findings"]])
+
+    def test_measured_split_needs_both_phases_on_the_same_engine(self):
+        measured = {"prefill_ms": {"ANE": 20}, "decode_ms": {"GPU": 5}, "_split_ms": 1}
+        report = sc.crossover(ANE, GPU, measured=measured)
+        self.assertNotIn("split-measured-win", [f["kind"] for f in report["findings"]])
+
+        # A valid measured baseline does not depend on having modeled floors.
+        measured["decode_ms"]["ANE"] = 40
+        report = sc.crossover({"profile": ANE["profile"]}, GPU, measured=measured)
+        self.assertFalse(report["floors"])
+        (win,) = [f for f in report["findings"] if f["kind"] == "split-measured-win"]
+        self.assertIn("single-engine sum 60 ms", win["detail"])
+
+    def test_invalid_measured_timings_name_the_bad_field(self):
+        for bad_time in (True, False, 0, -1, float("nan"), float("inf"), "1", None):
+            with self.subTest(bad_time=bad_time):
+                with self.assertRaisesRegex(sc.CrossoverError, r"measured\._split_ms"):
+                    sc.crossover(ANE, GPU, measured={"_split_ms": bad_time})
+                with self.assertRaisesRegex(sc.CrossoverError, r"measured.prefill_ms.ANE"):
+                    sc.crossover(ANE, GPU, measured={"prefill_ms": {"ANE": bad_time}})
 
     def test_bad_measured_leg_refuses_by_name(self):
         with self.assertRaises(sc.CrossoverError) as raised:
