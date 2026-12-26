@@ -22,6 +22,7 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from xml.etree import ElementTree
 
 from coreglass import __main__ as cli
 from coreglass import metal_counters, xray, xray_schema
@@ -343,6 +344,345 @@ class Xctrace(Case):
         with unittest.mock.patch.object(metal_counters.ElementTree, "iterparse", spy):
             peak = max(len(nodes[0]) for _ in rows)
         self.assertLess(peak, 5000)  # one parser read of 64 KB, not all 20,000 rows
+
+    @staticmethod
+    def _reference_parse_xctrace(path):
+        """Exact two-pass ElementTree reference implementation from before single-pass optimization."""
+        def scan(windows=None):
+            found = {"tables": set(), "sums": {}, "rows": 0, "device": None, "compute": [], "work": []}
+            for table, cells in metal_counters._rows(path, found["tables"]):
+                span = metal_counters._span(cells)
+                if table == metal_counters.WINDOW_TABLE and span and windows is None:
+                    channel = cells.get("channel-name") or ("", "")
+                    found["compute" if "compute" in (channel[1] or channel[0]).lower() else "work"].append(span)
+                if table != metal_counters.COUNTER_TABLE:
+                    continue
+                found["rows"] += 1
+                gpu, name = cells.get("gpu"), cells.get("name")
+                found["device"] = found["device"] or (gpu and (gpu[1] or gpu[0])) or None
+                key = metal_counters.counter_key(name[1] or name[0]) if name else None
+                value = metal_counters._number((cells.get("value") or ("",))[0])
+                if key not in metal_counters.COUNTERS or span is None or value is None:
+                    continue
+                weight = span[1] - span[0] if windows is None else metal_counters._covered(windows, *span)
+                if weight <= 0:
+                    continue
+                total = found["sums"].setdefault(key, [0.0, 0.0, value, value, 0])
+                total[0] += value * weight
+                total[1] += weight
+                total[2], total[3] = min(total[2], value), max(total[3], value)
+                total[4] += 1
+            return found
+
+        found = scan()
+        if metal_counters.COUNTER_TABLE not in found["tables"]:
+            if metal_counters.RAW_TABLE not in found["tables"]:
+                return None
+            return {"tool": "xctrace", "scopes": [], "meta": {}, "flags": [
+                f"{metal_counters.RAW_TABLE} rows carry counter ids without names: export the "
+                f"{metal_counters.COUNTER_TABLE} table instead"]}
+        windows = metal_counters._merge(found["compute"] or found["work"])
+        sums = scan(windows)["sums"] if windows else found["sums"]
+        counters = {key: {"value": weighted / weight, "min": low, "max": high, "samples": count}
+                    for key, (weighted, weight, low, high, count) in sums.items()}
+        flags = []
+        if not found["rows"]:
+            flags.append("the export has a counter table but no rows: record with a GPU counter set "
+                         "(Instruments > Recording Options > Performance Limiters)")
+        elif not counters:
+            flags.append("no occupancy, register-pressure or Neural Accelerator samples during GPU work: "
+                         "record with the Performance Limiters counter set")
+        elif not windows:
+            flags.append("counters are averaged over the whole recording, idle GPU time included: put the "
+                         f"{metal_counters.WINDOW_TABLE} table in the same file to count compute work only")
+        return {"tool": "xctrace", "scopes": [{"name": None, "counters": counters}] if counters else [],
+                "meta": {"device": found["device"],
+                         "gpu_work_ms": round(sum(e - b for b, e in windows) / 1e6, 3) if windows else None},
+                "flags": flags}
+
+    def _assert_matches_reference(self, name, content):
+        path = self.write(name, content)
+        expected = self._reference_parse_xctrace(path)
+        actual = metal_counters.parse_xctrace(path)
+        self.assertEqual(json.dumps(actual), json.dumps(expected), f"parity failed for {name}")
+        return path, actual
+
+    def test_reversed_tables_and_buffer_overflow_match_reference(self):
+        # Put metal-gpu-counter-intervals BEFORE metal-gpu-intervals, with out-of-order timestamps,
+        # straddling windows, non-finite values, zero durations, and ref-deduplicated values.
+        xml = (
+            '<?xml version="1.0"?>\n'
+            "<trace-query-result>\n"
+            '<node xpath="//table[96]"><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>counter-id</mnemonic><engineering-type>uint32</engineering-type></col>"
+            "<col><mnemonic>name</mnemonic><engineering-type>gpu-counter-name</engineering-type></col>"
+            "<col><mnemonic>label</mnemonic><engineering-type>formatted-label</engineering-type></col>"
+            "<col><mnemonic>value</mnemonic><engineering-type>fixed-decimal</engineering-type></col>"
+            "<col><mnemonic>gpu</mnemonic><engineering-type>metal-device-name</engineering-type></col>"
+            "</schema>\n"
+            # Row 1: non-tracked counter defines ids referenced by later tracked rows AND sets device.
+            '<row><start-time id="s0">1000</start-time><duration id="d0">600</duration>'
+            '<uint32 id="c0">61</uint32>'
+            '<gpu-counter-name id="n0" fmt="Vertex Shader Launch Limiter">1.Vertex</gpu-counter-name>'
+            '<formatted-label id="l0"><gpu-counter-name ref="n0"/><string id="p0">%</string></formatted-label>'
+            '<fixed-decimal id="v75">75.5</fixed-decimal>'
+            '<metal-device-name id="g0" fmt="Apple M5 Max">Apple M5 Max</metal-device-name></row>\n'
+            # Tracked rows referencing ids defined on the non-tracked row above.
+            '<row><start-time ref="s0"/><duration ref="d0"/><uint32 ref="c0"/>'
+            '<gpu-counter-name id="n1" fmt="Neural Accelerator Utilization">1.NAX</gpu-counter-name>'
+            '<formatted-label ref="l0"/><fixed-decimal ref="v75"/><metal-device-name ref="g0"/></row>\n'
+            # Straddles gap between two windows [1000, 1500) and [1800, 2400)
+            '<row><start-time id="s1">1400</start-time><duration id="d1">600</duration><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal id="v40">40</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            # Out-of-order (goes backward in time to 1100)
+            '<row><start-time id="s2">1100</start-time><duration ref="d0"/><uint32 ref="c0"/>'
+            '<gpu-counter-name id="n2" fmt="Kernel Occupancy">Kernel Occupancy</gpu-counter-name>'
+            '<formatted-label ref="l0"/><fixed-decimal>25</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            # Non-finite value, zero duration, fp64 ulp-underflow duration, sentinel value: all skipped cleanly
+            '<row><start-time ref="s1"/><duration ref="d0"/><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal>NaN</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time ref="s1"/><duration>0</duration><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal>99</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time id="s_huge">1000000000000000000</start-time><duration id="d_ulp">1</duration><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal ref="v75"/><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time ref="s_huge"/><duration ref="d_ulp"/><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal ref="v75"/><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time ref="s2"/><duration ref="d1"/><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n2"/><formatted-label ref="l0"/>'
+            '<sentinel/><metal-device-name ref="g0"/></row>\n'
+            # Additional rows to exceed tiny buffer cap
+            '<row><start-time id="s3">2000</start-time><duration ref="d1"/><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n1"/><formatted-label ref="l0"/>'
+            '<fixed-decimal ref="v40"/><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time ref="s3"/><duration ref="d1"/><uint32 ref="c0"/>'
+            '<gpu-counter-name ref="n2"/><formatted-label ref="l0"/>'
+            '<fixed-decimal ref="v75"/><metal-device-name ref="g0"/></row>\n'
+            "</node>\n"
+            '<node xpath="//table[90]"><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>channel-name</mnemonic><engineering-type>gpu-channel-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>1000</start-time><duration>500</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            '<row><start-time>1200</start-time><duration>300</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            '<row><start-time>1800</start-time><duration>600</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            '<row><start-time>5000</start-time><duration>500</duration><gpu-channel-name>Fragment</gpu-channel-name></row>\n'
+            "</node>\n"
+            "</trace-query-result>\n"
+        )
+        path, actual = self._assert_matches_reference("reversed.xml", xml)
+        self.assertEqual(actual["meta"]["device"], "Apple M5 Max")
+        # Force reversed-order buffer overflow -> second streaming pass must match identically.
+        with unittest.mock.patch.object(metal_counters, "_XCTRACE_SAMPLE_BUFFER_LIMIT", 2):
+            overflow = metal_counters.parse_xctrace(path)
+        self.assertEqual(json.dumps(overflow), json.dumps(actual))
+
+    def test_interleaved_window_and_counter_nodes_match_reference(self):
+        # Case A: WINDOW (Fragment only) -> COUNTER -> WINDOW (Compute added later)
+        frag_then_comp = (
+            '<?xml version="1.0"?>\n<trace-query-result>\n'
+            '<node><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>channel-name</mnemonic><engineering-type>gpu-channel-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>1000</start-time><duration>500</duration><gpu-channel-name>Fragment</gpu-channel-name></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>name</mnemonic><engineering-type>gpu-counter-name</engineering-type></col>"
+            "<col><mnemonic>value</mnemonic><engineering-type>fixed-decimal</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>1000</start-time><duration>500</duration>'
+            '<gpu-counter-name>Kernel Occupancy</gpu-counter-name><fixed-decimal>10</fixed-decimal></row>\n'
+            '<row><start-time>2000</start-time><duration>500</duration>'
+            '<gpu-counter-name>Kernel Occupancy</gpu-counter-name><fixed-decimal>80</fixed-decimal></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>channel-name</mnemonic><engineering-type>gpu-channel-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>2000</start-time><duration>500</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            "</node>\n</trace-query-result>\n"
+        )
+        _, res_a = self._assert_matches_reference("interleaved_a.xml", frag_then_comp)
+        self.assertEqual(res_a["scopes"][0]["counters"]["kernel_occupancy"]["value"], 80.0)
+
+        # Case B: COUNTER -> WINDOW -> COUNTER
+        c_w_c = (
+            '<?xml version="1.0"?>\n<trace-query-result>\n'
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>"
+            "<col><mnemonic>name</mnemonic></col><col><mnemonic>value</mnemonic></col></schema>\n"
+            '<row><start-time>1000</start-time><duration>500</duration>'
+            '<gpu-counter-name>Kernel Occupancy</gpu-counter-name><fixed-decimal>20</fixed-decimal></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>"
+            "<col><mnemonic>channel-name</mnemonic></col></schema>\n"
+            '<row><start-time>1000</start-time><duration>1000</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>"
+            "<col><mnemonic>name</mnemonic></col><col><mnemonic>value</mnemonic></col></schema>\n"
+            '<row><start-time>1500</start-time><duration>500</duration>'
+            '<gpu-counter-name>Kernel Occupancy</gpu-counter-name><fixed-decimal>60</fixed-decimal></row>\n'
+            "</node>\n</trace-query-result>\n"
+        )
+        _, res_b = self._assert_matches_reference("interleaved_b.xml", c_w_c)
+        self.assertEqual(res_b["scopes"][0]["counters"]["kernel_occupancy"]["value"], 40.0)
+
+    def test_non_canonical_xml_variants_match_reference(self):
+        base = XCTRACE.read_text()
+        # 1. Pretty-printed multi-line rows (exercises ElementTree single-pass fallback)
+        self._assert_matches_reference("pretty.xml", base.replace("<row>", "  <row>\n    ").replace("</row>", "\n  </row>"))
+        # 2. Indented single-line rows (keep <?xml?> at column 0 per XML 1.0; stays on fast path)
+        lines = base.splitlines()
+        indented = "\n".join([lines[0], *("  " + ln for ln in lines[1:])]) + "\n"
+        self._assert_matches_reference("indented.xml", indented)
+        # 3. Multiple <row> elements on one line
+        self._assert_matches_reference("compact.xml", base.replace("\n", ""))
+        # 4. XML comment, entities, reversed attribute order, redefined id, duplicate mnemonic,
+        #    short row, same-row forward ref, and non-standard column order without engineering-type.
+        tricky = (
+            '<?xml version="1.0"?>\n'
+            "<!-- Instruments export comment -->\n"
+            "<trace-query-result>\n"
+            '<node id="nd1"><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>channel-name</mnemonic></col>"
+            "<col><mnemonic>duration</mnemonic></col>"
+            "<col><mnemonic>start</mnemonic></col></schema>\n"
+            '<row><gpu-channel-name fmt="Compute">Compute</gpu-channel-name>'
+            '<duration id="d1">1000</duration><start-time fmt="0" id="s1">500</start-time></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>value</mnemonic></col>"
+            "<col><mnemonic>start</mnemonic></col>"
+            "<col><mnemonic>start</mnemonic></col>"
+            "<col><mnemonic>duration</mnemonic></col>"
+            "<col><mnemonic>name</mnemonic></col>"
+            "<col><mnemonic>gpu</mnemonic></col></schema>\n"
+            # Forward ref within the same row + redefined id + XML entity in counter name
+            '<row><fixed-decimal ref="vf"/><start-time>100</start-time><start-time ref="s1"/>'
+            '<duration ref="d1"/><gpu-counter-name>Integer &amp; Conditional Limiter</gpu-counter-name>'
+            '<metal-device-name id="vf">50</metal-device-name></row>\n'
+            # Redefine s1 and test entity spelling "Integer and Conditional Limiter"
+            '<row><fixed-decimal>30</fixed-decimal><start-time>0</start-time><start-time id="s1">500</start-time>'
+            '<duration ref="d1"/><gpu-counter-name>Integer &#x61;nd Conditional Limiter</gpu-counter-name>'
+            '<metal-device-name>Apple M5</metal-device-name></row>\n'
+            # Short row (fewer cells than schema)
+            '<row><fixed-decimal>99</fixed-decimal><start-time ref="s1"/></row>\n'
+            "</node>\n</trace-query-result>\n"
+        )
+        self._assert_matches_reference("tricky.xml", tricky)
+
+    def test_malformed_xml_never_slips_past_fast_path(self):
+        valid_head = (
+            '<?xml version="1.0"?>\n<trace-query-result>\n'
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>name</mnemonic><engineering-type>gpu-counter-name</engineering-type></col>"
+            "<col><mnemonic>value</mnemonic><engineering-type>fixed-decimal</engineering-type></col>"
+            "</schema>\n"
+        )
+        valid_row = (
+            '<row><start-time id="s1">1000</start-time><duration id="d1">500</duration>'
+            '<gpu-counter-name id="n1">Kernel Occupancy</gpu-counter-name>'
+            '<fixed-decimal>25</fixed-decimal></row>\n'
+        )
+        valid_tail = "</node>\n</trace-query-result>\n"
+
+        bad_cases = {
+            "missing_close_root": valid_head + valid_row + "</node>\n",
+            "missing_close_node": valid_head + valid_row + "</trace-query-result>\n",
+            "mismatched_tag": valid_head + '<row><start-time>1000</duration><duration>500</duration>'
+                                           '<gpu-counter-name>Kernel Occupancy</gpu-counter-name>'
+                                           '<fixed-decimal>25</fixed-decimal></row>\n' + valid_tail,
+            "duplicate_attr": valid_head + '<row><start-time>1000</start-time><duration>500</duration>'
+                                           '<gpu-counter-name>Kernel Occupancy</gpu-counter-name>'
+                                           '<fixed-decimal fmt="1" fmt="2">25</fixed-decimal></row>\n' + valid_tail,
+            "unescaped_amp": valid_head + '<row><start-time>1000</start-time><duration>500</duration>'
+                                          '<gpu-counter-name>A & B</gpu-counter-name>'
+                                          '<fixed-decimal>25</fixed-decimal></row>\n' + valid_tail,
+            "cdata_end_in_text": valid_head + '<row><start-time>1000</start-time><duration>500</duration>'
+                                              '<gpu-counter-name>Kernel ]]> Occupancy</gpu-counter-name>'
+                                              '<fixed-decimal>25</fixed-decimal></row>\n' + valid_tail,
+            "illegal_ctrl_char": valid_head + '<row><start-time>1000</start-time><duration>500</duration>'
+                                              '<gpu-counter-name>Kernel\x01Occupancy</gpu-counter-name>'
+                                              '<fixed-decimal>25</fixed-decimal></row>\n' + valid_tail,
+            "blank_before_xml_decl": "\n" + valid_head + valid_row + valid_tail,
+            "spaces_before_xml_decl": "  " + valid_head + valid_row + valid_tail,
+            "trailing_junk": valid_head + valid_row + valid_tail + "<extra/>\n",
+        }
+        for label, xml in bad_cases.items():
+            with self.subTest(case=label):
+                path = self.write(f"bad_{label}.xml", xml)
+                with self.assertRaises(ElementTree.ParseError):
+                    metal_counters.parse_xctrace(path)
+
+        # Invalid UTF-8 bytes must also raise ParseError (not silently succeed or leak UnicodeDecodeError).
+        bad_utf8 = self.tmp / "bad_utf8.xml"
+        bad_utf8.write_bytes((valid_head + valid_row + valid_tail).encode("utf-8").replace(b"Kernel", b"Ker\xffel"))
+        with self.assertRaises(ElementTree.ParseError):
+            metal_counters.parse_xctrace(bad_utf8)
+
+    def test_standard_order_parses_in_one_pass_without_sample_buffering(self):
+        # When metal-gpu-intervals precedes metal-gpu-counter-intervals, parse_xctrace reads
+        # the file once and buffers zero counter samples.
+        calls = []
+        real_scan = metal_counters._scan_xctrace_lines
+
+        def spy(*args, **kwargs):
+            res = real_scan(*args, **kwargs)
+            calls.append(res)
+            return res
+
+        with unittest.mock.patch.object(metal_counters, "_scan_xctrace_lines", spy):
+            report = metal_counters.parse_xctrace(XCTRACE)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["used_online_windows"])
+        self.assertIsNone(calls[0]["buf"][0])
+        self.assertEqual(json.dumps(report), json.dumps(self._reference_parse_xctrace(XCTRACE)))
+
+        # Also verify fp64 ulp-underflow (start + dur == start) inside a compute window on the ref fast path.
+        ulp_xml = (
+            '<?xml version="1.0"?>\n<trace-query-result>\n'
+            '<node><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>channel-name</mnemonic><engineering-type>gpu-channel-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>0</start-time><duration>2000000000000000000</duration>'
+            '<gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            "</node>\n"
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>name</mnemonic><engineering-type>gpu-counter-name</engineering-type></col>"
+            "<col><mnemonic>value</mnemonic><engineering-type>fixed-decimal</engineering-type></col>"
+            "<col><mnemonic>gpu</mnemonic><engineering-type>metal-device-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time id="s0">1000</start-time><duration id="d0">500</duration>'
+            '<gpu-counter-name id="n0">Kernel Occupancy</gpu-counter-name>'
+            '<fixed-decimal id="v0">50</fixed-decimal><metal-device-name id="g0">Apple M5</metal-device-name></row>\n'
+            '<row><start-time id="sh">1000000000000000000</start-time><duration id="du">1</duration>'
+            '<gpu-counter-name ref="n0"/><fixed-decimal>99</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            '<row><start-time ref="sh"/><duration ref="du"/>'
+            '<gpu-counter-name ref="n0"/><fixed-decimal>99</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            "</node>\n</trace-query-result>\n"
+        )
+        _, ulp_report = self._assert_matches_reference("ulp_in_window.xml", ulp_xml)
+        self.assertEqual(ulp_report["scopes"][0]["counters"]["kernel_occupancy"]["samples"], 1)
 
 
 class Report(Case):
