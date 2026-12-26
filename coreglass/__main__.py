@@ -1394,7 +1394,9 @@ def _tco_diff_cmd(args, parser):
         if not report["compared"]:
             sys.stderr.write("tco-diff: no device was measured on both sides, so the gate checked nothing\n")
             raise SystemExit(3)
-        if worst is not None and -worst > args.fail_on_regression:
+        limit = args.fail_on_regression
+        # A percentage equal to the limit can land slightly above it in floating point.
+        if worst is not None and -worst - limit > limit * 1e-12:
             raise SystemExit(3)
 
 
