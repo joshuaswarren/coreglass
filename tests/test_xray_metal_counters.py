@@ -181,6 +181,30 @@ class XcodeCsv(Case):
         self.assertEqual(values(rec, "a, b"), {"kernel_occupancy": 20.5})
         self.assertEqual(values(rec, "encoder 2"), {"kernel_occupancy": 10.0})
 
+    def test_projection_keeps_first_duplicate_and_report_order(self):
+        text = (
+            "Index,Encoder Label,Ignored,Neural Accelerator Utilization,F32 Limiter,"
+            "Kernel Occupancy,3.Kernel Occupancy,CommandBuffer Label\r\n"
+            '1,"  encoder, one  ",ignored, 4,11,,99, frame \r\n'
+            "2,render,ignored,0,12,0,99,frame\r\n"
+            " 3 ,,ignored,0,bad,18\r\n"
+        )
+        report = metal_counters.parse_xcode_csv(text)
+        self.assertEqual(report["meta"], {"compute_encoders": 2})
+        self.assertEqual(report["flags"], ["1 encoder(s) without kernel occupancy left out"])
+        first, second = report["scopes"]
+        self.assertEqual(first["name"], "frame / encoder, one")
+        self.assertEqual(list(first["counters"]), ["neural_accelerator_utilization", "f32_limiter"])
+        self.assertEqual(first["counters"], {
+            "neural_accelerator_utilization": {"value": 4.0},
+            "f32_limiter": {"value": 11.0},
+        })
+        self.assertEqual(second, {"name": "encoder 3", "counters": {
+            "neural_accelerator_utilization": {"value": 0.0},
+            "kernel_occupancy": {"value": 18.0},
+        }})
+        self.assertEqual(list(second["counters"]), ["neural_accelerator_utilization", "kernel_occupancy"])
+
     def test_readings_are_capped_and_say_so(self):
         lines = XCODE.read_text().splitlines()
         rec = xray.parse(self.write("c.csv", "\n".join([lines[0]] + [lines[1]] * 15)))
