@@ -39,7 +39,6 @@ two emit identical reports, which the tests pin across pass nests, wait
 spans, clock-free records, out-of-order spans, and interleaved tracks.
 """
 import bisect
-import heapq
 import math
 
 WATERFALL_BINS = 40
@@ -47,7 +46,8 @@ _TOP = 12
 _INF = float("inf")
 
 # device-track classification keys, in priority order (first substring wins)
-_DEVICE = (("gpu", "gpu"), ("ane", "ane"), ("nax", "ane"), ("cpu", "host"))
+_DEVICE = (("gpu", "gpu"), ("ane", "ane"), ("neural", "ane"), ("ssd", "ssd"), ("nvme", "ssd"), ("mem", "mem"),
+           ("cpu", "cpu"))
 
 
 def _finite(v):
@@ -107,19 +107,26 @@ def _quantile(ordered, q):
 def _new_track(start, dur):
     """Per-track accumulator. `busy`/`total` are running sums; `ivm` is the
     incrementally-merged busy union (dirty -> remerge `iv` at finish);
-    `names` maps name -> [ns, count, covered-or-None, raw intervals]."""
-    return {"durs": [], "total": 0, "iv": [], "ivm": [], "iv_dirty": False,
-            "busy": 0, "names": {}, "lo": start, "hi": start + dur}
+    `names` maps name -> [ns, count, covered-or-None, raw intervals];
+    `di`/`npos` hold each row's and name's first-emission index so pass
+    pieces absorbed at settle can be put back in the baseline's order."""
+    return {"durs": [], "di": [], "total": 0, "iv": [], "ivm": [],
+            "iv_dirty": False, "busy": 0, "names": {}, "npos": {},
+            "late": False, "lo": start, "hi": start + dur}
 
 
 def _report(tool, kind, src, tracks, top, finite):
     """The bottleneck report: one timeline row per track, the track's top
-    names as attribution, busy share as headroom on device tracks."""
+    names as attribution, busy share as headroom on device tracks — the
+    identical rows `xray._spans_record` assembles (`label` keys, factor
+    and headroom_pct on headroom, `waterfall` alongside `timeline`)."""
     out = {"tool": tool, "kind": kind, "attribution": [], "headroom": [],
            "flags": [], "meta": {}, "timeline": []}
     if not tracks:
         out["flags"].append("the trace holds no timed spans")
         return out
+    if rows := _waterfall_rows(src, tracks, top, finite):
+        out["waterfall"] = rows
     for track, t in tracks.items():
         durs = sorted(t["durs"])
         busy, wall, total = t["busy"], t["hi"] - t["lo"], t["total"]
@@ -135,21 +142,26 @@ def _report(tool, kind, src, tracks, top, finite):
             "p99_us": round(p99 / 1e3, 2) if finite(p99) else None,
             "prov": "measured", "src": src})
         comp = _component(track)
-        for name, e in heapq.nlargest(
-                top, t["names"].items(), key=lambda kv: kv[1][0]):
+        for name, e in sorted(
+                t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
             ns, count = e[0], e[1]
             if ns and finite(ns):
-                out["attribution"].append({
-                    "component": comp, "name": name, "value": round(ns / 1e6, 6),
-                    "unit": "ms", "src": src,
-                    "share": round(ns / total, 4) if finite(total) else None,
-                    "note": f"{count} spans, avg {ns / count / 1e3:.1f} us",
-                    "prov": "measured"})
+                row = {"component": comp, "label": name,
+                       "value": round(ns / 1e6, 6), "unit": "ms",
+                       "prov": "measured", "src": src}
+                share = round(ns / total, 4) if finite(total) else None
+                if share is not None:
+                    row["share"] = share
+                row["note"] = f"{count} spans, avg {ns / count / 1e3:.1f} us"
+                out["attribution"].append(row)
         if comp in ("gpu", "ane") and wall and busy and finite(wall) and finite(busy):
+            value = round(100.0 * busy / wall, 1)
             out["headroom"].append({
                 "label": f"{track} busy in the trace window",
-                "value": round(100.0 * busy / wall, 1), "ceiling": 100.0,
-                "unit": "%", "src": src, "prov": "modeled",
+                "value": value, "ceiling": 100.0,
+                "headroom_pct": round(100.0 * (100.0 - value) / 100.0, 1),
+                "factor": round(100.0 / value, 3) if value else None,
+                "unit": "%", "prov": "modeled", "src": src,
                 "note": "time covered by spans / first start to last end"})
     return out
 
@@ -164,8 +176,8 @@ def _waterfall_rows(src, tracks, top, finite):
     step, rows = (hi - lo) / WATERFALL_BINS if finite(hi - lo) else 0, []
     for track, t in tracks.items():
         kernels = []
-        for name, e in heapq.nlargest(
-                top, t["names"].items(), key=lambda kv: kv[1][0]):
+        for name, e in sorted(
+                t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
             ns, count = e[0], e[1]
             if ns <= 0:
                 continue
@@ -242,6 +254,8 @@ class NaiveBottleneck:
             e = t["names"].setdefault(name, [0, 0, None, []])
             e[0] += dur
             e[1] += 1
+            if dur > 0:
+                e[3].append((start, start + dur))
             t["lo"], t["hi"] = min(t["lo"], start), max(t["hi"], start + dur)
         for t in tracks.values():
             # the baseline re-sorts and re-merges every interval list
@@ -252,16 +266,11 @@ class NaiveBottleneck:
         return _report(self.tool, self.kind, self.src, tracks, self.top, _finite)
 
     def waterfall(self):
-        """On demand: one more full walk over the spans to gather per-name
-        intervals, then a sort+merge per top name."""
-        tracks = self._tracks
-        if tracks is None:
+        """On demand: the intervals were gathered during the finish pass —
+        only the merge and the 40-bin coverage fraction run here."""
+        if self._tracks is None:
             self.finish()
-            tracks = self._tracks
-        for track, name, start, dur in self._spans:
-            if _finite(start) and _finite(dur) and dur > 0:
-                tracks[track]["names"][name][3].append((start, start + dur))
-        return _waterfall_rows(self.src, tracks, self.top, _finite)
+        return _waterfall_rows(self.src, self._tracks, self.top, _finite)
 
 
 class StreamingBottleneck:
@@ -275,8 +284,8 @@ class StreamingBottleneck:
         self._passes = []     # (track, start, dur) deferred gpu.pass records
         self._covx = {}       # track -> non-finite-start coverage spans (rare)
         self._waits = {}      # name -> bool memoized wait classification
-        self._order = []      # tracks in baseline's first-appearance order
-        self._seen = set()    # tracks already in _order
+        self._tpos = {}       # track -> index of its first emitted row
+        self._pos = 0         # input-span counter = emission index source
         self._skipped = 0
         self._finished = False
 
@@ -290,11 +299,13 @@ class StreamingBottleneck:
         covx = self._covx
         passes = self._passes
         waits = self._waits
-        seen = self._seen
-        order = self._order
+        tpos = self._tpos
         gpu_waits = _gpu_waits
         skipped = 0
+        pos = self._pos
         for track, name, start, dur in spans:
+            i = pos
+            pos += 1
             dt = type(dur)
             dur_ok = dt is int or (dt is float and dur == dur
                                    and dur != _INF and dur != -_INF)
@@ -314,29 +325,27 @@ class StreamingBottleneck:
                 skipped += 1
                 continue
             if name == "gpu.pass" and dur_ok and dur > 0:
-                passes.append((track, start, dur))
-                # the baseline's track order is first-appearance order in the
-                # split list — a pass counts at its own span position
-                if track not in seen:
-                    seen.add(track)
-                    order.append(track)
+                # A pass emits only if _outside() leaves free time; the
+                # track's first-emission index is recorded at settle.
+                passes.append((track, start, dur, i))
                 continue
             t = tracks.get(track)
             if t is None:
                 t = tracks[track] = _new_track(start, 0)
-                if track not in seen:
-                    seen.add(track)
-                    order.append(track)
+            if track not in tpos:
+                tpos[track] = i
             if not dur_ok:
                 dur = 0
             elif dur < 0:
                 dur = 0
             end = start + dur
             t["durs"].append(dur)
+            t["di"].append(i)
             t["total"] += dur
             e = t["names"].get(name)
             if e is None:
                 e = t["names"][name] = [0, 0, None, []]
+                t["npos"][name] = i
             e[0] += dur
             e[1] += 1
             if dur > 0:
@@ -368,11 +377,18 @@ class StreamingBottleneck:
             if end > t["hi"]:
                 t["hi"] = end
         self._skipped += skipped
+        self._pos = pos
 
-    def _absorb(self, track, name, start, dur):
+    def _absorb(self, track, name, start, dur, pos):
+        """Settle-time absorb of a deferred pass record: `pos` is the pass's
+        input index, the position its rows held in the baseline's split list."""
         t = self._tracks.get(track)
         if t is None:
             t = self._tracks[track] = _new_track(start, 0)
+        t["late"] = True
+        prev = self._tpos.get(track)
+        if prev is None or pos < prev:
+            self._tpos[track] = pos
         dt = type(dur)
         if dt is not int and (dt is not float or dur != dur
                               or dur == _INF or dur == -_INF):
@@ -381,6 +397,7 @@ class StreamingBottleneck:
             dur = 0
         end = start + dur
         t["durs"].append(dur)
+        t["di"].append(pos)
         t["total"] += dur
         if dur > 0:
             waits = self._waits.get(name)
@@ -408,6 +425,9 @@ class StreamingBottleneck:
             e = t["names"].get(name)
             if e is None:
                 e = t["names"][name] = [0, 0, None, []]
+            prev = t["npos"].get(name)
+            if prev is None or pos < prev:
+                t["npos"][name] = pos
             e[0] += dur
             e[1] += 1
             e[3].append((start, end))  # raw coverage for the lazy waterfall
@@ -415,6 +435,9 @@ class StreamingBottleneck:
             e = t["names"].get(name)
             if e is None:
                 e = t["names"][name] = [0, 0, None, []]
+            prev = t["npos"].get(name)
+            if prev is None or pos < prev:
+                t["npos"][name] = pos
             e[0] += dur
             e[1] += 1
         if start < t["lo"]:
@@ -432,7 +455,7 @@ class StreamingBottleneck:
                 t["iv_dirty"] = False
         if self._passes:
             covered = {}
-            for track, start, dur in self._passes:
+            for track, start, dur, pos in self._passes:
                 iv = covered.get(track)
                 if iv is None:
                     # dirty unions were already merged in the loop above —
@@ -450,20 +473,29 @@ class StreamingBottleneck:
                 pieces = free if free != [(start, start + dur)] else None
                 if pieces is None:
                     # fully uncovered pass: absorbed whole under its own name
-                    self._absorb(track, "gpu.pass", start, dur)
+                    self._absorb(track, "gpu.pass", start, dur, pos)
                     continue
+                tp = self._tpos
+                prev = tp.get(track)
+                if prev is None or pos < prev:
+                    tp[track] = pos
                 for a, b in pieces:
                     # known-finite, positive, in-order: absorb inline
                     t = tracks.get(track)
                     if t is None:
                         t = tracks[track] = _new_track(a, 0)
+                    t["late"] = True
                     d = b - a
                     t["durs"].append(d)
+                    t["di"].append(pos)
                     t["total"] += d
                     e = t["names"].get("gpu.pass outside dispatches")
                     if e is None:
                         e = t["names"]["gpu.pass outside dispatches"] = \
                             [0, 0, None, []]
+                    prev = t["npos"].get("gpu.pass outside dispatches")
+                    if prev is None or pos < prev:
+                        t["npos"]["gpu.pass outside dispatches"] = pos
                     e[0] += d
                     e[1] += 1
                     e[3].append((a, b))
@@ -497,10 +529,23 @@ class StreamingBottleneck:
                     t["busy"] = sum(b - a for a, b in t["ivm"])
                     t["iv"] = []
                     t["iv_dirty"] = False
-        # rebuild the dict in the baseline's first-appearance order —
+            # settle absorbs appended rows after the feed order; put each
+            # late track's durs and name dict back in emission order — the
+            # baseline's names insertion order is first-appearance, and
+            # total is sum(durs) in that order
+            for t in tracks.values():
+                if not t["late"]:
+                    continue
+                order = sorted(range(len(t["durs"])), key=t["di"].__getitem__)
+                t["durs"] = [t["durs"][k] for k in order]
+                t["di"] = []
+                t["total"] = sum(t["durs"])
+                t["names"] = {n: t["names"][n] for n in sorted(
+                    t["names"], key=t["npos"].__getitem__)}
+        # rebuild the dict in the baseline's first-emission order —
         # deferred passes and settle-time absorbs leave it in absorb order
-        self._tracks = {tr: self._tracks[tr] for tr in self._order
-                        if tr in self._tracks}
+        self._tracks = {tr: self._tracks[tr] for tr, _i in sorted(
+            self._tpos.items(), key=lambda kv: kv[1]) if tr in self._tracks}
         self._finished = True
 
     def finish(self):
