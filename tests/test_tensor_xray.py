@@ -48,6 +48,15 @@ class _Response(io.BytesIO):
         return super().read(size)
 
 
+def mock_safetensors_range(artifact):
+    def open_range(request, timeout):
+        assert request.full_url == "https://huggingface.co/example/model/resolve/main/model.safetensors"
+        start, end = map(int, request.get_header("Range").removeprefix("bytes=").split("-"))
+        return _Response(artifact[start:end + 1], 206, {"Content-Range": f"bytes {start}-{end}/{len(artifact)}"},
+                         lambda _size: None)
+    return open_range
+
+
 class TensorXrayTest(unittest.TestCase):
     def setUp(self):
         self.files = {}
