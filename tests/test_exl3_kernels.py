@@ -172,6 +172,13 @@ class Profile(Files):
         self.assertEqual((row["calls"], row["ns"], row["rows"], row["workgroups"], left), ((2, 2), 800_000, 4, 1024, 0))
         self.assertEqual(ek.gemv([split]), ([], 300_000))
 
+    def test_split_with_untimed_dispatch_leaves_out_the_whole_call(self):
+        split = gemv(4096, 4096, 4, rows=4, kernel=SPLIT, ns=300_000, split=32)
+        reduce = other(ek.SPLIT_REDUCE, ns=100_000)
+        calls = [split, reduce, split, reduce._replace(ns=0), split._replace(ns=0), reduce, split]
+        (row,), left = ek.gemv(calls)
+        self.assertEqual((row["calls"], row["dispatches"], row["ns"], left), ((1, 1), 2, 400_000, 700_000))
+
     def test_rows_of_input(self):
         for outputs in (4096, 151936, 248320):
             for rows in (1, 2, 3, 4):
