@@ -2361,6 +2361,8 @@ def build_parser():
     shp = sub.add_parser("shader-profile", help=shader_profile.CLI_HELP)
     shp.add_argument("path", type=Path, metavar="CAPTURE.json", help=shader_profile.MANIFEST_HELP)
     shp.add_argument("--live", action="store_true", help=shader_profile.LIVE_HELP)
+    shp.add_argument("--json", action="store_true", help="print the JSON report")
+    shp.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
     shp.set_defaults(fn=lambda a: _emit_report(a, shp, lambda: shader_profile.inspect(a.path, live=a.live),
                                               shader_profile.describe))
     st = sub.add_parser("spec-tau", help="speculative-decode report stratified by realized acceptance tau: "
