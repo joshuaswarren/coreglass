@@ -332,6 +332,13 @@ def parse_gpudebug(doc):
 # Reading the counters
 # ---------------------------------------------------------------------------
 
+def unit_stall_points(values):
+    """Limiter minus utilization for hardware units with both counters, not aggregate back-pressure."""
+    return {unit: limit - util for unit in _UNITS
+            if (limit := values.get(f"{unit}_limiter")) is not None
+            and (util := values.get(f"{unit}_utilization")) is not None and limit >= util}
+
+
 def verdict(values):
     """What limits one scope, from {counter: value}. Every field is None when its counters are absent.
 

@@ -127,17 +127,9 @@ def _rows(launch):
             note = f"Lowest reported block limit: {binding}" if value == lowest and len(limits) > 1 else None
             yield f"Block limit: {label}", value, "blocks/SM", "modeled", note
 
-    total = launch.value("dram__bytes.sum", _BYTES)
-    directions = []
-    for direction in ("read", "write"):
-        count = launch.value(f"dram__bytes_{direction}.sum", _BYTES)
-        if count is None:
-            count = launch.value(f"dram__bytes_op_{direction}.sum", _BYTES)
-        if count is not None:
-            yield f"DRAM bytes {direction}", count, "B", "measured", None
-            directions.append(count)
-    if total is None and len(directions) == 2:
-        total = sum(directions)
+    total, directions = _dram_traffic(launch)
+    for direction, count in directions.items():
+        yield f"DRAM bytes {direction}", count, "B", "measured", None
     if total is not None:
         yield "DRAM bytes", total, "B", "measured", None
         if duration is not None and duration > 0:
@@ -150,3 +142,41 @@ def _rows(launch):
         if (match := _STATE.fullmatch(name)) and match[1] != "selected":
             state = match[1]
             yield f"Warp state: {state}", value, "warp cycles/issue-active cycle", "measured", _STATE_NOTES.get(state)
+
+
+def _dram_traffic(launch):
+    total = launch.value("dram__bytes.sum", _BYTES)
+    directions = {}
+    for direction in ("read", "write"):
+        count = launch.value(f"dram__bytes_{direction}.sum", _BYTES)
+        if count is None:
+            count = launch.value(f"dram__bytes_op_{direction}.sum", _BYTES)
+        if count is not None:
+            directions[direction] = count
+    if total is None and len(directions) == 2:
+        total = sum(directions.values())
+    return total, directions
+
+
+def kernel_sample(launch):
+    """Normalize counters for one launch without filling absent counters with zero."""
+    percent = {"%": 1}
+    sample = {
+        "gpu_us": launch.value("gpu__time_duration.sum", {k: v * 1000 for k, v in _TIME_MS.items()}),
+        "dram_bytes": _dram_traffic(launch)[0],
+        "occupancy_pct": launch.value("sm__warps_active.avg.pct_of_peak_sustained_active", percent),
+        "occupancy_ceiling_pct": launch.value("sm__maximum_warps_per_active_cycle_pct", percent),
+        "issue_pct": launch.value("smsp__issue_active.avg.pct_of_peak_sustained_active", percent),
+        "registers_per_thread": launch.value("launch__registers_per_thread"),
+        "shared_bank_conflicts": launch.value("l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum"),
+    }
+    result = {key: value for key, value in sample.items() if value is not None}
+    limits = {label: value for key, label in _LIMITS.items()
+              if (value := launch.value(f"launch__occupancy_limit_{key}")) is not None}
+    if limits:
+        result["residency"] = {"unit": "blocks/SM", "limits": limits}
+    stalls = {match[1]: value for key, (value, _) in launch.metrics.items()
+              if (match := _STATE.fullmatch(key)) and match[1] != "selected"}
+    if stalls:
+        result["stalls"] = {"unit": "warp cycles/issue-active cycle", "values": stalls}
+    return result
