@@ -139,7 +139,10 @@ def _amd(path, kernel, dispatch):
     for col, key in (("VGPR_Count", "registers"), ("Scratch_Size", "scratch_bytes")):
         if (value := _number(first.get(col))) is not None:
             metrics[key] = value
-    duration_ns = int(first["End_Timestamp"]) - int(first["Start_Timestamp"])
+    start_ns, end_ns = _number(first.get("Start_Timestamp")), _number(first.get("End_Timestamp"))
+    if start_ns is None or end_ns is None:
+        raise ValueError(f"{path.name}: dispatch row is missing timestamps; the capture looks truncated")
+    duration_ns = int(end_ns - start_ns)
     if duration_ns > 0:
         metrics["dispatch_us"] = duration_ns / 1000
     notes = []
@@ -207,7 +210,23 @@ def _arm(root, arm, apple):
         device = pipe = None  # ROCm's Agent_Id is local to this capture, not a physical GPU identity
         if (meta_name := arm.get("metadata")) is not None:
             meta = _artifact(root, meta_name).read_text(encoding="utf-8")
-            names = re.findall(r"(?m)^\s*(?:-\s*)?\.name:\s*([^\n]+)", meta)
+            # Kernel-level .name only: every .args/.symbols entry carries its
+            # own .name deeper inside that container block. A key ending the
+            # line opens a block; entries deeper than its column are inside it.
+            names, blocks = [], []
+            for line in meta.splitlines():
+                m = re.match(r"^\s*(?:-\s*)?\.([a-z_]+)\s*:", line)
+                if not m:
+                    continue
+                col = line.index(".")
+                while blocks and col <= blocks[-1]:
+                    blocks.pop()
+                if blocks:
+                    continue
+                if line.rstrip().endswith(":"):
+                    blocks.append(col)
+                elif m.group(1) == "name":
+                    names.append(line[m.end():].strip())
             if [n.strip().strip("'\"") for n in names] != [arm.get("symbol", kernel)]:
                 raise ValueError("AMD metadata must contain exactly one matching .name; use symbol for a mangled name")
             for name, value in re.findall(r"(?m)^\s*\.(vgpr_spill_count|sgpr_spill_count):\s*(\d+)\s*$", meta):

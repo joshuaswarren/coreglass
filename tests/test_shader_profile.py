@@ -1,6 +1,7 @@
 """Shader profiler tests: native-format excerpts plus explicit demo A/B comparisons."""
 
 import csv
+import io
 import json
 import shutil
 import sys
@@ -34,6 +35,23 @@ APPLE_ASM = '''    a8: device_load        r6, u0_u1, r8, unsigned
     b8: wait               0
     c2: fmadd32            r1, r7, r6, r1
 '''
+# Real llvm-readelf --notes amdhsa metadata shape: every .args entry has its
+# own .name, so only the kernel-level .name may match the symbol check.
+AMD_META = '''amdhsa.kernels:
+  - .args:
+      - .address_space:  global
+        .name:           data
+        .offset:         0
+        .size:           8
+      - .address_space:  global
+        .name:           out
+        .offset:         8
+        .size:           8
+    .group_segment_fixed_size: 0
+    .kernarg_segment_align:    8
+    .name:                     read_f4
+    .vgpr_spill_count:         {spills}
+'''
 
 
 def _document(folder, baseline, candidate, arch, **fields):
@@ -60,10 +78,10 @@ def make_capture(folder, *, cliff=False):
     after = {"kernel": KERNEL, "dispatch": 2, "disassembly": "after-gfx.asm", "counters": "after-gfx.csv",
              "metadata": "entry-gfx.yaml", "symbol": "read_f4"}
     (folder / before["disassembly"]).write_text(AMD_ASM)
-    (folder / before["metadata"]).write_text("  .name: read_f4\n  .vgpr_spill_count: 0\n")
+    (folder / before["metadata"]).write_text(AMD_META.format(spills=0))
     (folder / after["disassembly"]).write_text(AMD_ASM.replace(
         "\ts_endpgm", "\tscratch_store_b32 off, v9, off          // 000000000110: E0000000\n\ts_endpgm"))
-    (folder / after["metadata"]).write_text(f"  .name: read_f4\n  .vgpr_spill_count: {2 if cliff else 0}\n")
+    (folder / after["metadata"]).write_text(AMD_META.format(spills=2 if cliff else 0))
     _counter_csv(folder / before["counters"], {"VALUBusy": 34, "SQ_WAIT_CNT_ANY_sum": 524288, "MemUnitBusy": 64},
                  occupancy=71, vgprs=96, elapsed=80000, fetch=65536)
     _counter_csv(folder / after["counters"], {"VALUBusy": 51, "SQ_WAIT_CNT_ANY_sum": 655360, "MemUnitBusy": 48},
@@ -168,6 +186,26 @@ class ShaderProfile(unittest.TestCase):
         self.assertEqual(shader_profile.disassembly(asm, apple=False, symbol="read_f4")["counts"]["wait"], 1)
         with self.assertRaisesRegex(ValueError, "multiple symbols"):
             shader_profile.disassembly(asm, apple=False)
+
+    def test_arg_names_in_metadata_do_not_break_the_symbol_check(self):
+        # make_capture's AMD_META carries two .args entries with their own
+        # .name lines; only the kernel-level .name may match.
+        manifest = make_capture(self.folder)
+        report = shader_profile.inspect(manifest)
+        self.assertEqual(report["baseline"]["metrics"]["vgpr_spills"], 0)
+        self.assertEqual(report["candidate"]["metrics"]["vgpr_spills"], 0)
+
+    def test_truncated_counter_csv_is_a_clean_error(self):
+        # A profiler stopped early can leave a cut-off last row; that must be
+        # the normal ValueError (exit 2), not an int() traceback.
+        manifest = make_capture(self.folder)
+        file = self.folder / "before-gfx.csv"
+        head = file.read_text().splitlines()[0]
+        buf = io.StringIO()
+        csv.writer(buf).writerow((KERNEL, "2", "Agent 1", "OccupancyPercent", "70"))
+        file.write_text(head + "\n" + buf.getvalue())  # cut mid-write after 5 fields
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            shader_profile.inspect(manifest)
 
 
 if __name__ == "__main__":
