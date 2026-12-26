@@ -103,6 +103,44 @@ class SwizzlePadding(unittest.TestCase):
                 self.assertEqual(r["ok"], ok)
 
 
+class RepeatJitter(unittest.TestCase):
+    def test_workbook_like_split_uses_paired_sample_cv_and_keeps_stall_evidence_separate(self):
+        r = pb.inspect(SAMPLE)
+        (row,) = r["repeat_jitter"]
+        self.assertAlmostEqual(row["gpu_compute_cv_pct"], 0.7)
+        self.assertAlmostEqual(row["wall_rps_cv_pct"], 24)
+        self.assertEqual(row["status"], "wall-only-jitter")
+        self.assertEqual((row["host_stall_samples"], row["host_stall_min_us"], row["host_stall_max_us"]), (2, 0, 12000))
+        self.assertIn("does not identify the cause", row["note"])
+        self.assertIn("GPU compute CV 0.7% (stable <= 0.7%) vs wall RPS CV 24%", pb.describe(r))
+        self.assertIn("Host stall measured in 2 of 3 repeats: 0 to 12000 us", pb.describe(r))
+
+    def test_reports_which_series_varies_and_only_gates_wall_only_jitter(self):
+        for gpu, wall, status in (
+            ((993, 1000, 1007), (95, 100, 105), "wall-only-jitter"),
+            ((993, 1000, 1007), (96, 100, 104), "repeatable"),
+            ((992, 1000, 1008), (76, 100, 124), "both-vary"),
+            ((992, 1000, 1008), (100, 100, 100), "gpu-varies"),
+        ):
+            with self.subTest(gpu=gpu, wall=wall):
+                r = pb.analyze(profile(repeat_jitter=[{"repeats": [
+                    {"gpu_compute_us": g, "wall_rps": w} for g, w in zip(gpu, wall, strict=True)
+                ]}]))
+                (row,) = r["repeat_jitter"]
+                self.assertEqual(row["status"], status)
+                self.assertEqual(r["ok"], status != "wall-only-jitter")
+                self.assertEqual(row["host_stall_samples"], 0)
+                self.assertIsNone(row["host_stall_min_us"])
+                self.assertNotIn("Host stall measured in", pb.describe(r))
+
+    def test_requires_enough_paired_repeats_to_compare(self):
+        sample = {"gpu_compute_us": 1000, "wall_rps": 100}
+        with self.assertRaisesRegex(ValueError, "at least three paired repeats"):
+            pb.analyze(profile(repeat_jitter=[{"repeats": [sample, sample]}]))
+        with self.assertRaisesRegex(ValueError, r"repeats\[1\].wall_rps"):
+            pb.analyze(profile(repeat_jitter=[{"repeats": [sample, {"gpu_compute_us": 999}, sample]}]))
+
+
 class Validation(unittest.TestCase):
     def test_wrong_schema_and_empty_or_malformed_sections_are_not_a_pass(self):
         for doc, message in (([], "expected a coreglass"), ({"schema": "wrong"}, "expected a coreglass"),
@@ -148,24 +186,26 @@ class Validation(unittest.TestCase):
 
 
 class Integration(unittest.TestCase):
-    def test_sample_exposes_two_findings_and_xray_recomputes_them(self):
+    def test_sample_exposes_findings_and_xray_recomputes_them(self):
         r = pb.inspect(SAMPLE)
         self.assertEqual(r["schema"], pb.REPORT_SCHEMA)
-        self.assertEqual(r["findings"], ["synthetic all-reduce: check-attribution", "synthetic K sharding: excess-padding"])
+        self.assertEqual(r["findings"], ["synthetic all-reduce: check-attribution", "synthetic K sharding: excess-padding",
+                                         "synthetic serving repeats: wall-only-jitter"])
         self.assertIn("30x", pb.describe(r))
         self.assertIn("37.50%", pb.describe(r))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / SAMPLE.name
             r["collectives"][0]["trace_over_floor"] = 1
             r["swizzles"][0]["efficiency"] = 1
+            r["repeat_jitter"][0]["wall_rps_cv_pct"] = 0
             r["findings"] = []
             path.write_text(json.dumps(r, allow_nan=False), encoding="utf-8")
             parsed = xray.parse(path)
             self.assertEqual(parsed["kind"], "physical-bounds")
-            self.assertEqual(len(parsed["attribution"]), 3)
-            for row, expected in zip(parsed["attribution"], (30, 100, 8 / 3)):
+            self.assertEqual(len(parsed["attribution"]), 5)
+            for row, expected in zip(parsed["attribution"], (30, 100, 8 / 3, 0.7, 24), strict=True):
                 self.assertAlmostEqual(row["value"], expected)
-            self.assertEqual(len(parsed["flags"]), 2)
+            self.assertEqual(len(parsed["flags"]), 3)
             self.assertFalse(xray_schema.has_errors(xray_schema.receipt_findings(parsed)))
 
     def test_invalid_cli_input_is_usage_error_and_does_not_emit(self):
