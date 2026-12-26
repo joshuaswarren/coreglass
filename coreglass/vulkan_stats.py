@@ -30,6 +30,7 @@ Report schema: ``coreglass/vulkan-stats/v1``. Exit 1 on findings.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 AUDIT_SCHEMA = "coreglass/vulkan-stats/v1"
@@ -37,23 +38,23 @@ DEFAULT_L3_BYTES = 96 << 20  # RDNA3-class Infinity Cache; --l3-bytes overrides
 
 _STAGE_RE = re.compile(
     r"(?:shader\s+stats\s+for|shader\s*:|shader\s+(?:stage|type)\s*[:=])\s*"
-    r"([A-Za-z0-9_+.\-/ ]+)", re.I)
+    r"([A-Za-z0-9_+.\-/ ]+)", re.IGNORECASE)
 # "VGPRs: 24", "num_sgprs = 96", "LDS: 0", "Scratch: 0", "ScratchSize: 0 bytes",
 # "Spilled VGPRs: 0", "spill_stores: 0" — one key: value per line.
 _KV_RE = re.compile(
     r"^\s*(vgprs?|sgprs?|lds|scratch(?:size)?|spilled?\s*vgprs?|spilled?\s*sgprs?|"
     r"spill(?:ed)?s?|code\s*size|wave(?:size|64|32)?|waves?(?:\s*per\s*cu)?|"
     r"max(?:imum)?\s*waves?)\s*[:=]\s*([0-9xa-f]+)\s*(bytes?|b|w(?:ave)?64|w32)?\s*$",
-    re.I)
-_WAVE_RE = re.compile(r"wave\s*(32|64)\b", re.I)
+    re.IGNORECASE)
+_WAVE_RE = re.compile(r"wave\s*(32|64)\b", re.IGNORECASE)
 _VALIDATION_RE = re.compile(
-    r"(validation)\s+(error|warning|performance|info|verbose|debug)\b", re.I)
+    r"(validation)\s+(error|warning|performance|info|verbose|debug)\b", re.IGNORECASE)
 # Intel Xe / Xe2 (Arc Pro B60) `INTEL_DEBUG=cs` shaderdb lines:
 # "CS SIMD32 shader: 1054 instrs, 12656 code size, 33 sends, ..., 6:6 spills:fills, 1024 scratch memory size, 128 grf registers"
-_XE_LINE = re.compile(r"^(CS\s+SIMD(?:8|16|32))\s+shader:\s*(.*)$", re.I)
+_XE_LINE = re.compile(r"^(CS\s+SIMD(?:8|16|32))\s+shader:\s*(.*)$", re.IGNORECASE)
 _XE_NUM = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 _XE_SPILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
-_XE_GRF = re.compile(r"GRF registers:\s*(\d+)", re.I)
+_XE_GRF = re.compile(r"GRF registers:\s*(\d+)", re.IGNORECASE)
 
 
 # Per-SIMD VGPR register-file size used by the occupancy estimate, in
@@ -175,40 +176,35 @@ def _num(text):
         return None
 
 
+def _shaderstat_token(line):
+    """Return immutable tokens; shader rows themselves are built by the reducer."""
+    kv = _KV_RE.match(line)
+    if kv:
+        return "resource", (kv.group(1).lower().strip(), _num(kv.group(2)))
+    folded = line.casefold()
+    # Both header grammars contain this token; casefold also covers long-s.
+    if "shader" in folded:
+        return "header", None
+    if "wave" in folded and (wave := _WAVE_RE.search(line)):
+        return "wave", int(wave.group(1))
+    return ("other" if folded.strip() else "blank"), None
+
+
 def parse_shaderstats(text):
     """Per-shader stat rows -> [{stage, vgprs, sgprs, lds, scratch, spilled_*, wave}].
 
     Parses RADV shaderstats blocks and Intel Xe ``CS SIMD* shader:`` lines."""
+    # Compiler dumps repeat identical stat rows and disassembly across shaders.
+    # Reuse their tokens within this capture, not the mutable output rows.
+    tokenize = lru_cache(maxsize=2048)(_shaderstat_token)
     shaders = []
     cur = None
     for line in text.splitlines():
-        xe = _parse_xe_line(line)
-        if xe:
-            if cur is not None and cur.get("_has_stats"):
-                shaders.append(cur)
-                cur = None
-            shaders.append(xe)
-            continue
-        stage_m = _STAGE_RE.search(line)
-        kv_m = _KV_RE.match(line)
-        if stage_m and not kv_m:
-            # a new stage header: flush the finished block if it has stats,
-            # else rename the still-empty one (headers can nest e.g.
-            # "Shader: vs")
-            if cur is not None and cur.get("_has_stats"):
-                shaders.append(cur)
-                cur = None
-            if cur is None:
-                cur = {"stage": stage_m.group(1).strip()}
-            else:
-                cur["stage"] = stage_m.group(1).strip()
-            continue
-        if kv_m:
+        kind, payload = tokenize(line)
+        if kind == "resource":
             if cur is None:
                 cur = {"stage": None}
-            key = kv_m.group(1).lower().strip()
-            val = _num(kv_m.group(2))
-            unit = (kv_m.group(3) or "").lower()
+            key, val = payload
             if val is None:
                 continue
             # wave-mode keys only — "waves"/"waves per cu"/"max waves" must
@@ -223,12 +219,36 @@ def parse_shaderstats(text):
                 cur[field] = val
                 cur["_has_stats"] = True
             continue
-        wave_m = _WAVE_RE.search(line)
-        if wave_m and cur is not None and "wave" not in cur:
-            cur["wave"] = int(wave_m.group(1))
-        elif cur is not None and cur.get("_has_stats") and not line.strip():
-            shaders.append(cur)
-            cur = None
+        if kind == "header":
+            xe = _parse_xe_line(line)
+            if xe:
+                if cur is not None and cur.get("_has_stats"):
+                    shaders.append(cur)
+                    cur = None
+                shaders.append(xe)
+                continue
+            stage_m = _STAGE_RE.search(line)
+            if stage_m:
+                # Rename an empty block, or close a populated one.
+                if cur is not None and cur.get("_has_stats"):
+                    shaders.append(cur)
+                    cur = None
+                stage = stage_m.group(1).strip()
+                if cur is None:
+                    cur = {"stage": stage}
+                else:
+                    cur["stage"] = stage
+                continue
+            # A line that mentioned "shader" without a valid header can still
+            # carry a wave annotation.
+            if cur is not None and "wave" not in cur and (wave := _WAVE_RE.search(line)):
+                cur["wave"] = int(wave.group(1))
+        elif cur is not None:
+            if kind == "wave" and "wave" not in cur:
+                cur["wave"] = payload
+            elif kind == "blank" and cur.get("_has_stats"):
+                shaders.append(cur)
+                cur = None
     if cur is not None and cur.get("_has_stats"):
         shaders.append(cur)
     for s in shaders:
