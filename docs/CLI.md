@@ -226,6 +226,16 @@ model a GPU throughput ceiling and latency floor without a GPU
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `physical-bounds`
+
+check collective trace attribution, classify the device roofline, and flag TP swizzle padding; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `agx-stats`
 
 registers, scratch and spills of every AGX shader in a compiler log (AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings
@@ -387,6 +397,16 @@ did a multi-agent run fail inside one agent, in the protocol, or at their fit? S
 |---|---|---|---|
 | ``path` (argument)` | file | `-` | {"task": {"agents", "handoffs"?, "tools"?, "final"?}, "trace": {"steps", "final"?}} |
 | `--miss` | number | `-` | share of a handoff's required context keys that may be missing before the edge is a protocol fault (default 0.15) |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
+### `looped-moe`
+
+looped-MoE candidate vs baseline: the graph-baseline guard, prefill amortization, and loop-count NLL monotonicity; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name", "execution", "prefill_s", "decode_s_per_token", "loop_count", "nll_by_loop" (candidate)} |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 

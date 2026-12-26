@@ -250,18 +250,17 @@ def analyze(doc, miss=None, prov="measured"):
             d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
         fired = not runs or (bool(e["requires"]) and d >= floor)
         if fired and runs:
-            # Date an unrecovered omission to where the failing streak began, not the last retry;
-            # if no earlier delivery ever satisfied the edge, it was missing by the receiver's first step.
-            had_good = False
-            for prev_pos, prev_h in reversed(runs[:-1]):
-                _, prev_d = edge_miss(e, prev_h)
-                if prev_d >= floor:
-                    pos = prev_pos
-                else:
-                    had_good = True
+            # A delivered-but-bad handoff is an agent fault: date the unrecovered
+            # omission to the FIRST failing delivery of the streak, never to the
+            # receiver's first step. Protocol missing-context stays reserved for
+            # edges that never fired at all (the runs-empty branch above) - pulling
+            # pos before the sender ran would blame the protocol for an agent's
+            # bad payload and hide the step failure behind it.
+            for run_pos, run_h in runs:
+                _, run_d = edge_miss(e, run_h)
+                if run_d >= floor:
+                    pos = run_pos
                     break
-            if not had_good:
-                pos = min(pos, first_step.get(e["to"], len(steps)))
         edge_rows.append({"from": e["from"], "to": e["to"], "requires": list(e["requires"]),
                           "missing": missing, "d_miss": float(d), "deliveries": len(runs), "fired": fired})
         if fired:
