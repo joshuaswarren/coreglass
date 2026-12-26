@@ -201,7 +201,7 @@ RUNS = (
     ("abab", {"--samples": "loads.json", "--json": True}, 0),
     ("abab", {"--negative-control": True}, 0),
     ("abab", {"--selftest": True}, 0),
-    ("abab-stop", {"path": "loads.json", "--json": True, **EMIT}, 0),
+    ("abab-stop", {"path": "loads.json", "--json": True, "--max-pairs": "8", **EMIT}, 0),
     ("abab-stop", {"path": "spc.json"}, 2),
     ("spc", {"path": "spc.json", "--baseline": "8", **EMIT}, 1),
     ("spc", {"--negative-control": True}, 0),
