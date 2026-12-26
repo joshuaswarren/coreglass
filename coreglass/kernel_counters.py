@@ -38,6 +38,8 @@ COUNTERS = {
     "shared_bytes": ("Shared or threadgroup memory", "B", 0),
     "barriers": ("Barriers", "barriers", 0),
 }
+_COUNTER_ORDER = {key: index for index, key in enumerate(COUNTERS)}
+_KNOWN_COUNTERS = COUNTERS.keys()
 
 
 def _number(value):
@@ -153,8 +155,17 @@ def worse_by(row):
 
 def _shared_counters(b, a):
     """The known counters with finite measurements on both sides of a kernel match."""
-    for key in COUNTERS:
-        old, new = _number(b["counters"].get(key)), _number(a["counters"].get(key))
+    before, after = b["counters"], a["counters"]
+    # Most producers emit only a few counters. Intersect before converting any
+    # values, then retain vocabulary order for ties in compare()'s stable sort.
+    if min(len(before), len(after)) <= len(COUNTERS) // 2:
+        shared = before.keys() & after.keys() & _KNOWN_COUNTERS
+        keys = sorted(shared, key=_COUNTER_ORDER.__getitem__)
+    else:
+        # Dense reports already benefit from walking the short, ordered vocabulary.
+        keys = COUNTERS
+    for key in keys:
+        old, new = _number(before.get(key)), _number(after.get(key))
         if old is not None and new is not None:
             yield key, old, new
 
