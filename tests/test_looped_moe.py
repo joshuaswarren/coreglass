@@ -75,20 +75,29 @@ class LoopedMoe(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.inspect(doc(prompt_tokens=bad))
 
-    def test_an_nll_increase_is_a_named_finding_with_the_delta(self):
-        r = self.inspect(doc(candidate={"nll_by_loop": {1: 2.0, 2: 2.1}}))
+    def test_an_nll_increase_at_the_timed_count_is_a_finding_with_the_delta(self):
+        r = self.inspect(doc(candidate={"nll_by_loop": {1: 3.0, 2: 2.5, 3: 2.4, 4: 2.5}}))
         self.assertFalse(r["ok"])
-        self.assertIn("NLL increased from loop 1 to loop 2", r["findings"][0])
+        self.assertIn("NLL increased from loop 3 to loop 4", r["findings"][0])
         self.assertIn("+0.100000", r["findings"][0])
 
     def test_a_single_recorded_loop_count_is_unmeasurable_not_fine(self):
-        r = self.inspect(doc(candidate={"nll_by_loop": {1: 2.0}}))
+        r = self.inspect(doc(candidate={"loop_count": 1, "nll_by_loop": {1: 2.0}}))
         self.assertFalse(r["ok"])
         self.assertIn("unmeasurable", r["findings"][0])
 
+    def test_nll_coverage_must_match_the_timed_loop_count(self):
+        # The same monotone 1..2 series neither covers a timed depth of 4
+        # nor describes a candidate timed at depth 1.
+        for depth in (4, 1):
+            with self.subTest(depth=depth), self.assertRaisesRegex(
+                    ValueError, rf"candidate nll_by_loop: expected loop counts 1\.\.{depth} "
+                                r"to match loop_count, got 1\.\.2"):
+                self.inspect(doc(candidate={"loop_count": depth, "nll_by_loop": {1: 3.0, 2: 2.5}}))
+
     def test_json_string_loop_keys_are_accepted(self):
         # json.loads makes every object key a string: "1" is loop 1
-        r = self.inspect(doc(candidate={"nll_by_loop": {"1": 3.0, "2": 2.5}}))
+        r = self.inspect(doc(candidate={"loop_count": 2, "nll_by_loop": {"1": 3.0, "2": 2.5}}))
         self.assertTrue(r["ok"])
         self.assertEqual(list(r["nll_by_loop"]), [1, 2])
         self.assertEqual(r["nll_by_loop"][1], 3.0)

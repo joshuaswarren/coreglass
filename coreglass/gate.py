@@ -385,24 +385,29 @@ def determinism_check(case):
                        if ok else f"runs {mismatched} differ from run 0")}
 
 
-def _softmax(rows_idx, values):
-    m = max(values[i] for i in rows_idx)
-    exps = [math.exp(values[i] - m) for i in rows_idx]
-    total = sum(exps)
-    return [e / total for e in exps], m + math.log(total)
+def _center_logits(values):
+    peak = max(values)
+    return [v - peak for v in values]
+
+
+def _log_softmax(values):
+    # Adding the peak back to log Z can round away the entire normalization term.
+    shifted = _center_logits(values)
+    log_z = math.log(sum(math.exp(v) for v in shifted))
+    return [v - log_z for v in shifted]
 
 
 def _forward_kl(cand_row, ref_row, top_k):
     """D_KL(p_cand || p_ref) over the top_k reference-logit support."""
     k = min(top_k, len(ref_row))
     idx = sorted(range(len(ref_row)), key=lambda i: ref_row[i], reverse=True)[:k]
-    pc, lse_c = _softmax(idx, cand_row)
-    qr, lse_r = _softmax(idx, ref_row)
+    log_pc = _log_softmax([cand_row[i] for i in idx])
+    log_qr = _log_softmax([ref_row[i] for i in idx])
     kl = 0.0
-    for p, c, r in zip(pc, (cand_row[i] for i in idx), (ref_row[i] for i in idx)):
-        if p == 0.0:
-            continue
-        kl += p * ((c - lse_c) - (r - lse_r))
+    for log_p, log_q in zip(log_pc, log_qr):
+        p = math.exp(log_p)
+        if p != 0.0:
+            kl += p * (log_p - log_q)
     return kl
 
 
@@ -419,6 +424,8 @@ def _outside_kl(cand_row, ref_row, top_k):
     idx = sorted(range(len(ref_row)), key=lambda i: ref_row[i], reverse=True)
     if top_k >= len(idx):
         return 0.0
+    # Each partition and its full-row normalizer must use the same shifted logits.
+    cand_row, ref_row = _center_logits(cand_row), _center_logits(ref_row)
     total_c, total_r = _logsumexp(cand_row), _logsumexp(ref_row)
     kl = 0.0
     for part in (idx[:top_k], idx[top_k:]):

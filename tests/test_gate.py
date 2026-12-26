@@ -302,6 +302,24 @@ class NumericalTests(unittest.TestCase):
         return gate.kl_check(base_case(kl={"candidate": tensor("f32", shape, flat[0]),
                                            "reference": tensor("f32", shape, flat[1]), **spec}))
 
+    def test_kl_equivalent_distributions_ignore_large_logit_offsets(self):
+        for k in (1, 2):
+            for offset in (-float(2**54), float(2**54)):
+                with self.subTest(top_k=k, offset=offset):
+                    c = self.kl_of([offset, offset], [0.0, 0.0], top_k=k)
+                    self.assertTrue(c["ok"], c)
+                    self.assertEqual(c["max_kl"], 0.0)
+
+    def test_kl_large_reference_offset_does_not_hide_drift(self):
+        # k=1 uses the top-vs-tail mass term; k=2 uses the top-k conditional term.
+        p = 1 / (1 + math.exp(-1))
+        expected = p * math.log(2 * p) + (1 - p) * math.log(2 * (1 - p))
+        for k in (1, 2):
+            with self.subTest(top_k=k):
+                c = self.kl_of([1.0, 0.0], [float(2**54)] * 2, top_k=k)
+                self.assertFalse(c["ok"], c)
+                self.assertAlmostEqual(c["max_kl"], expected, places=12)
+
     def test_kl_top_k_limits_support(self):
         # how the probability outside the top-k is spread over its tokens must not count
         ref = [5.0, 4.5, 4.0, 3.9, 1.0]

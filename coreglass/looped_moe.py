@@ -12,9 +12,10 @@ A loop win is only real when both sides are measured the same way. Three checks,
    both sides carry both numbers so a bare decode rate cannot hide the prefill. (No generated-
    token count exists in the schema, so the loop count is NOT used as one; loop_count is the
    number of loop executions recorded in the receipt.)
-3. **Loop-count NLL monotonicity.** NLL recorded at loop counts ``1..K`` (consecutive, no gaps)
-   must be monotonically non-increasing: a loop count that makes the loss worse is a named
-   finding, and a single recorded count is unmeasurable rather than silently fine.
+3. **Loop-count NLL monotonicity.** NLL must cover exactly loop counts ``1..K``, where ``K``
+   is the candidate's timed ``loop_count``. The series must be monotonically non-increasing:
+   a loop count that makes the loss worse is a named finding, and a single recorded count
+   is unmeasurable rather than silently fine.
 """
 
 import json
@@ -85,7 +86,13 @@ def _run(doc, where, *, nll_required):
     if run["decode_s_per_token"] <= 0:
         raise ValueError(f"{where} decode_s_per_token: must be > 0")
     if nll_required:
-        run["nll_by_loop"] = _nll(doc.get("nll_by_loop"), f"{where} nll_by_loop")
+        series = _nll(doc.get("nll_by_loop"), f"{where} nll_by_loop")
+        # _nll already checked that the keys are exactly 1 through len(series).
+        # A monotone prefix says nothing about the loop count we actually timed.
+        if len(series) != run["loop_count"]:
+            raise ValueError(f"{where} nll_by_loop: expected loop counts 1..{run['loop_count']} "
+                             f"to match loop_count, got 1..{len(series)}")
+        run["nll_by_loop"] = series
     return run
 
 

@@ -75,7 +75,7 @@ FILES = {
     "loops-mismatch.json": {"baseline": {"name": "dense-base", "execution": "srp", "prefill_s": 0.4,
                                          "decode_s_per_token": 0.01, "loop_count": 1},
                             "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
-                                          "decode_s_per_token": 0.006, "loop_count": 4,
+                                          "decode_s_per_token": 0.006, "loop_count": 2,
                                           "nll_by_loop": {"1": 3.0, "2": 2.5}},
                             "prompt_tokens": 512},
     "race.json": RACE,
@@ -183,6 +183,18 @@ class Exports(Forms):
                     os.unlink("out.json")
                     self.assertEqual(self.run_form(command, {**values, writer: "out.json"})[:2], (code, text))
                     self.assertEqual(Path("out.json").read_text().strip(), printed.strip())
+
+    def test_looped_moe_refuses_to_export_nll_that_omits_the_timed_count(self):
+        receipt = FILES["loops.json"]
+        candidate = {**receipt["candidate"], "nll_by_loop": {"1": 3.0, "2": 2.5}}
+        Path("loops-prefix.json").write_text(json.dumps({**receipt, "candidate": candidate}))
+        code, out, why = self.run_form(
+            "looped-moe", {"path": "loops-prefix.json", "--json": True,
+                           "--emit": "uncertified-loops.json"})
+        self.assertEqual(code, 2, why)
+        self.assertEqual(out, "")
+        self.assertIn("candidate nll_by_loop: expected loop counts 1..4 to match loop_count, got 1..2", why)
+        self.assertFalse(Path("uncertified-loops.json").exists())
 
     def test_a_file_that_cannot_be_written_is_the_reason_and_exit_2(self):
         for command, values, code in RUNS:
