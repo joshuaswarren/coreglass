@@ -195,6 +195,70 @@ class SuperblockLint(unittest.TestCase):
             cli.main(["xray", "--superblock-lint", str(p)])
         self.assertEqual(ctx.exception.code, 1)
 
+    def test_exhaustive_all_65536_f16_bit_patterns_match_reference(self):
+        import math
+        from unittest import mock
+
+        for tid, stride, payload in ((IQ3_XXS, 98, bytes(96)), (IQ4_XS, 136, b"\x01\x00\x01\x02\x03\x04" + bytes(128))):
+            # All 65,536 uint16 binary16 encodings in one tensor, streamed in small chunks.
+            raw = b"".join(struct.pack("<H", u) + payload for u in range(65536))
+            expected = {"zero_d": [], "negative_d": [], "nonfinite_d": [], "zero_sub_scales": []}
+            for u in range(65536):
+                (d,) = struct.unpack("<e", struct.pack("<H", u))
+                if not math.isfinite(d):
+                    expected["nonfinite_d"].append(u)
+                elif d == 0:
+                    expected["zero_d"].append(u)
+                elif d < 0:
+                    expected["negative_d"].append(u)
+            p = self._gguf([("all_f16", [65536 * 256, 1], tid, raw)])
+            with mock.patch.object(wa, "_CHUNK_BLOCKS", 1021):
+                got = wa.superblock_lint(p)
+            t = got["tensors"][0]
+            self.assertEqual(t["counts"], {k: len(v) for k, v in expected.items() if v})
+            self.assertEqual(t["listed_blocks"], {k: v[:8] for k, v in expected.items() if v})
+
+    def test_interleaved_zeros_subnormals_nan_and_payload_decoy_bytes(self):
+        from unittest import mock
+
+        zero_sub = b"\xaa\xaa\x00\x00\x00\x00"
+        # Decoy pattern placed inside the 128-byte payload (offset != 2 mod 136) must NOT trigger.
+        decoy_payload = b"\x01\x00\x01\x02\x03\x04" + b"\x00" * 5 + zero_sub + b"\x00" * (128 - 5 - 6)
+        blocks = [
+            struct.pack("<H", 0x8000) + zero_sub + bytes(128),          # 0: -0.0 -> zero_d ONLY (d == 0 skips sub_scales)
+            struct.pack("<H", 0x8001) + decoy_payload,                  # 1: -subnormal -> negative_d, decoy ignored
+            struct.pack("<H", 0x0001) + decoy_payload,                  # 2: +subnormal -> clean, decoy ignored
+            struct.pack("<H", 0x0000) + zero_sub + bytes(128),          # 3: +0.0 -> zero_d ONLY
+            struct.pack("<H", 0x7E00) + zero_sub + bytes(128),          # 4: qNaN -> nonfinite_d AND zero_sub_scales (d != 0)
+            struct.pack("<H", 0xBC00) + zero_sub + bytes(128),          # 5: -1.0 -> negative_d AND zero_sub_scales
+            struct.pack("<H", 0xFC00) + decoy_payload,                  # 6: -Inf -> nonfinite_d
+            struct.pack("<H", 0x3C00) + zero_sub + bytes(128),          # 7: +1.0 -> zero_sub_scales
+            struct.pack("<H", 0x8002) + decoy_payload,                  # 8: -subnormal -> negative_d
+            struct.pack("<H", 0xC000) + decoy_payload,                  # 9: -2.0 -> negative_d
+        ]
+        p = self._gguf([("mixed", [len(blocks) * 256, 1], IQ4_XS, b"".join(blocks))])
+        with mock.patch.object(wa, "_CHUNK_BLOCKS", 3):
+            got = wa.superblock_lint(p)
+        t = got["tensors"][0]
+        self.assertEqual(t["counts"], {"zero_d": 2, "negative_d": 4, "nonfinite_d": 2, "zero_sub_scales": 3})
+        self.assertEqual(t["listed_blocks"], {
+            "zero_d": [0, 3],
+            "negative_d": [1, 5, 8, 9],
+            "nonfinite_d": [4, 6],
+            "zero_sub_scales": [4, 5, 7],
+        })
+
+    def test_short_read_across_chunks_reports_exact_byte_count(self):
+        from unittest import mock
+
+        p = self._gguf([("trunc", [256 * 10, 1], IQ4_XS, iq4xs_block(1.0) * 10)])
+        raw = p.read_bytes()
+        pad = (-1360) % 32
+        # Truncate 100 bytes of actual tensor data (past the trailing 32-byte GGUF alignment pad).
+        p.write_bytes(raw[:-(100 + pad)])
+        with mock.patch.object(wa, "_CHUNK_BLOCKS", 3), self.assertRaisesRegex(ValueError, r"trunc: short read \(1260 of 1360 B\)"):
+            wa.superblock_lint(p)
+
 
 class KernelLink(unittest.TestCase):
     def _tree(self):
