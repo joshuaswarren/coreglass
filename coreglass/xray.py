@@ -170,10 +170,14 @@ are `measured`.
 
 import bisect
 import contextlib
+import hashlib
 import json
+import os
 import math
 import re
 import statistics
+import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -6233,9 +6237,59 @@ def summarize(report, top=10):
 DIFF_SCHEMA = "coreglass/xray-diff/v1"
 
 
-def load_report(path):
+CACHE_SCHEMA = "coreglass/xray-report-cache/v1"
+CACHE_MAX_ENTRIES = 32  # each entry is a whole parsed report; a small working set is enough
+
+_PARSER_STAMP = None
+
+
+def _parser_stamp():
+    """Fingerprint of the parser's code, folded into the cache key so a code
+    change that alters parsed output never resurrects an old report. The
+    package version stays fixed between commits; the loaded coreglass module
+    sources do not."""
+    global _PARSER_STAMP
+    if _PARSER_STAMP is None:
+        digest = hashlib.blake2b(digest_size=8)
+        for name in sorted(sys.modules):
+            mod = sys.modules.get(name)
+            if mod is None or not name.startswith("coreglass."):
+                continue
+            src_file = getattr(mod, "__file__", None)
+            digest.update(name.encode())
+            digest.update(b"\0")
+            try:
+                digest.update(Path(src_file).read_bytes() if src_file else b"")
+            except OSError:
+                digest.update(b"unreadable")
+            digest.update(b"\0")
+        _PARSER_STAMP = digest.hexdigest()
+    return _PARSER_STAMP
+
+
+def _prune_cache(cache_dir):
+    """Keep the newest CACHE_MAX_ENTRIES; older reports are dead weight
+    (stale parser stamps, edited receipts) and each holds a full report."""
+    try:
+        entries = sorted(cache_dir.glob("*.json"), key=lambda f: f.stat().st_mtime_ns)
+    except OSError:
+        return
+    for stale in entries[:-CACHE_MAX_ENTRIES]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def load_report(path, *, cache_dir=None):
     """One receipt, or a previously written xray-report/v2 JSON, -> a report
-    dict; anything else goes through the normal ingest path."""
+    dict; anything else goes through the normal ingest path.
+
+    `cache_dir` opts into the parse cache: after the saved-report check, a
+    key derived from the input path and bytes identifies the cached report.
+    A hit skips the ingest chain. Cache files are replaced atomically, and
+    unreadable, corrupt or foreign entries fall back to a parse. The cache
+    lives in its own directory, outside the receipt listing."""
     p = Path(path)
     try:
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
@@ -6246,7 +6300,56 @@ def load_report(path):
             raise SystemExit(f"{p}: a saved xray report without its attribution rows "
                              f"(`coreglass xray --validate {p}` checks it)")
         return d
-    return ingest([p])
+    if cache_dir is None:
+        return ingest([p])
+    return _cached_load(p, Path(cache_dir))
+
+
+def _cached_load(p, cache_dir):
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return ingest([p])  # an unreadable receipt takes the normal skipped path
+    # Use the same path spelling the report embeds, not the resolved path.
+    # A filesystem path cannot contain NUL, which separates it from the receipt bytes.
+    digest = hashlib.blake2b(os.fsencode(p) + b"\0", digest_size=16)
+    digest.update(_parser_stamp().encode())
+    digest.update(raw)
+    key = digest.hexdigest()
+    cache_path = cache_dir / f"{key}.json"
+    hit = None
+    try:
+        hit = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        hit = None
+    if isinstance(hit, dict) and hit.get("schema") == CACHE_SCHEMA \
+            and hit.get("receipt_key") == key:
+        report = hit.get("report")
+        if isinstance(report, dict) and report.get("schema") == REPORT_SCHEMA \
+                and isinstance(report.get("attribution"), list):
+            return report
+    report = ingest([p])
+    if report.get("skipped"):
+        return report  # a failed or partial parse is not worth pinning; a later parser may read it
+    payload = {"schema": CACHE_SCHEMA, "receipt_key": key, "report": report}
+    staged = None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False,
+        ) as fh:
+            staged = Path(fh.name)
+            json.dump(payload, fh)
+        os.replace(staged, cache_path)  # a reader sees either nothing or a whole cache file
+        staged = None
+        _prune_cache(cache_dir)
+    except OSError:
+        pass  # a full disk or a read-only dir never breaks the report itself
+    finally:
+        if staged is not None:
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
+    return report
 
 
 @contextlib.contextmanager

@@ -293,7 +293,9 @@ class App:
         registers grew is no row of the first and a failure of the second."""
         b_path = self._xray_path(before)
         a_path = self._xray_path(after)
-        sides = {"before": xray.load_report(b_path), "after": xray.load_report(a_path)}
+        cache_dir = DATA / "xray-cache"  # outside DATA/xray: xray_receipts never lists it
+        sides = {"before": xray.load_report(b_path, cache_dir=cache_dir),
+                 "after": xray.load_report(a_path, cache_dir=cache_dir)}
         for side, rep in sides.items():
             if not rep["attribution"] and rep.get("skipped"):
                 reasons = "; ".join(s.get("error", "?") for s in rep["skipped"])
