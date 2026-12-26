@@ -1508,6 +1508,25 @@ dropped context — a `d_e^miss` of `--miss F` or more, 0.15 by default), an und
 `X` (agent and protocol do not fit), a step's or the final's own failure means `A` (the agent), and a failure or judge
 flag that no channel explains ends in `U` (abstain). Exit `1` on findings, `2` on input that cannot be read.
 
+## Is a slow collective rank stagger, the link, or something else?
+
+`coreglass rank-timeline trace.json` reads a multi-GPU per-rank trace (`coreglass/rank-trace/v1`: `link_bytes_per_s`
+plus per-rank ordered `compute`/`collective`/`host_stall`/`idle` spans) and decomposes every shared collective's
+window into the rank-arrival stagger, the ring all-reduce byte floor, and what neither explains — launch latency,
+protocol cost, and stalls folded into the collective spans.
+
+```
+$ coreglass rank-timeline trace.json --svg timeline.svg
+Rank timeline: synthetic 4-rank all-reduce — 1 finding(s)
+rank 0: compute 200 us, collective 2700 us, host stall 0 us, idle 0 us over [0, 2900] us
+rank 1: compute 290 us, collective 200 us, host stall 2410 us, idle 0 us over [0, 2900] us
+allreduce.1 (4 ranks): window 2755 us = stagger 2405 + wire floor 100 + unattributed 250 us [stagger-dominated]. ...
+  Last arrival: rank 1 at 2500 us (spread 2405 us)
+```
+
+The dominant piece names the status — `stagger-dominated`, `wire-dominated`, `unattributed`, or `below-bound` (the
+traced window beats the byte floor) — and the last arrival names the straggler. `--svg` draws one row per rank with
+each collective's arrival spread banded across all rows. Exit `1` on findings, `2` on input that cannot be read.
 ## Why did the optimizer refuse a transformation?
 
 Capture the decision at the compiler pass, then inspect or compare the captures offline:
