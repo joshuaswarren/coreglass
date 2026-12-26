@@ -502,8 +502,8 @@ volumes (metal-xray), the latency ladder and the `static_score` provenance of a 
 ## Trace versus physical bounds (`coreglass physical-bounds`)
 
 `coreglass physical-bounds PROFILE.json --emit report.json` checks a normalized `coreglass/physical-bounds/v1`
-profile offline. At least one row is required across the `collectives`, `rooflines`, and `swizzles` arrays. Any array
-may be omitted. Each row can have a `name`. See the
+profile offline. At least one row is required across the `collectives`, `rooflines`, `swizzles`, and `repeat_jitter`
+arrays. Any array may be omitted. Each row can have a `name`. See the
 [synthetic profile](../tests/fixtures/receipts/physical-bounds.json) for a complete example.
 
 - **Collectives:** Supply `ranks` (at least two), the `observed_us` duration of one collective, and the one-way
@@ -527,7 +527,16 @@ may be omitted. Each row can have a `name`. See the
   (37.5%, vs 100% at TP=1). The guard flags efficiency below `min_swizzle_efficiency` (top-level fraction,
   default `0.8`). It does not model uneven K shards, N sharding, or how effectively a kernel skips padded work.
 
-Exit codes are 0 for no findings, 1 for a trace or padding finding, and 2 for an unreadable or invalid profile.
+- **Repeat jitter:** For each cohort give at least three `repeats` of the same workload and load, each containing the
+  device-timed `gpu_compute_us` (the same GPU work per repeat, excluding host gaps) and end-to-end `wall_rps` from
+  that same repeat. Compare the two sample coefficients of variation (`100 × sample standard deviation / mean`),
+  not pooled GPU and wall timings. The check flags `wall-only-jitter` when GPU compute CV is at most **0.7%** but
+  wall RPS CV is at least **5%**. The synthetic receipt exercises a **0.7% vs 24%** split. If both vary, it does
+  not label the jitter wall-only. Optional measured `host_stall_us` on individual repeats is reported separately
+  with coverage; the split alone does not prove a host stall or explain a particular one.
+
+Exit codes are 0 for no findings, 1 for a trace, padding, or wall-only jitter finding, and 2 for an unreadable or
+invalid profile.
 `--json` prints the modeled report. Both the input and emitted JSON can be opened with `coreglass xray`.
 
 ## Eval receipts (`coreglass eval`)

@@ -1,13 +1,16 @@
-"""Compare trace claims with byte traffic, device roofs, and rank-local K tiles."""
+"""Compare profiler claims with byte floors, device roofs, padding, and repeat jitter."""
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 SCHEMA = "coreglass/physical-bounds/v1"
 REPORT_SCHEMA = "coreglass/physical-bounds-report/v1"
 TRACE_GAP = 5.0
 MIN_SWIZZLE_EFFICIENCY = 0.8
+GPU_STABLE_CV_PCT = 0.7
+WALL_JITTER_CV_PCT = 5.0
 _REL_TOL = 1e-12  # Compare rounded ratios at their boundaries, not their display strings.
 
 
@@ -109,6 +112,49 @@ def _swizzle(row, at, minimum):
             "status": "excess-padding" if _compare(efficiency, minimum) < 0 else "within-threshold"}
 
 
+def _sample_cv_pct(values):
+    # Normalize first: units and absolute scale should not affect relative jitter.
+    scale = max(values)
+    relative = [v / scale for v in values]
+    return 100 * statistics.stdev(relative) / statistics.fmean(relative)
+
+
+def _repeat_jitter(row, at):
+    repeats = row.get("repeats")
+    if not isinstance(repeats, list) or len(repeats) < 3:
+        raise ValueError(f"{at}.repeats: expected at least three paired repeats of the same workload")
+    paired = []
+    for i, repeat in enumerate(repeats):
+        loc = f"{at}.repeats[{i}]"
+        if not isinstance(repeat, dict):
+            raise ValueError(f"{loc}: expected an object")
+        sample = {key: _number(repeat, key, loc) for key in ("gpu_compute_us", "wall_rps")}
+        if "host_stall_us" in repeat:
+            sample["host_stall_us"] = _number(repeat, "host_stall_us", loc, zero=True)
+        paired.append(sample)
+    gpu_cv = _sample_cv_pct([s["gpu_compute_us"] for s in paired])
+    wall_cv = _sample_cv_pct([s["wall_rps"] for s in paired])
+    gpu_stable = _compare(gpu_cv, GPU_STABLE_CV_PCT) <= 0
+    wall_noisy = _compare(wall_cv, WALL_JITTER_CV_PCT) >= 0
+    status = {
+        (True, True): "wall-only-jitter",
+        (True, False): "repeatable",
+        (False, True): "both-vary",
+        (False, False): "gpu-varies",
+    }[gpu_stable, wall_noisy]
+    note = {
+        "wall-only-jitter": ("GPU compute repeats within the stability limit despite wall RPS jitter. "
+                             "Inspect host stalls and dispatch gaps; the split alone does not identify the cause."),
+        "repeatable": "Neither series crosses its jitter limit.",
+        "both-vary": "Both series vary; the wall RPS jitter cannot be isolated to outside GPU compute.",
+        "gpu-varies": "GPU compute exceeds its repeatability limit even though wall RPS is below its jitter limit.",
+    }[status]
+    stalls = [s["host_stall_us"] for s in paired if "host_stall_us" in s]
+    return {"repeats": paired, "gpu_compute_cv_pct": gpu_cv, "wall_rps_cv_pct": wall_cv,
+            "host_stall_samples": len(stalls), "host_stall_min_us": min(stalls) if stalls else None,
+            "host_stall_max_us": max(stalls) if stalls else None, "status": status, "note": note}
+
+
 def _rows(doc, key, analyze_row):
     entries = doc.get(key, [])
     if not isinstance(entries, list):
@@ -126,7 +172,7 @@ def _rows(doc, key, analyze_row):
 
 
 def analyze(doc):
-    """Evaluate any nonempty combination of the three sets of checks."""
+    """Evaluate any nonempty combination of the four sets of checks."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise ValueError(f"expected a {SCHEMA} object")
     minimum = _finite(doc.get("min_swizzle_efficiency", MIN_SWIZZLE_EFFICIENCY), "min_swizzle_efficiency")
@@ -135,12 +181,16 @@ def analyze(doc):
     collectives = _rows(doc, "collectives", _collective)
     rooflines = _rows(doc, "rooflines", _roofline)
     swizzles = _rows(doc, "swizzles", lambda row, at: _swizzle(row, at, minimum))
-    if not any((collectives, rooflines, swizzles)):
-        raise ValueError("expected at least one row in collectives, rooflines, or swizzles")
-    findings = [f"{r['name']}: {r['status']}" for r in (*collectives, *swizzles) if r["status"] != "within-threshold"]
+    repeat_jitter = _rows(doc, "repeat_jitter", _repeat_jitter)
+    if not any((collectives, rooflines, swizzles, repeat_jitter)):
+        raise ValueError("expected at least one row in collectives, rooflines, swizzles, or repeat_jitter")
+    flagged = [r for r in (*collectives, *swizzles) if r["status"] != "within-threshold"]
+    flagged.extend(r for r in repeat_jitter if r["status"] == "wall-only-jitter")
+    findings = [f"{r['name']}: {r['status']}" for r in flagged]
     return {"schema": REPORT_SCHEMA, "prov": "modeled", "ok": not findings, "trace_gap_threshold": TRACE_GAP,
-            "min_swizzle_efficiency": minimum, "collectives": collectives, "rooflines": rooflines,
-            "swizzles": swizzles, "findings": findings}
+            "min_swizzle_efficiency": minimum, "collectives": collectives, "rooflines": rooflines, "swizzles": swizzles,
+            "gpu_stable_cv_pct": GPU_STABLE_CV_PCT, "wall_jitter_cv_pct": WALL_JITTER_CV_PCT,
+            "repeat_jitter": repeat_jitter, "findings": findings}
 
 
 def inspect(path):
@@ -163,4 +213,12 @@ def describe(report):
         lines.append(f"{r['name']}: TP={r['tp']} local K={r['local_k']} -> {r['padded_local_k']} with BLOCK_K={r['block_k']}; "
                      f"{r['efficiency']:.2%} efficient (TP=1: {r['tp1_efficiency']:.2%}, minimum: "
                      f"{report['min_swizzle_efficiency']:.2%}) [{r['status']}]")
+    for r in report["repeat_jitter"]:
+        lines.append(f"{r['name']}: GPU compute CV {r['gpu_compute_cv_pct']:.3g}% (stable <= "
+                     f"{report['gpu_stable_cv_pct']:g}%) vs wall RPS CV {r['wall_rps_cv_pct']:.3g}% (jitter >= "
+                     f"{report['wall_jitter_cv_pct']:g}%) across {len(r['repeats'])} paired repeats "
+                     f"[{r['status']}]. {r['note']}")
+        if r["host_stall_samples"]:
+            lines.append(f"  Host stall measured in {r['host_stall_samples']} of {len(r['repeats'])} repeats: "
+                         f"{r['host_stall_min_us']:.6g} to {r['host_stall_max_us']:.6g} us")
     return "\n".join(lines)

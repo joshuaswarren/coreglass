@@ -228,7 +228,7 @@ model a GPU throughput ceiling and latency floor without a GPU
 
 ### `physical-bounds`
 
-check collective trace attribution, classify the device roofline, and flag TP swizzle padding; exit 1 on findings
+check collective trace attribution, device roofline, TP swizzle padding, and GPU vs wall-clock repeat jitter; exit 1 on findings
 
 | option | kind | default | what it does |
 |---|---|---|---|
