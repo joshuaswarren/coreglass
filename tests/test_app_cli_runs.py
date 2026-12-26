@@ -22,6 +22,7 @@ import test_gui_parity as gui
 import test_hard_strata as ths
 import test_memory_pareto as tmpar
 import test_requant_audit as tra
+import test_shader_profile as tsp
 from test_app_xray_cost import KEY, KSLAB, shader_log
 from test_attunekv import ATTENTION, MESSAGES, VALUES, attention_event
 from test_model_stats import QWEN_MD, make_gguf
@@ -47,6 +48,9 @@ FILES |= {name: json.dumps(doc).encode() for name, doc in {
 with tempfile.TemporaryDirectory() as made:
     for i, name in enumerate(("old.gguf", "new.gguf")):
         FILES[name] = tra.gguf_of(made, name, **{"blk.0.w": (tra.Q8_0, [((7 * j + i) % 64 - 32) / 32 for j in range(256)])}).read_bytes()
+with tempfile.TemporaryDirectory() as made:
+    tsp.make_capture(Path(made))
+    FILES.update({p.name: p.read_bytes() for p in Path(made).iterdir()})
 HOST = "no-such-host.invalid"
 WORK = {"--gpu": "gb10", "--flops": "1e12", "--bytes": "1e10"}
 MODEL = {"--gpu": "gb10", "--model": "m.gguf"}
@@ -85,6 +89,7 @@ RUNS = (
     ("hard-strata", {"path": "scores.json", "--floor": "0.4", "--json": True, "--emit": "out.json"}, 0),
     ("memory-pareto", {"path": "memory.json"}, 1),
     ("memory-pareto", {"path": "memory.json", "--candidate": "compact", "--max-leaks": "1", "--json": True, "--emit": "out.json"}, 0),
+    ("shader-profile", {"path": "shader-capture.json", "--live": True, "--json": True, "--emit": "out.json"}, 0),
 )
 
 

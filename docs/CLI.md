@@ -793,6 +793,17 @@ arch-aware register-pressure lint of a compiler log (AGX_MESA_DEBUG=shaderdb, IN
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `shader-profile`
+
+Compare native shader disassembly and live counters on Apple G14-G18 or AMD gfx1201
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | JSON manifest naming the baseline and candidate disassembly and native counter captures |
+| `--live` | flag | - | Run the manifest collector once to produce fresh artifacts in a temporary directory |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Repeat runs and statistics
 
 ### `abab`

@@ -1,0 +1,30 @@
+{
+  "schema": "coreglass/shader-profile-ab/v1",
+  "arch": "g18g",
+  "prov": "demo",
+  "baseline": {
+    "kernel": "gemv",
+    "device": "Apple M5",
+    "alu_pipe": "f32",
+    "metrics": {"registers": 64, "occupancy_pct": 64, "spill_bytes": 0, "alu_util_pct": 36,
+                "alu_limiter_pct": 45, "alu_gap_points": 9, "memory_wait_influence_pct": 24},
+    "isa": {"counts": {"alu": 2, "matrix": 0, "device": 1, "flat": 0, "shared": 0, "private": 0, "wait": 1, "other": 1},
+            "sites": [{"pc": "0x20", "op": "wait", "kind": "wait"}]},
+    "notes": []
+  },
+  "candidate": {
+    "kernel": "gemv",
+    "device": "Apple M5",
+    "alu_pipe": "f32",
+    "metrics": {"registers": 96, "occupancy_pct": 47, "spill_bytes": 64, "alu_util_pct": 32,
+                "alu_limiter_pct": 44, "alu_gap_points": 12, "memory_wait_influence_pct": 31},
+    "isa": {"counts": {"alu": 2, "matrix": 0, "device": 1, "flat": 0, "shared": 0, "private": 1, "wait": 1, "other": 1},
+            "sites": [{"pc": "0x20", "op": "wait", "kind": "wait"}, {"pc": "0x42", "op": "stack_store", "kind": "private"}]},
+    "notes": []
+  },
+  "deltas": {"registers": 32, "occupancy_pct": -17, "spill_bytes": 64, "alu_util_pct": -4,
+             "alu_limiter_pct": -1, "alu_gap_points": 3, "memory_wait_influence_pct": 7},
+  "findings": ["Compiler-reported spilled bytes increased from 0 to 64",
+               "Register-associated occupancy cliff: occupancy -17 points with +32 registers/thread; check launch geometry and shared memory too"],
+  "ok": false
+}

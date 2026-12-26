@@ -190,6 +190,7 @@ from coreglass import (
     physical_bounds,
     pipeline_stats,
     roofline,
+    shader_profile,
     tco,
     token_ab,
 )
@@ -3021,6 +3022,27 @@ def _metal_stream_xray(d, path):
     return out
 
 
+def _shader_profile_ab(doc, path):
+    src = _src(path)
+    prov = doc.get("prov", "measured")
+    rows, flags = [], list(doc["findings"])
+    for side in ("baseline", "candidate"):
+        arm = doc[side]
+        scope = f"{side} · {arm['kernel']}"
+        flags.extend(f"{side}: {note}" for note in arm["notes"])
+        for key, (label, unit) in shader_profile.METRICS.items():
+            if key in arm["metrics"]:
+                note = f"{arm['alu_pipe']} pipe" if key.startswith("alu_") and arm["alu_pipe"] else None
+                rows.append(_att("gpu", f"{scope} · {label}", arm["metrics"][key], unit, src, prov=prov, note=note))
+        for kind, label in shader_profile.ISA_LABELS.items():
+            sites = [f"{r['pc']} {r['op']}" for r in arm["isa"]["sites"] if r["kind"] == kind]
+            note = ", ".join(sites[:8]) + ("; more PCs in the shader-profile receipt" if len(sites) > 8 else "")
+            rows.append(_att("gpu", f"{scope} · ISA: {label}", arm["isa"]["counts"][kind], "static instructions",
+                             src, prov=prov, note=note or None))
+    return {"tool": "coreglass", "kind": "shader-profile-ab", "attribution": rows, "headroom": [], "flags": flags,
+            "meta": {"chip": doc["arch"]}}
+
+
 def _metal_counters(found, path):
     """Apple GPU hardware counters (coreglass.metal_counters): one row per counter and scope. The
     values are percent of a unit's peak, not shares of run time, so no row carries a `share`."""
@@ -5565,6 +5587,8 @@ def _detect_json(d):
         return "odr-elfmap"
     if schema == "coreglass/spill-cliff/1":
         return "spill-cliff"
+    if schema == shader_profile.SCHEMA:
+        return "shader-profile-ab"
     if schema == "coreglass/cp-kv/1":
         return "cp-kv"
     if schema == "coreglass/bw/1":
@@ -5713,6 +5737,7 @@ def _parse(path):
                       "cuda-tile-ir": _cuda_tile_ir,
                       "cuda-safe-kernel": _cuda_safe_kernel,
                       "metal-shader-profile": _metal_shader_profile,
+                      "shader-profile-ab": _shader_profile_ab,
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,
                       "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
