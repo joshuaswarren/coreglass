@@ -2,6 +2,8 @@
 records/phases memos, the fused per-phase accumulator and the single-pass
 column transpose all must produce exactly the old pipeline's output."""
 import json
+import multiprocessing as mp
+import os
 import random
 import sys
 import tempfile
@@ -17,6 +19,18 @@ from coreglass import build, ingest, model, remote
 def ref_slide_mean(series, k):  # the retired double-slice windowed mean
     return [sum(series[max(0, i - k + 1):i + 1]) / len(series[max(0, i - k + 1):i + 1])
             for i in range(len(series))]
+
+
+def _twice(x):  # module-level so the fork pool can pickle it
+    return x * 2
+
+
+def _worker_pid(_):
+    return os.getpid()
+
+
+def _sentinel_error(_):
+    raise RuntimeError("map_pool sentinel")
 
 
 class ReportIngest(unittest.TestCase):
@@ -106,9 +120,43 @@ class ReportIngest(unittest.TestCase):
         self.assertEqual(len(second["phases"]), 3)  # idle + 2 steps
 
     def test_map_pool_order_and_single_item(self):
-        got = remote.map_pool(lambda x: x * 2, [1, 2, 3])
+        got = remote.map_pool(_twice, [1, 2, 3])
         self.assertEqual([2, 4, 6], got)
-        self.assertEqual([3], remote.map_pool(lambda x: x + 1, [2]))
+        self.assertEqual([4], remote.map_pool(_twice, [2]))
+
+    @unittest.skipUnless("fork" in mp.get_all_start_methods(), "the pool needs a fork context")
+    def test_map_pool_runs_items_in_worker_processes(self):
+        # A picklable fn must really leave the caller's process; a lambda here
+        # would silently take the serial fallback and prove nothing.
+        got = remote.map_pool(_worker_pid, [0, 1, 2, 3])
+        self.assertEqual(len(got), 4)
+        self.assertTrue(all(pid != os.getpid() for pid in got),
+                        "no item ran in a worker; the pool path is dead")
+
+    def test_map_pool_worker_exception_propagates_unchanged(self):
+        with self.assertRaises(RuntimeError) as cm:
+            remote.map_pool(_sentinel_error, [1, 2])
+        self.assertEqual(str(cm.exception), "map_pool sentinel")
+
+    def test_phases_buckets_multikey_lines(self):
+        # One JSONL line may carry several record kinds; every key must land.
+        meta = {"meta": {"host": "h", "kernel": "k", "hz": 10, "ncpu": 2,
+                         "clusters": [{"name": "p0", "label": "E", "cpus": [0, 1], "max_khz": 1}],
+                         "rails": ["heatpipe"], "irq": ["gpu_fw"], "engines": [], "gpus": []}}
+        sample = {"khz": {}, "w": {"heatpipe": 4.0}, "c": {}, "irq": {"gpu_fw": 3.0},
+                  "sys": {}, "proc": {"cpu": 0.5}, "mem_gb": 1}
+        lines = [
+            # meta + cpu on one line: the meta must still initialize the model
+            json.dumps({**meta, "t": 0.0, "cpu": [0.1, 0.2], **sample}),
+            # cpu + mark on one line: the mark must still open a phase span
+            json.dumps({"t": 0.4, "cpu": [0.3, 0.4], "mark": "bench", **sample}),
+            # cpu + tokens on one line: the token record must still land
+            json.dumps({"t": 0.9, "cpu": [0.5, 0.6],
+                        "tokens": {"label": "bench", "t": [0.5, 0.6, 0.7, 0.8]}, **sample}),
+        ]
+        path = self.dir / "multikey.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(refbench._ref_phases(str(path)), remote.phases(str(path)))
 
 
 if __name__ == "__main__":

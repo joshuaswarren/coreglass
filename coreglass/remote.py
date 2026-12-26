@@ -631,14 +631,21 @@ def map_pool(fn, items, workers=4):
     if len(items) < 2:
         return [fn(i) for i in items]
     import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures import BrokenProcessPool, ProcessPoolExecutor
     try:
         ctx = mp.get_context("fork")
-        with ProcessPoolExecutor(max_workers=min(workers, len(items)), mp_context=ctx) as pool:
+        pool = ProcessPoolExecutor(max_workers=min(workers, len(items)), mp_context=ctx)
+    except (OSError, RuntimeError, ValueError):
+        # No fork context, or this sandbox cannot spawn workers at all.
+        return [fn(i) for i in items]
+    try:
+        with pool:
             return list(pool.map(fn, items))
-    except (OSError, ValueError, SystemExit):
-        raise
-    except Exception:
+    except BrokenProcessPool:
+        # Workers died at spawn or the work items never pickled (the queue
+        # manager dies too); the serial map still runs. A worker's own raised
+        # exception arrives as its original type, not BrokenProcessPool, and
+        # propagates unchanged out of the with block above.
         return [fn(i) for i in items]
 
 
@@ -725,14 +732,15 @@ def _phases(capture, manifest):
     lines = _records(capture)
     meta, samples, marks = None, [], []
     tokens = {}
-    for m in lines:  # one bucketing pass instead of one scan per kind
+    for m in lines:  # one bucketing pass instead of one scan per kind;
+        # a line may carry several kinds, so the tests are independent ifs
         if "cpu" in m:
             samples.append(m)
-        elif "meta" in m and meta is None:
+        if "meta" in m and meta is None:
             meta = m["meta"]
-        elif "mark" in m:
+        if "mark" in m:
             marks.append(m)
-        elif "tokens" in m:
+        if "tokens" in m:
             tokens[m["tokens"]["label"]] = m["tokens"]["t"]
     if not samples:
         raise SystemExit(f"{Path(capture).name}: no samples, the recording ended before the first one")

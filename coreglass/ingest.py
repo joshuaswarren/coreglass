@@ -68,14 +68,15 @@ def capture(path, cols=320):
     """A `coreglass live` capture -> measured per-core rows, marks, and power series."""
     lines = remote._records(path)
     meta, samples, marks, toks = None, [], [], []
-    for m in lines:  # one bucketing pass instead of one scan per record kind
+    for m in lines:  # one bucketing pass instead of one scan per record kind;
+        # a line may carry several kinds, so the tests are independent ifs
         if "cpu" in m:
             samples.append(m)
-        elif "meta" in m and meta is None:
+        if "meta" in m and meta is None:
             meta = m["meta"]
-        elif "mark" in m:
+        if "mark" in m:
             marks.append(m)
-        elif "tokens" in m:
+        if "tokens" in m:
             toks += m["tokens"]["t"]
     if not samples:
         raise SystemExit(f"{path}: no samples")
