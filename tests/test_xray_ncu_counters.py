@@ -84,18 +84,31 @@ class NcuCounters(unittest.TestCase):
                              ("Scheduler issue utilization", 35), ("Achieved occupancy", 23.4)):
             self.assertEqual((rows[label]["value"], rows[label]["unit"], rows[label]["prov"]),
                              (value, "%", "measured"))
-        self.assertEqual(rows["Registers per thread"]["value"], 128)
+        self.assertEqual((rows["Registers per thread"]["value"], rows["Registers per thread"]["prov"]), (128, "measured"))
         self.assertEqual(rows["Theoretical occupancy"]["prov"], "modeled")
         limit = rows["Block limit: registers"]
         self.assertEqual((limit["value"], limit["unit"], limit["note"]),
-                         (2., "blocks/SM", "Residency limited by registers"))
+                         (2., "blocks/SM", "Lowest reported block limit: registers"))
         self.assertAlmostEqual(rows["Achieved DRAM bandwidth"]["value"], 500.)
         stalls = {label: (row["value"], row["unit"]) for label, row in rows.items() if label.startswith("Warp state:")}
-        self.assertEqual(stalls, {"Warp state: long_scoreboard": (7.2, "cycles/issue"),
-                                  "Warp state: math_pipe_throttle": (0.4, "cycles/issue"),
-                                  "Warp state: selected": (1., "cycles/issue")})
+        self.assertEqual(stalls, {"Warp state: long_scoreboard": (7.2, "warp cycles/issue-active cycle"),
+                                  "Warp state: math_pipe_throttle": (0.4, "warp cycles/issue-active cycle")})
         self.assertNotIn("share", rows["Warp state: long_scoreboard"])
         self.assertNotIn("timeline", report)
+
+    def test_barriers_can_tie_or_beat_the_register_residency_cap(self):
+        for barriers, expected in ((1, "barriers"), (2, "registers + barriers")):
+            with self.subTest(barriers=barriers):
+                report = self.parse_export([
+                    (0, 0, "launch__occupancy_limit_registers", "block", 2),
+                    (0, 0, "launch__occupancy_limit_barriers", "block", barriers),
+                ])
+                rows = table(report)
+                row = rows["gemv<float, 32> · Block limit: barriers"]
+                self.assertEqual((row["value"], row["note"]),
+                                 (barriers, f"Lowest reported block limit: {expected}"))
+                registers = rows["gemv<float, 32> · Block limit: registers"]
+                self.assertEqual(registers.get("note"), row["note"] if barriers == 2 else None)
 
     def test_repeated_kernel_keeps_launches_and_device_ids_separate(self):
         report = self.parse_export([

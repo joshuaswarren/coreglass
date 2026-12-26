@@ -266,9 +266,9 @@ ncu --csv --page details --metrics "$metrics" -- ./benchmark > ncu.csv
 coreglass xray ncu.csv
 ```
 
-SM and DRAM throughput stay separate. Add the `launch__occupancy_limit_{registers,shared_mem,warps,blocks}` metrics
-to see which resource caps resident blocks; the register count alone does not tell you that. Warp-state rows show
-cycles per issued instruction, not percentages. Use them alongside scheduler issue utilization: long scoreboard
+SM and DRAM throughput stay separate. Add the `launch__occupancy_limit_{registers,shared_mem,warps,blocks,barriers}`
+metrics supported by the GPU to see the lowest reported cap on resident blocks. Warp-state rows show warp cycles
+spent in a state per issue-active cycle, not percentages. Use them alongside scheduler issue utilization: long scoreboard
 waits can point to exposed memory latency, but are not proof that device memory bandwidth is saturated. Each
 launch is shown separately; these replayed counters are not whole-application timings.
 

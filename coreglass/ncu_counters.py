@@ -1,8 +1,8 @@
 """Per-launch counters from long-form Nsight Compute CSV (`--page details --csv`).
 
 Use explicit `--metrics` names, not display labels. SM and DRAM throughput are
-separate percentages of peak; WarpStateStats ratios are warp cycles per issued
-instruction, not shares of GPU time. Counter collection can replay kernels:
+separate percentages of peak; WarpStateStats ratios are warp cycles in a state
+per issue-active cycle, not shares of GPU time. Counter collection can replay kernels:
 these are launch measurements, not a timeline or end-to-end timing.
 """
 
@@ -20,7 +20,8 @@ _TIME_MS = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1., "s": 1e3,
             "nsecond": 1e-6, "usecond": 1e-3, "msecond": 1., "second": 1e3}
 _BYTES = {"byte": 1, "Kbyte": 1e3, "Mbyte": 1e6, "Gbyte": 1e9,
           "B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}
-_LIMITS = {"registers": "registers", "shared_mem": "shared memory", "warps": "warps", "blocks": "blocks"}
+_LIMITS = {"registers": "registers", "shared_mem": "shared memory", "warps": "warps", "blocks": "blocks",
+           "barriers": "barriers"}
 _STATE_NOTES = {
     "long_scoreboard": "Waiting on an L1TEX dependency",
     "short_scoreboard": "Waiting on a non-L1TEX MIO dependency, often shared memory",
@@ -83,6 +84,8 @@ def parse(text):
         if key not in launches:
             launches[key] = Launch(name, ident, row.get("CC", ""),
                                    row.get("Grid Size", ""), row.get("Block Size", ""))
+        # A metric can be shown in multiple sections; it still describes one
+        # launch, not multiple work items to sum.
         launches[key].metrics.setdefault(row["Metric Name"], (value, row["Metric Unit"]))
     return list(launches.values())
 
@@ -111,18 +114,17 @@ def _rows(launch):
         if (value := launch.value(name, {"%": 1})) is not None:
             yield label, value, "%", "measured", None
     if (value := launch.value("launch__registers_per_thread")) is not None:
-        yield "Registers per thread", value, "registers/thread", "reflection", None
+        yield "Registers per thread", value, "registers/thread", "measured", "Launch metadata"
     if (value := launch.value("sm__maximum_warps_per_active_cycle_pct", {"%": 1})) is not None:
         yield "Theoretical occupancy", value, "%", "modeled", "Nsight Compute launch limit, not a runtime counter"
 
-    limits = {label: launch.value(f"launch__occupancy_limit_{name}") for name, label in _LIMITS.items()}
-    binding = []
-    if all(value is not None for value in limits.values()):
-        ceiling = min(limits.values())
-        binding = [label for label, value in limits.items() if value == ceiling]
-    for label, value in limits.items():
-        if value is not None:
-            note = f"Residency limited by {' + '.join(binding)}" if label in binding else None
+    limits = {label: value for name, label in _LIMITS.items()
+              if (value := launch.value(f"launch__occupancy_limit_{name}")) is not None}
+    if limits:
+        lowest = min(limits.values())
+        binding = " + ".join(label for label, value in limits.items() if value == lowest)
+        for label, value in limits.items():
+            note = f"Lowest reported block limit: {binding}" if value == lowest and len(limits) > 1 else None
             yield f"Block limit: {label}", value, "blocks/SM", "modeled", note
 
     total = launch.value("dram__bytes.sum", _BYTES)
@@ -145,6 +147,6 @@ def _rows(launch):
         yield "Shared-memory bank conflicts", value, "conflicts", "measured", None
 
     for name, (value, _) in launch.metrics.items():
-        if match := _STATE.fullmatch(name):
+        if (match := _STATE.fullmatch(name)) and match[1] != "selected":
             state = match[1]
-            yield f"Warp state: {state}", value, "cycles/issue", "measured", _STATE_NOTES.get(state)
+            yield f"Warp state: {state}", value, "warp cycles/issue-active cycle", "measured", _STATE_NOTES.get(state)
