@@ -22,9 +22,11 @@ import test_gui_forms as forms
 import test_hard_strata as ths
 import test_gui_parity as gui
 import test_memory_pareto as tmpar
+import test_fused_pass as tfp
 import test_model_kinds as tmk
+import test_model_stats as tms
 import test_mtp_audit_remote as tmr
-from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, mtp_audit
+from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, fused_pass, gguf_inspect, mtp_audit
 from coreglass import eval as evaluator
 from coreglass import requant_audit, roofline, tco, tco_diff, theme, xray
 from coreglass import app as appmod
@@ -40,6 +42,35 @@ def examples():
         if record:
             found.setdefault(record["kind"], []).append(path)
     return found
+
+
+def fused_reports():
+    """One sweep with a longest tau that is not the fastest, and one with a missing cell."""
+    stairs = tfp.sweep([4.8, 5.0, 5.1, 6.4, 6.5, 7.9], taus=[6.1, 6.6, 6.9, 7.1, 7.3, 7.4])
+    hole = tfp.sweep([4.8, 5.0, 5.1, 6.4, 6.5, 7.9], taus=[6.1, 6.6, 6.9, 7.1, 7.3, 7.4])
+    del hole["cells"][2]
+    return [fused_pass.analyze([stairs]), fused_pass.analyze([hole])]
+
+
+def gguf_reports():
+    """The canary alone, then a real header with one finding."""
+    reports = [gguf_inspect.inspect()]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "m.gguf"
+        path.write_bytes(tms.make_gguf({**tms.QWEN_MD, "general.file_type": (4, 999)}, []))
+        reports.append(gguf_inspect.inspect(path))
+    return reports
+
+
+def gguf_text(r):
+    lines = [r["rmsnorm_canary"]["detail"]]
+    lines += [f"{f.get('rule')}: {f['detail']}" for f in r["findings"]]
+    if header := r["header"]:
+        part, parts = header.get("part", (1, 1))
+        lines.append(f"{Path(header['file']).name}: {header['tensors']} tensors, {header['metadata_keys']} metadata "
+                     f"keys, {len(r['findings']) or 'no'} finding{'' if len(r['findings']) == 1 else 's'}"
+                     + (f"; part {part} of {parts}, the other parts were not read" if parts > 1 else ""))
+    return "\n".join(lines)
 
 
 def tco_report():
@@ -94,6 +125,8 @@ def views():
         "coreglass/ane-energy-report": ([ane_energy.check(tae.receipt()), ane_energy.check(tae.ran(), expect_ane=True)], ane_energy.describe),
         "coreglass/mtp-audit": (tmr.examples(), mtp_audit.describe),
         "coreglass/model-roofline": (tmk.bounds(), roofline.describe_model),
+        "coreglass/fused-pass": (fused_reports(), lambda r: fused_pass.describe(r)),
+        "coreglass/gguf-inspect": (gguf_reports(), gguf_text),
         "coreglass/context-meter": (tmk.meters(), context_meter.text),
         "coreglass/attunekv": (tmk.handoffs(), attunekv.describe),
         "coreglass/tco": ([tco_report()], lambda r: "\n".join(map(tco.summary_line, r["rows"]))),

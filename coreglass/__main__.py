@@ -2446,6 +2446,16 @@ def build_parser():
         p_.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     rp.set_defaults(fn=lambda a: _emit_report(a, rp, lambda: reg_pressure.inspect(a.path), reg_pressure.describe))
     st.set_defaults(fn=lambda a: _emit_report(a, st, lambda: spec_tau.inspect(a.path), spec_tau.describe))
+    xov = sub.add_parser("split-crossover", help="which engine each phase of a split run favors, joined from two "
+                                                 "roofline receipts: does the narrow-vs-wide crossover reach at this "
+                                                 "shape (Workbook #5 / combination 11); exit 1 on findings")
+    xov.add_argument("path", type=Path, metavar="RECEIPT.json",
+                     help="a coreglass/split-crossover/v1 receipt: {ane: roofline receipt, gpu: roofline receipt, "
+                          "measured: {prefill_ms: {engine: ms}, decode_ms: {engine: ms}, _split_ms: ms}}")
+    xov.add_argument("--json", action="store_true", help="print the JSON receipt")
+    xov.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    xov.set_defaults(fn=lambda a: _emit_report(a, xov, lambda: split_crossover.inspect(a.path),
+                                               split_crossover.describe))
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")
     cmt.add_argument("traces", nargs="+", metavar="LINK=FILE",

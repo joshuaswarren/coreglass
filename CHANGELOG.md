@@ -22,6 +22,11 @@
   and the receipt carries the exact pair count the next iteration should run — on the
   worked 4-load example, 40 runs instead of 128 (69% less benchmark for the same
   verdict the gates would have reached).
+- The app has a **Fused pass** screen for `fused-pass report`, `model` and `run`,
+  and a **GGUF header** screen for `inspect-gguf` (#17041). Both reports were
+  shown in the generic tables. Each view now starts with the findings; the
+  fused-pass view then gives the ridge, the shape and the cliffs of each slice
+  and says when the longest tau is not the fastest, as the command does.
 - `rank-timeline` decomposes a multi-GPU per-rank trace into compute,
   collective, host-stall, and idle totals, then splits every shared
   collective's window into rank-arrival stagger, the link's byte floor, and

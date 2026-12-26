@@ -16,6 +16,12 @@ from dataclasses import dataclass, field
 _HEADER = {"ID", "Kernel Name", "Metric Name", "Metric Unit", "Metric Value"}
 _IDENTITY = ("Process ID", "Device", "Context", "Stream", "ID", "Kernel Name")
 _STATE = re.compile(r"smsp__average_warps_issue_stalled_([a-z_]+)_per_issue_active\.ratio")
+_PC_STATE = "smsp__pcsamp_warps_issue_stalled_"
+_BANK_CONFLICTS = {
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum": "Shared-memory bank conflicts",
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": "Shared-memory bank conflicts (loads)",
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": "Shared-memory bank conflicts (stores)",
+}
 _TIME_MS = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1., "s": 1e3,
             "nsecond": 1e-6, "usecond": 1e-3, "msecond": 1., "second": 1e3}
 _BYTES = {"byte": 1, "Kbyte": 1e3, "Mbyte": 1e6, "Gbyte": 1e9,
@@ -135,10 +141,22 @@ def _rows(launch):
         if duration is not None and duration > 0:
             yield ("Achieved DRAM bandwidth", total / (duration * 1e6), "GB/s", "measured",
                    "DRAM bytes per profiled launch time")
-    if (value := launch.value("l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum")) is not None:
-        yield "Shared-memory bank conflicts", value, "conflicts", "measured", None
+    for key, label in _BANK_CONFLICTS.items():
+        if (value := launch.value(key)) is not None:
+            yield label, value, "conflicts", "measured", None
+    # Only an explicitly named producer measurement can describe the register file.
+    # No L1TEX event can stand in for it.
+    for key in ("register_file_bank_conflicts", "Register File Bank Conflicts"):
+        if (value := launch.value(key, {u: 1 for u in ("count", "conflicts", "events")})) is not None:
+            yield "Register-file bank conflicts", value, "conflicts", "measured", "Explicit producer counter"
+            break
 
     for name, (value, _) in launch.metrics.items():
+        if name.startswith(_PC_STATE):
+            state = name.removeprefix(_PC_STATE)
+            population = "not issued" if state.endswith("_not_issued") else "all cycles"
+            yield (f"Warp PC samples ({population}): {state.removesuffix('_not_issued')}", value,
+                   "samples", "measured", "Sample count, not warp cycles or a percentage")
         if (match := _STATE.fullmatch(name)) and match[1] != "selected":
             state = match[1]
             yield f"Warp state: {state}", value, "warp cycles/issue-active cycle", "measured", _STATE_NOTES.get(state)

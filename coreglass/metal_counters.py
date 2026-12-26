@@ -79,7 +79,14 @@ COUNTERS = {
 _SHADER = {"Temp registers": ("temp_registers", "Temp Registers", "registers"),
            "Uniform registers": ("uniform_registers", "Uniform Registers", "registers"),
            "Spilled bytes": (SPILLED, "Spilled Bytes", "B")}
-LABELS = {**COUNTERS, **{key: (label, unit) for key, label, unit in _SHADER.values()}}
+# Accept explicit count-valued events from producer exports, not a percentage
+# influence or a threadgroup/register-file inference from an ISA listing.
+BANK_COUNTS = {
+    "register_file_bank_conflicts": ("Register-file bank conflicts", "conflicts"),
+    "threadgroup_memory_bank_conflicts": ("Threadgroup-memory bank conflicts", "conflicts"),
+}
+_COUNT_UNITS = {"conflict", "conflicts", "count", "counts", "events"}
+LABELS = {**COUNTERS, **BANK_COUNTS, **{key: (label, unit) for key, label, unit in _SHADER.values()}}
 
 # Heuristic cut-offs, in counter points. Published M5 profiles put background influence at
 # 0-2 points and a tile that thrashes L1 at 50, so 5 separates them.
@@ -298,7 +305,8 @@ def _gpudebug_stats(doc):
         for key, entry in [(name, stat)] if "average" in stat else stat.items():
             if isinstance(entry, dict) and "average" in entry:
                 flat.setdefault(counter_key(key), entry)
-    return {key: stat for key, stat in flat.items() if key in COUNTERS}
+    return {key: stat for key, stat in flat.items()
+            if key in COUNTERS or (key in BANK_COUNTS and str(stat.get("unit", "")).strip().casefold() in _COUNT_UNITS)}
 
 
 def is_gpudebug(doc):
@@ -310,7 +318,7 @@ def parse_gpudebug(doc):
     for key, stat in _gpudebug_stats(doc).items():
         value = _number(stat.get("average"))
         if value is None:
-            unread.append(COUNTERS[key][0])
+            unread.append(LABELS[key][0])
             continue
         counters[key] = {"value": value, "min": _number(stat.get("min")), "max": _number(stat.get("max"))}
     shader = doc.get("shader") if isinstance(doc.get("shader"), dict) else {}
