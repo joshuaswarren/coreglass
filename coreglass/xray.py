@@ -176,6 +176,7 @@ import os
 import math
 import re
 import statistics
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -6265,7 +6266,14 @@ def load_report(path, *, cache_dir=None):
 
 
 def _cached_load(p, cache_dir):
-    key = hashlib.blake2b(p.read_bytes(), digest_size=16).hexdigest()
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return ingest([p])  # an unreadable receipt takes the normal skipped path
+    # Key on bytes AND path: the report embeds its receipt's path (sources, row src), so two
+    # equal-byte receipts at different paths must not share an entry — the second would read
+    # the first's paths back. The path costs one str() in the hash, nothing more.
+    key = hashlib.blake2b(raw + str(p).encode(), digest_size=16).hexdigest()
     cache_path = cache_dir / f"{key}.json"
     hit = None
     try:
@@ -6282,12 +6290,14 @@ def _cached_load(p, cache_dir):
     payload = {"schema": CACHE_SCHEMA, "receipt_sha256": key, "report": report}
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_suffix(f".tmp-{os.getpid()}")
-        tmp.write_text(json.dumps(payload))
-        tmp.replace(cache_path)  # atomic: a reader sees either nothing or a whole cache file
+        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp_name, cache_path)  # atomic: a reader sees either nothing or a whole cache file
     except OSError:
         pass  # a full disk or a read-only dir never breaks the report itself
     return report
+
 
 
 @contextlib.contextmanager

@@ -112,5 +112,47 @@ class ReportParseCache(unittest.TestCase):
             self.assertEqual(leftovers, [])
 
 
+    def test_unreadable_receipt_falls_through_to_the_normal_skipped_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            missing = folder / "no-such-file.json"
+            report = xray.load_report(missing, cache_dir=folder / "cache")
+            self.assertEqual(report["skipped"][0]["src"], str(missing))
+            self.assertFalse((folder / "cache").exists())  # nothing was cached
+
+    def test_equal_bytes_at_different_paths_keep_their_own_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            doc = _trace(60)
+            a = folder / "a.json"; a.write_text(json.dumps(doc))
+            b = folder / "b.json"; b.write_text(json.dumps(doc))  # same bytes, other path
+            xray.load_report(a, cache_dir=folder / "cache")  # fill from a
+            report_b = xray.load_report(b, cache_dir=folder / "cache")
+            direct_b = xray.load_report(b)
+            self.assertEqual(report_b, direct_b)
+            self.assertIn(str(b), report_b["sources"])
+
+    def test_concurrent_writes_do_not_collide_on_the_tmp_name(self):
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            paths = []
+            for i in range(8):
+                p = folder / f"r{i}.json"
+                p.write_text(json.dumps(_trace(50, seed=i)))
+                paths.append(p)
+            errors = []
+            def load(p):
+                try:
+                    xray.load_report(p, cache_dir=folder / "cache")
+                except Exception as exc:  # any crash is a finding
+                    errors.append(exc)
+            threads = [threading.Thread(target=load, args=(p,)) for p in paths]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            self.assertEqual(errors, [])
+            leftovers = [q.name for q in (folder / "cache").iterdir() if ".tmp" in q.name]
+            self.assertEqual(leftovers, [])
+
 if __name__ == "__main__":
     unittest.main()
