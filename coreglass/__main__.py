@@ -109,6 +109,10 @@ def _nothing_read(command, skipped):
 
 
 def _xray_cmd(args, parser):
+    if args.mlx_memory and not args.mlx_markers:
+        parser.error("--mlx-memory requires --mlx-markers")
+    if args.mlx_markers and (len(args.paths) != 1 or args.diff):
+        parser.error("--mlx-markers requires one raw omarchy-mlx GPU profile")
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
@@ -381,8 +385,11 @@ def _xray_cmd(args, parser):
             raise SystemExit(3)
     else:
         try:
-            report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
-                                 refs=args.tco_ref, tco_kw=tco_kw)
+            options = dict(device=args.device[0] if args.device else None, refs=args.tco_ref, tco_kw=tco_kw)
+            if args.mlx_markers:
+                report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
+            else:
+                report = xray.ingest(args.paths, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -1612,6 +1619,10 @@ def build_parser():
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("--mlx-markers", metavar="JSONL",
+                   help="join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers")
+    x.add_argument("--mlx-memory", metavar="JSON",
+                   help="add sampled system headroom from omarchy-mlx qualify_backend_context.py")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")
     x.add_argument("--summary", action="store_true",

@@ -178,7 +178,7 @@ import re
 import statistics
 import sys
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from operator import itemgetter
 from pathlib import Path
 
@@ -816,7 +816,122 @@ def _tick_flags(out, records, raw_period, period, ends, host_wall):
     return flags
 
 
-def _mlx_gpu_profile(records, bad, path):
+_MLX_PHASE_MARKS = ("prefill_start", "prefill_done", "decode_start", "decode_done")
+
+
+def _mlx_phase_bounds(path):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    times = [r.get("t") for r in records]
+    if bad or any(type(t) is not int or not _finite(t) or t < 0 for t in times) or times != sorted(times):
+        raise ValueError("MLX markers must be JSONL with ordered monotonic nanosecond timestamps")
+    boundaries = [(r.get("p"), r["t"]) for r in records if r.get("p") in _MLX_PHASE_MARKS]
+    names = tuple(p for p, _ in boundaries)
+    if not names or names != _MLX_PHASE_MARKS[:len(names)]:
+        raise ValueError("MLX markers must describe one run beginning at prefill_start")
+    marks = dict(boundaries)
+    windows = {p: (marks[f"{p}_start"], marks.get(f"{p}_done"))
+               for p in ("prefill", "decode") if f"{p}_start" in marks}
+    return windows, [r["t"] for r in records if r.get("p") == "tok"]
+
+
+def _mlx_phase_at(windows, t):
+    if _finite(t):
+        for phase, (start, end) in windows.items():
+            if start <= t and (end is None or t < end):
+                return phase
+    return None
+
+
+def _mlx_phase_costs(windows, records, timed, spans):
+    host, kernels = defaultdict(Counter), defaultdict(Counter)
+    submits = {}
+    for r in records:
+        kind = r.get("k")
+        if kind not in _MLX_HOST:
+            continue
+        phase = _mlx_phase_at(windows, r.get("t"))
+        if kind == "s" and type(r.get("s")) is int:
+            submits[r["s"]] = phase
+        key, label = _MLX_HOST[kind]
+        if phase and _finite(r.get(key)) and r[key] >= 0:
+            host[phase][label] += r[key]
+    for r, (_, name, _, ns) in zip(timed, spans):
+        if _finite(ns) and ns >= 0:
+            kernels[submits.get(r.get("s"))][name] += ns
+    return host, kernels
+
+
+def _mlx_phase_cost_rows(phase, host, kernels, src):
+    rows = [_att("cpu", f"{phase}: {label}", ns / 1e6, "ms", src) for label, ns in host.items()]
+    total = kernels.total()
+    rows.extend(_att("gpu", f"{phase}: {name}", ns / 1e6, "ms", src,
+                     share=_share01(ns / total) if total else None, note="share of phase's recorded GPU time")
+                for name, ns in kernels.most_common(5))
+    return rows
+
+
+def _mlx_phase_rows(out, records, timed, spans, src, markers):
+    windows, tokens = _mlx_phase_bounds(markers)
+    host, kernels = _mlx_phase_costs(windows, records, timed, spans)
+    rows, flags = out["attribution"], out["flags"]
+    if kernels.pop(None, None):
+        flags.append("GPU work without a submit in a named phase is not attributed to prefill or decode")
+    if not host and not kernels:
+        flags.append("no trace work matched the markers; check that they came from the same run")
+    flags.append("phases use host submit times, not GPU-clock alignment; pipelined decode may start during prefill")
+
+    for phase, (start, end) in windows.items():
+        if end is None:
+            flags.append(f"{phase} did not close: only observed work is shown; cause unknown")
+        else:
+            label = "time to first token" if phase == "prefill" else "marker window"
+            rows.append(_att("wall", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
+        rows.extend(_mlx_phase_cost_rows(phase, host[phase], kernels[phase], src))
+    decode = [t for t in tokens if _mlx_phase_at(windows, t) == "decode"]
+    if decode and (elapsed := decode[-1] - decode[0]) > 0:
+        rows.append(_att("wall", "decode: emitted token rate",
+                         (len(decode) - 1) * 1e9 / elapsed, "tok/s", str(markers)))
+
+
+def _mlx_memory_rows(out, path):
+    # qualify_backend_context.py stores the baseline minus the sampled low-water mark.
+    receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict):
+        raise ValueError("MLX memory input must be an omarchy-mlx context qualification receipt")
+    context, baseline, footprint = (receipt.get(k) for k in
+                                    ("tokens", "mem_available_kb_baseline", "pair_peak_footprint_kb"))
+    if not all(type(x) is int and _finite(x) for x in (context, baseline, footprint)) \
+            or context <= 0 or baseline < 0 or footprint > baseline:
+        raise ValueError("MLX memory receipt needs tokens, baseline MemAvailable and sampled peak footprint")
+    label = f"{context}-token cap"
+    rows = out["attribution"]
+    for name, kb in (("baseline system MemAvailable", baseline),
+                     ("sampled system MemAvailable minimum", baseline - footprint)):
+        rows.append(_att("memory", f"{label}: {name}", kb / 1024, "MiB", str(path)))
+    steps = receipt.get("steps")
+    near = steps.get("needle_near_cap") if isinstance(steps, dict) else None
+    if isinstance(near, dict) and type(near.get("http")) is int and 100 <= near["http"] <= 599:
+        rows.append(_att("memory", f"{label}: near-cap request HTTP status", near["http"], "status", str(path)))
+    out["flags"].append("memory receipt is not phase-aligned; sampled system MemAvailable is not a Vulkan heap budget or proof of OOM")
+
+
+def ingest_mlx_phases(path, markers, memory=None, **report_options):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    if not _is_mlx_gpu_profile(records) or sum(r.get("k") == "meta" for r in records) != 1:
+        raise ValueError("MLX phase analysis needs one raw omarchy-mlx GPU profile run")
+    out = _mlx_gpu_profile(records, bad, path, markers=markers)
+    if memory is None:
+        out["flags"].append("memory pressure unknown: no context qualification receipt supplied")
+    else:
+        _mlx_memory_rows(out, memory)
+    return build_report([out], [], **report_options)
+
+
+def _is_mlx_gpu_profile(records):
+    return records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0])
+
+
+def _mlx_gpu_profile(records, bad, path, *, markers=None):
     """omarchy-mlx GPU profiler stream (overlay/mlx/backend/omarchy/gpu_profiler.h). GPU ticks times
     meta.period_ns are nanoseconds; host costs are host-clock nanoseconds."""
     src = _src(path)
@@ -879,6 +994,8 @@ def _mlx_gpu_profile(records, bad, path):
         out["flags"].append("no end record: the process did not exit cleanly, the trace may be cut short")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if markers is not None:
+        _mlx_phase_rows(out, records, timed, spans, src, markers)
     return out
 
 
@@ -5989,7 +6106,7 @@ def _parse(path):
             records, bad = _jsonl(text)
             if any(_is_optbench_row(r) for r in records[:50]):
                 return _optbench_eval(records, bad, path)
-            if records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0]):
+            if _is_mlx_gpu_profile(records):
                 return _mlx_gpu_profile(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
