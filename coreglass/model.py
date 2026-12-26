@@ -30,6 +30,9 @@ def load(parts):
             raise ValueError(f"{name}: not a bundle: {exc}") from None
         if not isinstance(part, dict) or part.get("schema") != SCHEMA:
             raise ValueError(f"{name}: not a bundle: its schema is not {SCHEMA}")
+        _check_prov(part, name)  # provenance per part, once: the old code
+        # re-walked the whole accumulated document after every merge, an
+        # N^2 walk over the same records this part already validated.
         for key, value in part.items():
             if key in LIST_KEYS:
                 old = merged.setdefault(key, [])
@@ -42,7 +45,6 @@ def load(parts):
     for key in LIST_KEYS:
         merged.setdefault(key, [])
     merged.setdefault("host", {})
-    _check_prov(merged)
     merged["digest"] = hashlib.sha256(json.dumps(merged, sort_keys=True).encode()).hexdigest()[:12]
     return merged
 
