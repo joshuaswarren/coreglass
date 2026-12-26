@@ -59,6 +59,54 @@ def _corpus(seed=0, tracks=("gpu.0", "cpu.0"), n=400, passes=True,
     return spans
 
 
+class XrayParityTest(unittest.TestCase):
+    """The drop-in claim, tested where it counts: StreamingBottleneck's
+    finish() must equal xray._spans_record on the same span list — the
+    row schema (`label`, `factor`, `headroom_pct`), the embedded
+    waterfall, and the stable tie order all come from xray's caller."""
+
+    def _xray_parity(self, spans, **kw):
+        from coreglass import xray
+        want = xray._spans_record("metal-xray", "timeline", "bench",
+                                  list(spans), **kw)
+        for cls in (NaiveBottleneck, StreamingBottleneck):
+            f = cls(**{"top": kw["top"]} if "top" in kw else {})
+            f.feed_many(spans)
+            self.assertEqual(f.finish(), want)
+        return want
+
+    def test_report_matches_spans_record(self):
+        for seed in (0, 1, 7, 13):
+            with self.subTest(seed=seed):
+                self._xray_parity(_corpus(seed=seed, n=500,
+                                          tracks=("gpu.0", "gpu.1",
+                                                  "ane.0", "cpu.0",
+                                                  "ssd.0", "nax.0")))
+
+    def test_tied_rows_keep_xray_order(self):
+        # equal-time rows: passes settle last in the streaming engine,
+        # so names once arrived late — order must still match xray's
+        spans = [("gpu.0", "gpu.pass", 30_000_000, 8_000_000),
+                 ("gpu.0", "gpu.wait", 8_000_000, 8_000_000)]
+        want = self._xray_parity(spans)
+        labels = [r["label"] for r in want["attribution"]]
+        self.assertEqual(labels, ["gpu.pass", "gpu.wait"])
+        # a tie at the top limit selects the same rows
+        spans = [("t1", f"k{i}", i * 10_000_000, 8_000_000)
+                 for i in range(13)]
+        want = self._xray_parity(spans)
+        self.assertEqual(want["attribution"][-1]["label"], "k11")
+
+    def test_shuffled_arrival_matches_spans_record(self):
+        import random as _r
+        rng = _r.Random(9)
+        for trial in range(6):
+            spans = _corpus(seed=trial, n=250)
+            rng.shuffle(spans)
+            with self.subTest(trial=trial):
+                self._xray_parity(spans)
+
+
 class ParityTest(unittest.TestCase):
 
     def test_seeded_mixed_parity(self):
@@ -85,7 +133,7 @@ class ParityTest(unittest.TestCase):
             ("gpu.0", "k.a", 500_000, 10_000_000),
         ]
         r = _parity(self, spans)
-        names = {a["name"] for a in r["attribution"]}
+        names = {a["label"] for a in r["attribution"]}
         self.assertNotIn("gpu.pass", names)
         self.assertNotIn("gpu.pass outside dispatches", names)
 
@@ -96,7 +144,7 @@ class ParityTest(unittest.TestCase):
             ("gpu.1", "k.a", 500_000, 10_000_000),
         ]
         r = _parity(self, spans)
-        names = {a["name"] for a in r["attribution"]}
+        names = {a["label"] for a in r["attribution"]}
         self.assertIn("gpu.pass", names)
 
     def test_pass_pieces_emitted(self):
@@ -105,7 +153,7 @@ class ParityTest(unittest.TestCase):
             ("gpu.0", "k.a", 2_000_000, 3_000_000),
         ]
         r = _parity(self, spans)
-        names = {a["name"] for a in r["attribution"]}
+        names = {a["label"] for a in r["attribution"]}
         self.assertIn("gpu.pass outside dispatches", names)
 
     def test_overlapping_passes_split_against_dispatches_only(self):
@@ -119,7 +167,7 @@ class ParityTest(unittest.TestCase):
         report = _parity(self, spans)
         self.assertEqual(report["timeline"][0]["spans"], 3)
         self.assertEqual(report["timeline"][0]["busy_ms"], 8.0)
-        names = {a["name"] for a in report["attribution"]}
+        names = {a["label"] for a in report["attribution"]}
         self.assertIn("gpu.pass", names)
         self.assertIn("gpu.pass outside dispatches", names)
 
@@ -160,7 +208,7 @@ class ParityTest(unittest.TestCase):
         ]
         r = _parity(self, spans)
         outside = [a for a in r["attribution"]
-                   if a["name"] == "gpu.pass outside dispatches"]
+                   if a["label"] == "gpu.pass outside dispatches"]
         self.assertTrue(outside)
 
     def test_nonfinite_start_coverage_with_pass(self):
