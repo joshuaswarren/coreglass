@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from coreglass import xray, xray_schema
+from coreglass import ncu_counters, xray, xray_schema
 
 RECEIPTS = Path(__file__).parent / "fixtures" / "receipts"
 NAIVE = RECEIPTS / "ncu-rtx5070-naive.csv"
@@ -109,6 +109,24 @@ class NcuCounters(unittest.TestCase):
                                  (barriers, f"Lowest reported block limit: {expected}"))
                 registers = rows["gemv<float, 32> · Block limit: registers"]
                 self.assertEqual(registers.get("note"), row["note"] if barriers == 2 else None)
+
+    def test_repeated_header_rebinds_columns_without_rekeying_blank_identity(self):
+        launches = ncu_counters.parse(
+            '"ID","Kernel Name","Device","Grid Size","Metric Name","Metric Unit","Metric Value"\n'
+            '"0","gemv<float, 32>","","(8, 1, 1)","gpu__time_duration.sum","us","12"\n'
+            '"Metric Name","Metric Value","Kernel Name","Metric Unit","ID"\n'
+            '"gpu__time_duration.sum","15","gemv<float, 32>","us","0"\n'
+            '"dram__bytes.sum","1,024","gemv<float, 32>","byte","0"\n'
+            '"Metric Name","Metric Value","Kernel Name","Metric Unit","ID","Device","CC"\n'
+            '"gpu__time_duration.sum","24","gemv<float, 32>","us","0","1","12.0"\n'
+        )
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(launches[0].metrics, {
+            "gpu__time_duration.sum": (12., "us"), "dram__bytes.sum": (1024., "byte"),
+        })
+        self.assertEqual((launches[0].grid, launches[0].cc), ("(8, 1, 1)", ""))
+        self.assertEqual(launches[1].metrics, {"gpu__time_duration.sum": (24., "us")})
+        self.assertEqual((launches[1].grid, launches[1].cc), ("", "12.0"))
 
     def test_repeated_kernel_keeps_launches_and_device_ids_separate(self):
         report = self.parse_export([
