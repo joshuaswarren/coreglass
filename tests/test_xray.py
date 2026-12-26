@@ -1318,6 +1318,58 @@ class Malformed(unittest.TestCase):
         rec = parsed({"traceEvents": [{"ph": "X", "pid": 1, "cat": "gpu", "name": "k", "ts": 10.0, "dur": -4.0}]})
         self.assertEqual((rec["timeline"][0]["spans"], rec["timeline"][0]["busy_ms"]), (1, 0.0))
 
+    def test_a_raw_exec_time_past_the_float_range_is_dropped_not_a_crash(self):
+        # int(line) keeps every digit: v / 1e6 raised OverflowError on a whole
+        # number past the float range and killed the whole parse.
+        rec = parsed(str(10 ** 400) + "\n" + "\n".join(["100"] * 30) + "\n", "raw.txt")
+        (t,) = rec["timeline"]
+        self.assertEqual((t["spans"], t["median_us"]), (30, 0.1))
+        self.assertEqual(parsed(str(10 ** 400) + "\n" + str(10 ** 400) + "\n", "raw.txt")["timeline"], [])
+
+    def test_stall_and_dram_numbers_past_the_float_range_render_their_digits(self):
+        huge = 10 ** 400
+        k = {**CUDA_PROFILE["kernel_metrics"]["kernels"][0], "dram_bytes": huge,
+             "top_stalls": [{"stall": "long_scoreboard", "value": huge, "unit": "%"}]}
+        rec = parsed({**CUDA_PROFILE, "kernel_metrics": {"ok": True, "kernels": [k]}})
+        sol = [h for h in rec["headroom"] if "SOL headroom" in h["label"]][0]
+        self.assertIn(str(huge), sol["note"])  # _bytes_note: digits, not an OverflowError
+        stall = [a for a in rec["attribution"] if "warp stall" in a["label"]][0]
+        self.assertIn(str(huge), stall["note"])
+        self.assertTrue(any(str(huge) in f for f in rec["flags"]))  # dominant-stall flag
+
+    def test_profile_timeline_counters_past_the_float_range_are_not_fatal(self):
+        huge = 10 ** 400
+        tl = {**CUDA_PROFILE["timeline"], "gpu_busy_pct": huge, "wall_span_us": huge}
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = xray.ingest([write(tmp, "p.json", {**CUDA_PROFILE, "timeline": tl})])
+        self.assertEqual(rep["skipped"], [])
+        (t,) = [t for t in rep["timeline"] if t["track"] == "gpu"]
+        self.assertIsNone(t["wall_ms"])  # unmeasurable: not captured
+        self.assertEqual(t["busy_pct"], huge)  # stored as reported
+        self.assertIn(str(huge), xray.markdown(rep))  # the busy-share cell renders the digits
+
+    def test_a_hwxc_median_seconds_past_the_float_range_is_unmeasured(self):
+        rec = parsed({**HWXC_BENCH, "endToEnd": {"medianSeconds": 10 ** 400}})
+        self.assertNotIn("end to end", [a["label"] for a in rec["attribution"]])
+        prog = dict(HWXC_BENCH["programs"][0], transferSeconds={"medianSeconds": 10 ** 400},
+                    readbackSeconds={"medianSeconds": 10 ** 400})
+        rec = parsed({**HWXC_BENCH, "programs": [prog]})
+        self.assertEqual([a["label"] for a in rec["attribution"]
+                          if "transfer" in a["label"] or "readback" in a["label"]], [])
+
+    def test_a_kslab_shape_past_the_float_range_is_unpriced_not_a_crash(self):
+        doc = {"slab_mb": "auto", "rows": [{"shape": str(10 ** 400) + "x1x4", "bit_diffs": 0,
+                                            "samples_us": {"A": [1.0, 2.0], "B": [1.0, 2.0]}}]}
+        self.assertEqual(parsed(doc)["attribution"], [])
+
+    def test_a_kslab_sample_past_the_float_range_is_refused_by_name(self):
+        # the arms validator called math.isfinite on the value itself: OverflowError
+        # escaped as a bare traceback instead of the intended "times above 0" ValueError.
+        doc = {"slab_mb": "auto", "rows": [{"shape": "8x8x4",
+                                            "samples_us": {"A": [10 ** 400], "B": [1.0, 2.0]}}]}
+        with self.assertRaises(ValueError):
+            parsed(doc)
+
     def test_ingest_reports_these_instead_of_skipping_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             rep = xray.ingest([write(tmp, "a.json", {"schema": "cuda-xray-profile/1", "chip": "x"}),

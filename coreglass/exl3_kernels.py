@@ -169,20 +169,24 @@ def starved(dispatches, count):
 # --- the A/B benches --------------------------------------------------------
 
 
+def _finite_time(v):
+    """A sample time we can judge; a JSON whole number past the float range raises
+    OverflowError inside math.isfinite instead of failing the check."""
+    if type(v) not in (int, float):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
 def _arms(row, where):
     """Median of the samples of arm A and arm B in us. The saved medians are not trusted."""
     samples = row.get("samples_us")
     out = []
     for arm in "AB":
         values = samples.get(arm) if isinstance(samples, dict) else None
-        def bad(v):
-            if type(v) not in (int, float):
-                return True
-            try:
-                return not math.isfinite(v) or v <= 0
-            except OverflowError:
-                return True
-        if not isinstance(values, list) or not values or any(bad(v) for v in values):
+        if not isinstance(values, list) or not values or any(not _finite_time(v) or v <= 0 for v in values):
             raise ValueError(f"{where}: samples_us.{arm} must be a list of times above 0")
         out.append(statistics.median(values))
     return out
