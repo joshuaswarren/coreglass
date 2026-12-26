@@ -298,10 +298,10 @@ def _compile_row_matcher(columns, eng_types, role_map):
 
 
 def _compile_ref_counter_matcher(columns, eng_types):
-    """Compile a 5-group zero-id fast matcher for repeated counter rows once `device` is known.
+    """Match repeated counter rows once `device` is known.
 
-    Matches rows where start/duration/name are pure `ref` cells, value is a `ref`, inline non-`id`
-    cell, or `<sentinel/>`, and all unused columns are `ref`, `<sentinel/>`, or `_UNUSED` cells.
+    Start, duration and name refer to earlier cells. The value can be a reference,
+    a fresh sample with an optional id, or a sentinel.
     """
     if len(columns) > 18 or len(set(columns)) != len(columns):
         return None, None
@@ -322,11 +322,13 @@ def _compile_ref_counter_matcher(columns, eng_types):
             grp += 1
             parts.append(rf'<{tname}\s+ref="({_SAFE_ATTR})"\s*/>')
         elif role == 6:
-            idx_map[6] = (grp, grp + 1)
-            grp += 2
+            if et in _UNUSED:
+                return None, None
+            idx_map[6] = (grp, grp + 1, grp + 2, grp + 3)
+            grp += 4
             parts.append(
                 rf'(?:<{tname}(?:\s+ref="({_SAFE_ATTR})"\s*/>'
-                rf'|(?:\s+fmt="{_SAFE_ATTR}")?\s*(?:/>|>({_SAFE_TEXT})</{tname}>))'
+                rf'|(?:\s+id="({_SAFE_ATTR})")?(?:\s+fmt="({_SAFE_ATTR})")?\s*(?:/>|>({_SAFE_TEXT})</{tname}>))'
                 rf'|<sentinel/>)'
             )
         elif et in _UNUSED:
@@ -340,7 +342,8 @@ def _compile_ref_counter_matcher(columns, eng_types):
     parts.append(r"</row>\r?\n?$")
     if len(idx_map) != 4:
         return None, None
-    return re.compile("".join(parts)), (idx_map[1], idx_map[2], idx_map[5], idx_map[6][0], idx_map[6][1])
+    refs = (idx_map[1], idx_map[2], idx_map[5], *idx_map[6])
+    return re.compile("".join(parts)), tuple(i + 1 for i in refs)
 
 
 class _XctraceState:
@@ -755,20 +758,18 @@ def _scan_xctrace_lines(path, windows=None, *, sample_buffer_limit=_XCTRACE_SAMP
         with open(path, "r", encoding="utf-8", errors="strict") as fh:
             for raw_line in fh:
                 if doc_state == 2 and raw_line.startswith("<row>"):
-                    # Hot path (~95% of real xctrace counter rows): 5-group zero-id ref match.
                     if table_mode == 2 and state.device is not None and ref_match is not None:
                         m = ref_match(raw_line)
                         if m is not None:
-                            g = m.groups()
+                            st_ref, du_ref, nm_ref, vl_ref, eid, fmt, txt = m.group(*ref_idx)
                             state.rows += 1
-                            i_s, i_d, i_n, i_vr, i_vt = ref_idx
-                            nm_ref = g[i_n]
+                            if eid is not None:
+                                record_seen(eid, (txt or "").strip(), fmt or "")
                             key = seen_key_get(nm_ref)
                             if key is None:
                                 key = resolve_ref_key(nm_ref)
                             if not key:
                                 continue
-                            vl_ref = g[i_vr]
                             if vl_ref is not None:
                                 val = seen_num_get(vl_ref)
                                 if val is None:
@@ -776,7 +777,6 @@ def _scan_xctrace_lines(path, windows=None, *, sample_buffer_limit=_XCTRACE_SAMP
                                 if val is False:
                                     continue
                             else:
-                                txt = g[i_vt]
                                 if not txt:
                                     continue
                                 try:
@@ -785,13 +785,11 @@ def _scan_xctrace_lines(path, windows=None, *, sample_buffer_limit=_XCTRACE_SAMP
                                     continue
                                 if not isfinite(val):
                                     continue
-                            st_ref = g[i_s]
                             s0 = seen_num_get(st_ref)
                             if s0 is None:
                                 s0 = resolve_ref_num(st_ref)
                             if s0 is False:
                                 continue
-                            du_ref = g[i_d]
                             dur = seen_num_get(du_ref)
                             if dur is None:
                                 dur = resolve_ref_num(du_ref)
