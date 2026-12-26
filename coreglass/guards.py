@@ -187,9 +187,13 @@ def recompile_records(text: str) -> list[dict]:
     [{name, recompiles, guard_failures}]. Guard-failure lines that cannot be
     tied to a function land on the "?" row."""
     by_name: dict[str, dict] = {}
+    seen: dict[str, set] = {}
     for line in text.splitlines():
-        attr = int_guard_attr(line)
-        is_recompile = _RECOMPILE_LINE.search(line)
+        low = line.lower()
+        # "recompil" and "self" are literal prefixes every accepted line
+        # carries: substring gates skip the regexes on noise lines.
+        is_recompile = "recompil" in low
+        attr = int_guard_attr(line) if "self" in low else None
         if not attr and not is_recompile:
             continue
         fn = _FUNC_NAME.search(line)
@@ -198,26 +202,33 @@ def recompile_records(text: str) -> list[dict]:
             name, {"name": name, "recompiles": 0, "guard_failures": []})
         if is_recompile:
             rec["recompiles"] += 1
-        if attr and line.strip() not in rec["guard_failures"]:
-            rec["guard_failures"].append(line.strip())
+        if attr:
+            stripped = line.strip()
+            if stripped not in seen.setdefault(name, set()):
+                seen[name].add(stripped)
+                rec["guard_failures"].append(stripped)
     return list(by_name.values())
 
 
-def recompile_storm(text: str, *, limit: int = DEFAULT_RECOMPILE_LIMIT) -> tuple[bool, list[str]]:
+def recompile_storm(text: str, *, limit: int = DEFAULT_RECOMPILE_LIMIT,
+                    records: list | None = None) -> tuple[bool, list[str]]:
     """Runtime half of the detector. Reads dynamo recompile/guard-failure
     log text; returns (ok, reasons). A code object at or past `limit`
     recompiles is a storm, and every guard-failure line that names a
-    `self.<attr> == <int>` comparison points at the fix."""
+    `self.<attr> == <int>` comparison points at the fix. `records` accepts
+    a `recompile_records` result the caller already computed."""
     if limit <= 0:
         raise ValueError("recompile limit must be positive")
+    if records is None:
+        records = recompile_records(text)
     reasons = []
-    for rec in recompile_records(text):
+    for rec in records:
         if rec["recompiles"] >= limit:
             reasons.append(
                 f"{rec['name']}: {rec['recompiles']} recompiles at limit "
                 f"{limit} — cache-limit storm, the graph runs eager past "
                 "the budget")
-    attrs = {int_guard_attr(g) for r in recompile_records(text)
+    attrs = {int_guard_attr(g) for r in records
              for g in r["guard_failures"]}
     for attr in sorted(a for a in attrs if a):
         reasons.append(
