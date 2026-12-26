@@ -4,6 +4,13 @@
 
 ### Added
 
+- `mem-cliff` estimates each profiled kernel's DRAM saturation against the
+  peak roof and its L2/SLC hit rate from demand-side vs DRAM-side traffic,
+  and sweeps the rows' working-set sizes for the footprint where the hit
+  rate collapses — the cache cliff, plus the effective cache capacity the
+  last hitting footprint names. Statuses (`above-roof`, `saturated`,
+  `cache-rescued`, `memory-light`) say which wall each kernel ran into;
+  `--emit` feeds `coreglass xray` as the `mem-cliff` kind.
 - `abab-stop` (and `abab-stop/v1`): did this ABAB series already decide, at the fewest
   pairs? Most of a repeat-run benchmark's cost is runs no gate ever needs, so the
   stopper joins `abab`'s per-load verdicts with a prospective pair count — the observed

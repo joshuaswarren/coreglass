@@ -100,6 +100,7 @@ def files(folder):
         "stages.json": {"unit": "ms", "stages": [{"stage": "moe", "x1": [100.0, 101.0, 99.0], "xn": [140.0, 141.0, 139.0]}]},
         "kernel-roofline.json": json.loads((FIXTURES / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8")),
         "physical.json": json.loads((FIXTURES / "receipts" / "physical-bounds.json").read_text(encoding="utf-8")),
+        "mem.json": json.loads((FIXTURES / "receipts" / "mem-trace.json").read_text(encoding="utf-8")),
         "ranks.json": json.loads((FIXTURES / "receipts" / "rank-trace.json").read_text(encoding="utf-8")),
         "loops.json": {"baseline": {"name": "dense-base", "execution": "asd", "prefill_s": 0.4,
                                     "decode_s_per_token": 0.01, "loop_count": 1},
@@ -227,6 +228,7 @@ RUNS = (
     ("stage-repeat", {"path": "stages.json", **EMIT}, 0),
     ("kernel-roofline", {"path": "kernel-roofline.json", "--json": True, **EMIT}, 0),
     ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
+    ("mem-cliff", {"path": "mem.json", **EMIT}, 1),
     ("rank-timeline", {"path": "ranks.json", "--svg": "timeline.svg", **EMIT}, 1),
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
     # looped-moe

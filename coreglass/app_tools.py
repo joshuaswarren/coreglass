@@ -25,7 +25,8 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "rank-timeline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "mem-cliff", "rank-timeline",
+                              "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
@@ -94,6 +95,7 @@ RECEIPTS = {
     "llmprobe": ("LLM probe", "cuda-xray llmprobe --out"),
     "locate-error": ("Error location", "coreglass locate-error --json"),
     "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
+    "mem-cliff": ("Memory saturation and cache cliff", "coreglass mem-cliff --emit"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
     "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
     "ncu-source-counters": ("Nsight Compute warp and bank hotspots", "ncu --csv --page source --print-source sass"),
