@@ -6243,13 +6243,11 @@ def load_report(path, *, cache_dir=None):
     """One receipt, or a previously written xray-report/v2 JSON, -> a report
     dict; anything else goes through the normal ingest path.
 
-    `cache_dir` opts into the parse cache: the receipt's bytes are hashed
-    (blake2b-128), and a cache file holding a report whose `sources` prove it
-    was built from exactly these bytes is returned instead of re-running the
-    ingest chain. The first caller parses; everyone after pays one hash. The
-    cache file is written atomically, a corrupt or foreign file is ignored
-    (the parse simply reruns), and `xray_receipts` never lists it because it
-    lives in its own directory."""
+    `cache_dir` opts into the parse cache: after the saved-report check, a
+    key derived from the input path and bytes identifies the cached report.
+    A hit skips the ingest chain. Cache files are replaced atomically, and
+    unreadable, corrupt or foreign entries fall back to a parse. The cache
+    lives in its own directory, outside the receipt listing."""
     p = Path(path)
     try:
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
@@ -6270,10 +6268,11 @@ def _cached_load(p, cache_dir):
         raw = p.read_bytes()
     except OSError:
         return ingest([p])  # an unreadable receipt takes the normal skipped path
-    # Key on bytes AND path: the report embeds its receipt's path (sources, row src), so two
-    # equal-byte receipts at different paths must not share an entry — the second would read
-    # the first's paths back. The path costs one str() in the hash, nothing more.
-    key = hashlib.blake2b(raw + str(p).encode(), digest_size=16).hexdigest()
+    # Use the same path spelling the report embeds, not the resolved path.
+    # A filesystem path cannot contain NUL, which separates it from the receipt bytes.
+    digest = hashlib.blake2b(os.fsencode(p) + b"\0", digest_size=16)
+    digest.update(raw)
+    key = digest.hexdigest()
     cache_path = cache_dir / f"{key}.json"
     hit = None
     try:
@@ -6288,16 +6287,23 @@ def _cached_load(p, cache_dir):
             return report
     report = ingest([p])
     payload = {"schema": CACHE_SCHEMA, "receipt_sha256": key, "report": report}
+    staged = None
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")
-        with os.fdopen(fd, "w") as fh:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False,
+        ) as fh:
+            staged = Path(fh.name)
             json.dump(payload, fh)
-        os.replace(tmp_name, cache_path)  # atomic: a reader sees either nothing or a whole cache file
+        os.replace(staged, cache_path)  # a reader sees either nothing or a whole cache file
+        staged = None
     except OSError:
         pass  # a full disk or a read-only dir never breaks the report itself
+    finally:
+        if staged is not None:
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
     return report
-
 
 
 @contextlib.contextmanager

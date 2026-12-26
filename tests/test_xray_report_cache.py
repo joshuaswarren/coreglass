@@ -3,7 +3,10 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
 
 from coreglass import xray
 
@@ -81,13 +84,12 @@ class ReportParseCache(unittest.TestCase):
             p = folder / "trace.json"
             p.write_text(json.dumps(_trace(50)))
             cache = folder / "cache"
-            cache.mkdir()
-            import hashlib
-            key = hashlib.blake2b(p.read_bytes(), digest_size=16).hexdigest()
-            (cache / f"{key}.json").write_text(json.dumps(
-                {"schema": "someone-elses/v9", "receipt_sha256": key,
-                 "report": {"schema": "coreglass/xray-report/v2", "attribution": []}}))
-            direct = xray.load_report(p)
+            direct = xray.load_report(p, cache_dir=cache)
+            entry, = cache.glob("*.json")
+            planted = json.loads(entry.read_text())
+            planted["schema"] = "someone-elses/v9"
+            planted["report"] = {"schema": "coreglass/xray-report/v2", "attribution": []}
+            entry.write_text(json.dumps(planted))
             got = xray.load_report(p, cache_dir=cache)
             self.assertEqual(got, direct)
             self.assertTrue(got["attribution"])  # the real parse, not the planted empty
@@ -108,15 +110,26 @@ class ReportParseCache(unittest.TestCase):
             p = folder / "trace.json"
             p.write_text(json.dumps(_trace(50)))
             xray.load_report(p, cache_dir=folder / "cache")
-            leftovers = [q.name for q in (folder / "cache").iterdir() if ".tmp-" in q.name]
-            self.assertEqual(leftovers, [])
+            entry, = (folder / "cache").iterdir()
+            self.assertEqual(entry.suffix, ".json")
 
+    def test_failed_publication_unlinks_staged_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            p = folder / "trace.json"
+            p.write_text(json.dumps(_trace(50)))
+            cache = folder / "cache"
+            direct = xray.load_report(p)
+            with patch.object(xray.os, "replace", side_effect=PermissionError("cache is read-only")):
+                self.assertEqual(xray.load_report(p, cache_dir=cache), direct)
+            self.assertEqual(list(cache.iterdir()), [])
 
     def test_unreadable_receipt_falls_through_to_the_normal_skipped_path(self):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td)
             missing = folder / "no-such-file.json"
             report = xray.load_report(missing, cache_dir=folder / "cache")
+            self.assertEqual(report, xray.load_report(missing))
             self.assertEqual(report["skipped"][0]["src"], str(missing))
             self.assertFalse((folder / "cache").exists())  # nothing was cached
 
@@ -132,27 +145,30 @@ class ReportParseCache(unittest.TestCase):
             self.assertEqual(report_b, direct_b)
             self.assertIn(str(b), report_b["sources"])
 
-    def test_concurrent_writes_do_not_collide_on_the_tmp_name(self):
-        import threading
+    def test_concurrent_writes_to_one_entry_use_distinct_staging_files(self):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td)
-            paths = []
-            for i in range(8):
-                p = folder / f"r{i}.json"
-                p.write_text(json.dumps(_trace(50, seed=i)))
-                paths.append(p)
-            errors = []
-            def load(p):
-                try:
-                    xray.load_report(p, cache_dir=folder / "cache")
-                except Exception as exc:  # any crash is a finding
-                    errors.append(exc)
-            threads = [threading.Thread(target=load, args=(p,)) for p in paths]
-            for t in threads: t.start()
-            for t in threads: t.join()
-            self.assertEqual(errors, [])
-            leftovers = [q.name for q in (folder / "cache").iterdir() if ".tmp" in q.name]
-            self.assertEqual(leftovers, [])
+            p = folder / "trace.json"
+            p.write_text(json.dumps(_trace(50)))
+            cache = folder / "cache"
+            expected = xray.load_report(p)
+            workers = 4
+            ready = Barrier(workers, timeout=10)
+            staged = []
+            replace = xray.os.replace
+
+            def publish(source, destination):
+                staged.append(Path(source))
+                ready.wait()  # every writer stages before any of them publishes
+                replace(source, destination)
+
+            with patch.object(xray.os, "replace", side_effect=publish):
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    reports = list(pool.map(lambda path: xray.load_report(path, cache_dir=cache), [p] * workers))
+            self.assertEqual(reports, [expected] * workers)
+            self.assertEqual(len(set(staged)), workers)
+            entry, = cache.iterdir()
+            self.assertEqual(json.loads(entry.read_text())["report"], expected)
 
 if __name__ == "__main__":
     unittest.main()
