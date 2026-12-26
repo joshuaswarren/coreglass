@@ -62,27 +62,33 @@ METRICS = {
 ISA_LABELS = {"alu": "ALU", "matrix": "Matrix", "device": "Device-memory", "flat": "Flat-memory",
               "shared": "Shared-memory", "private": "Private-memory", "wait": "Wait", "other": "Other"}
 _CLIFF_POINTS = 10
-
-
-def _isa_class(op, apple):
-    if apple:
-        classes = {"device": ("device_load", "device_store", "device_atomic"),
-                   "shared": ("threadgroup_",), "private": ("stack_load", "stack_store"),
-                   "wait": ("wait",), "matrix": ("simdgroup_matrix",),
-                   "alu": ("fadd", "fsub", "fmul", "fmadd", "iadd", "imad", "bfi", "bitop", "convert")}
-    else:
-        classes = {"private": ("scratch_",), "device": ("global_", "buffer_"), "flat": ("flat_",), "shared": ("ds_",),
-                   "wait": ("s_wait",), "matrix": ("v_wmma", "v_swmmac"), "alu": ("v_", "s_add", "s_mul", "s_sub")}
-    return next((kind for kind, prefixes in classes.items() if op.startswith(prefixes)), "other")
+_APPLE_ISA = (
+    ("device", ("device_load", "device_store", "device_atomic")),
+    ("shared", ("threadgroup_",)), ("private", ("stack_load", "stack_store")),
+    ("wait", ("wait",)), ("matrix", ("simdgroup_matrix",)),
+    ("alu", ("fadd", "fsub", "fmul", "fmadd", "iadd", "imad", "bfi", "bitop", "convert")),
+)
+_AMD_ISA = (
+    ("private", ("scratch_",)), ("device", ("global_", "buffer_")), ("flat", ("flat_",)),
+    ("shared", ("ds_",)), ("wait", ("s_wait",)), ("matrix", ("v_wmma", "v_swmmac")),
+    ("alu", ("v_", "s_add", "s_mul", "s_sub")),
+)
 
 
 def disassembly(text, *, apple, symbol=None):
     """Static opcode census and PCs of waits/private accesses, not executed counts."""
     counts = dict.fromkeys(ISA_LABELS, 0)
     sites = []
+    # Shader listings repeat the same instruction mnemonics with different
+    # PCs/operands. Classify each spelling once per listing and architecture.
+    classes = _APPLE_ISA if apple else _AMD_ISA
+    opcodes = {}
     lines = text.splitlines()
-    symbols = {} if apple else {i: m[1] for i, line in enumerate(lines) if (m := _AMD_SYMBOL.fullmatch(line))
-                               and not m[1].startswith(("label_", ".L")) and "+0x" not in m[1]}
+    symbols = {} if apple else {
+        i: m[1] for i, line in enumerate(lines)
+        if "<" in line and (m := _AMD_SYMBOL.fullmatch(line))
+        and not m[1].startswith(("label_", ".L")) and "+0x" not in m[1]
+    }
     if symbol is None and len(symbols) > 1:
         raise ValueError("disassembly contains multiple symbols; select one with symbol or export one shader")
     selected = not symbols or symbol is None
@@ -97,7 +103,10 @@ def disassembly(text, *, apple, symbol=None):
             op, pc = match.groups()
         else:
             continue
-        kind = _isa_class(op.lower(), apple)
+        kind = opcodes.get(op)
+        if kind is None:
+            opcode = op.lower()
+            kind = opcodes[op] = next((kind for kind, prefixes in classes if opcode.startswith(prefixes)), "other")
         counts[kind] += 1
         if kind in ("wait", "private"):
             sites.append({"pc": f"0x{int(pc, 16):x}", "op": op, "kind": kind})
