@@ -246,6 +246,17 @@ check collective trace attribution, device roofline, TP swizzle padding, and GPU
 | `--json` | flag | - | print the JSON report |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
+### `rank-timeline`
+
+per-rank compute/collective/host-stall timeline of a multi-GPU trace: rank-stagger vs byte-floor decomposition, JSON and SVG export; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/rank-trace/v1 per-rank trace |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+| `--svg` | file | `-` | write the per-rank timeline as SVG |
+
 ### `agx-stats`
 
 registers, scratch and spills of every AGX shader in a compiler log (AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings
