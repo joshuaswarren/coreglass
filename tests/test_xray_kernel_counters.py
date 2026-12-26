@@ -65,6 +65,40 @@ class Case(unittest.TestCase):
         return {r["counter"]: (r["before"], r["after"], r["change"]) for r in block["rows"]}
 
 
+class SparseCounters(unittest.TestCase):
+    def test_compares_only_shared_known_counters_in_vocabulary_order(self):
+        before = {"kernels": [{
+            "kernel": "k", "counters": {
+                "code_bytes": 64, "local_bytes": 32, "vendor_extra": 4,
+                "instructions": 18, "registers": 16,
+            },
+        }]}
+        after = {"kernels": [{
+            "kernel": "k", "counters": {
+                "vendor_extra": 6, "shared_bytes": 16, "registers": 24,
+                "code_bytes": 128, "instructions": 24,
+            },
+        }]}
+        block = kernel_counters.compare(before, after, top=3)
+        self.assertEqual((block["compared"], block["moved"], block["worse"]), (1, 3, 1))
+        self.assertEqual([r["counter"] for r in block["rows"]],
+                         ["registers", "instructions", "code_bytes"])
+        self.assertEqual(block["gate_worst"], block["rows"][0])
+
+    def test_gate_ties_do_not_depend_on_receipt_key_order(self):
+        for dense in (False, True):
+            with self.subTest(dense=dense):
+                extra = dict.fromkeys(reversed(kernel_counters.COUNTERS), 1) if dense else {}
+                old = {**extra, "spill_bytes": 4, "registers": 16}
+                new = {**extra, "spill_bytes": 6, "registers": 24}
+                before = {"kernels": [{"kernel": "k", "counters": old}]}
+                after = {"kernels": [{"kernel": "k", "counters": new}]}
+                block = kernel_counters.compare(before, after, top=0)
+                self.assertEqual(block["rows"], [])
+                self.assertEqual((block["moved"], block["worse"]), (2, 2))
+                self.assertEqual(block["gate_worst"]["counter"], "registers")
+
+
 class Cuda(Case):
     def test_a_kernel_that_starts_to_spill_is_worse(self):
         d = self.diff(analyze(gemm()), analyze(gemm(200, 20, 30, 256, 50.0)))
