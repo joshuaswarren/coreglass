@@ -25,6 +25,7 @@ only: pointers into an array, calls that take one, and indices read from buffers
 """
 
 import re
+from bisect import bisect_left
 from functools import lru_cache
 from itertools import combinations, product
 from math import fmod, prod
@@ -427,8 +428,21 @@ def _sub(a, b):
     return a - b
 
 
+_SYMBOL_RE = re.compile(r"\b(?:T|[uv]_\w+)\b")
+_PRIVATE_RE = re.compile(r"\bv_\d")
+_EMPTY_FROZENSET = frozenset()
+_EXEC_GLOBALS = {"_div": _div, "_mod": _mod, "_sub": _sub, "min": min, "max": max,
+                 "range": range, "frozenset": frozenset, "product": product}
+
+
+@lru_cache(maxsize=1 << 16)
 def _symbols(src):
-    return set(re.findall(r"\b(?:T|[uv]_\w+)\b", src))
+    return frozenset(_SYMBOL_RE.findall(src))
+
+
+@lru_cache(maxsize=64)
+def _all_threads(count):
+    return frozenset(range(count))
 
 
 def _compile(src, names, minus=_sub):
@@ -439,6 +453,167 @@ def _compile(src, names, minus=_sub):
 def _compiled(src, names, minus):
     return eval(f"lambda {', '.join(names)}: {src}",
                 {"_div": _div, "_mod": _mod, "_sub": minus, "min": min, "max": max})
+
+
+@lru_cache(maxsize=1 << 14)
+def _compile_who_runner(source, fixed_names):
+    params = ", ".join(("n_threads", *fixed_names))
+    ns = {}
+    exec(f"def _run({params}):\n    return frozenset(T for T in range(n_threads) if ({source}))\n",
+         _EXEC_GLOBALS, ns)
+    return ns["_run"]
+
+
+@lru_cache(maxsize=1 << 14)
+def _body_thread_mode(index_src, v_guard_src):
+    """How the inner loop body depends on ``T``: 'none', 'lane' (T % 32), 'sg' (T // 32), or 'full'."""
+    body = f"{index_src} {v_guard_src}" if v_guard_src else index_src
+    if "T" not in _symbols(body):
+        return "none"
+    if "T" not in _symbols(body.replace(f"(T % {SIMD_WIDTH})", "")):
+        return "lane"
+    if "T" not in _symbols(body.replace(f"(T // {SIMD_WIDTH})", "")):
+        return "sg"
+    return "full"
+
+
+@lru_cache(maxsize=1 << 14)
+def _compile_owners_runner(index_src, t_guard_src, v_guard_src, private, fixed_names):
+    """Compile a tight per-thread/private-loop owner collector with zero per-iteration call overhead."""
+    ns = {}
+    if not private:
+        params = ", ".join(("n_threads", *fixed_names))
+        lines = [f"def _run({params}):", "    out = {}", "    get = out.get",
+                 "    for T in range(n_threads):"]
+        if t_guard_src:
+            lines.append(f"        if {t_guard_src}:")
+            lines.append(f"            elem = {index_src}")
+            lines.append("            owners = get(elem)")
+            lines.append("            if owners is None:")
+            lines.append("                out[elem] = [T]")
+            lines.append("            else:")
+            lines.append("                owners.append(T)")
+        else:
+            lines.append(f"        elem = {index_src}")
+            lines.append("        owners = get(elem)")
+            lines.append("        if owners is None:")
+            lines.append("            out[elem] = [T]")
+            lines.append("        else:")
+            lines.append("            owners.append(T)")
+        lines.append("    return out")
+        exec("\n".join(lines) + "\n", _EXEC_GLOBALS, ns)
+        return ns["_run"]
+
+    params = ", ".join(("n_threads", "ranges", *fixed_names))
+    n_priv = len(private)
+    mode = _body_thread_mode(index_src, v_guard_src)
+    lines = [f"def _run({params}):", "    out = {}", "    get = out.get"]
+    if n_priv <= 2:
+        for idx in range(n_priv):
+            lines.append(f"    r{idx} = ranges[{idx}]")
+    else:
+        lines.append("    combos = list(product(*ranges))")
+
+    def emit_private_loop(indent, body_lines):
+        if n_priv == 1:
+            lines.append(f"{indent}for {private[0]} in r0:")
+            inner = indent + "    "
+        elif n_priv == 2:
+            lines.append(f"{indent}for {private[0]} in r0:")
+            lines.append(f"{indent}    for {private[1]} in r1:")
+            inner = indent + "        "
+        else:
+            vars_csv = ", ".join(private)
+            lines.append(f"{indent}for {vars_csv} in combos:")
+            inner = indent + "    "
+        if v_guard_src:
+            lines.append(f"{inner}if {v_guard_src}:")
+            inner += "    "
+        for bl in body_lines:
+            lines.append(f"{inner}{bl}")
+
+    if mode == "full":
+        lines.append("    for T in range(n_threads):")
+        indent = "        "
+        if t_guard_src:
+            lines.append(f"{indent}if not ({t_guard_src}):")
+            lines.append(f"{indent}    continue")
+        emit_private_loop(indent, [
+            f"elem = {index_src}",
+            "owners = get(elem)",
+            "if owners is None:",
+            "    out[elem] = [T]",
+            "elif owners[-1] != T:",
+            "    owners.append(T)",
+        ])
+        lines.append("    return out")
+    elif mode == "none":
+        if t_guard_src:
+            lines.append(f"    active = [T for T in range(n_threads) if ({t_guard_src})]")
+        else:
+            lines.append("    active = list(range(n_threads))")
+        lines.append("    if not active:")
+        lines.append("        return out")
+        lines.append("    T = active[0]")
+        emit_private_loop("    ", [
+            f"elem = {index_src}",
+            "if elem not in out:",
+            "    out[elem] = list(active)",
+        ])
+        lines.append("    return out")
+    else:
+        # 'lane' (T % 32) or 'sg' (T // 32): partition active threads into equivalence classes,
+        # visiting classes in ascending order of their earliest thread T to preserve exact key order.
+        if mode == "lane":
+            lines.append(f"    buckets = [[] for _ in range({SIMD_WIDTH})]")
+            if t_guard_src:
+                lines.append("    for T in range(n_threads):")
+                lines.append(f"        if {t_guard_src}:")
+                lines.append(f"            buckets[T % {SIMD_WIDTH}].append(T)")
+            else:
+                lines.append("    for T in range(n_threads):")
+                lines.append(f"        buckets[T % {SIMD_WIDTH}].append(T)")
+            lines.append("    groups = [b for b in buckets if b]")
+            lines.append("    groups.sort(key=lambda b: b[0])")
+        else:
+            lines.append(f"    n_sg = (n_threads + {SIMD_WIDTH} - 1) // {SIMD_WIDTH}")
+            lines.append("    buckets = [[] for _ in range(n_sg)]")
+            if t_guard_src:
+                lines.append("    for T in range(n_threads):")
+                lines.append(f"        if {t_guard_src}:")
+                lines.append(f"            buckets[T // {SIMD_WIDTH}].append(T)")
+            else:
+                lines.append("    for T in range(n_threads):")
+                lines.append(f"        buckets[T // {SIMD_WIDTH}].append(T)")
+            lines.append("    groups = [b for b in buckets if b]")
+        lines.append("    for bucket in groups:")
+        lines.append("        T = bucket[0]")
+        lines.append("        seen = set()")
+        lines.append("        seen_add = seen.add")
+        emit_private_loop("        ", [
+            f"elem = {index_src}",
+            "if elem not in seen:",
+            "    seen_add(elem)",
+            "    owners = get(elem)",
+            "    if owners is None:",
+            "        out[elem] = list(bucket)",
+            "    else:",
+            "        owners.extend(bucket)",
+        ])
+        if mode == "lane":
+            lines.append("    for owners in out.values():")
+            lines.append("        if len(owners) > 1:")
+            lines.append("            owners.sort()")
+        lines.append("    return out")
+    exec("\n".join(lines) + "\n", _EXEC_GLOBALS, ns)
+    return ns["_run"]
+
+
+def _first_other_simd(threads):
+    """First thread in ascending ``threads`` outside ``threads[0]``'s SIMD-group, or None."""
+    next_simd = (threads[0] // SIMD_WIDTH + 1) * SIMD_WIDTH
+    idx = bisect_left(threads, next_simd)
+    return threads[idx] if idx < len(threads) else None
 
 
 def _constant(src):
@@ -644,14 +819,24 @@ class _Walker:
 
     def _who(self, guards):
         """The threads that meet ``guards``. Conditions on a thread's own loop are left out, so it may be too many."""
-        guards = tuple(g for g in guards if not re.search(r"\bv_\d", g))
-        source = " and ".join(guards) or "True"
-        fixed = {k: v for k, v in self.setting.items() if k in _symbols(source)}
-        key = "who", source, self.threads, tuple(sorted(fixed.items()))
-        if key not in self.cache:
-            test = _compile(source, ["T", *fixed])
-            self.cache[key] = frozenset(t for t in range(self.threads) if test(t, *fixed.values()))
-        return self.cache[key]
+        guards = tuple(g for g in guards if "v_" not in g or not _PRIVATE_RE.search(g))
+        if not guards:
+            return _all_threads(self.threads)
+        source = " and ".join(guards)
+        syms = _symbols(source)
+        fixed = tuple(sorted((k, v) for k, v in self.setting.items() if k in syms))
+        key = ("who", source, self.threads, fixed)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        fixed_names = tuple(k for k, _ in fixed)
+        fixed_vals = tuple(v for _, v in fixed)
+        if "T" not in syms:
+            res = _all_threads(self.threads) if _compile(source, fixed_names)(*fixed_vals) else _EMPTY_FROZENSET
+        else:
+            res = _compile_who_runner(source, fixed_names)(self.threads, *fixed_vals)
+        self.cache[key] = res
+        return res
 
     def _decide(self, cond, guards, tags, weak):
         """``(source, outcome)`` of a condition. The outcome is None unless all threads that get here agree."""
@@ -1168,51 +1353,101 @@ class _Walker:
 
     def _conflict(self, old, new):
         used = _symbols(" ".join(old.index + new.index + old.guards + new.guards))
-        free = sorted(s for s in _uniform_symbols(" ".join(used)) if s not in self.setting)
+        free = sorted(s for s in used if s.startswith("u_") and s not in self.setting)
         if len(free) > 3:
             raise _Unresolved("more than three values that are not in the source")
         other = None  # a conflict inside one SIMD-group, or one that needs many threads
         synced = [self._who(guards) for guards, tags in old.simd_synced or () if all(t in new.tags for t in tags)]
+        sure = self.sure
         for values in product(_TRIED, repeat=len(free)):
-            setting = {**self.setting, **dict(zip(free, values))}
+            setting = {**self.setting, **dict(zip(free, values))} if free else self.setting
             one, two = self._owners(old, setting), self._owners(new, setting)
             small, large = (one, two) if len(one) <= len(two) else (two, one)
             for element in small:
                 if element not in large:
                     continue
-                for a in one[element]:
-                    for b in two[element]:
-                        apart = a // SIMD_WIDTH != b // SIMD_WIDTH
-                        if apart and max(a, b) < self.sure:
-                            return element, a, b
-                        if other is None and (apart or (a != b and not any(a in s and b in s for s in synced))):
-                            other = element, a, b
+                la = one[element]
+                lb = two[element]
+                a0, b0 = la[0], lb[0]
+                ga, gb = a0 // SIMD_WIDTH, b0 // SIMD_WIDTH
+                # Certain cross-SIMD conflict (lexicographically first (a, b) with
+                # a // SIMD_WIDTH != b // SIMD_WIDTH and max(a, b) < sure) in O(log T).
+                if a0 < sure and b0 < sure:
+                    if ga != gb:
+                        return element, a0, b0
+                    b1 = _first_other_simd(lb)
+                    if b1 is not None and b1 < sure:
+                        return element, a0, b1
+                    a1 = _first_other_simd(la)
+                    if a1 is not None and a1 < sure:
+                        return element, a1, b0
+                if other is None:
+                    if ga != gb:
+                        other = (element, a0, b0)
+                    elif not synced:
+                        if b0 != a0:
+                            other = (element, a0, b0)
+                        elif len(lb) > 1:
+                            other = (element, a0, lb[1])
+                        elif len(la) > 1:
+                            other = (element, la[1], b0)
+                    else:
+                        for a in la:
+                            ga_i = a // SIMD_WIDTH
+                            for b in lb:
+                                if ga_i != b // SIMD_WIDTH or (a != b and not any(a in s and b in s for s in synced)):
+                                    other = (element, a, b)
+                                    break
+                            if other is not None:
+                                break
         return other
 
     def _owners(self, access, setting):
         """``{element: threads that touch it}`` for one setting of the values that are not in the source."""
         source = " ".join(access.index + access.guards)
-        fixed = {k: v for k, v in setting.items() if k in _symbols(source)}
-        private = sorted(s for s in _symbols(source) if s.startswith("v_"))
-        ranges = [self.loops[s] for s in private]
-        key = (access.index, access.guards, self.threads, tuple(sorted(fixed.items())), tuple(map(tuple, ranges)))
-        if key in self.cache:
-            return self.cache[key]
+        syms = _symbols(source)
+        fixed = tuple(sorted((k, v) for k, v in setting.items() if k in syms))
+        private = tuple(sorted(s for s in syms if s.startswith("v_")))
+        ranges = tuple(tuple(self.loops[s]) for s in private)
+        key = (access.index, access.guards, self.threads, fixed, ranges)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
         size = self.threads
         for r in ranges:
             size *= len(r)
         if size > _MAX_EVALS:
             raise _Unresolved("too many loop values")
-        names = ["T", *private, *fixed]
-        index = _compile(f"({' '.join(s + ',' for s in access.index)})", names)
-        guard = _compile(" and ".join(access.guards) or "True", names)
-        out, tail = {}, list(fixed.values())
-        for thread in range(self.threads):
-            for values in product(*ranges):
-                if guard(thread, *values, *tail):
-                    owners = out.setdefault(index(thread, *values, *tail), [])
-                    if thread not in owners:
-                        owners.append(thread)
+        index_src = f"({' '.join(s + ',' for s in access.index)})"
+        fixed_names = tuple(k for k, _ in fixed)
+        fixed_vals = tuple(v for _, v in fixed)
+        if not private and "T" not in syms:
+            if self.threads <= 0:
+                out = {}
+            else:
+                guard_src = " and ".join(access.guards)
+                if not guard_src or _compile(guard_src, fixed_names)(*fixed_vals):
+                    elem = _compile(index_src, fixed_names)(*fixed_vals)
+                    out = {elem: list(range(self.threads))}
+                else:
+                    out = {}
+            self.cache[key] = out
+            return out
+        # Hoist the leading prefix of guards that do not depend on private loop vars;
+        # preserving left-to-right short-circuit and exception semantics.
+        t_guards, v_guards = [], []
+        seen_private = False
+        for g in access.guards:
+            if not seen_private and ("v_" in g and _PRIVATE_RE.search(g)):
+                seen_private = True
+            (v_guards if seen_private else t_guards).append(g)
+        t_guard_src = " and ".join(t_guards)
+        v_guard_src = " and ".join(v_guards)
+        runner = _compile_owners_runner(index_src, t_guard_src, v_guard_src, private, fixed_names)
+        if private:
+            out = runner(self.threads, ranges, *fixed_vals)
+        else:
+            out = runner(self.threads, *fixed_vals)
         self.cache[key] = out
         return out
 
@@ -1230,7 +1465,20 @@ class _Walker:
                     owners = self._owners(access, {})
                 except (_Unresolved, ArithmeticError, TypeError):
                     continue
-                if any(d is not None and not 0 <= i < d for element in owners for i, d in zip(element, dims)):
+                if len(dims) == 1:
+                    d0 = dims[0]
+                    if d0 is not None:
+                        for element in owners:
+                            if not 0 <= element[0] < d0:
+                                return False, varies
+                elif len(dims) == 2:
+                    d0, d1 = dims
+                    for element in owners:
+                        if (d0 is not None and not 0 <= element[0] < d0) or (
+                            d1 is not None and not 0 <= element[1] < d1
+                        ):
+                            return False, varies
+                elif any(d is not None and not 0 <= i < d for element in owners for i, d in zip(element, dims)):
                     return False, varies
             for reached in self.barriers.values():
                 for guards in reached:
@@ -1276,8 +1524,9 @@ def _declares_array(words):
     return "*" not in head and "&" not in head
 
 
+@lru_cache(maxsize=1 << 16)
 def _uniform_symbols(src):
-    return {s for s in _symbols(src) if s.startswith("u_")}
+    return frozenset(s for s in _symbols(src) if s.startswith("u_"))
 
 
 def _pretty(src):
