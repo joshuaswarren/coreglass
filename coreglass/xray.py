@@ -188,6 +188,7 @@ from coreglass import (
     matmul_rate,
     metal_counters,
     ncu_counters,
+    ncu_source,
     optimizer_facts,
     physical_bounds,
     pipeline_stats,
@@ -1724,6 +1725,23 @@ def _ncu_csv(text, path):
                                           "these counters do not measure application time or overlap.")]}}
 
 
+def _ncu_source_csv(text, path):
+    scopes = ncu_source.parse(text)
+    if not scopes:
+        return None
+    src = _src(path)
+    flags = [f"{scope.name} [source {i}]: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
+             for i, scope in enumerate(scopes, 1) if scope.duplicate_pcs]
+    return {"tool": "nsight-compute", "kind": "ncu-source-counters",
+            "attribution": [_att("gpu", label, value, unit, src, note=note)
+                            for label, value, unit, note in ncu_source.rows(scopes)],
+            "headroom": [], "flags": flags,
+            "evidence": {"limitations": [
+                "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
+                "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",
+            ]}}
+
+
 def _kernel_roofline_report(d, path):
     report = kernel_roofline.analyze(d)
     src = _src(path)
@@ -3055,7 +3073,7 @@ def _metal_counters(found, path):
             stat = scope["counters"].get(key)
             if stat is None:
                 continue
-            notes = []
+            notes = ["gpudebug reported average (not a total)"] if key in metal_counters.BANK_COUNTS else []
             util = values.get(key.replace("_limiter", "_utilization")) if key.endswith("_limiter") else None
             if util is not None:
                 notes.append(f"stalled {max(0.0, stat['value'] - util):.1f} points (limiter - utilization)")
@@ -3063,6 +3081,11 @@ def _metal_counters(found, path):
                 notes.append(f"range {stat['min']:.4g} to {stat['max']:.4g}")
             row = _att("gpu", prefix + label, round(stat["value"], 3), unit, src, note="; ".join(notes) or None)
             out["attribution"].append({**row, "counter": key, "scope": scope["name"]})
+        for unit, delta in metal_counters.unit_stall_points(values).items():
+            name = metal_counters.COUNTERS[f"{unit}_limiter"][0].removesuffix(" Limiter")
+            row = _att("gpu", prefix + f"{name} stall points", round(delta, 3), "points",
+                       src, prov="modeled", note="Limiter minus utilization, points of this unit's peak")
+            out["attribution"].append({**row, "counter": f"{unit}_stall_points", "scope": scope["name"]})
         if i >= metal_counters.MAX_ENCODERS:
             continue
         nax = values.get(metal_counters.NAX_UTIL)
@@ -5740,6 +5763,8 @@ def _parse(path):
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
+        return found
+    if "Address" in text and "Source" in text and (found := _ncu_source_csv(text, path)):
         return found
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):

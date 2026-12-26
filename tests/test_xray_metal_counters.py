@@ -267,7 +267,8 @@ class Xctrace(Case):
         self.assertEqual((rec["tool"], rec["kind"]), ("xctrace", "gpu-counters"))
         # 90 for 0.5 ms and 60 for 1.0 ms; the 0 sample lies outside compute work
         self.assertEqual(values(rec), {"neural_accelerator_utilization": 70.0, "neural_accelerator_limiter": 95.0,
-                                       "kernel_occupancy": 18.5, "register_pressure_influence": 22.0})
+                                       "kernel_occupancy": 18.5, "register_pressure_influence": 22.0,
+                                       "neural_accelerator_stall_points": 25.0})
         self.assertEqual(rec["meta"], {"device": "Apple M5", "gpu_work_ms": 1.5})
 
     def test_starved_nax_and_register_pressure(self):
