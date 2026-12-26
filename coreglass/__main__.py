@@ -12,7 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import mem_cliff, optimizer_facts, physical_bounds, rank_timeline, split_crossover
+from . import mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
 
 
 def build(args):
@@ -2435,13 +2435,18 @@ def build_parser():
                                              "ptxas -v), no GPU needed (Workbook #356); exit 1 on findings")
     rp.add_argument("path", type=Path, metavar="LOG",
                     help="stderr of the compile or the cuobjdump/ptxas resource dump")
+    shp = sub.add_parser("shader-profile", help=shader_profile.CLI_HELP)
+    shp.add_argument("path", type=Path, metavar="CAPTURE.json", help=shader_profile.MANIFEST_HELP)
+    shp.add_argument("--live", action="store_true", help=shader_profile.LIVE_HELP)
+    shp.set_defaults(fn=lambda a: _emit_report(a, shp, lambda: shader_profile.inspect(a.path, live=a.live),
+                                              shader_profile.describe))
     st = sub.add_parser("spec-tau", help="speculative-decode report stratified by realized acceptance tau: "
                                          "which acceptance bands pay, and whether the pooled mean hides a "
                                          "losing band (Workbook #355); exit 1 on findings")
     st.add_argument("path", type=Path, metavar="RECEIPT.json",
                     help="a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/draft_ms/verify_ms, plus "
                          "plain_tokens/plain_ms of the no-draft baseline")
-    for p_ in (rp, st):
+    for p_ in (rp, st, shp):
         p_.add_argument("--json", action="store_true", help="print the JSON receipt")
         p_.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     rp.set_defaults(fn=lambda a: _emit_report(a, rp, lambda: reg_pressure.inspect(a.path), reg_pressure.describe))

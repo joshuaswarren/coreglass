@@ -312,6 +312,46 @@ spent in a state per issue-active cycle, not percentages. Use them alongside sch
 waits can point to exposed memory latency, but are not proof that device memory bandwidth is saturated. Each
 launch is shown separately; these replayed counters are not whole-application timings.
 
+**Apple and Radeon shader A/B.** `coreglass shader-profile capture.json --emit report.json` joins each
+native disassembly to its own GPU counter capture. Use the same GPU and equivalent work on both sides:
+
+```json
+{
+  "arch": "gfx1201",
+  "baseline": {"kernel": "gemv(float*)", "dispatch": 3, "symbol": "_Z4gemvPf",
+               "disassembly": "before.asm", "counters": "before_counter_collection.csv"},
+  "candidate": {"kernel": "gemv(float*)", "dispatch": 3, "symbol": "_Z4gemvPf",
+                "disassembly": "after.asm", "counters": "after_counter_collection.csv"}
+}
+```
+
+- **Radeon `gfx1201`:** keep addresses from `llvm-objdump -d --mcpu=gfx1201 KERNEL.co`. Use `rocprofv3`
+  with `--output-format csv` and `--pmc` to capture supported metrics such as `OccupancyPercent`,
+  `VALUBusy`, `MemUnitBusy`, `FETCH_SIZE`, and `SQ_WAIT_CNT_ANY_sum`. Check availability and the
+  pass combination with `rocprofv3-avail`. Supply the exact `Kernel_Name` and `Dispatch_Id` from
+  one `counter_collection.csv` per arm. An agent ID only identifies a GPU within that capture;
+  verify the same physical GPU was used. Counters from separate passes are not stitched together.
+  For compiler-confirmed spills, add `metadata` pointing to the matching single-kernel AMDHSA
+  metadata block from `llvm-readelf --notes` (include `.name` and the spill counts).
+- **Metal `g14` through `g18`** (suffixes such as `g18g` are accepted): use one shader's address-bearing
+  AGX disassembly and a matching single-shader Metal GPU Debugger JSON export with `shader` and
+  `counters` sections. The report separates the limiter and utilization of the same ALU pipe
+  from memory-request stalls and register-pressure influences. NAX and aggregate instruction
+  limits are reported separately; the selected ALU pipe need not be the overall bottleneck.
+  Frame GPU time is not kernel time.
+- **Live collection:** add `"collector": ["./collect.sh", "{out}"]` to a trusted manifest and pass
+  `--live`. Coreglass invokes that argv in the manifest directory, with a fresh output directory
+  substituted for `{out}` and a 120-second timeout. The wrapper runs your profiler(s) and writes
+  the named artifacts into `{out}`; a plain manifest read never executes it. No GPU or vendor
+  tools are needed when comparing saved captures.
+
+Static wait and private-memory PCs are not dynamic cycle counts or proof of spills. On Radeon, SQ wait
+counters are summed across SQs; `FETCH_SIZE` reports [off-chip read traffic in KiB](https://github.com/ROCm/rocm-systems/blob/0c7532ef0dd96d4b489f38c6c51aba4b411e5fc5/projects/rocprofiler-sdk/skills/rocprofv3/references/counter-collection.md#what-the-counters-mean).
+A reported zero stays visible but does not produce a read rate on gfx1201. On Apple, memory-request stall influence
+is not a bandwidth measurement. Neither target uses HBM. An increase in confirmed spills or
+a measured occupancy drop of at least 10 points alongside increased register allocation exits `1`: check
+launch geometry and shared memory before attributing the drop to registers alone. Open the emitted report
+with `coreglass xray report.json` or the X-Ray app.
 For `sm_80`, `sm_121`, or another GPU supported by the installed Nsight Compute, collect `SourceCounters`
 and export the instruction view from the saved capture:
 
