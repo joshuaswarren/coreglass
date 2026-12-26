@@ -21,14 +21,15 @@ CHIP = re.compile(r"\bM\d+(?: (?:Pro|Max|Ultra))?\b")
 
 def variants(specs, anonymize=False, *, capture_dir=None):
     """`capture.jsonl[#step][=label]` per spec. Without #step a capture adds every LLM result it has."""
+    specs = [spec.partition("=") for spec in specs]
+    paths = [str(capture_dir / Path(spec.partition("#")[0]).name) if capture_dir is not None
+             else spec.partition("#")[0] for spec, _, _ in specs]
+    runs = remote.phases_many(paths)  # each capture's phases parse is independent; results seed the memo
     out, numbers = [], {}
-    for spec in specs:
-        spec, _, label = spec.partition("=")
-        path, _, step = spec.partition("#")
-        if capture_dir is not None:
-            path = str(capture_dir / Path(path).name)
-        run = remote.phases(path)
-        meta = json.loads(Path(path).read_text().split("\n", 1)[0])["meta"]
+    for (spec, _, label), path, run in zip(specs, paths, runs):
+        spec, _, step = spec.partition("#")
+        with open(path, encoding="utf-8") as fh:
+            meta = json.loads(fh.readline())["meta"]
         results = [x for x in run["results"] if not step or x["label"] == step]
         if not results:
             raise SystemExit(f"{path}: no LLM result{f' for step {step!r}' if step else ''}")

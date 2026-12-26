@@ -15,21 +15,26 @@ PROVENANCE = ("measured", "replay", "modeled", "demo")
 LIST_KEYS = ("metrics", "kernels", "paired", "ablations", "queues", "limits", "power", "staircase", "sources")
 
 
-def load(parts):
-    """Merge bundles (paths or already-parsed dicts) left to right.
+def load_part(src):
+    """One bundle part: a path reads and validates as a bundle; a dict is one already."""
+    name = "bundle" if isinstance(src, dict) else src
+    try:
+        part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{name}: not a bundle: {exc}") from None
+    if not isinstance(part, dict) or part.get("schema") != SCHEMA:
+        raise ValueError(f"{name}: not a bundle: its schema is not {SCHEMA}")
+    return part
+
+
+def merge(parts):
+    """Merge bundle dicts left to right.
 
     Lists concatenate, and a later record with the same id/op/label replaces the earlier one,
     so a measured ingest overrides a replayed fixture. `host` updates; other keys are replaced.
     """
     merged = {"schema": SCHEMA}
-    for src in parts:
-        name = "bundle" if isinstance(src, dict) else src
-        try:
-            part = src if isinstance(src, dict) else json.loads(Path(src).read_text())
-        except ValueError as exc:
-            raise ValueError(f"{name}: not a bundle: {exc}") from None
-        if not isinstance(part, dict) or part.get("schema") != SCHEMA:
-            raise ValueError(f"{name}: not a bundle: its schema is not {SCHEMA}")
+    for part in parts:
         for key, value in part.items():
             if key in LIST_KEYS:
                 old = merged.setdefault(key, [])
@@ -45,6 +50,11 @@ def load(parts):
     _check_prov(merged)
     merged["digest"] = hashlib.sha256(json.dumps(merged, sort_keys=True).encode()).hexdigest()[:12]
     return merged
+
+
+def load(parts):
+    """Merge bundles (paths or already-parsed dicts) left to right."""
+    return merge(load_part(src) for src in parts)
 
 
 def _identity(rec):

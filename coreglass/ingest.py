@@ -55,88 +55,138 @@ def _bins(values, cols):
             for i in range(cols)]
 
 
+def _slide_mean(series, k):
+    """Per-index mean of the last k values (window [i-k+1, i]), the sampler's smoothing."""
+    out = []
+    for i in range(len(series)):
+        a = max(0, i - k + 1)
+        out.append(sum(series[a:i + 1]) / (i + 1 - a))
+    return out
+
+
 def capture(path, cols=320):
     """A `coreglass live` capture -> measured per-core rows, marks, and power series."""
     lines = remote._records(path)
-    meta = next(m["meta"] for m in lines if "meta" in m)
-    samples = [m for m in lines if "cpu" in m]
+    meta, samples, marks, toks = None, [], [], []
+    for m in lines:  # one bucketing pass instead of one scan per record kind
+        if "cpu" in m:
+            samples.append(m)
+        elif "meta" in m and meta is None:
+            meta = m["meta"]
+        elif "mark" in m:
+            marks.append(m)
+        elif "tokens" in m:
+            toks += m["tokens"]["t"]
     if not samples:
         raise SystemExit(f"{path}: no samples")
+    engines = meta.get("engines", [])
+    gpus = meta.get("gpus", [])
+    cluster_cpus = sorted({cpu for c in meta["clusters"] for cpu in c["cpus"]})
+    # One pass transposes every counter the rows and stats need; each column keeps sample order.
+    cpu_cols = {cpu: [] for cpu in cluster_cpus}
+    khz_cols = {c["label"]: [] for c in meta["clusters"]}
+    watts = {r: [] for r in meta["rails"]}
+    irq_cols = {name: [] for name in meta["irq"]}
+    eng_busy = {e: [] for e in engines}
+    gpu_cols = {g: [] for g in gpus}
+    p_cpus, e_cpus = remote.cpu_split(meta)
+    pb_col, eb_col = [], []
+    temp_max, tot, ts = None, {}, []
+    for s in samples:
+        ts.append(s["t"])
+        cpu = s["cpu"]
+        for c in cluster_cpus:
+            cpu_cols[c].append(cpu[c])
+        if p_cpus:
+            pb_col.append(sum(cpu[c] for c in p_cpus) / len(p_cpus))
+        if e_cpus:
+            eb_col.append(sum(cpu[c] for c in e_cpus) / len(e_cpus))
+        khz = s["khz"]
+        for label in khz_cols:
+            khz_cols[label].append(khz.get(label, 0) / 1e6)
+        w = s["w"]
+        for r in watts:
+            if r in w:
+                watts[r].append((s["t"], w[r]))
+        for v in s["c"].values():
+            temp_max = v if temp_max is None or v > temp_max else temp_max
+        irq = s["irq"]
+        for name in irq_cols:
+            irq_cols[name].append(irq.get(name, 0.0))
+        eng = s.get("eng", {})
+        for e in eng_busy:
+            eng_busy[e].append(eng.get(e, {}).get("busy", 0.0))
+        gpu = s.get("gpu", {})
+        for g in gpu_cols:
+            gpu_cols[g].append(gpu.get(g, {}).get("busy_pct"))
+        for tid, name, busy, _ in s.get("proc", {}).get("threads", []):
+            tot[(tid, name)] = tot.get((tid, name), 0.0) + busy
     rows = []
     for c in sorted(meta["clusters"], key=lambda c: -c["max_khz"]):
         rows += [{"label": f"{c['label']}·{cpu}", "group": c["label"], "lane": "cpu",
-                  "values": _bins([s["cpu"][cpu] for s in samples], cols)} for cpu in c["cpus"]]
+                  "values": _bins(cpu_cols[cpu], cols)} for cpu in c["cpus"]]
     k = max(round(meta["hz"]), 1)
-    engines = meta.get("engines", [])
     for e in engines:
         rows.append({"label": f"{e.upper()} busy", "group": e.upper(), "lane": e,
-                     "values": _bins([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in samples], cols)})
-    for g in meta.get("gpus", []):
+                     "values": _bins(eng_busy[e], cols)})
+    for g in gpus:
         # Cards without a busy counter (xe/i915/nouveau sysfs) emit no busy_pct;
         # absent stays absent — a missing counter is not a measured 0%.
-        vals = [s.get("gpu", {}).get(g, {}).get("busy_pct") for s in samples]
-        present = [v / 100 for v in vals if v is not None]
+        present = [v / 100 for v in gpu_cols[g] if v is not None]
         if present:
             rows.append({"label": f"{g} busy", "group": "GPU", "lane": "gpu",
                          "values": _bins(present, cols)})
     for name in meta["irq"]:
         if name == "gpu_fw" and any(e.startswith("gpu") for e in engines):
             continue
-        raw = [s["irq"].get(name, 0.0) for s in samples]
-        rate = [sum(raw[max(0, i - k + 1):i + 1]) / len(raw[max(0, i - k + 1):i + 1]) for i in range(len(raw))]
+        rate = _slide_mean(irq_cols[name], k)
         top = max(sorted(rate)[int(0.95 * (len(rate) - 1))], 30.0)
         rows.append({"label": "GPU fw" if name == "gpu_fw" else name, "group": "GPU" if name == "gpu_fw" else "ANE",
                      "lane": "gpu" if name == "gpu_fw" else "ane",
                      "values": _bins([min(r / top, 1.0) for r in rate], cols), "p95_per_s": top})
-    tot = {}
-    for s in samples:
-        for tid, name, busy, _ in s.get("proc", {}).get("threads", []):
-            tot[(tid, name)] = tot.get((tid, name), 0.0) + busy
-    for tid, name in sorted(tot, key=lambda k: -tot[k])[:3]:
-        rows.append({"label": f"host·{name}", "group": "HOST", "lane": "queue", "values": _bins(
-            [next((b for t, _, b, _ in s.get("proc", {}).get("threads", []) if t == tid), 0.0) for s in samples], cols)})
-    toks = [t for m in lines if "tokens" in m for t in m["tokens"]["t"]]
+    top_threads = sorted(tot, key=lambda k: -tot[k])[:3]
+    thr_cols = {tid: [] for tid, _ in top_threads}
+    for s in samples:  # one {tid: busy} lookup per sample, not one scan per tracked thread
+        busy_of = {t: b for t, _, b, _ in s.get("proc", {}).get("threads", [])}
+        for tid, _ in top_threads:
+            thr_cols[tid].append(busy_of.get(tid, 0.0))
+    for tid, name in top_threads:
+        rows.append({"label": f"host·{name}", "group": "HOST", "lane": "queue",
+                     "values": _bins(thr_cols[tid], cols)})
     if toks:
-        span = (samples[-1]["t"] - samples[0]["t"]) / cols
+        span = (ts[-1] - ts[0]) / cols
         hist = [0] * cols
         for t in toks:
-            hist[min(cols - 1, max(0, int((t - samples[0]["t"]) / span)))] += 1
+            hist[min(cols - 1, max(0, int((t - ts[0]) / span)))] += 1
         top = max(hist)
         rows.append({"label": "tokens", "group": "TOKENS", "lane": "sync", "values": [round(h / top, 3) for h in hist]})
-    t0 = samples[0]["t"]
+    t0 = ts[0]
     src = Path(path).name
     step = max(len(samples) // 300, 1)
-    rails = [r for r in meta["rails"] if any(s["w"].get(r, 0.0) > 0 for s in samples)][:4]
+    rails = [r for r in meta["rails"] if any(w > 0 for _, w in watts[r])][:4]
     # A sample without a rail has no reading of it. Absent stays absent, as for a card's busy counter above.
-    watts = {r: [(s["t"], s["w"][r]) for s in samples if r in s["w"]] for r in rails}
+    watts = {r: watts[r] for r in rails}
     power = [{"label": f"{rail} · {meta['host']}", "component": "soc", "unit": "W",
               "metric": "hwmon power (live capture)", "host": meta["host"],
               "series": [[round(t - t0, 2), w] for t, w in watts[rail][::step]],
               "prov": "measured", "src": src} for rail in rails]
 
     def peak(series):
-        sm = [sum(series[max(0, i - k + 1):i + 1]) / len(series[max(0, i - k + 1):i + 1]) for i in range(len(series))]
-        return round(max(sm), 3)
+        return round(max(_slide_mean(series, k)), 3)
 
-    p_cpus, e_cpus = remote.cpu_split(meta)
-    mean = lambda s, cs: sum(s["cpu"][c] for c in cs) / len(cs)
-    geng = [e for e in engines if e.startswith("gpu")]
-    gpu_busy = [max((s.get("eng", {}).get(e, {}).get("busy", 0.0) for e in geng), default=0.0)
-                for s in samples] if geng else []
-    gpu_busy += [s["gpu"][g]["busy_pct"] / 100
-                 for g in meta.get("gpus", []) for s in samples
-                 if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None]
+    n, geng = len(samples), [e for e in engines if e.startswith("gpu")]
+    gpu_busy = [max((eng_busy[e][i] for e in geng), default=0.0) for i in range(n)] if geng else []
+    gpu_busy += [v / 100 for g in gpus for v in gpu_cols[g] if v is not None]
     stats = {
-        "p_busy": peak([mean(s, p_cpus) for s in samples]) if p_cpus else None,
-        "e_busy": peak([mean(s, e_cpus) for s in samples]) if e_cpus else None,
-        "gpu_irq": peak([s["irq"].get("gpu_fw", 0.0) for s in samples]) if "gpu_fw" in meta["irq"] else None,
+        "p_busy": peak(pb_col) if p_cpus else None,
+        "e_busy": peak(eb_col) if e_cpus else None,
+        "gpu_irq": peak(irq_cols["gpu_fw"]) if "gpu_fw" in meta["irq"] else None,
         "gpu_busy": peak(gpu_busy) if gpu_busy else None,
-        "ane_busy": peak([max((s.get("eng", {}).get(e, {}).get("busy", 0.0)
-                              for e in engines if e.startswith("ane")), default=0.0)
-                          for s in samples]) if any(e.startswith("ane") for e in engines)
+        "ane_busy": peak([max((eng_busy[e][i] for e in engines if e.startswith("ane")), default=0.0)
+                          for i in range(n)]) if any(e.startswith("ane") for e in engines)
         else None,
         "rails": {r: peak([w for _, w in watts[r]]) for r in rails},
-        "temp_max": max((v for s in samples for v in s["c"].values()), default=None),
+        "temp_max": temp_max,
     }
     # Clusters with max_khz 0 (the macOS pseudo-cluster) have an unknown clock,
     # not a 0 GHz one: emit no clock series and no max rather than divide by zero downstream.
@@ -144,10 +194,9 @@ def capture(path, cols=320):
     return {"schema": "coreglass/v1", "power": power, "sources": [src], "capture": {
         "host": meta["host"], "model": meta.get("model", ""), "kernel": meta["kernel"], "hz": meta["hz"],
         "seconds": round(samples[-1]["t"] - t0, 1), "n": len(samples), "rows": rows, "stats": stats,
-        "clocks": {c["label"]: _bins([s["khz"].get(c["label"], 0) / 1e6 for s in samples], cols)
-                   for c in clockable},
+        "clocks": {c["label"]: _bins(khz_cols[c["label"]], cols) for c in clockable},
         "max_ghz": max(c["max_khz"] for c in clockable) / 1e6 if clockable else None,
-        "marks": [{"t": round(m["t"] - t0, 2), "label": m["mark"]} for m in lines if "mark" in m],
+        "marks": [{"t": round(m["t"] - t0, 2), "label": m["mark"]} for m in marks],
         "run": remote.phases(path), "prov": "measured", "src": src}}
 
 

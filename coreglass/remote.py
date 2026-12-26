@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tomllib
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -620,8 +621,60 @@ def _commit():
         return "unknown"
 
 
+def map_pool(fn, items, workers=4):
+    """`map` over a fork pool when the platform has one; the items must pickle in and out.
+
+    Per-capture work (parse + ingest + phases) is the report pipeline's serial bottleneck;
+    captures are independent, so a multi-capture report runs them concurrently. A pool that
+    cannot start falls back to the serial map; a worker's own exception propagates unchanged.
+    """
+    if len(items) < 2:
+        return [fn(i) for i in items]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    try:
+        ctx = mp.get_context("fork")
+        with ProcessPoolExecutor(max_workers=min(workers, len(items)), mp_context=ctx) as pool:
+            return list(pool.map(fn, items))
+    except (OSError, ValueError, SystemExit):
+        raise
+    except Exception:
+        return [fn(i) for i in items]
+
+
+_RECORDS_MEMO = {}  # stat-keyed: a capture is parsed once per file version, not once per consumer
+_PHASES_MEMO = {}
+_MEMO_MAX = 8
+
+
+def _stat_sig(*paths):
+    """(size, mtime_ns) per path, None for a missing one: a cheap file-version fingerprint."""
+    sig = []
+    for p in paths:
+        st = Path(p).stat() if Path(p).exists() else None
+        sig.append((st.st_size, st.st_mtime_ns) if st else None)
+    return tuple(sig)
+
+
+def _memo_get(memo, key):
+    hit = memo.pop(key, None)
+    if hit is not None:
+        memo[key] = hit  # re-insert: most recently used ends up last in a plain dict
+    return hit
+
+
+def _memo_put(memo, key, value):
+    memo.pop(key, None)
+    memo[key] = value
+    while len(memo) > _MEMO_MAX:
+        memo.pop(next(iter(memo)))
+
+
 def _records(capture):
     """The records of a capture. A file that is not one ends with the reason."""
+    key = (str(capture), *_stat_sig(capture))
+    if (hit := _memo_get(_RECORDS_MEMO, key)) is not None:
+        return hit
     name = Path(capture).name
     try:
         lines = [json.loads(ln) for ln in Path(capture).read_text().splitlines() if ln.strip()]
@@ -632,7 +685,13 @@ def _records(capture):
     lines = [m for m in lines if isinstance(m, dict)]
     if not any(isinstance(m.get("meta"), dict) for m in lines):
         raise SystemExit(f"{name}: not a capture: no meta line")
+    _memo_put(_RECORDS_MEMO, key, lines)
     return lines
+
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 3) if xs else None
 
 
 def phases(capture):
@@ -640,50 +699,112 @@ def phases(capture):
     plus each step's workload result with derived energy, bandwidth, and host cost per token.
 
     This is the mechanical check for the producer acceptance items in docs/DESIGN.md.
-    """
+
+    The result is memoized on the capture's and manifest's stat fingerprints: callers get a shared
+    read-only object; an appended-to capture re-computes."""
+    manifest = Path(capture).with_suffix(".run.json")
+    key = (str(capture), *_stat_sig(capture, manifest))
+    if (hit := _memo_get(_PHASES_MEMO, key)) is not None:
+        return hit
+    out = _phases(capture, manifest)
+    _memo_put(_PHASES_MEMO, key, out)
+    return out
+
+
+def phases_many(captures):
+    """`phases()` of several captures, one per worker; the parent memo is seeded so the next
+    `phases()` on any of them (a compare looking twice, a dashboard poll) is free."""
+    out = map_pool(phases, captures)
+    for cap, res in zip(captures, out):
+        manifest = Path(cap).with_suffix(".run.json")
+        _memo_put(_PHASES_MEMO, (str(cap), *_stat_sig(cap, manifest)), res)
+    return out
+
+
+def _phases(capture, manifest):
     lines = _records(capture)
-    meta = next(m["meta"] for m in lines if "meta" in m)
-    samples = [m for m in lines if "cpu" in m]
+    meta, samples, marks = None, [], []
+    tokens = {}
+    for m in lines:  # one bucketing pass instead of one scan per kind
+        if "cpu" in m:
+            samples.append(m)
+        elif "meta" in m and meta is None:
+            meta = m["meta"]
+        elif "mark" in m:
+            marks.append(m)
+        elif "tokens" in m:
+            tokens[m["tokens"]["label"]] = m["tokens"]["t"]
     if not samples:
         raise SystemExit(f"{Path(capture).name}: no samples, the recording ended before the first one")
-    tokens = {m["tokens"]["label"]: m["tokens"]["t"] for m in lines if "tokens" in m}
-    manifest = Path(capture).with_suffix(".run.json")
     steps = json.loads(manifest.read_text())["steps"] if manifest.exists() else []
     if steps:
         spans = [(s["label"], s["t_start"], s["t_end"]) for s in steps]
     else:
-        marks = [m for m in lines if "mark" in m]
         ends = [m["t"] for m in marks[1:]] + [samples[-1]["t"]]
         spans = [(m["mark"], m["t"], z) for m, z in zip(marks, ends) if m["mark"] != "idle"]
     p_cpus, e_cpus = cpu_split(meta)
     rail = next((r for r in meta["rails"] if "heatpipe" in r.lower()), None)
     system = next((r for key in ("total system", "ac input", "heatpipe") for r in meta["rails"] if key in r.lower()), None)
+    engines, gpus = meta.get("engines", []), meta.get("gpus", [])
+    gpu_busy_rows = not any(e.startswith("gpu") for e in engines) and gpus
 
-    def mean(xs):
-        xs = [x for x in xs if x is not None]
-        return round(sum(xs) / len(xs), 3) if xs else None
+    ts = [s["t"] for s in samples]
+    mono = all(b >= a for a, b in zip(ts, ts[1:]))
 
     def within(a, z, pad=0.5):
+        if mono:  # one bisect slice instead of scanning every sample per phase
+            return samples[bisect_right(ts, a + pad):bisect_left(ts, z - pad)]
         return [s for s in samples if a + pad < s["t"] < z - pad]
 
     def summarize(label, a, z):
         ss = within(a, z)
-        sy = lambda k: mean([s.get("sys", {}).get(k) for s in ss])
-        pr = lambda k: mean([s.get("proc", {}).get(k) for s in ss])
+        vals = {}
+
+        def add(k, v):
+            if v is not None:
+                vals.setdefault(k, []).append(v)  # one list per field: sum() sees the original order
+
+        for s in ss:  # one pass accumulates every field (each sum keeps the original add order)
+            cpu = s["cpu"]
+            if p_cpus:
+                add("p_busy", _mean([cpu[i] for i in p_cpus]))
+            if e_cpus:
+                add("e_busy", _mean([cpu[i] for i in e_cpus]))
+            if "gpu_fw" in meta["irq"]:
+                add("gpu_fw_irq_s", s["irq"].get("gpu_fw", 0.0))
+            if rail:
+                add("heatpipe_w", s["w"].get(rail))
+            sy = s.get("sys", {})
+            add("ctx_s", sy.get("ctx_s"))
+            add("run_q", sy.get("run"))
+            add("disk_rd_mb_s", sy.get("rd_mb_s"))
+            add("majflt_s", sy.get("majflt_s"))
+            pr = s.get("proc", {})
+            add("proc_cpu", pr.get("cpu"))
+            add("proc_wait", pr.get("wait"))
+            eng = s.get("eng", {})
+            for e in engines:
+                add(f"{e}_busy", eng.get(e, {}).get("busy", 0.0))
+                add(f"{e}_jobs_s", eng.get(e, {}).get("jobs_s", 0.0))
+            if gpu_busy_rows:
+                add("gpu_busy", max((s["gpu"][g]["busy_pct"] / 100 for g in gpus
+                                     if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None), default=None))
+
+        def out(k):
+            xs = vals.get(k)
+            return round(sum(xs) / len(xs), 3) if xs else None
+
         row = {"phase": label, "n": len(ss), "seconds": round(z - a, 1),
-               "p_busy": mean([mean([s["cpu"][i] for i in p_cpus]) for s in ss]),
-               "e_busy": mean([mean([s["cpu"][i] for i in e_cpus]) for s in ss]) if e_cpus else None,
-               "gpu_fw_irq_s": mean([s["irq"].get("gpu_fw", 0.0) for s in ss]) if "gpu_fw" in meta["irq"] else None,
-               "heatpipe_w": mean([s["w"].get(rail) for s in ss]) if rail else None,
-               "ctx_s": sy("ctx_s"), "run_q": sy("run"), "disk_rd_mb_s": sy("rd_mb_s"), "majflt_s": sy("majflt_s"),
-               "proc_cpu": pr("cpu"), "proc_wait": pr("wait")}
-        for e in meta.get("engines", []):
-            row[f"{e}_busy"] = mean([s.get("eng", {}).get(e, {}).get("busy", 0.0) for s in ss])
-            row[f"{e}_jobs_s"] = mean([s.get("eng", {}).get(e, {}).get("jobs_s", 0.0) for s in ss])
-        if not any(e.startswith("gpu") for e in meta.get("engines", [])) and meta.get("gpus"):
-            gvals = [max((s["gpu"][g]["busy_pct"] / 100 for g in meta["gpus"]
-                          if s.get("gpu", {}).get(g, {}).get("busy_pct") is not None), default=None) for s in ss]
-            row["gpu_busy"] = mean(gvals)
+               "p_busy": out("p_busy"), "e_busy": out("e_busy") if e_cpus else None,
+               "gpu_fw_irq_s": out("gpu_fw_irq_s") if "gpu_fw" in meta["irq"] else None,
+               "heatpipe_w": out("heatpipe_w") if rail else None,
+               "ctx_s": out("ctx_s"), "run_q": out("run_q"), "disk_rd_mb_s": out("disk_rd_mb_s"),
+               "majflt_s": out("majflt_s"), "proc_cpu": out("proc_cpu"), "proc_wait": out("proc_wait")}
+        for e in engines:
+            row[f"{e}_busy"] = out(f"{e}_busy")
+            row[f"{e}_jobs_s"] = out(f"{e}_jobs_s")
+        if gpu_busy_rows:
+            row["gpu_busy"] = out("gpu_busy")
         return row
 
     results = []
@@ -693,8 +814,8 @@ def phases(capture):
         r, t = dict(s["result"]), tokens.get(s["label"], [])
         dec = within(t[1], t[-1], pad=0) if len(t) > 2 else []
         tps = r.get("decode_tok_s") or 0
-        watts = mean([x["w"].get(system) for x in dec]) if system else None
-        cpu = mean([x.get("proc", {}).get("cpu") for x in dec])
+        watts = _mean([x["w"].get(system) for x in dec]) if system else None
+        cpu = _mean([x.get("proc", {}).get("cpu") for x in dec])
         r.update({"label": s["label"], "kernel_warnings": len(s.get("kernel", [])), "decode_samples": len(dec),
                   "system_w": watts, "j_per_token": round(watts / tps, 3) if watts and tps else None,
                   "host_cpu_ms_per_token": round(cpu / tps * 1000, 2) if cpu is not None and tps else None,
@@ -704,7 +825,7 @@ def phases(capture):
                   else _pcts([(b - a) * 1000 for a, b in zip(t[1:], t[2:])])})
         results.append(r)
     first = spans[0][1] if spans else samples[-1]["t"]
-    return {"host": meta["host"], "engines": meta.get("engines", []), "gpus": meta.get("gpus", []),
+    return {"host": meta["host"], "engines": engines, "gpus": gpus,
             "system_rail": system,
             "phases": [summarize("idle", samples[0]["t"], first)] + [summarize(*s) for s in spans], "results": results}
 
