@@ -214,10 +214,10 @@ class Compare(unittest.TestCase):
             a, b = (data, M5_MAX) if side == "a" else (M2_MAX, data)
             with self.subTest(side=side), self.assertRaises(forge_profile.ProfileError):
                 forge_profile.compare(a, b)
-        for key in ("decode_tok_s", "prefill_tok_s"):
+        for section, key in (("decode", "decode_tok_s"), ("prefill", "prefill_tok_s")):
             with self.subTest(key=key):
                 data = json.loads(json.dumps(M2_MAX))
-                data["decode"][0][key] = 10 ** 400
+                data[section][0][key] = 10 ** 400
                 with self.assertRaises(forge_profile.ProfileError):
                     forge_profile.compare(data, M5_MAX)
 
@@ -237,7 +237,7 @@ class Compare(unittest.TestCase):
         for key in ("decode_tok_s", "prefill_tok_s"):
             with self.subTest(key=key):
                 with self.assertRaises(forge_profile.ProfileError):
-                    forge_profile._finite_tok_s({"x": 10 ** 400}, key)
+                    forge_profile._finite_tok_s({key: 10 ** 400}, key)
         self.assertIsNone(forge_profile._finite_tok_s({"x": None}, "x"))
 
     def test_thermal_verdicts_pair(self):
