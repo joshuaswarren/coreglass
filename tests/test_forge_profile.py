@@ -99,6 +99,16 @@ class DecodeTable(unittest.TestCase):
     def test_thermal_captured(self):
         self.assertEqual(forge_profile.decode_table(M2_MAX)[0]["thermal"], "nominal")
 
+    def test_a_non_finite_decode_rate_is_corrupt_not_a_rate(self):
+        # json.loads accepts bare NaN/Infinity (and dumps writes them), so a
+        # corrupt run ships them — decode_table must refuse by name, not pass
+        # a nan/inf rate on to a "nanx"/"infx" speedup.
+        for bad in (float("nan"), float("inf"), -float("inf"), "fast", True):
+            data = json.loads(json.dumps(M2_MAX))
+            data["decode"][0]["decode_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.decode_table(data)
+
 
 class PrefillScaling(unittest.TestCase):
     def test_buckets_in_order_and_best_warm(self):
@@ -112,6 +122,21 @@ class PrefillScaling(unittest.TestCase):
     def test_scaling_ratio_4k_to_64k(self):
         by = {r["prompt_size"]: r for r in forge_profile.prefill_scaling(M5_MAX)}
         self.assertLess(by["64K"]["prefill_tok_s"], by["4K"]["prefill_tok_s"])
+
+    def test_an_infinite_prefill_rate_cannot_win_best(self):
+        # inf tok/s beats every finite row in the "best" comparison and would
+        # report an "infx" speedup — refuse the corrupt receipt instead.
+        data = json.loads(json.dumps(M2_MAX))
+        data["prefill"][0]["prefill_tok_s"] = float("inf")
+        with self.assertRaises(forge_profile.ProfileError):
+            forge_profile.prefill_scaling(data)
+
+    def test_a_non_finite_prefill_rate_is_corrupt_not_a_rate(self):
+        for bad in (float("nan"), -float("inf"), "slow"):
+            data = json.loads(json.dumps(M2_MAX))
+            data["prefill"][0]["prefill_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.prefill_scaling(data)
 
 
 class MtpStages(unittest.TestCase):
@@ -182,6 +207,20 @@ class Compare(unittest.TestCase):
         self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
         self.assertIn("| c11 | 300.00 | 600.00 | 2.00x | ? | ? | fp16 | 5 |", md)
 
+    def test_a_non_finite_rate_in_either_profile_refuses_the_compare(self):
+        for side in ("a", "b"):
+            data = json.loads(json.dumps(M2_MAX if side == "a" else M5_MAX))
+            data["decode"][0]["decode_tok_s"] = float("nan")
+            a, b = (data, M5_MAX) if side == "a" else (M2_MAX, data)
+            with self.subTest(side=side), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.compare(a, b)
+        for section, key in (("decode", "decode_tok_s"), ("prefill", "prefill_tok_s")):
+            with self.subTest(key=key):
+                data = json.loads(json.dumps(M2_MAX))
+                data[section][0][key] = 10 ** 400
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile.compare(data, M5_MAX)
+
     def test_decode_different_or_missing_settings_stay_unpaired(self):
         a_row = {"case": "c11", "kv_fmt": "fp16", "mtp": 0, "decode_tok_s": 100}
         for kv_fmt, mtp in (("int8", 0), ("fp16", 5), ("fp16", None)):
@@ -191,6 +230,15 @@ class Compare(unittest.TestCase):
                 rates = {(r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
                          for r in report["decode"]}
                 self.assertEqual(rates, {("fp16", 0): (100, None, None), (kv_fmt, mtp): (None, 400, None)})
+
+    def test_a_whole_number_past_the_float_range_is_corrupt_not_a_rate(self):
+        # w71: math.isfinite(10**400) raises OverflowError, which escaped as a
+        # traceback instead of the named refusal.
+        for key in ("decode_tok_s", "prefill_tok_s"):
+            with self.subTest(key=key):
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile._finite_tok_s({key: 10 ** 400}, key)
+        self.assertIsNone(forge_profile._finite_tok_s({"x": None}, "x"))
 
     def test_thermal_verdicts_pair(self):
         report = forge_profile.compare(M2_MAX, M5_MAX)
