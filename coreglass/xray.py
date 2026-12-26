@@ -185,6 +185,7 @@ from coreglass import (
     ggml_timings,
     guards,
     kernel_counters,
+    kernel_roofline,
     locate_error,
     looped_moe,
     matmul_rate,
@@ -1725,6 +1726,24 @@ def _ncu_csv(text, path):
             "meta": {"launches": len(launches)},
             "evidence": {"limitations": [("Nsight Compute profiles individual launches; "
                                           "these counters do not measure application time or overlap.")]}}
+
+
+def _kernel_roofline_report(d, path):
+    report = kernel_roofline.analyze(d)
+    src = _src(path)
+    prov = report["capture"]["prov"]
+    calibration_prov = report["capture"]["calibration"]["prov"]
+    roof_prov = "demo" if "demo" in (prov, calibration_prov) else "replay" if prov == "replay" else "modeled"
+    rows, roofs = [], []
+    for row in report["dispatches"]:
+        name = row["name"]
+        rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
+        if row["roof_gflops"]:
+            roofs.append(_head(f"{name} · {row['ideal_roof']} roof", row["achieved_gflops"], row["roof_gflops"],
+                               "GFLOP/s", src, prov=roof_prov,
+                               note="Compute and off-chip traffic only, not an occupancy scaling estimate"))
+    return {"tool": "coreglass", "kind": "kernel-roofline", "attribution": rows, "headroom": roofs,
+            "flags": [line.strip() for line in kernel_roofline.describe(report).splitlines()]}
 
 
 def _cuda_trace(d, path):
@@ -5676,6 +5695,8 @@ def _detect_json(d):
         return "split-crossover"
     if schema == locate_error.SCHEMA:
         return "locate-error"
+    if schema in (kernel_roofline.SCHEMA, kernel_roofline.REPORT_SCHEMA):
+        return "kernel-roofline"
     if schema == gate.SCHEMA:
         return "gate-report"
     if schema in (attunekv.SCHEMA, attunekv.EVENT_SCHEMA):
@@ -5814,6 +5835,7 @@ def _parse(path):
                       "model-roofline": _model_roofline_report,
                       "split-crossover": _split_crossover_report,
                       "locate-error": _locate_report,
+                      "kernel-roofline": _kernel_roofline_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]
                 rec = fn(d, path)

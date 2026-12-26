@@ -38,8 +38,10 @@ from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
 PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+KERNEL_ROOFLINE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
 RANKS = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
 FILES = {
+    "kernel-roofline.json": KERNEL_ROOFLINE,
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
     "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
     "mtp.gguf": tma.gguf(tma.GgufTest.BLOCKS, {"glm4moe.nextn_predict_layers": 1}),
@@ -90,6 +92,7 @@ FILES = {
                                           "nll_by_loop": {"1": 3.0, "2": 2.5}},
                             "prompt_tokens": 512},
     "race.json": RACE,
+    "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
     "mas.json": RECEIPTS["mas-fault"],
     "facts.json": tof.CAPTURE,
     "before-facts.json": tof.EMPTY,
@@ -130,6 +133,7 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
+    ("kernel-roofline", {"path": "kernel-roofline.json"}, 0),
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
@@ -149,6 +153,7 @@ RUNS = (
     ("train-health", {"path": "train.json"}, 0),
     ("spc", {"path": "series.json", "--baseline": "8"}, 0),
     ("abab", {"--samples": "race.json"}, 0),
+    ("abab-stop", {"path": "loads.json", "--max-pairs": "8"}, 0),
     ("mas-fault", {"path": "mas.json"}, 0),
     ("race-audit", {"paths": ["race.json"], "--flip-budget": "0.5"}, 0),
     ("abba-stats", {"--trials": "9", "--sigma": "1", "--advantage": "9", "--alpha": "0.1"}, 0),
