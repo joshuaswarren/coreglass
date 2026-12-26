@@ -927,6 +927,81 @@ def ingest_mlx_phases(path, markers, memory=None, **report_options):
     return build_report([out], [], **report_options)
 
 
+def _is_mlx_wave(row):
+    return {"phase", "target", "clients", "initial_memory", "samples", "results"} <= row.keys()
+
+
+def _mlx_wave_decode(results):
+    first, last, tokens = [], [], []
+    for row in results:
+        a, b = row.get("first"), row.get("last")
+        usage = row.get("usage")
+        n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if not (all(map(_finite, (a, b, n))) and 0 <= a <= b and type(n) is int and n > 0):
+            return None
+        first.append(a)
+        last.append(b)
+        tokens.append(n - 1)
+    span = max(last) - min(first)
+    return sum(tokens) / span if span and any(tokens) else None
+
+
+def _mlx_wave_memory(wave, label, src):
+    initial = wave.get("initial_memory")
+    metrics = (
+        ("initial system MemAvailable", initial.get("MemAvailable") if isinstance(initial, dict) else None),
+        ("sampled system MemAvailable minimum", wave.get("min_available")),
+        ("sampled system SwapFree minimum", wave.get("min_swap_free")),
+        ("sampled cgroup memory peak", wave.get("peak_cgroup")),
+    )
+    return [_att("memory", f"{label}: {name}", value / 1024**3, "GiB", src)
+            for name, value in metrics if _finite(value) and value >= 0]
+
+
+def _mlx_wave_timing(results, label, src, rows, flags):
+    failures = sum("error" in r for r in results)
+    rows.append(_att("host", f"{label}: failed requests", failures, "requests", src))
+    if failures:
+        generation_failed = sum(r.get("error") == "generation_failed" for r in results)
+        flags.append(f"{label}: {failures}/{len(results)} requests failed "
+                     f"({generation_failed} generation_failed); wave TTFT and decode not reported")
+        return
+    ttft = [r.get("ttft") for r in results]
+    if all(_finite(t) and t >= 0 for t in ttft):
+        rows.append(_att("wall", f"{label}: median TTFT", statistics.median(ttft) * 1000, "ms", src))
+    if (rate := _mlx_wave_decode(results)) is not None:
+        rows.append(_att("wall", f"{label}: aggregate decode", rate, "tok/s", src,
+                         note="excludes each first token; earliest first to latest last token across the wave"))
+
+
+def _valid_mlx_wave(target, clients, results):
+    return (type(target) is type(clients) is int and min(target, clients) > 0
+            and isinstance(results, list) and len(results) == clients
+            and all(isinstance(r, dict) for r in results))
+
+
+def _mlx_waves(records, bad, path):
+    """Stock Vulkan serving handoff: one bench.py row per concurrent wave."""
+    src = _src(path)
+    out = _spans_record("omarchy-mlx", "serving-waves", src, [])
+    rows, flags = out["attribution"], out["flags"]
+    for wave in records:
+        if wave.get("phase") != "timing":
+            continue
+        target, clients, results = (wave.get(k) for k in ("target", "clients", "results"))
+        if not _valid_mlx_wave(target, clients, results):
+            flags.append("unreadable MLX timing wave skipped")
+            continue
+        context = f"{target // 1024}K" if target % 1024 == 0 else str(target)
+        label = f"{context}/{clients}"
+        rows.extend(_mlx_wave_memory(wave, label, src))
+        _mlx_wave_timing(results, label, src, rows, flags)
+    flags.append("memory samples bracket the wave, not its phases; system and cgroup pressure are not proof of Vulkan OOM")
+    if bad:
+        flags.append(f"{bad} unreadable lines skipped")
+    return out
+
+
 def _is_mlx_gpu_profile(records):
     return records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0])
 
@@ -6047,6 +6122,8 @@ def _parse(path):
             d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
+        if isinstance(d, dict) and _is_mlx_wave(d):
+            return _mlx_waves([d], 0, path)
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
@@ -6108,6 +6185,8 @@ def _parse(path):
                 return _optbench_eval(records, bad, path)
             if _is_mlx_gpu_profile(records):
                 return _mlx_gpu_profile(records, bad, path)
+            if any(_is_mlx_wave(r) for r in records[:50]):
+                return _mlx_waves(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
             if records and all(attunekv.HANDOFF_KEYS <= r.keys() for r in records):

@@ -9,6 +9,45 @@ from coreglass.__main__ import main
 from test_xray import MLX_END, mlx_profile, ndjson
 
 
+class MlxStockWaveTests(unittest.TestCase):
+    def report(self, *waves):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'stock-timing.jsonl'
+            path.write_text(ndjson(*waves))
+            out = StringIO()
+            with redirect_stdout(out):
+                main(['xray', str(path), '--json'])
+            return json.loads(out.getvalue())
+
+    def test_failed_32k_wave_keeps_measured_memory_not_timing(self):
+        gib = 1024**3
+        wave = dict(target=32768, clients=4, phase='timing', samples=100,
+                    initial_memory={'MemAvailable': 32 * gib}, min_available=24 * gib,
+                    min_swap_free=7 * gib, peak_cgroup=65 * gib,
+                    results=[{'error': 'generation_failed'}] * 4)
+        report = self.report(wave)
+        rows = {r['label']: r['value'] for r in report['attribution']}
+        self.assertEqual(rows['32K/4: sampled system MemAvailable minimum'], 24)
+        self.assertEqual(rows['32K/4: sampled cgroup memory peak'], 65)
+        self.assertEqual(rows['32K/4: failed requests'], 4)
+        self.assertNotIn('32K/4: median TTFT', rows)
+        self.assertNotIn('32K/4: aggregate decode', rows)
+        flags = ' '.join(report['flags'])
+        self.assertIn('generation_failed', flags)
+        self.assertIn('not proof of Vulkan OOM', flags)
+
+    def test_complete_decode_uses_one_wave_clock_and_excludes_first_tokens(self):
+        wave = dict(target=32768, clients=2, phase='timing', results=[
+            {'ttft': 4, 'first': 10, 'last': 14, 'usage': {'completion_tokens': 7}},
+            {'ttft': 6, 'first': 12, 'last': 16, 'usage': {'completion_tokens': 7}},
+        ], initial_memory={}, samples=2)
+        report = self.report(wave, dict(wave, phase='ids'))
+        rows = {r['label']: r['value'] for r in report['attribution']}
+        self.assertEqual(rows['32K/2: median TTFT'], 5000)
+        self.assertEqual(rows['32K/2: aggregate decode'], 2)
+        self.assertEqual(sum(r['label'].endswith(': median TTFT') for r in report['attribution']), 1)
+
+
 class MlxPhaseXrayTests(unittest.TestCase):
     def run_xray(self, markers, memory=None, *, status=0, second_submit=True):
         with TemporaryDirectory() as tmp:
