@@ -1382,6 +1382,11 @@ def _anec_package(d, path):
 
 # `ptxas -v` / `nvcc -Xptxas=-v` stderr resource blocks (same regexes the
 # cuda-xray analyzer feeds on) and `cuobjdump --dump-sass` Function sections.
+# The old loop ran up to ten regex calls on every line; the loop below gates
+# each line on a cheap substring prefilter against the lowered line ("/*"
+# marks a SASS instruction, the only token kind whose prefix cannot carry a
+# structural token) so a multi-hundred-KLOC dump pays one match + a few `in`
+# probes per instruction instead of a battery of searches.
 _CU_COMPILING = re.compile(r"Compiling entry function\s+'([^']+)'(?:\s+for\s+'([^']+)')?",
                            re.IGNORECASE)
 _CU_PROPS = re.compile(r"Function properties for\s+(\S+)", re.IGNORECASE)
@@ -1399,13 +1404,16 @@ _CU_SASS_ARCH = re.compile(r"\barch\s*=\s*(sm_\S+)", re.IGNORECASE)
 def cuda_resources(text):
     """Key ptxas and SASS data by (name, arch) so one SM never overwrites another's flags."""
     kernels = {}
-    cur = None
-    ptxas_arch = sass_arch = None
-    for number, line in enumerate(text.splitlines(), 1):
+    cur = ptxas_arch = sass_arch = None
+
+    def structural(line, number):
+        """The original check order: arch > compiling > props > function header.
+        True when a structural token matched (counters on that line die)."""
+        nonlocal cur, ptxas_arch, sass_arch
         if a := _CU_SASS_ARCH.search(line):
             sass_arch = a.group(1)
             cur = None  # a new cubin image has not announced its function yet
-            continue
+            return True
         # Compiler and disassembler sections carry their own target. A ptxas
         # properties line (including a device helper) belongs to its active
         # compilation, not the most recent cubin or same-named function.
@@ -1416,29 +1424,35 @@ def cuda_resources(text):
             cur = (m.group(1), ptxas_arch)
         elif m := _CU_SASS_FN.match(line):
             cur = (m.group(1), sass_arch)
-        if m:
-            if cur not in kernels:
-                kernels[cur] = {"line": number, "sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
-            continue
-        if cur is None:
-            continue
-        k = kernels[cur]
-        m = _CU_REGS.search(line)
-        if m:
+        if not m:
+            return False
+        if cur not in kernels:
+            kernels[cur] = {"line": number, "sass_instrs": 0,
+                            "sass_local_ops": 0, "sass_barriers": 0}
+        return True
+
+    def counters(k, line):
+        if m := _CU_REGS.search(line):
             k["registers"] = max(k.get("registers", 0), int(m.group(1)))
-        m = _CU_BARRIERS.search(line)
-        if m:
+        if m := _CU_BARRIERS.search(line):
             k["barriers"] = max(k.get("barriers", 0), int(m.group(1)))
         for num, key in _CU_BYTES.findall(line):
             key = key.lower().replace(" ", "_")
             k[key] = max(k.get(key, 0), int(num))
         for num in _CU_CMEM.findall(line):
             k["cmem"] = max(k.get("cmem", 0), int(num))
-        m = _CU_CTIME.search(line)
-        if m:
+        if m := _CU_CTIME.search(line):
             k["compile_ms"] = float(m.group(1))
-        m = _CU_SASS_LINE.match(line)
-        if m:
+
+    for number, line in enumerate(text.splitlines(), 1):
+        ll = line.lower()
+        if "/*" in line and (m := _CU_SASS_LINE.match(line)):
+            if "arch" in ll or "compiling" in ll or "function" in ll:
+                if structural(line, number):
+                    continue  # a structural token shares the line: it wins
+            if cur is None:
+                continue
+            k = kernels[cur]
             op = m.group(1)
             k["sass_instrs"] += 1
             if op.startswith("LDL") or op.startswith("STL"):
@@ -1453,6 +1467,16 @@ def cuda_resources(text):
                 # knife anti-fabrication: an op the model does not read is
                 # recorded verbatim under evidence.unknowns, never dropped.
                 k.setdefault("unmodeled_ops", []).append(op)
+            if "used" in ll or "bytes" in ll or "compile" in ll:
+                counters(k, line)
+            continue
+        if "arch" in ll or "compiling" in ll or "function" in ll:
+            if structural(line, number):
+                continue
+        if cur is None:
+            continue
+        if "used" in ll or "bytes" in ll or "compile" in ll:
+            counters(kernels[cur], line)
     return kernels
 
 
