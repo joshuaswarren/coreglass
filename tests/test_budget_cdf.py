@@ -121,6 +121,25 @@ class TaskSetTest(unittest.TestCase):
                                         rows("high", "a", [10], [10])))
         self.assertEqual(report["settings"][0]["left_out"], ["b"])
 
+    def test_full_named_subset_matches_all_graded_without_changing_partial_sets(self):
+        report = budget_cdf.analyze(doc(
+            rows("low", "z", [10, None], [10, 15]), rows("low", "a", [10, 20], [12, None]),
+            rows("high", "a", [10, None], [20, 30]),
+            rows("high", "z", [10, None], [UNGRADED, UNGRADED]),
+            subsets={"named": ["z", "a"], "partial": ["a"]}, budgets=[15],
+        ))
+        for i, setting in enumerate(report["settings"]):
+            for budget in (15, None):
+                whole = pick(report, budget, "all-graded", i)
+                named = pick(report, budget, "named", i)
+                self.assertEqual(named, {**whole, "set": "named"})
+                if whole["ci95"] is not None:
+                    self.assertIsNot(named["ci95"], whole["ci95"])
+                self.assertEqual(pick(report, budget, "partial", i)["tasks"], 1)
+            self.assertEqual(pick(report, None, "complete", i)["tasks"], 1)
+        self.assertEqual(report["settings"][0]["left_out"], ["z"])
+        self.assertEqual(report["settings"][1]["one_arm_only"], {"base": ["z"], "adapter": []})
+
     def test_attempts_per_task_can_expect_more_than_the_file_lists(self):
         report = budget_cdf.analyze(doc(rows("high", "a", [10], [10]), attempts_per_task=3))
         self.assertEqual(kinds(report), ["empty-subset"])
