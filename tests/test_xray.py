@@ -808,6 +808,28 @@ class Timelines(unittest.TestCase):
         rec = parsed(text, "timeline.jsonl")
         self.assertEqual(row(rec["attribution"], "gpu.pass")["value"], 0.002)
 
+    def test_split_passes_without_a_pass_returns_the_rows(self):
+        # The gate's off side: every vulkan-trace, sushi and plain Chrome receipt
+        # has no gpu.pass, so the rows flow through exactly as collected.
+        spans = [("gpu", "gemm", 0.0, 100.0), ("gpu", "gemm", 200.0, 50.0),
+                 ("cpu", "read", 5.0, 40.0)]
+        self.assertEqual(xray._split_passes(list(spans)), spans)
+
+    def test_split_passes_dead_pass_never_splits(self):
+        # A zero-duration or non-finite pass holds no dispatch time to subtract.
+        for dead in (("gpu", "gpu.pass", 0.0, 0.0), ("gpu", "gpu.pass", float("nan"), 100.0)):
+            spans = [dead, ("gpu", "gemm", 10.0, 100.0)]
+            self.assertEqual(xray._split_passes(list(spans)), spans)
+
+    def test_split_passes_only_cuts_the_pass_track(self):
+        spans = [("gpu", "gpu.pass", 0.0, 2000.0), ("gpu", "gemm", 100.0, 300.0),
+                 ("cpu", "read", 0.0, 50.0)]
+        out = xray._split_passes(spans)
+        self.assertIn(("cpu", "read", 0.0, 50.0), out)
+        self.assertIn(("gpu", "gemm", 100.0, 300.0), out)
+        self.assertIn(("gpu", "gpu.pass outside dispatches", 400.0, 1600.0), out)
+        self.assertNotIn(("gpu", "gpu.pass", 0.0, 2000.0), out)
+
     def test_sushi_timeline_gpu_waits_are_shown_but_not_busy(self):
         text = "# sushi.timeline.v1\n" + ndjson(
             {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
