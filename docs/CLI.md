@@ -226,6 +226,16 @@ model a GPU throughput ceiling and latency floor without a GPU
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `split-crossover`
+
+which engine each phase of a split run favors, joined from two roofline receipts: does the narrow-vs-wide crossover reach at this shape (Workbook #5 / combination 11); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/split-crossover/v1 receipt: {ane: roofline receipt, gpu: roofline receipt, measured: {prefill_ms: {engine: ms}, decode_ms: {engine: ms}, _split_ms: ms}} |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ### `physical-bounds`
 
 check collective trace attribution, device roofline, TP swizzle padding, and GPU vs wall-clock repeat jitter; exit 1 on findings

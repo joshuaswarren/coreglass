@@ -12,7 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import optimizer_facts, physical_bounds, rank_timeline, shader_profile
+from . import optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
 
 
 def build(args):
@@ -2441,6 +2441,16 @@ def build_parser():
         p_.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     rp.set_defaults(fn=lambda a: _emit_report(a, rp, lambda: reg_pressure.inspect(a.path), reg_pressure.describe))
     st.set_defaults(fn=lambda a: _emit_report(a, st, lambda: spec_tau.inspect(a.path), spec_tau.describe))
+    xov = sub.add_parser("split-crossover", help="which engine each phase of a split run favors, joined from two "
+                                                 "roofline receipts: does the narrow-vs-wide crossover reach at this "
+                                                 "shape (Workbook #5 / combination 11); exit 1 on findings")
+    xov.add_argument("path", type=Path, metavar="RECEIPT.json",
+                     help="a coreglass/split-crossover/v1 receipt: {ane: roofline receipt, gpu: roofline receipt, "
+                          "measured: {prefill_ms: {engine: ms}, decode_ms: {engine: ms}, _split_ms: ms}}")
+    xov.add_argument("--json", action="store_true", help="print the JSON receipt")
+    xov.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    xov.set_defaults(fn=lambda a: _emit_report(a, xov, lambda: split_crossover.inspect(a.path),
+                                               split_crossover.describe))
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")
     cmt.add_argument("traces", nargs="+", metavar="LINK=FILE",
