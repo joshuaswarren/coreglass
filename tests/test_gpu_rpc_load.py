@@ -3,9 +3,8 @@
 `GpuBlock.__init__` keeps `self.samples` fully decoded exactly as before, but the
 per-gpu `(times, readings)` timelines now fold on the first `_of`/`_at` that names
 the gpu (`_gpu`), so a session on two gpus of a twelve-gpu campaign capture folds
-two timelines, not twelve. The scan itself also skips `json.loads` for every line
-that cannot be a sample (meta, marks, tokens — a line whose raw bytes carry no
-`"cpu"`), keeping the reply contract byte-identical.
+two timelines, not twelve. The streaming scan validates nonblank JSON lines
+before skipping non-sample records, preserving capture errors and line numbers.
 """
 import json
 import os
@@ -20,9 +19,12 @@ class GpuRpcLoad(unittest.TestCase):
         self.tmp = tmp.name
 
     def write(self, lines):
+        return self.write_raw("".join(json.dumps(line) + "\n" for line in lines))
+
+    def write_raw(self, text):
         path = os.path.join(self.tmp, "c.jsonl")
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write("".join(json.dumps(line) + "\n" for line in lines))
+            fh.write(text)
         return path
 
     def call(self, block, method, **params):
@@ -76,7 +78,24 @@ class GpuRpcLoad(unittest.TestCase):
         # no newline) is treated as still being written
         self.assertEqual(len(torn_block.samples), 5)
 
-    def test_the_probe_gate_skips_the_unusable_lines(self):
+    def test_complete_corrupt_lines_raise_at_the_one_based_line_number(self):
+        prefix = (
+            '{"meta":{"label":"café"}}\n'
+            ' \t\n'
+            '{"t":1,"cpu":{},"gpu":{"a":{"busy_pct":1}}}\n'
+            '{"mark":"step"}\n'
+        )
+        for corrupt in ('not JSON', '{"cpu":}'):
+            with self.subTest(corrupt=corrupt):
+                path = self.write_raw(prefix + corrupt + "\n")
+                with self.assertRaisesRegex(ValueError, r"c\.jsonl:5: not a JSON line"):
+                    gpu_rpc_block()(path)
+
+    def test_incomplete_unterminated_tail_is_ignored(self):
+        path = self.write_raw('{"t":1,"cpu":{}}\n{"t":2,"cpu":')
+        self.assertEqual(len(gpu_rpc_block()(path).samples), 1)
+
+    def test_valid_non_sample_records_are_ignored(self):
         rows = [{"meta": {"host": "h", "hz": 10}}, {"k": "tok", "t": 0.0, "n": 1}]
         rows.append({"t": 1.0, "cpu": {"busy": 0.3}, "gpu": {"a": {"busy_pct": 1.0}}})
         path = self.write(rows)

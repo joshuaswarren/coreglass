@@ -6,21 +6,15 @@ of every line, `strip()` runs on each, and `json.loads` decodes every line inclu
 meta, mark and token lines that no query can use; the per-gpu `(times, readings)` fold
 runs for every gpu at load.
 
-B = the shipped init: one `str.find` sweep instead of the line list, a raw-slice
-`strip()` only when the line starts with whitespace, `json.loads` only on lines whose
-bytes carry the `"cpu"` probe, and a per-gpu fold deferred to the first query that
-names the gpu (`GpuBlock._gpu`).
+B = the streaming init: read one line at a time, validate each nonblank record,
+and defer each per-GPU fold until the first query for that GPU (`GpuBlock._gpu`).
 
-The corpus is a 24 h farm capture at 10 Hz: 200k samples across six gpus plus their
+The synthetic corpus defaults to 200k samples across six GPUs plus their
 engine counters, interleaved with token and mark lines, one indented sample (a producer
-that pretty-prints a restart), and a still-being-written last line. Rounds run A B B A
+that pretty-prints a restart), and an unterminated but valid last line. Rounds run A B B A
 so cache warmth and clock drift land on both sides evenly. Every round asserts the
 reply sweep is identical: 18 windowed `gpu.summary`/`gpu.sample` queries across three
 gpus must byte-match between the two engines, and `gpu.list` must match too.
-
-Measured (300k-line corpus, six gpus): load 10.7 s -> 9.7 s (1.11x), and a session
-that queries three of the twelve gpus folds exactly three timelines instead of all
-twelve — the fold saving scales with the gpu count, not the sample count.
 
 Usage: tools/bench_gpu_rpc_load.py [samples = 200000] [gpus = 6] [rounds = 4]
 """
@@ -111,7 +105,7 @@ def main():
                 queries.append(("gpu.sample", {"gpu": gpu, "t": start + 250.0}))
         a_ns, b_ns, expected = [], [], None
         for i in range(rounds):
-            for tag, cls in (("A", LegacyBlock), ("A", LegacyBlock), ("B", gpu_rpc.GpuBlock), ("B", gpu_rpc.GpuBlock)):
+            for tag, cls in (("A", LegacyBlock), ("B", gpu_rpc.GpuBlock), ("B", gpu_rpc.GpuBlock), ("A", LegacyBlock)):
                 t0 = time.perf_counter()
                 block = cls(path)
                 got = replies(block, queries)

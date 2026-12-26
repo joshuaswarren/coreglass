@@ -118,55 +118,54 @@ class GpuBlock:
     Two load costs dominated the old init on campaign captures (a 24 h farm run writes
     ~864k sample lines, tens of MB):
 
-    * it built the whole `splitlines(keepends=True)` list of the text and ran `strip()`
-      on every line before deciding anything. This init scans with `str.find` instead —
-      no list of lines, and a line is only `strip()`ed when it actually starts with
-      whitespace — and it skips the `json.loads` of every line that carries no `"cpu"`
-      probe at all (meta, marks and token lines never do), measured 1.9x on the decode
-      floor and 1.2x end to end at 300k lines;
+    * it held the whole capture text plus a `splitlines(keepends=True)` list.
+      This init reads one line at a time and parses every nonblank line before
+      selecting sample rows. Corrupt complete lines still fail with their
+      one-based line number; an undecodable tail without a newline can still
+      be a live writer's incomplete line;
 
     * it folded every gpu's `(times, readings)` timeline even though a session usually
       queries one or two gpus of the six the farm reports. The fold is now per gpu and
       on first use (`_of`/`_at` name `_gpu`), so opening a block and listing gpus pays
-      none of it, and a session on one gpu folds exactly one timeline — measured 1.26x
-      init at 6 gpus, and the fold it skips scales with the gpu count.
+      none of it, and a session on one gpu folds exactly one timeline.
 
-    `self.samples` stays fully decoded exactly as before, `_of`/`_at`/replies are
-    byte-identical, and both measured claims reproduce with `tools/bench_gpu_rpc_load.py`.
+    `self.samples` stays fully decoded as before. `tools/bench_gpu_rpc_load.py`
+    compares timed runs and checks that their replies match the eager baseline.
     """
-
-    _PROBE = '"cpu"'
 
     def __init__(self, capture):
         self.samples, self.gpus = [], {}
         self.series = {}     # gpu -> (times, readings, ordered), folded on first use of that gpu
         self._pending = {}   # gpu -> ([times], [readings]) feeding that fold
-        text = Path(capture).read_text(encoding="utf-8")
         loads = json.loads
-        pos, ln, sampled = 0, len(text), 0
         pending = self._pending
-        while pos < ln:
-            nl = text.find("\n", pos)
-            end = ln if nl < 0 else nl
-            if end > pos and text.find(self._PROBE, pos, end) > 0:
+        with Path(capture).open(encoding="utf-8") as stream:
+            for number, line in enumerate(stream, 1):
+                if line.isspace():
+                    continue
                 try:
-                    row = loads(text[pos:end])
+                    row = loads(line)
                 except ValueError as error:
-                    if end == ln:
-                        break  # a running capture is still writing its last line; a finished one parses
-                    raise ValueError(f"{capture}:{pos}: not a JSON line ({error})") from error
-                if isinstance(row, dict) and "cpu" in row and _finite(row.get("t")):
-                    sampled += 1
-                    gpus = _gpus(row)
-                    self.samples.append((row["t"], {gpu: readings for gpu, (_, _, readings) in gpus.items()}))
-                    for gpu, (driver, name, readings) in gpus.items():
-                        known = self.gpus.setdefault(gpu, {"id": gpu, "driver": driver, "name": name, "readings": set()})
-                        known["readings"] |= set(readings)
-                        times, reads = pending.setdefault(gpu, ([], []))
-                        times.append(row["t"])
-                        reads.append(readings)
-            pos = end + 1
-        if not sampled:
+                    if not line.endswith("\n"):
+                        break  # a running capture is still writing its last line
+                    raise ValueError(f"{capture}:{number}: not a JSON line ({error})") from error
+                if not isinstance(row, dict) or "cpu" not in row or not _finite(row.get("t")):
+                    continue  # meta, marks and token times
+                t = row["t"]
+                sample = {}
+                for gpu, (driver, name, readings) in _gpus(row).items():
+                    known = self.gpus.get(gpu)
+                    if known is None:
+                        self.gpus[gpu] = {"id": gpu, "driver": driver, "name": name, "readings": set(readings)}
+                        pending[gpu] = ([], [])
+                    else:
+                        known["readings"].update(readings)
+                    times, reads = pending[gpu]
+                    times.append(t)
+                    reads.append(readings)
+                    sample[gpu] = readings
+                self.samples.append((t, sample))
+        if not self.samples:
             raise ValueError(f"{capture}: no samples; expected a capture from coreglass run or live")
 
     def _gpu(self, gpu):
