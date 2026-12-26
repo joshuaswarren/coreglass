@@ -1287,6 +1287,9 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
 - The command exits `1` when the sweep has holes or failed cells.
 
+In the app, the **Fused pass** screen has the three commands. It shows the findings first, then the ridge and the cliffs of
+each slice, with the round at each `M` folded below. The **GGUF header** screen has `inspect-gguf`.
+
 ## Solve rate within a token budget
 
 `coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of

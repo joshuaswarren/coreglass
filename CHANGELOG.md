@@ -4,6 +4,11 @@
 
 ### Added
 
+- The app has a **Fused pass** screen for `fused-pass report`, `model` and `run`,
+  and a **GGUF header** screen for `inspect-gguf` (#17041). Both reports were
+  shown in the generic tables. Each view now starts with the findings; the
+  fused-pass view then gives the ridge, the shape and the cliffs of each slice
+  and says when the longest tau is not the fastest, as the command does.
 - `mas-fault` attributes a multi-agent run's failure to a fault layer
   (Workbook #378). It scores the five evidence channels of a trace against
   the task's own contract — `Y` the final answer, `Y^m` each step's output,
