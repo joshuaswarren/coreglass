@@ -205,5 +205,7 @@ def describe(report):
 def inspect(path):
     """A crossover receipt -> the report (for the CLI's read-a-receipt form)."""
     doc = _load(path)
+    if not isinstance(doc, dict) or not {"ane", "gpu"} <= doc.keys():
+        raise CrossoverError(f"{path}: expected a {SCHEMA} receipt with 'ane' and 'gpu'")
     return crossover(doc["ane"], doc["gpu"],
                      measured=doc.get("measured"))
