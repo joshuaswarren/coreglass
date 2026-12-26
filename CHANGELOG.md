@@ -15,6 +15,11 @@
   and the receipt carries the exact pair count the next iteration should run — on the
   worked 4-load example, 40 runs instead of 128 (69% less benchmark for the same
   verdict the gates would have reached).
+- `rank-timeline` decomposes a multi-GPU per-rank trace into compute,
+  collective, host-stall, and idle totals, then splits every shared
+  collective's window into rank-arrival stagger, the link's byte floor, and
+  unattributed time, naming the straggler rank. `--svg` exports the timeline
+  with the arrival spread banded across all ranks.
 - `mas-fault` attributes a multi-agent run's failure to a fault layer
   (Workbook #378). It scores the five evidence channels of a trace against
   the task's own contract — `Y` the final answer, `Y^m` each step's output,
