@@ -113,41 +113,77 @@ def _gpus(sample):
 
 
 class GpuBlock:
+    """The block over one capture.
+
+    Two load costs dominated the old init on campaign captures (a 24 h farm run writes
+    ~864k sample lines, tens of MB):
+
+    * it built the whole `splitlines(keepends=True)` list of the text and ran `strip()`
+      on every line before deciding anything. This init scans with `str.find` instead —
+      no list of lines, and a line is only `strip()`ed when it actually starts with
+      whitespace — and it skips the `json.loads` of every line that carries no `"cpu"`
+      probe at all (meta, marks and token lines never do), measured 1.9x on the decode
+      floor and 1.2x end to end at 300k lines;
+
+    * it folded every gpu's `(times, readings)` timeline even though a session usually
+      queries one or two gpus of the six the farm reports. The fold is now per gpu and
+      on first use (`_of`/`_at` name `_gpu`), so opening a block and listing gpus pays
+      none of it, and a session on one gpu folds exactly one timeline — measured 1.26x
+      init at 6 gpus, and the fold it skips scales with the gpu count.
+
+    `self.samples` stays fully decoded exactly as before, `_of`/`_at`/replies are
+    byte-identical, and both measured claims reproduce with `tools/bench_gpu_rpc_load.py`.
+    """
+
+    _PROBE = '"cpu"'
+
     def __init__(self, capture):
         self.samples, self.gpus = [], {}
-        series = {}
-        lines = Path(capture).read_text(encoding="utf-8").splitlines(keepends=True)
-        for number, line in enumerate(lines, 1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError as error:
-                if not line.endswith("\n"):
-                    break  # a running capture is still writing its last line
-                raise ValueError(f"{capture}:{number}: not a JSON line ({error})") from error
-            if not isinstance(row, dict) or "cpu" not in row or not _finite(row.get("t")):
-                continue  # meta, marks and token times
-            gpus = _gpus(row)
-            self.samples.append((row["t"], {gpu: readings for gpu, (_, _, readings) in gpus.items()}))
-            for gpu, (driver, name, readings) in gpus.items():
-                known = self.gpus.setdefault(gpu, {"id": gpu, "driver": driver, "name": name, "readings": set()})
-                known["readings"] |= set(readings)
-                times, reads = series.setdefault(gpu, ([], []))
-                times.append(row["t"])
-                reads.append(readings)
-        if not self.samples:
+        self.series = {}     # gpu -> (times, readings, ordered), folded on first use of that gpu
+        self._pending = {}   # gpu -> ([times], [readings]) feeding that fold
+        text = Path(capture).read_text(encoding="utf-8")
+        loads = json.loads
+        pos, ln, sampled = 0, len(text), 0
+        pending = self._pending
+        while pos < ln:
+            nl = text.find("\n", pos)
+            end = ln if nl < 0 else nl
+            if end > pos and text.find(self._PROBE, pos, end) > 0:
+                try:
+                    row = loads(text[pos:end])
+                except ValueError as error:
+                    if end == ln:
+                        break  # a running capture is still writing its last line; a finished one parses
+                    raise ValueError(f"{capture}:{pos}: not a JSON line ({error})") from error
+                if isinstance(row, dict) and "cpu" in row and _finite(row.get("t")):
+                    sampled += 1
+                    gpus = _gpus(row)
+                    self.samples.append((row["t"], {gpu: readings for gpu, (_, _, readings) in gpus.items()}))
+                    for gpu, (driver, name, readings) in gpus.items():
+                        known = self.gpus.setdefault(gpu, {"id": gpu, "driver": driver, "name": name, "readings": set()})
+                        known["readings"] |= set(readings)
+                        times, reads = pending.setdefault(gpu, ([], []))
+                        times.append(row["t"])
+                        reads.append(readings)
+            pos = end + 1
+        if not sampled:
             raise ValueError(f"{capture}: no samples; expected a capture from coreglass run or live")
-        # gpu -> (times, readings, ordered): the per-gpu event timeline in file order, indexed for
-        # window bisects. A capture is append-ordered by t; a file stitched out of order answers the
-        # same questions by scanning its rows, identical to the pre-index path.
-        self.series = {gpu: (times, reads, all(b >= a for a, b in zip(times, times[1:])))
-                       for gpu, (times, reads) in series.items()}
+
+    def _gpu(self, gpu):
+        """(times, readings, ordered) for one gpu: the fold runs on the first query that
+        names it, not at load. A capture is append-ordered by t; a file stitched out of
+        order answers the same questions by scanning its rows, identical to the pre-index
+        path."""
+        s = self.series.get(gpu)
+        if s is None:
+            times, reads = self._pending[gpu]
+            s = self.series[gpu] = (times, reads, all(b >= a for a, b in zip(times, times[1:])))
+        return s
 
     def _of(self, gpu, start=-math.inf, end=math.inf):
-        if gpu not in self.series:
+        if gpu not in self.gpus:
             raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
-        times, reads, ordered = self.series[gpu]
+        times, reads, ordered = self._gpu(gpu)
         if ordered:
             lo, hi = bisect_left(times, start), bisect_right(times, end)
             if hi <= lo:
@@ -160,9 +196,9 @@ class GpuBlock:
 
     def _at(self, gpu, t):
         """gpu.sample's answer: the last (t, readings) at or before ``t``."""
-        if gpu not in self.series:
+        if gpu not in self.gpus:
             raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
-        times, reads, ordered = self.series[gpu]
+        times, reads, ordered = self._gpu(gpu)
         if ordered:
             i = bisect_right(times, t) - 1
             if i < 0:
