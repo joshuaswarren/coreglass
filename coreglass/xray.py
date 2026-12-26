@@ -186,6 +186,7 @@ from coreglass import (
     looped_moe,
     matmul_rate,
     metal_counters,
+    ncu_counters,
     pipeline_stats,
     roofline,
     tco,
@@ -1703,6 +1704,20 @@ def _cuda_profile(d, path):
     if not stall_rows:
         _stall_rows(out, ncu, "primary kernel", src, used_labels)  # summary-only receipts
     return out
+
+
+def _ncu_csv(text, path):
+    src = _src(path)
+    launches = ncu_counters.parse(text)
+    attribution = [_att("gpu", label, value, unit, src, prov=prov, note=note)
+                   for label, value, unit, prov, note in ncu_counters.rows(launches)]
+    if not attribution:
+        return None
+    return {"tool": "nsight-compute", "kind": "ncu-counters", "attribution": attribution,
+            "headroom": [], "flags": [],
+            "meta": {"launches": len(launches)},
+            "evidence": {"limitations": [("Nsight Compute profiles individual launches; "
+                                          "these counters do not measure application time or overlap.")]}}
 
 
 def _cuda_trace(d, path):
@@ -5635,6 +5650,8 @@ def _parse(path):
     text = path.read_text(errors="replace")
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
+        return found
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):
         nonfinite = []  # Python producers write NaN and Infinity; append returns None, so they read as not captured

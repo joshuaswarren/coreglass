@@ -1,0 +1,150 @@
+"""Per-launch counters from long-form Nsight Compute CSV (`--page details --csv`).
+
+Use explicit `--metrics` names, not display labels. SM and DRAM throughput are
+separate percentages of peak; WarpStateStats ratios are warp cycles per issued
+instruction, not shares of GPU time. Counter collection can replay kernels:
+these are launch measurements, not a timeline or end-to-end timing.
+"""
+
+import csv
+import io
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+_HEADER = {"ID", "Kernel Name", "Metric Name", "Metric Unit", "Metric Value"}
+_IDENTITY = ("Process ID", "Device", "Context", "Stream", "ID", "Kernel Name")
+_STATE = re.compile(r"smsp__average_warps_issue_stalled_([a-z_]+)_per_issue_active\.ratio")
+_TIME_MS = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1., "s": 1e3,
+            "nsecond": 1e-6, "usecond": 1e-3, "msecond": 1., "second": 1e3}
+_BYTES = {"byte": 1, "Kbyte": 1e3, "Mbyte": 1e6, "Gbyte": 1e9,
+          "B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}
+_LIMITS = {"registers": "registers", "shared_mem": "shared memory", "warps": "warps", "blocks": "blocks"}
+_STATE_NOTES = {
+    "long_scoreboard": "Waiting on an L1TEX dependency",
+    "short_scoreboard": "Waiting on a non-L1TEX MIO dependency, often shared memory",
+    "math_pipe_throttle": "Waiting for a math pipeline slot",
+    "barrier": "Waiting at a block barrier",
+}
+
+# Nsight Compute identifiers, not its localized display names. Use elapsed
+# throughput for both SM and DRAM so neither is inflated by excluding idle cycles.
+_PERCENT = {
+    "sm__throughput.avg.pct_of_peak_sustained_elapsed": "SM throughput",
+    "dram__throughput.avg.pct_of_peak_sustained_elapsed": "DRAM throughput",
+    "sm__inst_executed_pipe_alu.avg.pct_of_peak_sustained_elapsed": "ALU throughput",
+    "sm__warps_active.avg.pct_of_peak_sustained_active": "Achieved occupancy",
+    "smsp__issue_active.avg.pct_of_peak_sustained_active": "Scheduler issue utilization",
+    "lts__t_sector_hit_rate.pct": "L2 sector hit rate",
+}
+
+
+@dataclass
+class Launch:
+    name: str
+    ident: str
+    cc: str
+    grid: str
+    block: str
+    metrics: dict[str, tuple[float, str]] = field(default_factory=dict)
+
+    def value(self, name, scales=None):
+        if (metric := self.metrics.get(name)) is not None:
+            value, unit = metric
+            if scales is None:
+                return value
+            if unit in scales:
+                return value * scales[unit]
+        return None
+
+
+def parse(text):
+    """Read the native metric table, ignoring profiler banners and app stdout."""
+    launches = {}
+    header = None
+    for cells in csv.reader(io.StringIO(text.lstrip("\ufeff"))):
+        if _HEADER <= set(cells):
+            header = cells
+            continue
+        if header is None or len(cells) != len(header):
+            continue
+        row = dict(zip(header, cells))
+        ident, name = row["ID"], row["Kernel Name"]
+        if not ident.isdecimal() or not name or not row["Metric Name"]:
+            continue  # in particular, a rule/result row is not a metric
+        try:
+            value = float(row["Metric Value"].replace(",", ""))
+        except ValueError:
+            continue  # e.g. N/A or an instanced metric, not a launch scalar
+        if not math.isfinite(value):
+            continue
+        key = tuple(row.get(col, "") for col in _IDENTITY)
+        if key not in launches:
+            launches[key] = Launch(name, ident, row.get("CC", ""),
+                                   row.get("Grid Size", ""), row.get("Block Size", ""))
+        launches[key].metrics.setdefault(row["Metric Name"], (value, row["Metric Unit"]))
+    return list(launches.values())
+
+
+def rows(launches):
+    """Yield (label, value, unit, provenance, note) for xray's attribution table."""
+    names = Counter(launch.name for launch in launches)
+    seen = Counter()
+    for launch in launches:
+        seen[launch.name] += 1
+        scope = launch.name
+        if names[scope] > 1:
+            scope += f" [#{seen[launch.name]}]"
+        for label, value, unit, prov, note in _rows(launch):
+            yield f"{scope} · {label}", value, unit, prov, note
+
+
+def _rows(launch):
+    duration = launch.value("gpu__time_duration.sum", _TIME_MS)
+    if duration is not None:
+        details = [f"launch {launch.ident}"]
+        details.extend(f"{label} {value}" for label, value in
+                       (("CC", launch.cc), ("grid", launch.grid), ("block", launch.block)) if value)
+        yield "Kernel duration", duration, "ms", "measured", ", ".join(details)
+    for name, label in _PERCENT.items():
+        if (value := launch.value(name, {"%": 1})) is not None:
+            yield label, value, "%", "measured", None
+    if (value := launch.value("launch__registers_per_thread")) is not None:
+        yield "Registers per thread", value, "registers/thread", "reflection", None
+    if (value := launch.value("sm__maximum_warps_per_active_cycle_pct", {"%": 1})) is not None:
+        yield "Theoretical occupancy", value, "%", "modeled", "Nsight Compute launch limit, not a runtime counter"
+
+    limits = {label: launch.value(f"launch__occupancy_limit_{name}") for name, label in _LIMITS.items()}
+    binding = []
+    if all(value is not None for value in limits.values()):
+        ceiling = min(limits.values())
+        binding = [label for label, value in limits.items() if value == ceiling]
+    for label, value in limits.items():
+        if value is not None:
+            note = f"Residency limited by {' + '.join(binding)}" if label in binding else None
+            yield f"Block limit: {label}", value, "blocks/SM", "modeled", note
+
+    total = launch.value("dram__bytes.sum", _BYTES)
+    directions = []
+    for direction in ("read", "write"):
+        count = launch.value(f"dram__bytes_{direction}.sum", _BYTES)
+        if count is None:
+            count = launch.value(f"dram__bytes_op_{direction}.sum", _BYTES)
+        if count is not None:
+            yield f"DRAM bytes {direction}", count, "B", "measured", None
+            directions.append(count)
+    if total is None and len(directions) == 2:
+        total = sum(directions)
+    if total is not None:
+        yield "DRAM bytes", total, "B", "measured", None
+        if duration is not None and duration > 0:
+            yield ("Achieved DRAM bandwidth", total / (duration * 1e6), "GB/s", "measured",
+                   "DRAM bytes per profiled launch time")
+    if (value := launch.value("l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum")) is not None:
+        yield "Shared-memory bank conflicts", value, "conflicts", "measured", None
+
+    for name, (value, _) in launch.metrics.items():
+        if match := _STATE.fullmatch(name):
+            state = match[1]
+            yield f"Warp state: {state}", value, "cycles/issue", "measured", _STATE_NOTES.get(state)
