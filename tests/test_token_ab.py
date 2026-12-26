@@ -140,6 +140,25 @@ class DecodeAB(unittest.TestCase):
                           '{"round": 3, "arm": "A", "prompt": "chat", "ms_per_token": null}', TABLE, "chat | A | 20.0 | 1.0 | True"])
         self.assertEqual(values(record(text), "ms/token"), {"decode chat, arm A": 20.0})
 
+    def test_a_round_whose_time_is_not_a_measurement_is_left_out(self):
+        """NaN, Infinity, a bool and a whole number past the float range are
+        not ms-per-token measurements: they are left out like a truncated
+        line, never counted in the median, the pairs or the crash."""
+        rounds = [json.dumps({"round": r, "arm": a, "prompt": "chat", "ms_per_token": ms})
+                  for r, a, ms in ((1, "A", 20.0), (1, "B", 19.0), (2, "B", 19.1), (2, "A", 20.1), (3, "A", 23.0), (3, "B", 19.05))]
+        for bad in ('{"round": 9, "arm": "A", "prompt": "chat", "ms_per_token": NaN}',
+                    '{"round": 9, "arm": "A", "prompt": "chat", "ms_per_token": Infinity}',
+                    '{"round": 9, "arm": "A", "prompt": "chat", "ms_per_token": true}',
+                    '{"round": 9, "arm": "A", "prompt": "chat", "ms_per_token": ' + "1" * 400 + '}'):
+            with self.subTest(bad=bad[:80]):
+                rec = record("\n".join([*rounds, bad, TABLE,
+                                        "chat | A | 20.100 | 1.0000 | True", "chat | B | 19.050 | 0.9478 | False",
+                                        "trace arm A: 1142.0 dispatches per decode token",
+                                        "trace arm B: 1020.5 dispatches per decode token"]))
+                self.assertIn("median of 3 rounds, 20 to 23", rec["attribution"][0]["note"])
+                self.assertEqual(rec["compile"][0]["value"], round(19.05 / 20.1, 4))
+                self.assertIn("arm B is faster in 9 of 9 pairs", rec["compile"][0]["note"])
+
 
     def test_a_non_finite_round_cannot_steal_the_comparison(self):
         """A round line is trusted as a float: "nan" used to poison the medians and 1e999 became inf, which made
