@@ -106,17 +106,20 @@ def _tiles_of(call, outputs):
     rows, rest = divmod(call.n // outputs, gz)
     if rest:
         return set()
-    return {(a, b) for a in _TILES if -(-outputs // a) == gx for b in _TILES if -(-rows // b) == gy}
+    widths = [a for a in _TILES if -(-outputs // a) == gx]
+    return {(a, b) for b in _TILES if -(-rows // b) == gy for a in widths}
 
 
-def _range(values):
-    lo, hi = min(values), max(values)
+def _range(lo, hi):
     return str(lo) if lo == hi else f"{lo}..{hi}"
 
 
 def prefill(dispatches):
     """(rows, left out) for the prefill matmuls. A row is one shape: its label, calls, ns, kernels and lowest and highest
-    FLOP. ``left out`` is {kernel: ns} of the ones without a shape."""
+    FLOP. ``left out`` is {kernel: ns} of the ones without a shape.
+
+    Equal grids for one kernel and element count constrain tiles once per matrix. Buffer bounds still use every call,
+    and timings are summed in dispatch order within each matrix."""
     left, by_weights = Counter(), defaultdict(list)
     for d in dispatches:
         if not d.kernel.startswith("QmmPrefill") or d.ns <= 0:
@@ -130,12 +133,18 @@ def prefill(dispatches):
     limits = _limits(dispatches)
     matrices = []  # [calls, {(N, K range): {kernel: tiles that fit all of its calls}}]
     for calls in by_weights.values():
+        constraints = {(c.kernel, c.n, tuple(c.groups)): c for c in calls}.values()
         fits = {}
         for shape in _shapes(calls, *limits.get(tuple(calls[0].binds[1]), (math.inf, math.inf))):
             tiles = {}
-            for c in calls:
-                tiles[c.kernel] = tiles.get(c.kernel, set(_all_tiles())) & _tiles_of(c, shape[0])
-            if all(tiles.values()):
+            for c in constraints:
+                allowed = _tiles_of(c, shape[0])
+                if c.kernel in tiles:
+                    allowed &= tiles[c.kernel]
+                if not allowed:
+                    break
+                tiles[c.kernel] = allowed
+            else:
                 fits[shape] = tiles
         matrices.append([calls, fits])
     # a kernel has one tile: keep the tiles that every matrix it reads allows, then the shapes that allow such a tile
@@ -147,24 +156,26 @@ def prefill(dispatches):
     rows = {}
     for calls, fits in matrices:
         shapes = [s for s, t in fits.items() if all(t[k] & tiles[k] for k in t)]
-        for c in calls:
-            if not shapes:
+        if not shapes:
+            for c in calls:
                 left[c.kernel] += c.ns
-                continue
-            ks = [k for _, lo, hi in shapes for k in (lo, hi)]
-            label = (f"{_range([c.n // s[0] for s in shapes])} rows, {_range(ks)} in, "
-                     f"{_range([s[0] for s in shapes])} out")
-            row = rows.setdefault(label, {"label": label, "calls": 0, "ns": 0, "flop": [0, 0], "kernels": Counter()})
+            continue
+        min_n, max_n = min(s[0] for s in shapes), max(s[0] for s in shapes)
+        min_k, max_k = min(s[1] for s in shapes), max(s[2] for s in shapes)
+        sizes = f"{_range(min_k, max_k)} in, {_range(min_n, max_n)} out"
+        by_elements = {}
+        for c in calls:
+            if c.n not in by_elements:
+                label = f"{_range(c.n // max_n, c.n // min_n)} rows, {sizes}"
+                row = rows.setdefault(label, {"label": label, "calls": 0, "ns": 0, "flop": [0, 0], "kernels": Counter()})
+                by_elements[c.n] = row, 2 * c.n * min_k, 2 * c.n * max_k
+            row, low_flop, high_flop = by_elements[c.n]
             row["calls"] += 1
             row["ns"] += c.ns
             row["kernels"][c.kernel] += c.ns
-            row["flop"][0] += 2 * c.n * min(ks)
-            row["flop"][1] += 2 * c.n * max(ks)
+            row["flop"][0] += low_flop
+            row["flop"][1] += high_flop
     return sorted(rows.values(), key=lambda r: -r["ns"]), left
-
-
-def _all_tiles():
-    return ((a, b) for a in _TILES for b in _TILES)
 
 
 def weight_bytes(d):
