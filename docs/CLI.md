@@ -390,6 +390,16 @@ did a multi-agent run fail inside one agent, in the protocol, or at their fit? S
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `looped-moe`
+
+looped-MoE candidate vs baseline: the graph-baseline guard, prefill amortization, and loop-count NLL monotonicity; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name", "execution", "prefill_s", "decode_s_per_token", "loop_count", "nll_by_loop" (candidate)} |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Models and quantization
 
 ### `inspect-gguf`
