@@ -186,6 +186,7 @@ from coreglass import (
     looped_moe,
     matmul_rate,
     metal_counters,
+    optimizer_facts,
     pipeline_stats,
     roofline,
     tco,
@@ -5172,6 +5173,15 @@ def _looped_moe(d, path):
             "attribution": attribution, "headroom": [], "flags": flags}
 
 
+def _optimizer_facts(d, path):
+    report = optimizer_facts.analyze(d)
+    label = f"{report['producer']} optimizer refusals"
+    rows = [_att("host", label, len(report["refusals"]), "refusals", _src(path), prov=report["prov"])]
+    return {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+            "attribution": rows, "headroom": [],
+            "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5548,6 +5558,8 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
+    if schema == optimizer_facts.SCHEMA:
+        return "optimizer-facts"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
@@ -5683,6 +5695,7 @@ def _parse(path):
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
+                      "optimizer-facts": _optimizer_facts,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,
