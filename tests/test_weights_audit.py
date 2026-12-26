@@ -161,6 +161,22 @@ class RowStream(unittest.TestCase):
                 for got_v, want_v in zip(row, rows[i]):
                     self.assertAlmostEqual(got_v, want_v)
 
+    def test_row_stream_bf16_non_native_byteorder_expands_to_float(self):
+        """On a big-endian host the BF16 path must expand via struct, not
+        unpack raw u16 bit patterns: words 0x3f80/0xbf80 read as (1.0, -1.0)."""
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            rows = [[1.0, -1.0, 2.0], [0.5, -0.5, 0.25]]
+            _write_safetensors(p, {"t": ("BF16", [2, 3], _flat(rows))})
+            index, _, ds = wa.safetensors_index(p)
+            meta = index["t"]
+            with open(p, "rb") as fh, mock.patch("sys.byteorder", "big"):
+                got = list(wa._row_stream(fh, ds, meta))
+            for i, row in enumerate(got):
+                for got_v, want_v in zip(row, rows[i]):
+                    self.assertAlmostEqual(got_v, want_v, places=2)
+
     def test_stats_match_per_row_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "m.safetensors"
