@@ -39,7 +39,7 @@ to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
 
 import math
 
-from coreglass import kernel_counters, tco, xray
+from coreglass import kernel_counters, physical_bounds, tco, xray
 
 SCHEMA = "coreglass/xray-schema/v1"
 
@@ -389,8 +389,44 @@ def report_findings(report, *, path="$"):
                      f"missing evidence key(s): {', '.join(missing)}")
         _evidence(findings, evidence, f"{path}.evidence")
     _tco_block(findings, report, path)
+    _bounds_gate_block(findings, report, path)
     _cross_checks(findings, report)
     return findings
+
+
+def _bounds_gate_block(findings, report, path):
+    block = report.get("bounds_gate")
+    if block is None:
+        return
+    where = f"{path}.bounds_gate"
+    if not isinstance(block, dict):
+        _finding(findings, where, f"expected a bounds_gate object, got {type(block).__name__}")
+        return
+    schema = _field(findings, block, "schema", where, kinds=_STR)
+    if isinstance(schema, str) and schema != physical_bounds.BOUNDS_GATE_SCHEMA:
+        _finding(findings, f"{where}.schema",
+                 f"schema {schema!r} is not {physical_bounds.BOUNDS_GATE_SCHEMA!r}")
+    if block.get("prov") != "modeled":
+        _finding(findings, f"{where}.prov", f"prov {block.get('prov')!r} is not 'modeled'")
+    if type(block.get("ok")) is not bool:
+        _finding(findings, f"{where}.ok", f"expected a boolean, got {block.get('ok')!r}")
+    gap = _field(findings, block, "gap_threshold", where, kinds=_NUMBER)
+    if gap is not None and gap <= 1.0:
+        _finding(findings, f"{where}.gap_threshold", f"gap_threshold {gap!r} must be > 1")
+    checked = _field(findings, block, "checks_evaluated", where, kinds=_INT)
+    if checked is not None and checked < 0:
+        _finding(findings, f"{where}.checks_evaluated", f"checks_evaluated {checked!r} must be >= 0")
+    anomalies = _field(findings, block, "anomalies", where, kinds=_LIST)
+    for i, item in enumerate(anomalies or []):
+        apath = f"{where}.anomalies[{i}]"
+        if not isinstance(item, dict):
+            _finding(findings, apath, f"expected an anomaly object, got {type(item).__name__}")
+            continue
+        for key in ("kind", "severity", "label", "src", "detail"):
+            _field(findings, item, key, apath, kinds=_STR)
+        for key in ("ratio", "threshold"):
+            _optional(findings, item, key, apath,
+                      lambda v, p, k=key: _field(findings, {k: v}, k, apath, kinds=_NUMBER))
 
 
 def _tco_block(findings, report, path):

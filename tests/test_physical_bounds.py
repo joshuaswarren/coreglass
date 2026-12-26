@@ -259,3 +259,123 @@ class Integration(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertIn(pb.SCHEMA, stderr.getvalue())
                 self.assertFalse(report.exists())
+
+
+class TimedRooflineAndBoundsGate(unittest.TestCase):
+    def test_timed_roofline_gates_below_bound_and_attribution_gap(self):
+        # 2e6 flops / 200e12 = 0.01 us compute; 1e4 bytes / 1e12 = 0.01 us HBM -> 0.01 us floor.
+        for obs, status, ok in ((0.005, "below-bound", False), (0.02, "within-threshold", True),
+                                (0.05, "check-attribution", False), (0.4, "check-attribution", False)):
+            with self.subTest(observed_us=obs):
+                r = pb.analyze(profile(rooflines=[kernel(name="moe_gemm", observed_us=obs)]))
+                row = r["rooflines"][0]
+                self.assertEqual(row["status"], status)
+                self.assertEqual(r["ok"], ok)
+                self.assertAlmostEqual(row["physical_floor_us"], 0.01)
+                self.assertAlmostEqual(row["trace_over_floor"], obs / 0.01)
+                self.assertAlmostEqual(row["achieved_pct"], 100.0 * 0.01 / obs)
+                if not ok:
+                    self.assertEqual(r["findings"], [f"moe_gemm: {status}"])
+                    self.assertIn(status, pb.describe(r))
+
+    def test_xray_bounds_gate_flags_roofline_gap_and_validates_schema(self):
+        roof_gap = {
+            "schema": "coreglass/roofline/v1",
+            "prov": "modeled",
+            "profile": {"name": "Test GPU", "F": 1e14, "BW": 1e12},
+            "flops": 1e12,
+            "bytes": 1e9,
+            "measured_ms": 80.0,  # floor is 10 ms -> 8.0x gap
+        }
+        roof_fast = {**roof_gap, "measured_ms": 5.0}  # 0.5x -> below-bound
+        roof_ok = {**roof_gap, "measured_ms": 20.0}  # 2.0x -> clean
+        with tempfile.TemporaryDirectory() as tmp:
+            p_gap = Path(tmp) / "gap.json"
+            p_fast = Path(tmp) / "fast.json"
+            p_ok = Path(tmp) / "ok.json"
+            for path, doc in ((p_gap, roof_gap), (p_fast, roof_fast), (p_ok, roof_ok)):
+                path.write_text(json.dumps(doc), encoding="utf-8")
+
+            rep_gap = xray.ingest([p_gap])
+            self.assertFalse(rep_gap["bounds_gate"]["ok"])
+            self.assertEqual(rep_gap["bounds_gate"]["anomalies"][0]["kind"], "trace-exceeds-bound")
+            self.assertAlmostEqual(rep_gap["bounds_gate"]["anomalies"][0]["ratio"], 8.0)
+            self.assertIn("Physical-bounds anomaly gate", xray.markdown(rep_gap))
+            self.assertEqual(xray_schema.report_findings(rep_gap), [])
+            self.assertEqual(xray.summarize(rep_gap)["bounds_gate"], rep_gap["bounds_gate"])
+
+            rep_fast = xray.ingest([p_fast])
+            self.assertFalse(rep_fast["bounds_gate"]["ok"])
+            self.assertEqual(rep_fast["bounds_gate"]["anomalies"][0]["kind"], "below-bound")
+            self.assertEqual(xray_schema.report_findings(rep_fast), [])
+
+            rep_ok = xray.ingest([p_ok])
+            self.assertTrue(rep_ok["bounds_gate"]["ok"])
+            self.assertEqual(rep_ok["bounds_gate"]["anomalies"], [])
+
+    def test_xray_cross_receipt_model_roofline_vs_measured_decode_join(self):
+        model_roof = {
+            "schema": "coreglass/model-roofline/v1",
+            "prov": "modeled",
+            "context": 8192,
+            "model": {"model": "demo-7b"},
+            "profile": {"name": "Apple M5 Max", "F": 65e12, "BW": 560e9},
+            "decode": {"flops": 14e9, "bytes": 4.48e9},   # floor = 8 ms -> 125 tok/s ceiling
+            "prefill": {"flops": 14e12, "bytes": 4.48e9},
+        }
+        # Measured decode at 12.5 / 15.0 tok/s -> 10x / 8.33x slower than 125 tok/s physical floor -> trace-exceeds-bound!
+        llmprobe_slow = {
+            "schema": "cuda-xray-llmprobe/1",
+            "ok": True,
+            "per_block_metrics": {
+                "decode_tok_s": {"baseline": [12.5, 12.5], "candidate": [15.0, 15.0]},
+            },
+        }
+        # Impossible 250 tok/s > 125 tok/s physical floor -> below-bound!
+        llmprobe_impossible = {
+            "schema": "cuda-xray-llmprobe/1",
+            "ok": True,
+            "per_block_metrics": {
+                "decode_tok_s": {"baseline": [250.0, 250.0]},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p_roof = Path(tmp) / "model-roof.json"
+            p_slow = Path(tmp) / "slow.json"
+            p_imp = Path(tmp) / "imp.json"
+            p_roof.write_text(json.dumps(model_roof), encoding="utf-8")
+            p_slow.write_text(json.dumps(llmprobe_slow), encoding="utf-8")
+            p_imp.write_text(json.dumps(llmprobe_impossible), encoding="utf-8")
+
+            rep_slow = xray.ingest([p_roof, p_slow])
+            self.assertFalse(rep_slow["bounds_gate"]["ok"])
+            kinds = [a["kind"] for a in rep_slow["bounds_gate"]["anomalies"]]
+            self.assertEqual(kinds, ["trace-exceeds-bound", "trace-exceeds-bound"])
+            self.assertEqual(xray_schema.report_findings(rep_slow), [])
+
+            rep_imp = xray.ingest([p_roof, p_imp])
+            self.assertFalse(rep_imp["bounds_gate"]["ok"])
+            self.assertEqual(rep_imp["bounds_gate"]["anomalies"][0]["kind"], "below-bound")
+
+    def test_xray_cli_bounds_gate_exit_codes_and_fail_closed_on_empty_bounds(self):
+        ftlc_fixture = SAMPLE.with_name("ftlc-facts.json")
+        roof_fixture = SAMPLE.with_name("roofline.json")
+        parser = cli.build_parser()
+        for argv, expected_code, err_sub in (
+            (["xray", str(roof_fixture), "--bounds-gate", "5", "--json"], 0, ""),
+            (["xray", str(roof_fixture), "--bounds-gate", "3", "--json"], 3, "trace-exceeds-bound"),
+            (["xray", str(SAMPLE), "--bounds-gate", "5", "--json"], 3, "trace-exceeds-bound"),
+            (["xray", f"--facts={ftlc_fixture}", "--bounds-gate", "5", "--json"], 3, "no physical-bound checks"),
+        ):
+            with self.subTest(argv=argv):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with mock.patch.object(cli, "build_parser", return_value=parser), \
+                        contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    try:
+                        cli.main(argv)
+                        code = 0
+                    except SystemExit as end:
+                        code = end.code or 0
+                self.assertEqual(code, expected_code, stderr.getvalue())
+                if err_sub:
+                    self.assertIn(err_sub, stderr.getvalue())

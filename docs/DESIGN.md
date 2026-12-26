@@ -525,7 +525,14 @@ are not copied into a collective's window. The same `repeat_jitter` array can ac
   `peak_flops_per_s` (same precision and FLOP-counting convention) and `hbm_bytes_per_s`. FLOP/B below the device
   ridge (`peak_flops_per_s / hbm_bytes_per_s`) indicates an HBM-bound model; above it indicates compute-bound.
   At the ridge the ceilings meet. Use HBM traffic, not tensor capacity or bytes served by caches. A modeled regime
-  is not evidence of achieved utilization.
+  is not evidence of achieved utilization. When optional `observed_us` is also given, the check computes the
+  physical roofline floor (`max(flops / peak_flops_per_s, hbm_bytes / hbm_bytes_per_s)`) and flags
+  `below-bound` (`< 1×`) or `check-attribution` (`>= trace_gap_threshold`, default `5×`).
+- **X-Ray automatic anomaly gate (`--bounds-gate`):** `coreglass xray` evaluates `physical_bounds.gate_report`
+  across physical-bounds, rank-timeline, mem-cliff, roofline, kernel-roofline, physical bandwidth headroom rows,
+  and cross-receipt model-roofline vs measured decode throughput joins, emitting `bounds_gate`
+  (`coreglass/bounds-gate/v1`) whenever at least one physical bound is checked. `--bounds-gate MULT` exits `3`
+  when any anomaly fires or when no physical-bound check could be evaluated.
 - **Swizzle:** Give `global_k`, `tp`, and `block_k` for an equally **K-sharded** kernel. Divide K by TP *before*
   rounding up to `BLOCK_K`; efficiency is useful local K divided by padded local K. The report shows both the local
   padding and the same tile's TP=1 efficiency. A 1536-wide K at TP=16 with `BLOCK_K=256` uses 96 of 256 lanes

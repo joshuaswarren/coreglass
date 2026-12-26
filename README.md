@@ -1617,11 +1617,16 @@ Capture the decision at the compiler pass, then inspect or compare the captures 
 coreglass optimizer-facts --facts=facts.json
 coreglass optimizer-facts --facts=after.json --baseline=before.json --json --emit=diff.json
 coreglass xray diff.json
+coreglass xray --facts=facts.json --bounds-gate 5
 ```
 
-Inspired by [FTLC's `--facts`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed), this
-command reads **Coreglass producer captures**, not FTLC's native C/C++ facts format. Record a refusal where
-a pass makes its decision; Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
+Accepts both **Coreglass producer captures** (`coreglass/optimizer-facts/v1`) and native
+[FTLC `--facts=facts.json`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed)
+(`{"ftlc_facts": 1, "opt": N, "functions": [...]}`) captures. Native FTLC facts normalize non-inlined
+`calls`, non-vectorized `loops` (with nested pass refusals), effect barriers (`may_throw`, `allocates`,
+`syscall`), and register `spill_slots` into canonical refusal records; stdlib `"runtime": true` functions
+are skipped by default unless `--include-runtime` is set. Record a refusal where a pass makes its decision;
+Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
 
 ```json
 {
