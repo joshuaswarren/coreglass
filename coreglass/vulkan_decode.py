@@ -1,4 +1,4 @@
-"""Compare steady decode windows using GFXReconstruct JSONL and measured totals."""
+"""Compare Vulkan decode and 32K prefill using saved traces and measured totals."""
 
 import json
 import math
@@ -9,6 +9,8 @@ _BARRIER = {"vkCmdPipelineBarrier", "vkCmdPipelineBarrier2", "vkCmdPipelineBarri
 _SUBMIT2 = {"vkQueueSubmit2", "vkQueueSubmit2KHR"}
 _SUBMIT = _SUBMIT2 | {"vkQueueSubmit"}
 _NOT_CAUSAL = "Dispatch and barrier counts are submitted Vulkan commands, not timings or proof of the bottleneck."
+_PREFILL_TOKENS = 32768
+_PREFILL_NOTE = "Remaining wall time is not covered by the supplied GPU-busy intervals; it is not necessarily host time."
 
 
 def _object(value, field):
@@ -134,7 +136,7 @@ def _trace_counts(lines, first, last):
     if endpoints:
         raise ValueError(f"missing successful submit block {min(endpoints)}")
     if total["unsupported"]:
-        raise ValueError("decode window contains an unsupported Vulkan dispatch or command execution form")
+        raise ValueError("submit window contains an unsupported Vulkan dispatch or command execution form")
     return total["dispatches"], total["barriers"]
 
 
@@ -158,26 +160,66 @@ def _bandwidth(raw, seconds):
     return gbps, gbps / peak * 100
 
 
+def _window_metrics(window, root, tokens, seconds):
+    trace = window.get("trace")
+    dispatches, barriers = (None, None) if trace is None else _read_trace(_object(trace, "trace"), root)
+    gbps, efficiency = _bandwidth(window.get("bandwidth"), seconds)
+    return {
+        "dispatches": dispatches, "barriers": barriers,
+        "dispatches_per_token": None if dispatches is None else dispatches / tokens,
+        "barriers_per_token": None if barriers is None else barriers / tokens,
+        "dram_gbps": gbps, "bandwidth_efficiency_pct": efficiency,
+        "trace": trace, "bandwidth": window.get("bandwidth"),
+    }
+
+
+def _prefill_profile(raw, root):
+    window = _object(raw, "prefill")
+    tokens = _int(window.get("tokens"), "prefill.tokens")
+    if tokens != _PREFILL_TOKENS:
+        raise ValueError(f"prefill.tokens must be exactly {_PREFILL_TOKENS}")
+    seconds = _positive(window.get("seconds"), "prefill.seconds")
+    busy = window.get("gpu_busy_seconds")
+    if busy is not None and (type(busy) not in (int, float) or not 0 <= busy <= seconds):
+        raise ValueError("prefill.gpu_busy_seconds must be between zero and prefill.seconds")
+    try:
+        metrics = _window_metrics(window, root, tokens, seconds)
+    except (ValueError, OSError, OverflowError) as exc:
+        raise ValueError(f"prefill: {exc}") from exc
+    return {
+        "tokens": tokens, "seconds": seconds, "tok_s": tokens / seconds,
+        "gpu_busy_seconds": busy, "gpu_busy_pct": None if busy is None else busy / seconds * 100,
+        **metrics,
+    }
+
+
 def _profile(run, root):
     run = _object(run, "run")
     engine = _label(run.get("engine"), "engine")
     try:
         tokens = _int(run.get("decode_tokens"), "decode_tokens", 1)
         seconds = _positive(run.get("decode_seconds"), "decode_seconds")
-        trace = run.get("trace")
-        dispatches, barriers = (None, None) if trace is None else _read_trace(_object(trace, "trace"), root)
-        gbps, efficiency = _bandwidth(run.get("bandwidth"), seconds)
-        return {
+        row = {
             "engine": engine, "prov": "modeled", "decode_tokens": tokens, "decode_seconds": seconds,
             "decode_tok_s": tokens / seconds, "decode_ms_per_token": seconds / tokens * 1000,
-            "dispatches": dispatches, "barriers": barriers,
-            "dispatches_per_token": None if dispatches is None else dispatches / tokens,
-            "barriers_per_token": None if barriers is None else barriers / tokens,
-            "dram_gbps": gbps, "bandwidth_efficiency_pct": efficiency,
-            "trace": trace, "bandwidth": run.get("bandwidth"),
+            **_window_metrics(run, root, tokens, seconds),
         }
+        if run.get("prefill") is not None:
+            row["prefill"] = _prefill_profile(run["prefill"], root)
+        return row
     except (ValueError, OSError, OverflowError) as exc:
         raise ValueError(f"{engine}: {exc}") from exc
+
+
+def _prefill_gaps(prefill, baseline):
+    prefill["speedup_vs_baseline"] = None if baseline is None else baseline["seconds"] / prefill["seconds"]
+    prefill["gpu_busy_gap_ms_vs_baseline"] = prefill["remaining_gap_ms_vs_baseline"] = None
+    busy = prefill["gpu_busy_seconds"]
+    base_busy = None if baseline is None else baseline["gpu_busy_seconds"]
+    if busy is not None and base_busy is not None:
+        busy_gap = busy - base_busy
+        prefill["gpu_busy_gap_ms_vs_baseline"] = busy_gap * 1000
+        prefill["remaining_gap_ms_vs_baseline"] = (prefill["seconds"] - baseline["seconds"] - busy_gap) * 1000
 
 
 def compare(path):
@@ -192,17 +234,38 @@ def compare(path):
     baseline = rows[0]
     for row in rows:
         row["speedup_vs_baseline"] = row["decode_tok_s"] / baseline["decode_tok_s"]
+    note = _NOT_CAUSAL
+    if any("prefill" in row for row in rows):
+        for row in rows:
+            prefill = row.setdefault("prefill", None)
+            if prefill is not None:
+                _prefill_gaps(prefill, baseline.get("prefill"))
+        note += " " + _PREFILL_NOTE
     return {"schema": "coreglass/vulkan-decode/v1", "workload": workload, "baseline": baseline["engine"],
-            "runs": rows, "note": _NOT_CAUSAL}
+            "runs": rows, "note": note}
+
+
+def _table(rows, fields):
+    yield " | ".join(["Engine", *fields.values()])
+    for engine, row in rows:
+        values = (row.get(key) for key in fields)
+        cells = ("not captured" if value is None else f"{value:.2f}" for value in values)
+        yield " | ".join([engine, *cells])
 
 
 def describe(report):
-    fields = {"decode_tok_s": "tok/s", "speedup_vs_baseline": "speedup (×)",
-              "dispatches_per_token": "dispatches/token", "barriers_per_token": "barriers/token",
-              "dram_gbps": "DRAM GB/s", "bandwidth_efficiency_pct": "BW efficiency (%)"}
+    rows = report["runs"]
+    decode_fields = {"decode_tok_s": "tok/s", "speedup_vs_baseline": "speedup (×)",
+                     "dispatches_per_token": "dispatches/token", "barriers_per_token": "barriers/token",
+                     "dram_gbps": "DRAM GB/s", "bandwidth_efficiency_pct": "BW efficiency (%)"}
     lines = [f"Vulkan decode: {report['workload']} (baseline: {report['baseline']})",
-             " | ".join(["Engine", *fields.values()])]
-    for row in report["runs"]:
-        cells = ("not captured" if row[key] is None else f"{row[key]:.2f}" for key in fields)
-        lines.append(" | ".join([row["engine"], *cells]))
+             *_table(((row["engine"], row) for row in rows), decode_fields)]
+    if any(row.get("prefill") is not None for row in rows):
+        prefill_fields = {"seconds": "seconds", "tok_s": "tok/s", "speedup_vs_baseline": "speedup (×)",
+                          "dispatches": "dispatches", "barriers": "barriers", "dram_gbps": "DRAM GB/s",
+                          "bandwidth_efficiency_pct": "BW efficiency (%)", "gpu_busy_pct": "GPU busy (%)",
+                          "gpu_busy_gap_ms_vs_baseline": "GPU busy Δ (ms)",
+                          "remaining_gap_ms_vs_baseline": "remaining wall Δ (ms)"}
+        lines.extend(["", "Vulkan 32K prefill",
+                      *_table(((row["engine"], row.get("prefill") or {}) for row in rows), prefill_fields)])
     return "\n".join([*lines, report["note"]])

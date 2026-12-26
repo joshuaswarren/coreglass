@@ -1732,7 +1732,7 @@ def build_parser():
                    help="check a kernel-attest/v1 document; exit 1 if the signature "
                         "or canonical digest does not match")
     x.add_argument("--vulkan-decode", type=Path, metavar="MANIFEST.json",
-                   help="compare decode windows from Vulkan JSONL traces and measured totals (no build); "
+                   help="compare decode and optional 32K prefill from Vulkan JSONL traces and measured totals (no build); "
                         "--out must be a new file")
     x.add_argument("--vulkan-stats", metavar="FILE", nargs="+",
                    help="parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation "
