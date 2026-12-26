@@ -99,6 +99,16 @@ class DecodeTable(unittest.TestCase):
     def test_thermal_captured(self):
         self.assertEqual(forge_profile.decode_table(M2_MAX)[0]["thermal"], "nominal")
 
+    def test_a_non_finite_decode_rate_is_corrupt_not_a_rate(self):
+        # json.loads accepts bare NaN/Infinity (and dumps writes them), so a
+        # corrupt run ships them — decode_table must refuse by name, not pass
+        # a nan/inf rate on to a "nanx"/"infx" speedup.
+        for bad in (float("nan"), float("inf"), -float("inf"), "fast", True):
+            data = json.loads(json.dumps(M2_MAX))
+            data["decode"][0]["decode_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.decode_table(data)
+
 
 class PrefillScaling(unittest.TestCase):
     def test_buckets_in_order_and_best_warm(self):
@@ -112,6 +122,21 @@ class PrefillScaling(unittest.TestCase):
     def test_scaling_ratio_4k_to_64k(self):
         by = {r["prompt_size"]: r for r in forge_profile.prefill_scaling(M5_MAX)}
         self.assertLess(by["64K"]["prefill_tok_s"], by["4K"]["prefill_tok_s"])
+
+    def test_an_infinite_prefill_rate_cannot_win_best(self):
+        # inf tok/s beats every finite row in the "best" comparison and would
+        # report an "infx" speedup — refuse the corrupt receipt instead.
+        data = json.loads(json.dumps(M2_MAX))
+        data["prefill"][0]["prefill_tok_s"] = float("inf")
+        with self.assertRaises(forge_profile.ProfileError):
+            forge_profile.prefill_scaling(data)
+
+    def test_a_non_finite_prefill_rate_is_corrupt_not_a_rate(self):
+        for bad in (float("nan"), -float("inf"), "slow"):
+            data = json.loads(json.dumps(M2_MAX))
+            data["prefill"][0]["prefill_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.prefill_scaling(data)
 
 
 class MtpStages(unittest.TestCase):
@@ -177,6 +202,14 @@ class Compare(unittest.TestCase):
             ("c11", "fp16", 5): (300, 600, 2.0),
             ("c11", "int8", 0): (200, 220, 1.1),
         })
+
+    def test_a_non_finite_rate_in_either_profile_refuses_the_compare(self):
+        for side in ("a", "b"):
+            data = json.loads(json.dumps(M2_MAX if side == "a" else M5_MAX))
+            data["decode"][0]["decode_tok_s"] = float("nan")
+            a, b = (data, M5_MAX) if side == "a" else (M2_MAX, data)
+            with self.subTest(side=side), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.compare(a, b)
         md = forge_profile.render_markdown(report)
         self.assertIn("| KV format | MTP depth |", md)
         self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
