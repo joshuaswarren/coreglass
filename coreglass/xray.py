@@ -189,6 +189,7 @@ from coreglass import (
     ncu_counters,
     physical_bounds,
     pipeline_stats,
+    rank_timeline,
     roofline,
     tco,
     token_ab,
@@ -5215,6 +5216,25 @@ def _physical_bounds_report(d, path):
             "flags": r["findings"]}
 
 
+def _rank_timeline_report(d, path):
+    # The emitted report retains the trace. Recompute rather than trust saved splits or findings.
+    r = rank_timeline.analyze({**d, "schema": rank_timeline.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["collectives"]:
+        note = f"{item['status']}; {len(item['members'])} ranks"
+        if item["straggler_rank"] is not None:
+            note += f", last in rank {item['straggler_rank']}"
+        rows.append(_att("host", f"{item['name']} arrival spread", item["arrival_spread_us"], "us", src,
+                         prov="measured", note=note))
+        rows.append(_att("host", f"{item['name']} window / byte floor",
+                         item["window_us"] / item["byte_floor_us"], "x", src, prov="modeled",
+                         note=f"{item['stagger_us']:.6g} us stagger + {item['unattributed_us']:.6g} us "
+                              f"unattributed"))
+    return {"tool": "coreglass", "kind": "rank-timeline", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5593,6 +5613,8 @@ def _detect_json(d):
         return "looped-moe"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
+        return "rank-timeline"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
@@ -5731,6 +5753,7 @@ def _parse(path):
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
                       "physical-bounds": _physical_bounds_report,
+                      "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,

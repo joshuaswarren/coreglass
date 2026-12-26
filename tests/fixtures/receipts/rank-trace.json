@@ -1,0 +1,28 @@
+{
+  "schema": "coreglass/rank-trace/v1",
+  "cluster": "synthetic 4-rank all-reduce",
+  "link_bytes_per_s": 15000000000,
+  "ranks": [
+    {"rank": 0, "spans": [
+      {"kind": "compute", "start_us": 0, "end_us": 100},
+      {"kind": "collective", "name": "allreduce.1", "payload_bytes": 1000000, "start_us": 100, "end_us": 2800},
+      {"kind": "compute", "start_us": 2800, "end_us": 2900}
+    ]},
+    {"rank": 1, "spans": [
+      {"kind": "compute", "start_us": 0, "end_us": 90},
+      {"kind": "host_stall", "start_us": 90, "end_us": 2500},
+      {"kind": "collective", "name": "allreduce.1", "payload_bytes": 1000000, "start_us": 2500, "end_us": 2700},
+      {"kind": "compute", "start_us": 2700, "end_us": 2900}
+    ]},
+    {"rank": 2, "spans": [
+      {"kind": "compute", "start_us": 0, "end_us": 110},
+      {"kind": "collective", "name": "allreduce.1", "payload_bytes": 1000000, "start_us": 110, "end_us": 2750},
+      {"kind": "compute", "start_us": 2750, "end_us": 2900}
+    ]},
+    {"rank": 3, "spans": [
+      {"kind": "compute", "start_us": 0, "end_us": 95},
+      {"kind": "collective", "name": "allreduce.1", "payload_bytes": 1000000, "start_us": 95, "end_us": 2850},
+      {"kind": "host_stall", "start_us": 2850, "end_us": 2900}
+    ]}
+  ]
+}

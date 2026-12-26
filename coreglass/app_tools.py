@@ -25,7 +25,7 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "physical-bounds", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+    "Receipts and counters": ("xray", "roofline", "physical-bounds", "rank-timeline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
@@ -99,6 +99,7 @@ RECEIPTS = {
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),
     "physical-bounds": ("Trace vs physical bounds", "coreglass physical-bounds --emit"),
+    "rank-timeline": ("Rank timeline", "coreglass rank-timeline --emit"),
     "pick": ("Kernel pick", "cuda-xray pick --out"),
     "pick-cache": ("Kernel pick cache", "cuda-xray pick cache"),
     "pipeline-stats": ("Vulkan pipeline statistics", "GGML_VK_PIPELINE_STATS or fossilize-replay"),
