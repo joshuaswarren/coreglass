@@ -1,0 +1,325 @@
+{
+ "schema": "coreglass/vk-bottleneck/v1",
+ "prov": "modeled",
+ "ok": false,
+ "sources": [
+  "tests/fixtures/xray/hk-anatomy.log",
+  "tests/fixtures/xray/shaderdb-agx.log"
+ ],
+ "devices": [
+  "Apple G17C"
+ ],
+ "physical_bounds": {
+  "name": "Apple M5 Max",
+  "profile_key": "m5-max",
+  "vendor": "apple",
+  "precision": "bf16",
+  "peak_tflops": 65.0,
+  "peak_bw_gbs": 560.0,
+  "ridge_flops_per_byte": 116.07,
+  "gpu_cores": 40,
+  "gpu_cores_source": "profile:m5-max",
+  "prov": "replay",
+  "matched_by": "--gpu m5-max",
+  "calibration": "40-core GPU on macOS. NAX BF16 matmul2d and an 8 GB read probe, not the 614 GB/s specification."
+ },
+ "model_roofline": null,
+ "primary_bottleneck": {
+  "rank": 1,
+  "axis": "shader_compiler",
+  "kind": "shader-spill",
+  "severity": "critical",
+  "headroom_factor": null,
+  "prov": "measured",
+  "detail": "1 of 11 shader(s) spill to memory/scratch (worst: cs program 91e0d755 with 12 spill/fill ops, 1024 B scratch/thread, 56 regs)",
+  "lever": "Eliminate register spills before micro-tuning: reduce accumulator tile live range or unroll factor so peak 16-bit GPRs stay <= 256 (or <= 160 for AGX3 640-thread tier)."
+ },
+ "axes": {
+  "dram_bandwidth": {
+   "status": "not-captured",
+   "prov": "modeled",
+   "note": "no decode / one-row matmul weight-read spans in the supplied trace(s)"
+  },
+  "compute_throughput": {
+   "status": "nax-telemetry-only",
+   "prov": "measured",
+   "nax_stream_share_pct": 50.0,
+   "nax_time_share_pct": 74.0,
+   "peak_tflops": 65.0,
+   "note": "HK_FRAME_ANATOMY reports NAX matrix stream share without matrix dimensions/FLOPs"
+  },
+  "gpu_activity": {
+   "prov": "modeled",
+   "source_kind": "frame-anatomy",
+   "gpu_busy_ms": 0.453406,
+   "wall_ms": 1.941223,
+   "gpu_busy_pct": 23.4,
+   "gpu_idle_pct": 76.6,
+   "headroom_factor": 4.274,
+   "spans": 3,
+   "submissions": null,
+   "host_wall_ms": null,
+   "host_costs_ms": {},
+   "cpu_submit_ms": 0.835,
+   "status": "host-or-gap-bound"
+  },
+  "grid_parallelism": {
+   "status": "grid-starved",
+   "prov": "modeled",
+   "gpu_cores": 40,
+   "starved_time_pct": 26.0,
+   "starved_gpu_ms": 0.032,
+   "total_gpu_ms": 0.123,
+   "top_starved": [
+    {
+     "kernel": "cs program 91e0d755",
+     "workgroups": 32,
+     "gpu_cores": 40,
+     "idle_core_pct": 20.0,
+     "gpu_ms": 0.032,
+     "share_pct": 26.0
+    }
+   ]
+  },
+  "shader_compiler": {
+   "status": "spill-bound",
+   "prov": "measured",
+   "shader_count": 11,
+   "isas": [
+    "agx"
+   ],
+   "spilling_shaders": 1,
+   "total_spill_ops": 12,
+   "max_scratch_bytes": 1024,
+   "max_registers": 111,
+   "max_registers_shader": "CS #6",
+   "worst_occupancy_pct": 25.0,
+   "worst_occupancy_shader": "vs program e5f6a7b8",
+   "low_occupancy_shaders": 1,
+   "reduced_occupancy_shaders": 3,
+   "agx3_totals": null,
+   "occupancy_cliffs": [
+    {
+     "shader": "CS #6",
+     "gprs": 111,
+     "threads": 896,
+     "occupancy_pct": 87.5,
+     "next_threads": 1024,
+     "next_step_max_gprs": 104,
+     "regs_to_cut_next": 7,
+     "regs_to_cut_full": 7
+    }
+   ],
+   "top_shaders": [
+    {
+     "name": "cs program 91e0d755",
+     "isa": "agx",
+     "src": "tests/fixtures/xray/hk-anatomy.log",
+     "registers": 56,
+     "uniforms": null,
+     "instructions": 880,
+     "code_bytes": null,
+     "spills": 12,
+     "spill_known": true,
+     "scratch_bytes": 1024,
+     "threads": 640,
+     "occupancy": {
+      "threads": 640,
+      "cap": 1024,
+      "pct": 62.5,
+      "source": "driver"
+     },
+     "alu": null,
+     "alu_share_pct": null,
+     "fscib": null,
+     "ic": null,
+     "loops": null,
+     "preamble_inst": null,
+     "matrix": false
+    },
+    {
+     "name": "vs program e5f6a7b8",
+     "isa": "agx",
+     "src": "tests/fixtures/xray/hk-anatomy.log",
+     "registers": 24,
+     "uniforms": null,
+     "instructions": 290,
+     "code_bytes": null,
+     "spills": 0,
+     "spill_known": true,
+     "scratch_bytes": null,
+     "threads": 256,
+     "occupancy": {
+      "threads": 256,
+      "cap": 1024,
+      "pct": 25.0,
+      "source": "driver"
+     },
+     "alu": null,
+     "alu_share_pct": null,
+     "fscib": null,
+     "ic": null,
+     "loops": null,
+     "preamble_inst": null,
+     "matrix": false
+    },
+    {
+     "name": "fs program a1b2c3d4",
+     "isa": "agx",
+     "src": "tests/fixtures/xray/hk-anatomy.log",
+     "registers": 32,
+     "uniforms": null,
+     "instructions": 1240,
+     "code_bytes": null,
+     "spills": 0,
+     "spill_known": true,
+     "scratch_bytes": 0,
+     "threads": 512,
+     "occupancy": {
+      "threads": 512,
+      "cap": 1024,
+      "pct": 50.0,
+      "source": "driver"
+     },
+     "alu": null,
+     "alu_share_pct": null,
+     "fscib": null,
+     "ic": null,
+     "loops": null,
+     "preamble_inst": null,
+     "matrix": false
+    },
+    {
+     "name": "CS #6",
+     "isa": "agx",
+     "src": "tests/fixtures/xray/shaderdb-agx.log",
+     "registers": 111,
+     "uniforms": 78,
+     "instructions": 337,
+     "code_bytes": 2526,
+     "spills": 0,
+     "spill_known": true,
+     "scratch_bytes": 0,
+     "threads": 896,
+     "occupancy": {
+      "threads": 896,
+      "cap": 1024,
+      "pct": 87.5,
+      "source": "driver",
+      "next_threads": 1024,
+      "next_step_max_gprs": 104,
+      "regs_to_cut_next": 7,
+      "regs_to_cut_full": 7
+     },
+     "alu": 259,
+     "alu_share_pct": 76.9,
+     "fscib": 259,
+     "ic": 110,
+     "loops": 2,
+     "preamble_inst": 60
+    },
+    {
+     "name": "cs program 77b31f02",
+     "isa": "agx",
+     "src": "tests/fixtures/xray/hk-anatomy.log",
+     "registers": 44,
+     "uniforms": null,
+     "instructions": 2330,
+     "code_bytes": null,
+     "spills": 0,
+     "spill_known": true,
+     "scratch_bytes": 0,
+     "threads": 896,
+     "occupancy": {
+      "threads": 896,
+      "cap": 1024,
+      "pct": 87.5,
+      "source": "driver"
+     },
+     "alu": null,
+     "alu_share_pct": null,
+     "fscib": null,
+     "ic": null,
+     "loops": null,
+     "preamble_inst": null,
+     "matrix": true
+    }
+   ]
+  }
+ },
+ "bottlenecks": [
+  {
+   "rank": 1,
+   "axis": "shader_compiler",
+   "kind": "shader-spill",
+   "severity": "critical",
+   "headroom_factor": null,
+   "prov": "measured",
+   "detail": "1 of 11 shader(s) spill to memory/scratch (worst: cs program 91e0d755 with 12 spill/fill ops, 1024 B scratch/thread, 56 regs)",
+   "lever": "Eliminate register spills before micro-tuning: reduce accumulator tile live range or unroll factor so peak 16-bit GPRs stay <= 256 (or <= 160 for AGX3 640-thread tier)."
+  },
+  {
+   "rank": 2,
+   "axis": "gpu_activity",
+   "kind": "host-or-gap-bound",
+   "severity": "high",
+   "headroom_factor": 4.274,
+   "prov": "modeled",
+   "detail": "GPU busy 23.4% in the trace window (76.6% idle/gap, 4.274x window headroom; measured host submit/begin/join 0.835 ms)",
+   "lever": "Batch more dispatches per Vulkan submission, fuse adjacent elementwise/norm kernels to cut barriers/dispatch, and keep host sync off the per-token hot path."
+  },
+  {
+   "rank": 3,
+   "axis": "shader_compiler",
+   "kind": "shader-occupancy",
+   "severity": "high",
+   "headroom_factor": 4.0,
+   "prov": "modeled",
+   "detail": "worst shader occupancy 25.0% on vs program e5f6a7b8 (1 below 50%, 3 below 75%); cutting 7 16-bit GPRs on CS #6 (to <= 104) unlocks 1024/1024 threads",
+   "lever": "Trim live register pressure across the AGX occupancy step boundary (104/112/128/136/144/160/184/208/232/256 halves) when memory-latency-bound; note matrix/NAX kernels can run well at low occupancy if NAX utilization is high."
+  },
+  {
+   "rank": 4,
+   "axis": "grid_parallelism",
+   "kind": "grid-starvation",
+   "severity": "high",
+   "headroom_factor": null,
+   "prov": "modeled",
+   "detail": "26.0% of GPU time (0.032 ms) runs fewer than 40 workgroups (top: cs program 91e0d755 with 32 workgroups, leaving 20.0% of cores idle)",
+   "lever": "Add K-split / split-KV / multi-workgroup tiling on cs program 91e0d755 so dispatch grids launch at least 40 workgroups (ideally >= 2x cores) on Apple M5 Max."
+  }
+ ],
+ "top_kernels": [],
+ "findings": [
+  {
+   "axis": "shader_compiler",
+   "kind": "shader-spill",
+   "severity": "critical",
+   "detail": "1 of 11 shader(s) spill to memory/scratch (worst: cs program 91e0d755 with 12 spill/fill ops, 1024 B scratch/thread, 56 regs)"
+  },
+  {
+   "axis": "shader_compiler",
+   "kind": "shader-occupancy",
+   "severity": "high",
+   "detail": "worst shader occupancy 25.0% on vs program e5f6a7b8 (1 below 50%, 3 below 75%); cutting 7 16-bit GPRs on CS #6 (to <= 104) unlocks 1024/1024 threads"
+  },
+  {
+   "axis": "gpu_activity",
+   "kind": "host-or-gap-bound",
+   "severity": "high",
+   "detail": "GPU busy 23.4% in the trace window (76.6% idle/gap, 4.274x window headroom; measured host submit/begin/join 0.835 ms)"
+  },
+  {
+   "axis": "grid_parallelism",
+   "kind": "grid-starvation",
+   "severity": "high",
+   "detail": "26.0% of GPU time (0.032 ms) runs fewer than 40 workgroups (top: cs program 91e0d755 with 32 workgroups, leaving 20.0% of cores idle)"
+  }
+ ],
+ "caveats": [
+  "HK_FRAME_ANATOMY ts=all forces host-prefix waits on cross-engine steps; use HK_FRAME_ANATOMY_TS=edges or none for end-to-end timing",
+  "cs program 91e0d755: 12 spill-ops, 1024 B scratch \u2014 register pressure spills to memory",
+  "1 compute stream(s) run on the NAX matrix engine (6 dispatches)"
+ ],
+ "skipped": []
+}

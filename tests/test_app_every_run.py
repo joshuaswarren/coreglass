@@ -142,7 +142,7 @@ def files(folder):
         (folder / name).write_bytes(content)
     for name in ("roofline.json", "model-roofline.json", "decode-ab.log"):
         (folder / name).write_bytes((FIXTURES / "receipts" / name).read_bytes())
-    for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
+    for name in ("cuda-profile.json", "cuda-ptxas.log", "hk-anatomy.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
     for name, rate in (("run", 10.0), ("again", 12.0)):
@@ -231,6 +231,8 @@ RUNS = (
                      "--output-regex": r"out (\d)", "--timeout": "60", "--json": True}, 1),
     ("stage-repeat", {"path": "stages.json", **EMIT}, 0),
     ("kernel-roofline", {"path": "kernel-roofline.json", "--json": True, **EMIT}, 0),
+    ("vk-bottleneck", {"paths": ["hk-anatomy.log"], "--gpu": "m5-max", "--gpu-cores": "40",
+                       "--model": "m.gguf", "--context": "1024", "--top": "5", **EMIT}, 1),
     ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
     ("mem-cliff", {"path": "mem.json", **EMIT}, 1),
     ("rank-timeline", {"path": "ranks.json", "--svg": "timeline.svg", **EMIT}, 1),

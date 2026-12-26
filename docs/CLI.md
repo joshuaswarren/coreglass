@@ -246,6 +246,21 @@ check collective trace attribution, device roofline, TP swizzle padding, and GPU
 | `--json` | flag | - | print the JSON report |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
+### `vk-bottleneck`
+
+Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor Vulkan tuning); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``paths` (argument)` | file | `-` | Vulkan/Honeykrisp trace or compiler-stat file(s): MLX_OMARCHY_GPU_PROFILE NDJSON, GGML_VK_PERF_LOGGER, GGML_VK_PIPELINE_STATS, Fossilize CSV, AGX_MESA_DEBUG=shaderdb, RADV_DEBUG=shaderstats, INTEL_DEBUG=cs, HK_FRAME_ANATOMY, or vulkan-trace/1 |
+| `--gpu` | file | `-` | calibrated GPU key (e.g. m5-max, m1-ultra, rx9070, b60) or Proofline .json file; auto-detected from receipt device metadata when omitted |
+| `--gpu-cores` | number | `-` | override GPU core / compute-unit count for grid-starvation analysis |
+| `--model` | file | `-` | optional GGUF file, safetensors dir, or GLM-5 config.json for zero-GPU model roofline ceilings |
+| `--context` | number | `8192` | with --model: context length for KV/prefill roofline ceilings (default 8192) |
+| `--top` | number | `10` | maximum rows per ranked bottleneck/kernel/shader table (default 10) |
+| `--json` | flag | - | print the JSON report (coreglass/vk-bottleneck/v1) |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `mem-cliff`
 
 per-kernel DRAM saturation vs the peak roof, estimated L2/SLC hit rates, and the working-set cliff; exit 1 on findings
