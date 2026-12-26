@@ -499,6 +499,46 @@ it by `tests/test_xray_counters.py`, which also pins the counters each producer 
 dropping — the SASS census and the occupancy cliff (cuda-xray), the loop/CFG shape and per-iteration byte
 volumes (metal-xray), the latency ladder and the `static_score` provenance of a source scan (cpu-xray).
 
+## Trace versus physical bounds (`coreglass physical-bounds`)
+
+`coreglass physical-bounds PROFILE.json --emit report.json` checks a normalized `coreglass/physical-bounds/v1`
+profile offline. At least one row is required across the `collectives`, `rooflines`, `swizzles`, and `repeat_jitter`
+arrays. Any array may be omitted. Each row can have a `name`. See the
+[synthetic profile](../tests/fixtures/receipts/physical-bounds.json) for a complete example.
+
+- **Collectives:** Supply `ranks` (at least two), the `observed_us` duration of one collective, and the one-way
+  `link_bytes_per_s` ceiling available to the rank on the modeled path (not the sum of send and receive rates).
+  For ring all-reduce, `payload_bytes` is the full input tensor on one rank, expressed in the wire representation;
+  reduce-scatter plus all-gather sends `2 × (ranks − 1) / ranks × payload_bytes` per rank. For another algorithm or
+  a known TX byte count on the limiting rank, give `wire_bytes_per_rank` instead. The byte floor is TX bytes divided
+  by the matching rate. It excludes startup, synchronization, protocol latency, and contention. Below the floor,
+  check the inputs and trace scope. At **5× or above**, check attribution before blaming communication: a long span
+  does not separate real link time from rank stagger or host stall. If available, report `rank_arrival_spread_us`
+  (synchronized rank timestamps) and `host_stall_us` within the same observed window. Neither is inferred from the
+  gap, and the two may overlap; the check never adds or subtracts them.
+- **Roofline:** Give `flops` and total read plus write `hbm_bytes` for the same workload window, and device ceilings
+  `peak_flops_per_s` (same precision and FLOP-counting convention) and `hbm_bytes_per_s`. FLOP/B below the device
+  ridge (`peak_flops_per_s / hbm_bytes_per_s`) indicates an HBM-bound model; above it indicates compute-bound.
+  At the ridge the ceilings meet. Use HBM traffic, not tensor capacity or bytes served by caches. A modeled regime
+  is not evidence of achieved utilization.
+- **Swizzle:** Give `global_k`, `tp`, and `block_k` for an equally **K-sharded** kernel. Divide K by TP *before*
+  rounding up to `BLOCK_K`; efficiency is useful local K divided by padded local K. The report shows both the local
+  padding and the same tile's TP=1 efficiency. A 1536-wide K at TP=16 with `BLOCK_K=256` uses 96 of 256 lanes
+  (37.5%, vs 100% at TP=1). The guard flags efficiency below `min_swizzle_efficiency` (top-level fraction,
+  default `0.8`). It does not model uneven K shards, N sharding, or how effectively a kernel skips padded work.
+
+- **Repeat jitter:** For each cohort give at least three `repeats` of the same workload and load, each containing the
+  device-timed `gpu_compute_us` (the same GPU work per repeat, excluding host gaps) and end-to-end `wall_rps` from
+  that same repeat. Compare the two sample coefficients of variation (`100 × sample standard deviation / mean`),
+  not pooled GPU and wall timings. The check flags `wall-only-jitter` when GPU compute CV is at most **0.7%** but
+  wall RPS CV is at least **5%**. The synthetic receipt exercises a **0.7% vs 24%** split. If both vary, it does
+  not label the jitter wall-only. Optional measured `host_stall_us` on individual repeats is reported separately
+  with coverage; the split alone does not prove a host stall or explain a particular one.
+
+Exit codes are 0 for no findings, 1 for a trace, padding, or wall-only jitter finding, and 2 for an unreadable or
+invalid profile.
+`--json` prints the modeled report. Both the input and emitted JSON can be opened with `coreglass xray`.
+
 ## Eval receipts (`coreglass eval`)
 
 `coreglass eval` (`coreglass/eval.py`) scores roofline distance and stream quality for dynamic swarm scaling

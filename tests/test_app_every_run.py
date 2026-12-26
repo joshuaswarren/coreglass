@@ -98,6 +98,7 @@ def files(folder):
         "bench.json": tbr.receipt(tbr.cell("a", 0.6, 0.8), tbr.cell("b", 0.8, 0.6)), "health.json": {"run": tth.RUN},
         "fleet.json": ttd.receipt(ttd.FLEET), "slower.json": ttd.receipt([{**d, "decode_tok_s": d["decode_tok_s"] / 2} for d in ttd.FLEET]),
         "stages.json": {"unit": "ms", "stages": [{"stage": "moe", "x1": [100.0, 101.0, 99.0], "xn": [140.0, 141.0, 139.0]}]},
+        "physical.json": json.loads((FIXTURES / "receipts" / "physical-bounds.json").read_text(encoding="utf-8")),
         "loops.json": {"baseline": {"name": "dense-base", "execution": "asd", "prefill_s": 0.4,
                                     "decode_s_per_token": 0.01, "loop_count": 1},
                        "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
@@ -209,6 +210,7 @@ RUNS = (
     ("jitter-race", {"--cmd": "echo out 1", "--control": "echo out $COREGLASS_JITTER_SEED", "--runs": "2", "--delay-ns": "10", "--seed": "3",
                      "--output-regex": r"out (\d)", "--timeout": "60", "--json": True}, 1),
     ("stage-repeat", {"path": "stages.json", **EMIT}, 0),
+    ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
     # looped-moe
     ("looped-moe", {"path": "loops.json", **EMIT}, 0),

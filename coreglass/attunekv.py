@@ -58,6 +58,7 @@ from __future__ import annotations
 import json
 import math
 import random
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -163,11 +164,25 @@ def _distance(a: Sequence[float], b: Sequence[float]) -> float:
     return math.sqrt(math.fsum((x - y) ** 2 for x, y in zip(a, b)))
 
 
-def removal_sensitivity(attention: Sequence[float], values: Sequence[Sequence[float]]) -> list[float]:
-    """Eq. 3/5: ``r_i = a_i / max(1 - a_i, 1e-6) * ||v_i - o||_2`` for every row."""
-    output = head_output(attention, values)
+def _removal_sensitivity(attention: Sequence[float], values: Sequence[Sequence[float]],
+                         output: Sequence[float]) -> list[float]:
+    """Eq. 3/5 with the head output already in hand."""
     return [a / max(1.0 - a, DENOMINATOR_CLAMP) * _distance(v, output)
             for a, v in zip(attention, values)]
+
+
+def removal_sensitivity(attention: Sequence[float], values: Sequence[Sequence[float]]) -> list[float]:
+    """Eq. 3/5: ``r_i = a_i / max(1 - a_i, 1e-6) * ||v_i - o||_2`` for every row."""
+    return _removal_sensitivity(attention, values, head_output(attention, values))
+
+
+def _joint_removal_error(attention: Sequence[float], values: Sequence[Sequence[float]],
+                         drop: Sequence[int], output: Sequence[float]) -> float:
+    """Section 2.2 with the head output and the drop set already in hand."""
+    mass = math.fsum(attention[i] for i in drop)
+    shift = [math.fsum(attention[i] * (output[c] - values[i][c]) for i in drop)
+             for c in range(len(output))]
+    return math.sqrt(math.fsum(x * x for x in shift)) / max(1.0 - mass, DENOMINATOR_CLAMP)
 
 
 def joint_removal_error(attention: Sequence[float], values: Sequence[Sequence[float]],
@@ -183,11 +198,7 @@ def joint_removal_error(attention: Sequence[float], values: Sequence[Sequence[fl
     for i in drop:
         if not 0 <= i < len(attention):
             raise AttuneError(f"drop position {i} is outside the {len(attention)} rows")
-    output = head_output(attention, values)
-    mass = math.fsum(attention[i] for i in drop)
-    shift = [math.fsum(attention[i] * (output[c] - values[i][c]) for i in drop)
-             for c in range(len(output))]
-    return math.sqrt(math.fsum(x * x for x in shift)) / max(1.0 - mass, DENOMINATOR_CLAMP)
+    return _joint_removal_error(attention, values, drop, head_output(attention, values))
 
 
 # ----------------------------------------------------------------- selection
@@ -391,12 +402,20 @@ def _mean(values: Sequence[float]) -> float:
 
 
 def _retention_scores(kind: str, heads: Sequence[tuple[list[float], list[list[float]]]],
-                      messages: Sequence[int]) -> dict[int, float]:
-    """Mean over all layers and query heads of one per-head retention score."""
+                      messages: Sequence[int],
+                      outputs: Sequence[Sequence[float]] | None = None) -> dict[int, float]:
+    """Mean over all layers and query heads of one per-head retention score.
+
+    ``outputs`` are the per-head outputs of Eq. 1/4, one per head, when the
+    caller already has them; the removal score then costs no extra pass.
+    """
     per_head: list[list[float]] = []
-    for attention, values in heads:
+    for index, (attention, values) in enumerate(heads):
         if kind == "removal":
-            per_head.append(removal_sensitivity(attention, values))
+            if outputs is None:
+                per_head.append(removal_sensitivity(attention, values))
+            else:
+                per_head.append(_removal_sensitivity(attention, values, outputs[index]))
         elif kind == "attention":
             per_head.append(list(attention))
         else:  # VATP (Guo et al., 2024, arXiv:2406.12335): attention times the L1 norm of the value
@@ -405,8 +424,20 @@ def _retention_scores(kind: str, heads: Sequence[tuple[list[float], list[list[fl
 
 
 def _removal_summary(heads: Sequence[tuple[list[float], list[list[float]]]],
-                     evict: Sequence[int]) -> dict[str, Any]:
-    errors = [joint_removal_error(attention, values, evict) for attention, values in heads]
+                     evict: Sequence[int],
+                     outputs: Sequence[Sequence[float]] | None = None) -> dict[str, Any]:
+    """What evicting ``evict`` costs, with the per-head outputs reused when given."""
+    drop = sorted(set(evict))
+    errors = []
+    for index, (attention, values) in enumerate(heads):
+        if not drop:
+            errors.append(0.0)
+            continue
+        for i in drop:
+            if not 0 <= i < len(attention):
+                raise AttuneError(f"drop position {i} is outside the {len(attention)} rows")
+        output = head_output(attention, values) if outputs is None else outputs[index]
+        errors.append(_joint_removal_error(attention, values, drop, output))
     masses = [math.fsum(attention[i] for i in evict) for attention, _ in heads]
     return {"evicted_attention_mean": _mean(masses), "evicted_attention_max": max(masses),
             "output_error_mean": _mean(errors), "output_error_max": max(errors)}
@@ -420,6 +451,31 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
     The removal numbers describe the probe token's attention read on the
     transferred cache, before any recomputation.
     """
+    return _simulate_prepared(_prepare(event), recompute_fraction=recompute_fraction,
+                              retention_fraction=retention_fraction, retention_score=retention_score)
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """Everything a decision reads off the event, before any budget is applied.
+
+    None of it depends on ``recompute_fraction`` or ``retention_fraction``, so a
+    sweep reads the event once instead of once per pair of budgets.
+    """
+
+    event: dict[str, Any]
+    heads: list[tuple[list[float], list[list[float]]]]
+    outputs: list[list[float]]
+    rows: int
+    query_heads: int
+    elements: int
+    messages: list[int]
+    rec: dict[int, float]
+    by_kind: dict[str, dict[int, float]]
+
+
+def _prepare(event: dict[str, Any]) -> _Prepared:
+    """Read the event once: its heads, their outputs and the three score tables."""
     if not isinstance(event, dict):
         raise AttuneError("event must be a JSON object")
     schema = event.get("schema")
@@ -427,14 +483,27 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
         raise AttuneError(f"unsupported event schema {schema!r}, expected {EVENT_SCHEMA!r}")
     heads, rows, query_heads, elements = _heads(event)
     messages = _message_positions(event, rows)
+    outputs = [head_output(attention, values) for attention, values in heads]
+    rec = {i: _mean([attention[i] for attention, _ in heads]) for i in messages}
+    by_kind = {name: _retention_scores(name, heads, messages, outputs=outputs)
+               for name in RETENTION_SCORES}
+    return _Prepared(event=event, heads=heads, outputs=outputs, rows=rows, query_heads=query_heads,
+                     elements=elements, messages=messages, rec=rec, by_kind=by_kind)
+
+
+def _simulate_prepared(prepared: _Prepared, *, recompute_fraction: float | None = None,
+                       retention_fraction: float | None = None,
+                       retention_score: str | None = None) -> dict[str, Any]:
+    """One decision on an event that has already been read."""
+    event, heads, outputs = prepared.event, prepared.heads, prepared.outputs
+    messages, rec, by_kind = prepared.messages, prepared.rec, prepared.by_kind
+    rows, query_heads, elements = prepared.rows, prepared.query_heads, prepared.elements
+
     b = _fraction(recompute_fraction if recompute_fraction is not None
                   else event.get("recompute_fraction", DEFAULT_RECOMPUTE_FRACTION), "recompute_fraction")
     rho = _fraction(retention_fraction if retention_fraction is not None
                     else event.get("retention_fraction", DEFAULT_RETENTION_FRACTION), "retention_fraction")
     kind = retention_score if retention_score is not None else event.get("retention_score", "removal")
-
-    rec = {i: _mean([attention[i] for attention, _ in heads]) for i in messages}
-    by_kind = {name: _retention_scores(name, heads, messages) for name in RETENTION_SCORES}
     if not isinstance(kind, str) or kind not in by_kind:
         raise AttuneError(f"retention_score must be one of {', '.join(RETENTION_SCORES)}, got {kind!r}")
     chosen = select(rec, by_kind[kind], recompute_fraction=b, retention_fraction=rho)
@@ -442,11 +511,15 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
     findings: list[dict[str, Any]] = []
 
     alternatives = []
+    chosen_summary: dict[str, Any] | None = None
     for name in RETENTION_SCORES:
         other = select(rec, by_kind[name], recompute_fraction=b, retention_fraction=rho)
+        summary = _removal_summary(heads, other["evict"], outputs=outputs)
+        if name == kind:      # the same selection as ``chosen``: one summary serves both
+            chosen_summary = summary
         alternatives.append({"score": name, "retained": len(other["retain"]),
                              "overlap": overlap(other["retain"], chosen["retain"]),
-                             **_removal_summary(heads, other["evict"])})
+                             **summary})
 
     cover = None
     if event.get("later_attention") is not None:
@@ -494,7 +567,8 @@ def simulate(event: dict[str, Any], *, recompute_fraction: float | None = None,
         "recomputed_fraction": len(chosen["recompute"]) / n,
         "retained_fraction": len(chosen["retain"]) / n,
         "scores": [{"position": i, "rec": rec[i], "ret": by_kind[kind][i]} for i in messages],
-        "removal": _removal_summary(heads, chosen["evict"]),
+        "removal": (dict(chosen_summary) if chosen_summary is not None
+                    else _removal_summary(heads, chosen["evict"], outputs=outputs)),
         "alternatives": alternatives,
         "coverage": cover,
         "payload": payload,
@@ -509,9 +583,13 @@ def sweep(event: dict[str, Any], *, recompute_fractions: Sequence[float] = (0.0,
           retention_score: str | None = None) -> list[dict[str, Any]]:
     """One row per pair of budgets: what each setting recomputes, keeps and costs."""
     table = []
+    prepared: _Prepared | None = None
     for b in recompute_fractions:
         for rho in retention_fractions:
-            report = simulate(event, recompute_fraction=b, retention_fraction=rho, retention_score=retention_score)
+            if prepared is None:      # nothing below depends on the budgets
+                prepared = _prepare(event)
+            report = _simulate_prepared(prepared, recompute_fraction=b, retention_fraction=rho,
+                                        retention_score=retention_score)
             table.append({
                 "recompute_fraction": report["recompute_fraction"],
                 "retention_fraction": report["retention_fraction"],

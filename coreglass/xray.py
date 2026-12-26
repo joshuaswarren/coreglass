@@ -186,7 +186,9 @@ from coreglass import (
     looped_moe,
     matmul_rate,
     metal_counters,
+    ncu_counters,
     optimizer_facts,
+    physical_bounds,
     pipeline_stats,
     roofline,
     tco,
@@ -1704,6 +1706,20 @@ def _cuda_profile(d, path):
     if not stall_rows:
         _stall_rows(out, ncu, "primary kernel", src, used_labels)  # summary-only receipts
     return out
+
+
+def _ncu_csv(text, path):
+    src = _src(path)
+    launches = ncu_counters.parse(text)
+    attribution = [_att("gpu", label, value, unit, src, prov=prov, note=note)
+                   for label, value, unit, prov, note in ncu_counters.rows(launches)]
+    if not attribution:
+        return None
+    return {"tool": "nsight-compute", "kind": "ncu-counters", "attribution": attribution,
+            "headroom": [], "flags": [],
+            "meta": {"launches": len(launches)},
+            "evidence": {"limitations": [("Nsight Compute profiles individual launches; "
+                                          "these counters do not measure application time or overlap.")]}}
 
 
 def _cuda_trace(d, path):
@@ -5182,6 +5198,33 @@ def _optimizer_facts(d, path):
             "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
 
 
+def _physical_bounds_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["collectives"]:
+        rows.append(_att("host", f"{item['name']} trace / byte floor", item["trace_over_floor"], "x", src,
+                         prov="modeled", note=item["note"]))
+    for item in r["rooflines"]:
+        rows.append(_att("gpu", f"{item['name']} arithmetic intensity", item["intensity_flops_per_byte"], "FLOP/B", src,
+                         prov="modeled", note=f"{item['regime']}; device ridge {item['ridge_flops_per_byte']:.6g} FLOP/B"))
+    for item in r["swizzles"]:
+        rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
+                         note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
+    for item in r["repeat_jitter"]:
+        note = item["note"]
+        if n := item["host_stall_samples"]:
+            note += (f" Host stall measured in {n} of {len(item['repeats'])} repeats: "
+                     f"{item['host_stall_min_us']:.6g} to {item['host_stall_max_us']:.6g} us.")
+        rows.extend((_att("gpu", f"{item['name']} GPU compute CV", item["gpu_compute_cv_pct"], "%", src,
+                          prov="modeled", note=note),
+                     _att("host", f"{item['name']} wall RPS CV", item["wall_rps_cv_pct"], "%", src,
+                          prov="modeled", note=note)))
+    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5560,6 +5603,8 @@ def _detect_json(d):
         return "looped-moe"
     if schema == optimizer_facts.SCHEMA:
         return "optimizer-facts"
+    if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
+        return "physical-bounds"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
@@ -5647,6 +5692,8 @@ def _parse(path):
     text = path.read_text(errors="replace")
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
+        return found
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):
         nonfinite = []  # Python producers write NaN and Infinity; append returns None, so they read as not captured
@@ -5696,6 +5743,7 @@ def _parse(path):
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
                       "optimizer-facts": _optimizer_facts,
+                      "physical-bounds": _physical_bounds_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,
