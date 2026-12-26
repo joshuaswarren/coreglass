@@ -242,7 +242,10 @@ class SafeguardsTest(unittest.TestCase):
         self.assertEqual(report["channels"]["F"], [])
         self.assertEqual(report["channels"]["Ym"], [])
 
-    def test_a_late_bad_delivery_still_precedes_earlier_receiver_symptoms(self):
+    def test_a_late_bad_delivery_does_not_retroactively_blame_the_protocol(self):
+        """A delivered-but-bad handoff is the sender's fault however late it lands; the
+        receiver's earlier failure stays the primary - protocol missing-context is for
+        edges that never fired at all."""
         report = mas_fault.analyze(doc(
             steps=[
                 {"agent": "coder", "ok": False},
@@ -250,11 +253,11 @@ class SafeguardsTest(unittest.TestCase):
                  "handoff": {"to": "coder", "context": {}}},
             ],
             edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
-        self.assertEqual(report["attribution"], "P")
-        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "step-failed")
         self.assertEqual(report["primary"]["pos"], 0)
         self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
-                         [("step-failed", 0)])
+                         [])
 
     def test_a_later_bad_delivery_does_not_suppress_a_failure_after_a_good_delivery(self):
         report = mas_fault.analyze(doc(
