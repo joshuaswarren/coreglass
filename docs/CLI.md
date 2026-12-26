@@ -803,6 +803,17 @@ arch-aware register-pressure lint of a compiler log (AGX_MESA_DEBUG=shaderdb, IN
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `optimizer-facts`
+
+explain optimizer refusals by kernel, pass and site, and compare compiler captures (Workbook #389)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| `--facts` | file | `-` | read a Coreglass optimizer facts capture |
+| `--baseline` | file | `-` | compare against a capture from the same producer |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Repeat runs and statistics
 
 ### `abab`
