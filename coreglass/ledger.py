@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import tomllib
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -433,12 +434,24 @@ def pct(new, old, name):
 def compare(rows, cfg):
     """Per row: the change of every metric against the previous day and the best earlier day, and regressions.
     A regression must be worse than FLAG_PCT and than twice the larger rep spread of the two days, so a metric
-    that moves between modes from rep to rep does not raise a flag. Contaminated rows are never a baseline."""
+    that moves between modes from rep to rep does not raise a flag. Contaminated rows are never a baseline.
+
+    The eligible baselines are grouped by (chip, stack) and sorted by date once, so a row reads its own earlier
+    days as a prefix of its group instead of re-filtering and re-sorting the whole ledger for every row."""
+    groups, dates = {}, {}
+    for x in rows:
+        key = (x["chip"], x["stack"])  # a row with no target is a KeyError here, exactly as it was per row
+        if x.get("contaminated") or x.get("noisy"):
+            continue
+        groups.setdefault(key, []).append(x)
+    for key, members in groups.items():
+        members.sort(key=lambda x: x["date"])
+        dates[key] = [x["date"] for x in members]
+
     out = []
     for r in rows:
-        earlier = sorted((x for x in rows if (x["chip"], x["stack"]) == (r["chip"], r["stack"])
-                          and x["date"] < r["date"] and not x.get("contaminated") and not x.get("noisy")),
-                         key=lambda x: x["date"])
+        key = (r["chip"], r["stack"])
+        earlier = groups.get(key, ())[:bisect_left(dates.get(key, ()), r["date"])]
         prev = earlier[-1] if earlier else None
         cells, regressions = {}, []
         for name in metric_names(cfg):
