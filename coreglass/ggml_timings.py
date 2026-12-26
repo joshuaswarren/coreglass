@@ -40,6 +40,8 @@ Matmul = namedtuple("Matmul", "type inputs outputs rows matrices batch")
 
 def parse(text):
     """{"reports": [([Op], printed total in us or None)], "devices": [name]}, or None without a report."""
+    if "Vulkan Timings:" not in text and "ggml_vulkan:" not in text:
+        return None
     reports = []
     ops = None  # the open report
     for line in text.splitlines():

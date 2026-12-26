@@ -69,6 +69,8 @@ def _named(label):
 
 def parse(text):
     """The runs of a log, or None when it holds no table row and no trace of decode_steady.py."""
+    if " | " not in text and "trace arm " not in text:
+        return None
     runs, run = [], Run()
     runs.append(run)
     for line in map(str.strip, text.splitlines()):
@@ -82,17 +84,17 @@ def parse(text):
         elif line.startswith(_TABLE) and run.ms:
             run = Run(run.group, run.arm, run.number, run.load, run.die)
             runs.append(run)
-        elif row := _ROW.fullmatch(line):
+        elif " | " in line and (row := _ROW.fullmatch(line)):
             ms = _finite(row[3])
             if ms is not None:
                 run.ms[row[2], row[1]] = ms
             if row[5] == "False":
                 run.other_tokens.append((row[2], row[1]))
-        elif trace := _TRACE.fullmatch(line):
+        elif line.startswith("trace arm ") and (trace := _TRACE.fullmatch(line)):
             dispatches = _finite(trace[2])
             if dispatches is not None:
                 run.trace[trace[1]] = (dispatches, _finite(trace[3]) if trace[3] else None)
-        elif done := _EXIT.fullmatch(line):
+        elif line.startswith("decode exit ") and (done := _EXIT.fullmatch(line)):
             run.exit = int(done[1])
         elif line.startswith('{"round"'):
             try:
