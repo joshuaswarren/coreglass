@@ -301,6 +301,25 @@ class Xctrace(Case):
             "occupancy is held down by Register Pressure (influence 22.0%)",
             "top limiter: Neural Accelerator 95.0%, stalled 25.0 points (the unit has work but waits)"])
 
+    def test_inline_value_ids_survive_untracked_counters_and_redefinition(self):
+        text = XCTRACE.read_text()
+        extra = (
+            '<row><start-time ref="1"/><duration ref="2"/><uint32 ref="30"/>'
+            '<gpu-counter-name ref="31"/><formatted-label ref="13"/>'
+            '<fixed-decimal id="19" fmt="23%">23</fixed-decimal><sentinel/><uint32 ref="17"/>'
+            '<metal-device-name ref="18"/></row>\n'
+            '<row><start-time ref="1"/><duration ref="2"/><uint32 ref="11"/>'
+            '<gpu-counter-name ref="12"/><formatted-label ref="13"/>'
+            '<fixed-decimal ref="19"/><sentinel/><uint32 ref="17"/>'
+            '<metal-device-name ref="18"/></row>\n'
+        )
+        first, last = text.rsplit("</node>", 1)
+        first = first.replace('<fixed-decimal id="20" fmt="0">0</fixed-decimal>', '<fixed-decimal ref="19"/>')
+        _, report = self._assert_matches_reference("counter-value-ids.xml", first + extra + "</node>" + last)
+        nax = report["scopes"][0]["counters"]["neural_accelerator_utilization"]
+        self.assertEqual((nax["samples"], nax["min"], nax["max"]), (3, 23.0, 90.0))
+        self.assertEqual(nax["value"], 51.2)
+
     def test_without_gpu_intervals_idle_time_counts_and_is_flagged(self):
         text = XCTRACE.read_text()
         # keep the ids the counter rows refer to, under a table name the parser does not use
