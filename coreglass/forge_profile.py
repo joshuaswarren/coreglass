@@ -36,9 +36,15 @@ def _finite_tok_s(row, key):
     non-numeric measurement is a corrupt receipt, not a slower run.
     """
     v = row.get(key)
-    if v is not None and (isinstance(v, bool)
-                          or not isinstance(v, (int, float))
-                          or not math.isfinite(v)):
+    try:
+        bad = v is not None and (isinstance(v, bool)
+                                 or not isinstance(v, (int, float))
+                                 or not math.isfinite(v))
+    except OverflowError:
+        # a JSON whole number past the float range overflows isfinite itself
+        # (#328/#333): it is a corrupt measurement, not a slower run
+        bad = True
+    if bad:
         raise ProfileError(
             f"{key}={v!r} is not a finite number (case {row.get('case')!r})")
     return v

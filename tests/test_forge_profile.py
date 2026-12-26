@@ -202,6 +202,10 @@ class Compare(unittest.TestCase):
             ("c11", "fp16", 5): (300, 600, 2.0),
             ("c11", "int8", 0): (200, 220, 1.1),
         })
+        md = forge_profile.render_markdown(report)
+        self.assertIn("| KV format | MTP depth |", md)
+        self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
+        self.assertIn("| c11 | 300.00 | 600.00 | 2.00x | ? | ? | fp16 | 5 |", md)
 
     def test_a_non_finite_rate_in_either_profile_refuses_the_compare(self):
         for side in ("a", "b"):
@@ -210,10 +214,12 @@ class Compare(unittest.TestCase):
             a, b = (data, M5_MAX) if side == "a" else (M2_MAX, data)
             with self.subTest(side=side), self.assertRaises(forge_profile.ProfileError):
                 forge_profile.compare(a, b)
-        md = forge_profile.render_markdown(report)
-        self.assertIn("| KV format | MTP depth |", md)
-        self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
-        self.assertIn("| c11 | 300.00 | 600.00 | 2.00x | ? | ? | fp16 | 5 |", md)
+        for key in ("decode_tok_s", "prefill_tok_s"):
+            with self.subTest(key=key):
+                data = json.loads(json.dumps(M2_MAX))
+                data["decode"][0][key] = 10 ** 400
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile.compare(data, M5_MAX)
 
     def test_decode_different_or_missing_settings_stay_unpaired(self):
         a_row = {"case": "c11", "kv_fmt": "fp16", "mtp": 0, "decode_tok_s": 100}
@@ -224,6 +230,15 @@ class Compare(unittest.TestCase):
                 rates = {(r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
                          for r in report["decode"]}
                 self.assertEqual(rates, {("fp16", 0): (100, None, None), (kv_fmt, mtp): (None, 400, None)})
+
+    def test_a_whole_number_past_the_float_range_is_corrupt_not_a_rate(self):
+        # w71: math.isfinite(10**400) raises OverflowError, which escaped as a
+        # traceback instead of the named refusal.
+        for key in ("decode_tok_s", "prefill_tok_s"):
+            with self.subTest(key=key):
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile._finite_tok_s({"x": 10 ** 400}, key)
+        self.assertIsNone(forge_profile._finite_tok_s({"x": None}, "x"))
 
     def test_thermal_verdicts_pair(self):
         report = forge_profile.compare(M2_MAX, M5_MAX)
