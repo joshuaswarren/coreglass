@@ -161,6 +161,30 @@ class Reports(Files):
         self.assertEqual(list(self.rows(self.read(report(line("ADD", 1, 5)), line("MUL", 1, 5)))),
                          ["ADD", "fixed cost of a dispatch, at most"])
 
+    def test_repeated_descriptor_keeps_each_reports_numbers(self):
+        text = ("Vulkan Timings:\r\n"
+                "    MUL: fused  ADD\t(shape): 2 x 1.1e+2 us = 2.2e+2 us (4.5e-1 GFLOPS/s)\r\n"
+                "Total time: 2.2e+2 us.\r\n"
+                "Vulkan Timings:\r\n"
+                "MUL: fused  ADD\t(shape): 4 x 55 us = 221 us\r\n"
+                "Total time: 222 us.\r\n")
+        name = "MUL: fused ADD (shape)"
+        self.assertEqual(gt.parse(text), {
+            "reports": [([gt.Op(name, 2, 220.0, 0.45)], 220.0), ([gt.Op(name, 4, 221.0, None)], 222.0)],
+            "devices": [],
+        })
+
+    def test_numeric_tail_must_match_the_whole_line(self):
+        text = ("Vulkan Timings:\n"
+                ": 1 x 2 us = 2 us\n"  # missing name
+                "ADD: 0 x 1 us = 0 us\n"
+                "ADD: 1 x bogus us = 2 us\n"
+                "ADD: 1 x 2 us = 2 us (bogus GFLOPS/s)\n"
+                "ADD: 1 x 2 us = 2 us trailing noise\n"
+                "Total time: 2 us\n"  # not a terminator without the period
+                "MUL: 1 x 2 us = 2 us\n")
+        self.assertEqual(gt.parse(text)["reports"], [([gt.Op("MUL", 1, 2.0, None)], None)])
+
     def test_the_rest_of_the_ops_is_one_row(self):
         rep = self.read(report(*(line(f"OP{i:02}", 2, 100 - i) for i in range(20))))
         rest = self.rows(rep)["other ops"]
