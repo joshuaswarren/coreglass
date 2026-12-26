@@ -25,7 +25,7 @@ Two independent checks over a HuggingFace-style model directory:
 Safetensors are parsed directly: an 8-byte little-endian JSON header length,
 a JSON tensor index {name: {dtype, shape, data_offsets}}, then raw data.
 Supported dtypes: F16, BF16, F32, F64. Anything else refuses honestly.
-Rows are streamed (one seek+read per row), so the audit works on multi-GB
+Rows are streamed in multi-MiB blocks, so the audit works on multi-GB
 shards without loading the matrix — no GPU and no large allocation needed.
 """
 
@@ -35,6 +35,8 @@ import hashlib
 import json
 import math
 import struct
+import sys
+from operator import mul
 from pathlib import Path
 
 MANIFEST_SCHEMA = "coreglass/weights-manifest/v1"
@@ -254,6 +256,58 @@ def _row_values(fh, data_start, meta, row_index):
     return struct.unpack(f"<{hidden}{code}", buf)
 
 
+_ROW_BLOCK = 1 << 22  # bytes of tensor payload read per stream step
+
+
+def _bf16_view(raw, hidden):
+    """float32 view of one bf16 row (bf16 is the top half of fp32)."""
+    fbuf = bytearray(hidden * 4)
+    fbuf[2::4] = raw[0::2]
+    fbuf[3::4] = raw[1::2]
+    return memoryview(fbuf).cast("f")
+
+
+def _row_stream(fh, data_start, meta):
+    """Yield every row of a 2-D tensor as a sequence of floats.
+
+    Reads the tensor region in ``_ROW_BLOCK`` chunks instead of one
+    seek+read per row. On little-endian hosts F32/F64 rows are zero-copy
+    memoryview slices of the block (and bf16 rows a zero-copy view of the
+    byte-expanded row); other dtypes fall back to per-row struct.unpack.
+    """
+    dtype = meta["dtype"]
+    spec = _DTYPES.get(dtype)
+    if spec is None:
+        raise AuditError(f"unsupported safetensors dtype {dtype!r}")
+    code, size = spec
+    vocab, hidden = meta["shape"]
+    row_bytes = hidden * size
+    if row_bytes == 0:
+        for _ in range(vocab):
+            yield ()
+        return
+    begin = data_start + meta["offsets"][0]
+    native = sys.byteorder == "little" and dtype in ("F32", "F64")
+    bf16 = dtype == "BF16" and sys.byteorder == "little"
+    per = max(1, _ROW_BLOCK // row_bytes)
+    fmt = f"<{hidden}{code}"
+    for base in range(0, vocab, per):
+        n = min(per, vocab - base)
+        fh.seek(begin + base * row_bytes)
+        buf = fh.read(n * row_bytes)
+        if len(buf) != n * row_bytes:
+            raise AuditError(
+                f"short read at row {base + len(buf) // row_bytes}")
+        if native:
+            flat = memoryview(buf).cast(code)
+            for i in range(n):
+                yield flat[i * hidden:(i + 1) * hidden]
+        else:
+            for i in range(n):
+                raw = buf[i * row_bytes:(i + 1) * row_bytes]
+                yield _bf16_view(raw, hidden) if bf16 else struct.unpack(fmt, raw)
+
+
 def _find_tensors(root):
     """Locate W_E / W_U tensors across a directory's safetensors shards."""
     root = Path(root)
@@ -283,27 +337,28 @@ def _row_stats(path, name, meta, data_start):
     spec = _DTYPES[meta["dtype"]]
     if spec is None:
         raise AuditError(f"{name}: unsupported dtype {meta['dtype']}")
-    vocab = meta["shape"][0]
-    norms = []
+    zeros = (0.0,) * meta["shape"][1]
     with open(path, "rb") as fh:
-        for i in range(vocab):
-            row = _row_values(fh, data_start, meta, i)
-            norms.append(math.sqrt(sum(v * v for v in row)))
-    return norms
+        return [math.dist(row, zeros)
+                for row in _row_stream(fh, data_start, meta)]
 
 
-def _row_cosines(a, b):
-    """cos(a_i, b_i) for equal-shaped row tensors (paths, names, metas, starts)."""
+def _row_cosines(a, b, norms_a=None, norms_b=None):
+    """cos(a_i, b_i) for equal-shaped row tensors (paths, names, metas, starts).
+
+    ``norms_a``/``norms_b`` are the matching ``_row_stats`` results when the
+    caller already computed them; otherwise each row's norm is computed here.
+    """
     (pa, na, ma, sa), (pb, nb, mb, sb) = a, b
-    vocab, hidden = ma["shape"]
+    zeros = (0.0,) * ma["shape"][1]
     out = []
     with open(pa, "rb") as fa, open(pb, "rb") as fb:
-        for i in range(vocab):
-            ra = _row_values(fa, sa, ma, i)
-            rb = _row_values(fb, sb, mb, i)
-            dot = sum(x * y for x, y in zip(ra, rb))
-            na_ = math.sqrt(sum(x * x for x in ra))
-            nb_ = math.sqrt(sum(y * y for y in rb))
+        rows_a = _row_stream(fa, sa, ma)
+        rows_b = _row_stream(fb, sb, mb)
+        for i, (ra, rb) in enumerate(zip(rows_a, rows_b)):
+            dot = sum(map(mul, tuple(ra), tuple(rb)))
+            na_ = norms_a[i] if norms_a is not None else math.dist(ra, zeros)
+            nb_ = norms_b[i] if norms_b is not None else math.dist(rb, zeros)
             out.append(dot / (na_ * nb_) if na_ > 0 and nb_ > 0 else None)
     return out
 
@@ -357,13 +412,15 @@ def boundary_audit(root, z_min=6.0, cos_abs=0.5, cos_z=6.0):
         entry.update({"row_norm_median": med, "row_norm_mad": mad,
                       "norm_outliers": rows})
         out[label] = entry
-        matrices[label] = (path, name, meta, data_start)
+        matrices[label] = (path, name, meta, data_start, norms)
         for r in rows:
             out["flagged"].append({"matrix": label, "kind": "row-norm", **r})
     if embed and unembed:
         (pa, na, ma, sa), (pb, nb, mb, sb) = embed, unembed
         if ma["shape"] == mb["shape"]:
-            cosines = _row_cosines((pa, na, ma, sa), (pb, nb, mb, sb))
+            cosines = _row_cosines((pa, na, ma, sa), (pb, nb, mb, sb),
+                                   matrices["embedding"][4],
+                                   matrices["unembedding"][4])
             vals = [c for c in cosines if c is not None]
             med, mad, rows = _robust_outliers(cosines, cos_z)
             out["sibling_cosine"] = {"median": med, "mad": mad,
