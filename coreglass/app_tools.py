@@ -25,7 +25,7 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "physical-bounds", "rank-timeline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "rank-timeline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
@@ -115,6 +115,7 @@ RECEIPTS = {
                        "the manifest that coreglass guard quant-manifest checks, with \"schema\": \"coreglass/quant-manifest/v1\""),
     "ring-timeline": ("ANE ring timeline", "omarchy-ane ane_timeline"),
     "roofline": ("Roofline", "coreglass roofline --json"),
+    "split-crossover": ("Split crossover", "coreglass split-crossover --json"),
     "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
     "sandwich-norm-bench": ("Sandwich RMSNorm A/B", "omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out"),
     "shader-profile": ("Metal shader profile", "metal-xray shader"),
