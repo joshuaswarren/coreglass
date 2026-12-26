@@ -237,6 +237,46 @@ or mark captures with `space` and press `c`.
 writes `bundles/local/lab.json` by default (`-o -` for stdout). `coreglass build` then merges it with the reference.
 [docs/DESIGN.md](docs/DESIGN.md) lists the receipt formats.
 
+## Profile a kernel against compute, DRAM, and occupancy limits
+
+```sh
+coreglass kernel-roofline dispatches.json --emit kernel-report.json
+coreglass xray kernel-report.json
+```
+
+Use one `coreglass/kernel-roofline/v1` capture per device, backend (`cuda`, `vulkan`, or `metal`), and
+compute precision/pipeline. `calibration` supplies sustained `peak_gflops` and off-chip `dram_gbps`, with
+`prov` and `source` for the calibration. Report `work_flops` for the exact timed workload (count an FMA as
+two FLOPs if the compute calibration does). Give each dispatch a unique `name` and a `workload` ID. If
+`baseline` names a dispatch, speedup is reported only for candidates with matching workload IDs and FLOPs.
+
+- **CUDA:** set `ncu_csv` to a single-launch `ncu --page details --csv` export next to the capture, with the
+  launch duration, both DRAM byte directions (or the total), and the available occupancy and stall metrics.
+  Warp stall ratios remain **warp cycles per issue-active cycle**; they are not a fraction of launch time.
+- **Vulkan:** normalize GPU timestamp query time and vendor performance counters for the same dispatch or
+  isolated replay to `gpu_us`, `dram_bytes`, and the available occupancy/issue fields. Counter names from
+  `VK_KHR_performance_query` are vendor-specific; a timestamp-only Vulkan trace or pipeline executable
+  statistics do not furnish achieved occupancy or DRAM traffic.
+- **Metal:** normalize an isolated dispatch in the same way. `isolated_metal_json` also accepts a gpudebug
+  capture whose timing and counters cover only that one kernel workload. It preserves the sampled-core
+  scope, occupancy manager target, register pressure influence, temp/uniform registers and hardware
+  limiter-minus-utilization points. A frame with other GPU work is not a kernel capture. gpudebug exports
+  without dispatch DRAM bytes cannot place a point on the combined roof; use normalized input with traffic
+  from the same measured scope for a complete point.
+
+See [the normalized Vulkan example](tests/fixtures/receipts/kernel-roofline.json) for the receipt shape.
+Give residency limits a common unit within a dispatch (blocks/SM, workgroups/CU or threadgroups/core, for
+example) and give a set of stall counters one common denominator. A low **reported** register limit names
+a tuning opportunity, not a throughput prediction; ties and other recorded limits remain visible.
+The compute/DRAM floor uses work and off-chip traffic against the calibrated peaks. Compare the floor with
+measured GPU duration without scaling either by occupancy. Missing traffic leaves the combined roof
+unmeasured; explicitly measured zero traffic is valid.
+
+The [public RTX 5070 GEMM captures](tests/fixtures/ncu-rtx5070-NOTICE.txt) illustrate why: the register-blocked
+kernel ran **3.23× as fast by profiled GPU duration** with about **45% fewer DRAM bytes**, despite achieved
+occupancy falling from 66.61% to 62.70%. Those are launch observations, not model-serving speedup or causal
+attribution.
+
 ## X-ray receipts
 
 `coreglass xray <receipt> [<receipt> ...]` is the fleet's one-stop profiler summary. Point it at the JSON/text
@@ -1490,6 +1530,25 @@ dropped context — a `d_e^miss` of `--miss F` or more, 0.15 by default), an und
 `X` (agent and protocol do not fit), a step's or the final's own failure means `A` (the agent), and a failure or judge
 flag that no channel explains ends in `U` (abstain). Exit `1` on findings, `2` on input that cannot be read.
 
+## Is a slow collective rank stagger, the link, or something else?
+
+`coreglass rank-timeline trace.json` reads a multi-GPU per-rank trace (`coreglass/rank-trace/v1`: `link_bytes_per_s`
+plus per-rank ordered `compute`/`collective`/`host_stall`/`idle` spans) and decomposes every shared collective's
+window into the rank-arrival stagger, the ring all-reduce byte floor, and what neither explains — launch latency,
+protocol cost, and stalls folded into the collective spans.
+
+```
+$ coreglass rank-timeline trace.json --svg timeline.svg
+Rank timeline: synthetic 4-rank all-reduce — 1 finding(s)
+rank 0: compute 200 us, collective 2700 us, host stall 0 us, idle 0 us over [0, 2900] us
+rank 1: compute 290 us, collective 200 us, host stall 2410 us, idle 0 us over [0, 2900] us
+allreduce.1 (4 ranks): window 2755 us = stagger 2405 + wire floor 100 + unattributed 250 us [stagger-dominated]. ...
+  Last arrival: rank 1 at 2500 us (spread 2405 us)
+```
+
+The dominant piece names the status — `stagger-dominated`, `wire-dominated`, `unattributed`, or `below-bound` (the
+traced window beats the byte floor) — and the last arrival names the straggler. `--svg` draws one row per rank with
+each collective's arrival spread banded across all rows. Exit `1` on findings, `2` on input that cannot be read.
 ## Why did the optimizer refuse a transformation?
 
 Capture the decision at the compiler pass, then inspect or compare the captures offline:

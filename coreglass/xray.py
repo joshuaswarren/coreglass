@@ -182,6 +182,7 @@ from coreglass import (
     ggml_timings,
     guards,
     kernel_counters,
+    kernel_roofline,
     locate_error,
     looped_moe,
     matmul_rate,
@@ -191,6 +192,7 @@ from coreglass import (
     optimizer_facts,
     physical_bounds,
     pipeline_stats,
+    rank_timeline,
     roofline,
     tco,
     token_ab,
@@ -1738,6 +1740,24 @@ def _ncu_source_csv(text, path):
                 "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
                 "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",
             ]}}
+
+
+def _kernel_roofline_report(d, path):
+    report = kernel_roofline.analyze(d)
+    src = _src(path)
+    prov = report["capture"]["prov"]
+    calibration_prov = report["capture"]["calibration"]["prov"]
+    roof_prov = "demo" if "demo" in (prov, calibration_prov) else "replay" if prov == "replay" else "modeled"
+    rows, roofs = [], []
+    for row in report["dispatches"]:
+        name = row["name"]
+        rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
+        if row["roof_gflops"]:
+            roofs.append(_head(f"{name} · {row['ideal_roof']} roof", row["achieved_gflops"], row["roof_gflops"],
+                               "GFLOP/s", src, prov=roof_prov,
+                               note="Compute and off-chip traffic only, not an occupancy scaling estimate"))
+    return {"tool": "coreglass", "kind": "kernel-roofline", "attribution": rows, "headroom": roofs,
+            "flags": [line.strip() for line in kernel_roofline.describe(report).splitlines()]}
 
 
 def _cuda_trace(d, path):
@@ -5248,6 +5268,29 @@ def _physical_bounds_report(d, path):
             "flags": r["findings"]}
 
 
+def _rank_timeline_report(d, path):
+    # The emitted report retains the trace. Recompute rather than trust saved splits or findings.
+    r = rank_timeline.analyze({**d, "schema": rank_timeline.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["collectives"]:
+        note = f"{item['status']}; {len(item['members'])} ranks"
+        if item["straggler_rank"] is not None:
+            note += f", last in rank {item['straggler_rank']}"
+        if item["byte_floor_us"] <= 0:
+            note += "; no positive modeled byte floor"
+        rows.append(_att("host", f"{item['name']} arrival spread", item["arrival_spread_us"], "us", src,
+                         prov="measured", note=note))
+        if item["byte_floor_us"] <= 0:
+            continue  # A one-member ring has no inter-rank traffic; the ratio is undefined.
+        rows.append(_att("host", f"{item['name']} window / byte floor",
+                         item["window_us"] / item["byte_floor_us"], "x", src, prov="modeled",
+                         note=f"{item['stagger_us']:.6g} us stagger + {item['unattributed_us']:.6g} us "
+                              f"unattributed"))
+    return {"tool": "coreglass", "kind": "rank-timeline", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5628,12 +5671,16 @@ def _detect_json(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
+        return "rank-timeline"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
         return "model-roofline"
     if schema == locate_error.SCHEMA:
         return "locate-error"
+    if schema in (kernel_roofline.SCHEMA, kernel_roofline.REPORT_SCHEMA):
+        return "kernel-roofline"
     if schema == gate.SCHEMA:
         return "gate-report"
     if schema in (attunekv.SCHEMA, attunekv.EVENT_SCHEMA):
@@ -5769,9 +5816,11 @@ def _parse(path):
                       "looped-moe": _looped_moe,
                       "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
+                      "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,
+                      "kernel-roofline": _kernel_roofline_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]
                 rec = fn(d, path)

@@ -1,0 +1,16 @@
+{
+  "schema": "coreglass/kernel-roofline/v1",
+  "backend": "vulkan", "device": "Demo GPU", "precision": "fp32", "prov": "demo",
+  "calibration": {"peak_gflops": 6000, "dram_gbps": 600, "prov": "demo", "source": "Example only"},
+  "baseline": "untiled",
+  "dispatches": [
+    {"name": "untiled", "workload": "same matmul", "source": "Demo Vulkan dispatch counters",
+     "work_flops": 24000000, "gpu_us": 20, "dram_bytes": 4000000, "occupancy_pct": 30,
+     "occupancy_ceiling_pct": 50, "registers_per_thread": 96,
+     "residency": {"unit": "workgroups/CU", "limits": {"registers": 2, "shared memory": 4, "slots": 8}},
+     "stalls": {"unit": "% sampled issue cycles", "values": {"memory dependency": 40, "barrier": 5}}},
+    {"name": "blocked", "workload": "same matmul", "source": "Demo Vulkan dispatch counters",
+     "work_flops": 24000000, "gpu_us": 8, "dram_bytes": 1000000, "occupancy_pct": 25,
+     "registers_per_thread": 104, "shared_bank_conflicts": 250}
+  ]
+}

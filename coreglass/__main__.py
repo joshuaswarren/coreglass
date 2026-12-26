@@ -11,8 +11,8 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import optimizer_facts, physical_bounds
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import optimizer_facts, physical_bounds, rank_timeline
 
 
 def build(args):
@@ -81,6 +81,20 @@ def _repeat_cmd(args, parser, tool):
         out = json.dumps(report, indent=1, allow_nan=False)
     except (OSError, ValueError, OverflowError) as exc:
         parser.error(str(exc))
+    if args.emit:
+        Path(args.emit).write_text(out + "\n", encoding="utf-8")
+    print(out if args.json else repeatability.text(report))
+    raise SystemExit(0 if report.get("ok", True) else 1)
+
+
+def _abab_stop_cmd(args, parser):
+    """Print the abab-stop verdict; exit 1 when the benchmark has not decided."""
+    try:
+        report = repeatability.abab_stop(json.loads(Path(args.path).read_text(encoding="utf-8")),
+                                         max_pairs=args.max_pairs)
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(f"abab-stop: {exc}")
+    out = json.dumps(report, indent=1, allow_nan=False)
     if args.emit:
         Path(args.emit).write_text(out + "\n", encoding="utf-8")
     print(out if args.json else repeatability.text(report))
@@ -668,6 +682,15 @@ def _jitter_report(args, parser):
                               regex=args.output_regex, timeout=args.timeout)
 
 
+def _kernel_roofline_parser(sub):
+    kr = sub.add_parser("kernel-roofline", help="profile GPU dispatches against calibrated compute and DRAM roofs, "
+                                               "with occupancy, register residency and stalls")
+    kr.add_argument("path", type=Path, metavar="CAPTURE.json", help="a coreglass/kernel-roofline/v1 capture")
+    kr.add_argument("--json", action="store_true", help="print the JSON report")
+    kr.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    kr.set_defaults(fn=lambda a: _emit_report(a, kr, lambda: kernel_roofline.inspect(a.path), kernel_roofline.describe))
+
+
 def _physical_bounds_parser(sub):
     pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
                                               "and GPU vs wall-clock repeat jitter; exit 1 on findings")
@@ -675,6 +698,36 @@ def _physical_bounds_parser(sub):
     pb.add_argument("--json", action="store_true", help="print the JSON report")
     pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
     pb.set_defaults(fn=lambda a: _emit_report(a, pb, lambda: physical_bounds.inspect(a.path), physical_bounds.describe))
+
+
+def _rank_timeline_cmd(args, parser):
+    """`rank-timeline`: the JSON report contract of _emit_report, plus a --svg timeline export."""
+    for field, opt in (("--emit", args.emit), ("--svg", args.svg)):
+        if opt and (opt.is_dir() or not opt.parent.is_dir()):
+            parser.error(f"{field}: {opt} is not a file path that can be written")
+    try:
+        report = rank_timeline.inspect(args.path)
+        out = json.dumps(report, indent=1, allow_nan=False)
+        image = rank_timeline.render_svg(report)
+    except (OSError, ValueError, OverflowError, RecursionError, airgap.AirGapBlocked) as exc:
+        parser.error(str(exc))
+    if args.emit:
+        args.emit.write_text(out + "\n", encoding="utf-8")
+    if args.svg:
+        args.svg.write_text(image + "\n", encoding="utf-8")
+    print(out if args.json else rank_timeline.describe(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+def _rank_timeline_parser(sub):
+    rt = sub.add_parser("rank-timeline", help="per-rank compute/collective/host-stall timeline of a multi-GPU trace: "
+                                              "rank-stagger vs byte-floor decomposition, JSON and SVG export; "
+                                              "exit 1 on findings")
+    rt.add_argument("path", type=Path, metavar="TRACE.json", help="a coreglass/rank-trace/v1 per-rank trace")
+    rt.add_argument("--json", action="store_true", help="print the JSON report")
+    rt.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    rt.add_argument("--svg", type=Path, metavar="TIMELINE.svg", help="write the per-rank timeline as SVG")
+    rt.set_defaults(fn=lambda a: _rank_timeline_cmd(a, rt))
 
 
 def _looped_moe_parser(sub):
@@ -1769,6 +1822,18 @@ def build_parser():
                     help="limit per run (default 600)")
     ba.add_argument("--samples", metavar="SAMPLES.json",
                     help="summarize recorded ABAB pairs instead of running commands")
+    asp = sub.add_parser("abab-stop", help="did this ABAB series already decide at the fewest pairs? "
+                                           "Per-load verdicts (as abab) and the prospective pair count for "
+                                           "0.8 power; stop only when every load is b-better inside its "
+                                           "budget; exit 1 when the benchmark must keep running or cannot "
+                                           "decide (RSI-1: most of a benchmark's cost is runs no gate needs)")
+    asp.add_argument("path", type=Path, metavar="SAMPLES.json",
+                     help='recorded pairs, {"better": "higher"|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}')
+    asp.add_argument("--max-pairs", type=_positive_int, default=16, metavar="N",
+                     help="largest pair count the power check may call for (default 16, minimum 5)")
+    asp.add_argument("--emit", metavar="RECEIPT.json", help="also write the JSON receipt")
+    asp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    asp.set_defaults(fn=lambda a: _abab_stop_cmd(a, asp))
     ba.add_argument("--selftest", action="store_true",
                     help="planted-error selftest (Workbook #355): write regressions into an honest seeded run and "
                          "check that abab and race-audit still catch each one; exit 1 on a miss")
@@ -1860,7 +1925,9 @@ def build_parser():
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
+    _kernel_roofline_parser(sub)
     _physical_bounds_parser(sub)
+    _rank_timeline_parser(sub)
     _looped_moe_parser(sub)
     _optimizer_facts_parser(sub)
     _budget_parser(sub)
