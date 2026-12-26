@@ -34,7 +34,7 @@ GROUPS = {
                             "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model", "spec-tau"),
     "Kernels": ("verify-ptx", "locate-error", "gate", "kernel-roofline", "dead-scan", "metal-nax", "ane-binary-point", "msl-lint",
                 "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure", "optimizer-facts"),
-    "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
+    "Repeat runs and statistics": ("abab", "abab-stop", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
     "System": ("cgroup", "comm-trace", "check-specs", "causal-verify"),
     "Guards": tuple(f"guard {name}" for name in (

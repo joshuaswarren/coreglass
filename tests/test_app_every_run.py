@@ -203,6 +203,8 @@ RUNS = (
     ("abab", {"--samples": "loads.json", "--json": True}, 0),
     ("abab", {"--negative-control": True}, 0),
     ("abab", {"--selftest": True}, 0),
+    ("abab-stop", {"path": "loads.json", "--json": True, "--max-pairs": "8", **EMIT}, 0),
+    ("abab-stop", {"path": "spc.json"}, 2),
     ("spc", {"path": "spc.json", "--baseline": "8", **EMIT}, 1),
     ("spc", {"--negative-control": True}, 0),
     ("race-audit", {"paths": ["loads.json"], "--threshold": "0.5", "--flip-budget": "0.25", **EMIT}, 0),
