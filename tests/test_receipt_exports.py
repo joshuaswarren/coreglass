@@ -32,7 +32,7 @@ from test_model_stats import make_gguf
 from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
 
 from coreglass import __main__ as cli
-from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, requant_audit
+from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, physical_bounds, requant_audit
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
@@ -60,6 +60,11 @@ FILES = {
                             "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
     "physical-gap.json": PHYSICAL,
     "physical-jitter.json": {key: PHYSICAL[key] for key in ("schema", "repeat_jitter")},
+    "mem.json": {"schema": mc.SCHEMA, "peak_bytes_per_s": 800_000_000_000, "cache": "L2",
+                 "rows": [{"name": "fit", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 100_000,
+                           "working_bytes": 1_000_000},
+                          {"name": "spill", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 950_000,
+                           "working_bytes": 64_000_000}]},
     "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
@@ -111,6 +116,7 @@ RUNS = (
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
+    ("mem-cliff", {"path": "mem.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),

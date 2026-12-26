@@ -185,6 +185,7 @@ from coreglass import (
     locate_error,
     looped_moe,
     matmul_rate,
+    mem_cliff,
     metal_counters,
     ncu_counters,
     physical_bounds,
@@ -5215,6 +5216,22 @@ def _physical_bounds_report(d, path):
             "flags": r["findings"]}
 
 
+def _mem_cliff_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = mem_cliff.analyze({**d, "schema": mem_cliff.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["rows"]:
+        note = f"{item['status']}; {r['cache']} hit {item['hit_rate']:.2%} ({item['hit_rate_prov']}). {item['note']}"
+        rows.append(_att("gpu", f"{item['name']} DRAM saturation", item["saturation"], "x", src,
+                         prov="modeled", note=note))
+    if r["cache_capacity_est_bytes"] is not None:
+        rows.append(_att("gpu", "effective cache capacity", r["cache_capacity_est_bytes"], "B", src,
+                         prov="modeled", note="largest swept working set that still hit"))
+    return {"tool": "coreglass", "kind": "mem-cliff", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5593,6 +5610,8 @@ def _detect_json(d):
         return "looped-moe"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema in (mem_cliff.SCHEMA, mem_cliff.REPORT_SCHEMA):
+        return "mem-cliff"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
@@ -5731,6 +5750,7 @@ def _parse(path):
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
                       "physical-bounds": _physical_bounds_report,
+                      "mem-cliff": _mem_cliff_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
                       "locate-error": _locate_report,

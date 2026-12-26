@@ -539,6 +539,30 @@ Exit codes are 0 for no findings, 1 for a trace, padding, or wall-only jitter fi
 invalid profile.
 `--json` prints the modeled report. Both the input and emitted JSON can be opened with `coreglass xray`.
 
+## Memory saturation and cache cliffs (`coreglass mem-cliff`)
+
+`coreglass mem-cliff PROFILE.json --emit report.json` checks a normalized `coreglass/mem-trace/v1`
+profile offline: a device `peak_bytes_per_s` DRAM roof, a `cache` label (`L2`, `SLC`, ...), and one row per
+profiled kernel. Each row gives `duration_us`, the `demand_bytes` the kernel asked the cache hierarchy for
+(the L2/SLC demand-side traffic a Metal, CUDA, or Vulkan profiler reports), and the `dram_bytes` that actually
+reached DRAM for the same window. A measured `hit_rate` (0..1) may be given instead of the estimate. See the
+[synthetic profile](../tests/fixtures/receipts/mem-trace.json) for a complete example.
+
+- **Saturation:** `achieved_bytes_per_s = dram_bytes / duration` against the peak roof. At **85% or above**
+  the row is `saturated` — the bound is bandwidth, and only less DRAM traffic helps. Above the roof the row is
+  `above-roof`, which names a counter-scope or calibration problem, not a speedup.
+- **Hit rate:** `1 - dram_bytes / demand_bytes` is the share the cache served; DRAM traffic above demand
+  (write allocate, dirty evictions, another engine in the window) floors the estimate at zero. A row the cache
+  rescues (`hit_rate` ≥ 0.5) below the roof is `cache-rescued`; a row under the roof the cache does not serve is
+  `memory-light` — its bound is elsewhere.
+- **The cliff:** rows carrying `working_bytes` are swept in size order. The first footprint whose hit rate
+  collapses (a ≥ 0.25 absolute fall, or below 0.2 after a footprint that held ≥ 0.5) is `cache_cliff_at`, and the
+  largest footprint that still hit is the effective cache capacity estimate — the tile size an RSI lane works
+  against. A sweep that never hit has no cliff: the working set never fit.
+
+Statuses and the cliff are findings; exit codes are 0 for no findings, 1 on a finding, and 2 for an unreadable
+or invalid profile. Both the input and emitted JSON open with `coreglass xray`.
+
 ## Eval receipts (`coreglass eval`)
 
 `coreglass eval` (`coreglass/eval.py`) scores roofline distance and stream quality for dynamic swarm scaling

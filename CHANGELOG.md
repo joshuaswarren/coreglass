@@ -4,6 +4,13 @@
 
 ### Added
 
+- `mem-cliff` estimates each profiled kernel's DRAM saturation against the
+  peak roof and its L2/SLC hit rate from demand-side vs DRAM-side traffic,
+  and sweeps the rows' working-set sizes for the footprint where the hit
+  rate collapses — the cache cliff, plus the effective cache capacity the
+  last hitting footprint names. Statuses (`above-roof`, `saturated`,
+  `cache-rescued`, `memory-light`) say which wall each kernel ran into;
+  `--emit` feeds `coreglass xray` as the `mem-cliff` kind.
 - `mas-fault` attributes a multi-agent run's failure to a fault layer
   (Workbook #378). It scores the five evidence channels of a trace against
   the task's own contract — `Y` the final answer, `Y^m` each step's output,

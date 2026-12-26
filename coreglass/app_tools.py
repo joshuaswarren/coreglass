@@ -25,7 +25,7 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "physical-bounds", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+    "Receipts and counters": ("xray", "roofline", "physical-bounds", "mem-cliff", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
@@ -93,6 +93,7 @@ RECEIPTS = {
     "llmprobe": ("LLM probe", "cuda-xray llmprobe --out"),
     "locate-error": ("Error location", "coreglass locate-error --json"),
     "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
+    "mem-cliff": ("Memory saturation and cache cliff", "coreglass mem-cliff --emit"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
     "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),

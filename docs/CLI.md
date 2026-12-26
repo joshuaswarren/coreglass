@@ -236,6 +236,16 @@ check collective trace attribution, device roofline, TP swizzle padding, and GPU
 | `--json` | flag | - | print the JSON report |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
+### `mem-cliff`
+
+per-kernel DRAM saturation vs the peak roof, estimated L2/SLC hit rates, and the working-set cliff; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/mem-trace/v1 profile |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `agx-stats`
 
 registers, scratch and spills of every AGX shader in a compiler log (AGX_MESA_DEBUG=shaderdb), no GPU needed (Workbook #321); exit 1 on findings

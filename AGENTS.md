@@ -60,6 +60,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Does a compressed model's mean score hide a loss on hard reasoning? | `coreglass hard-strata scores.json` (`--floor F`; exit 1 on findings) |
 | Is a memory system worth its tokens, and do the questions need the memory at all? | `coreglass memory-pareto eval.json` (`--candidate SYSTEM`, `--max-leaks N`; exit 1 on findings) |
 | Was a multi-agent run's failure the agent's, the protocol's, or their fit's? | `coreglass mas-fault trace.json` (`--miss F`; exit 1 on findings) |
+| Is a kernel bandwidth-bound or cache-rescued, and where does the working set fall off the L2/SLC? | `coreglass mem-cliff profile.json` (exit 1 on findings) |
 | Did an export drop the MTP head? (headers only) | `coreglass mtp-audit <model-dir or file.gguf> --parent <original>` (exit 1 on findings) |
 | Is the MTP head of a local GGUF the published one? (Range requests, 1 s) | `coreglass mtp-audit file.gguf --url <https address of the .gguf>` (`--expect HEX` pins a fingerprint; exit 1 on findings, 2 when the server is too slow) |
 | Does a llama-server command draft with the MTP head, and from the GPU? | `coreglass mtp-audit file.gguf --server-cmd 'llama-server ...'` (not run; flags a missing `--spec-type draft-mtp` and `--cpu-moe`/`--n-cpu-moe`/`--n-cpu-ffn` over the head block) |
