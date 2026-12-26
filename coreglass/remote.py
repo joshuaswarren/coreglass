@@ -702,6 +702,17 @@ def _mean(xs):
     return round(sum(xs) / len(xs), 3) if xs else None
 
 
+def _phases_at(capture):
+    """`phases()` and the fingerprint key the result was computed under."""
+    manifest = Path(capture).with_suffix(".run.json")
+    key = (str(capture), *_stat_sig(capture, manifest))
+    if (hit := _memo_get(_PHASES_MEMO, key)) is not None:
+        return key, hit
+    out = _phases(capture, manifest)
+    _memo_put(_PHASES_MEMO, key, out)
+    return key, out
+
+
 def phases(capture):
     """Per-phase means of a capture: the idle baseline, then each step of its .run.json (or each mark span),
     plus each step's workload result with derived energy, bandwidth, and host cost per token.
@@ -710,22 +721,19 @@ def phases(capture):
 
     The result is memoized on the capture's and manifest's stat fingerprints: callers get a shared
     read-only object; an appended-to capture re-computes."""
-    manifest = Path(capture).with_suffix(".run.json")
-    key = (str(capture), *_stat_sig(capture, manifest))
-    if (hit := _memo_get(_PHASES_MEMO, key)) is not None:
-        return hit
-    out = _phases(capture, manifest)
-    _memo_put(_PHASES_MEMO, key, out)
-    return out
+    return _phases_at(capture)[1]
 
 
 def phases_many(captures):
     """`phases()` of several captures, one per worker; the parent memo is seeded so the next
     `phases()` on any of them (a compare looking twice, a dashboard poll) is free."""
-    out = map_pool(phases, captures)
-    for cap, res in zip(captures, out):
-        manifest = Path(cap).with_suffix(".run.json")
-        _memo_put(_PHASES_MEMO, (str(cap), *_stat_sig(cap, manifest)), res)
+    # Each worker returns the fingerprint it computed under, so the seed
+    # keys the version actually read — a manifest replaced while the map
+    # ran is never seeded stale under its newer signature.
+    out = []
+    for key, res in map_pool(_phases_at, captures):
+        _memo_put(_PHASES_MEMO, key, res)
+        out.append(res)
     return out
 
 
