@@ -187,6 +187,7 @@ from coreglass import (
     matmul_rate,
     metal_counters,
     ncu_counters,
+    optimizer_facts,
     physical_bounds,
     pipeline_stats,
     rank_timeline,
@@ -5189,6 +5190,15 @@ def _looped_moe(d, path):
             "attribution": attribution, "headroom": [], "flags": flags}
 
 
+def _optimizer_facts(d, path):
+    report = optimizer_facts.analyze(d)
+    label = f"{report['producer']} optimizer refusals"
+    rows = [_att("host", label, len(report["refusals"]), "refusals", _src(path), prov=report["prov"])]
+    return {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+            "attribution": rows, "headroom": [],
+            "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+
+
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
@@ -5611,6 +5621,8 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
+    if schema == optimizer_facts.SCHEMA:
+        return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
     if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
@@ -5752,6 +5764,7 @@ def _parse(path):
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
+                      "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
                       "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,

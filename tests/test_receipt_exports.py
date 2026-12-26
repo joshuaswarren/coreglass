@@ -23,6 +23,7 @@ import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
 import test_metal_nax as tmn
 import test_mtp_audit as tma
+import test_optimizer_facts as tof
 import test_prefix_cache_probe as tpc
 import test_race_timing_tools as trt
 import test_repeatability as tre
@@ -90,6 +91,8 @@ FILES = {
                             "prompt_tokens": 512},
     "race.json": RACE,
     "mas.json": RECEIPTS["mas-fault"],
+    "facts.json": tof.CAPTURE,
+    "before-facts.json": tof.EMPTY,
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
     "forge.json": tfp.M2_MAX,
@@ -124,6 +127,8 @@ RUNS = (
     ("rank-timeline", {"path": "rank-gap.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
+    ("optimizer-facts", {"--facts": "facts.json"}, 0),
+    ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json"}, 0),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.

@@ -38,6 +38,7 @@ import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
 import test_metal_nax as tmn
 import test_mtp_audit_remote as tmr
+import test_optimizer_facts as tof
 import test_prefix_cache_probe as tpc
 import test_race_timing_tools as trt
 import test_tco_diff as ttd
@@ -105,6 +106,7 @@ def files(folder):
                                      "decode_s_per_token": 0.006, "loop_count": 4,
                                      "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
                        "prompt_tokens": 512},
+        "facts.json": tof.CAPTURE, "before-facts.json": tof.EMPTY,
         "kernel.json": WINS, "decode.json": trt.series(45.0, -1.0, 0.05), "digests.json": DIGESTS,
         "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
         "spc.json": {"metric": "ms", "values": [10.0, 10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.05, 9.95, 14.0]},
@@ -214,6 +216,7 @@ RUNS = (
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
     # looped-moe
     ("looped-moe", {"path": "loops.json", **EMIT}, 0),
+    ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json", **EMIT}, 0),
     ("bench-receipt", {"path": "bench.json", "--json": True}, 0),
     ("budget-cdf", {"path": "budget.json", "--budget": ["100"], **EMIT}, 1),
     ("mas-fault", {"path": "mas.json", "--miss": "0.2", **EMIT}, 1),
