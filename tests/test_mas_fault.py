@@ -259,6 +259,70 @@ class SafeguardsTest(unittest.TestCase):
         self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
                          [])
 
+    def test_the_onset_walk_stops_at_a_good_delivery_and_restarts_after_it(self):
+        """[bad, good, bad] with the failure after the second bad: the fault dates
+        to the second bad handoff - the first delivery of the still-unresolved
+        streak - never to the first-ever bad handoff across the recovery (w13)."""
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "planner", "output": "v0",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "output": "ok", "ok": True},
+                {"agent": "planner", "output": "v1",
+                 "handoff": {"to": "coder", "context": {"spec": "x"}}},
+                {"agent": "planner", "output": "v2",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "ok": False},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["channels"]["K"]],
+                         [("missing-context", 3)])
+
+    def test_a_repaired_handoff_yields_step_failed_not_missing_context(self):
+        """w71's trace: planner forgets at 0, coder works, planner repairs at 2,
+        coder fails at 3, planner forgets again at 4. The failure at 3 is the
+        coder's own step failure (main's answer); the late bad delivery at 4
+        keeps its K row without becoming the primary or hiding the failure."""
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "planner", "output": "v0",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "output": "ok", "ok": True},
+                {"agent": "planner", "output": "v1",
+                 "handoff": {"to": "coder", "context": {"spec": "x"}}},
+                {"agent": "coder", "ok": False},
+                {"agent": "planner", "output": "v2",
+                 "handoff": {"to": "coder", "context": {}}},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "step-failed")
+        self.assertEqual(report["primary"]["pos"], 3)
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["channels"]["K"]],
+                         [("missing-context", 4)])
+
+    def test_a_review_loop_blames_the_agent_that_broke_the_repair(self):
+        """w71's loop: planner hands the spec to coder, coder fails its step,
+        reviewer answers without the required notes, coder retries and fails
+        again. The reviewer's own missing-context is an agent fault dated to
+        the reviewer's step - not to the planner, and not to the protocol."""
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "planner", "output": "plan",
+                 "handoff": {"to": "coder", "context": {"spec": "x"}}},
+                {"agent": "coder", "output": "draft", "ok": False,
+                 "handoff": {"to": "reviewer", "context": {"draft": "d"}}},
+                {"agent": "reviewer", "output": "notes",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "ok": False},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]},
+                   {"from": "coder", "to": "reviewer", "requires": ["draft"]},
+                   {"from": "reviewer", "to": "coder", "requires": ["notes"]}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["channels"]["K"]],
+                         [("missing-context", 2)])
+
     def test_a_later_bad_delivery_does_not_suppress_a_failure_after_a_good_delivery(self):
         report = mas_fault.analyze(doc(
             steps=[

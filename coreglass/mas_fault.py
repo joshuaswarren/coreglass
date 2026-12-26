@@ -256,11 +256,11 @@ def analyze(doc, miss=None, prov="measured"):
             # edges that never fired at all (the runs-empty branch above) - pulling
             # pos before the sender ran would blame the protocol for an agent's
             # bad payload and hide the step failure behind it.
-            for run_pos, run_h in runs:
+            for run_pos, run_h in reversed(runs):
                 _, run_d = edge_miss(e, run_h)
-                if run_d >= floor:
-                    pos = run_pos
+                if run_d < floor:
                     break
+                pos = run_pos
         edge_rows.append({"from": e["from"], "to": e["to"], "requires": list(e["requires"]),
                           "missing": missing, "d_miss": float(d), "deliveries": len(runs), "fired": fired})
         if fired:
