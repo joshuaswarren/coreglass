@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+from functools import cache
 from pathlib import Path
 
 AUDIT_SCHEMA = "coreglass/stream-float-audit/v1"
@@ -97,12 +98,6 @@ def _classify_counts(f16, elems):
     return c
 
 
-def _is_sub(f16, b):
-    if f16:
-        return (b & 0x7C00) == 0 and (b & 0x3FF) != 0
-    return (b & 0x7F80) == 0 and (b & 0x7F) != 0
-
-
 def _new_row():
     return {"sub": 0, "sub_min": 0, "normal": 0, "high": 0, "inf": 0,
             "nan": 0, "nonzero": 0, "len": 0, "pre": 0, "suf": 0, "run": 0}
@@ -117,36 +112,6 @@ def _row_join(a, b):
               "len"):
         a[k] += b[k]
     a["pre"], a["suf"], a["run"] = pre, suf, run
-
-
-def _audit_segment(f16, elems, counts):
-    """One contiguous piece of one row: class counts + subnormal runs."""
-    seg = _new_row()
-    c = _classify_counts(f16, elems)
-    for k in _COUNTS:
-        counts[k] += c[k]
-    seg["sub"] = c["sub_pos"] + c["sub_neg"]
-    seg["sub_min"] = c["sub_min"]
-    seg["normal"], seg["high"] = c["normal"], c["high"]
-    seg["inf"], seg["nan"] = c["inf"], c["nan"]
-    seg["len"] = len(elems)
-    seg["nonzero"] = seg["len"] - c["zero_pos"] - c["zero_neg"]
-    if seg["sub"] == seg["len"]:
-        seg["pre"] = seg["suf"] = seg["run"] = seg["len"]
-    elif seg["sub"]:
-        cur = 0
-        for i, b in enumerate(elems):
-            if not _is_sub(f16, b):
-                break
-            cur += 1
-        seg["pre"] = cur
-        cur = 0
-        for b in elems:
-            cur = cur + 1 if _is_sub(f16, b) else 0
-            if cur > seg["run"]:
-                seg["run"] = cur
-        seg["suf"] = cur
-    return seg
 
 
 def _row_close(cols, row_idx, r, out):
@@ -168,8 +133,141 @@ def _elems_of(buf):
     return struct.unpack(f"<{len(buf) // 2}H", buf)
 
 
-def _audit_tensor_data(f16, cols, elem_iter):
-    """Stream [rows, cols] element chunks -> counts + flagged rows.
+# One class id per element. The id is a function of a few classes of the
+# element's high byte and a few classes of its low byte, so a whole chunk
+# is classified with byte translations instead of a loop over elements.
+(_NORMAL, _HIGH, _ZERO_POS, _ZERO_NEG, _SUB_POS, _SUB_NEG, _SUB_POS_MIN,
+ _SUB_NEG_MIN, _INF, _NAN) = (bytes([i]) for i in range(10))
+_RARE = (_HIGH, _ZERO_POS, _ZERO_NEG, _SUB_POS, _SUB_NEG, _SUB_POS_MIN,
+         _SUB_NEG_MIN, _INF, _NAN)
+_SUB_MARK = bytes(int(bytes([i]) in (_SUB_POS, _SUB_NEG, _SUB_POS_MIN,
+                                     _SUB_NEG_MIN)) for i in range(256))
+_ONE = b"\x01"
+
+
+def _byte_codes(f16):
+    """(high byte -> code in bits 0..3, low byte -> code in bits 4..6).
+
+    A high byte that settles its element alone gets that element's class
+    id as its code (0 normal, 1 normal in the top binade); the codes from
+    2 up are the high bytes that need the low byte.
+    """
+    hi, lo = bytearray(256), bytearray(256)
+    for v in range(256):
+        s = v >> 7
+        if f16:     # s eeeee mm | mmmmmmmm
+            e, mm = (v >> 2) & 0x1F, 1 if v & 3 else 0
+            hi[v] = 2 + s + 2 * mm if e == 0 else \
+                6 + s + 2 * mm if e == 0x1F else 1 if e == 30 else 0
+            lo[v] = min(v, 2) << 4
+        else:       # s eeeeeee | e mmmmmmm
+            h7 = v & 0x7F
+            hi[v] = 2 + s if h7 == 0 else 4 if h7 == 0x7E else \
+                6 if h7 == 0x7F else 0
+            lo[v] = (v if v < 2 else 2 if v < 0x80 else
+                     3 if v == 0x80 else 4) << 4
+    return bytes(hi), bytes(lo)
+
+
+def _class_id(f16, b):
+    c = _classify_counts(f16, (b,))
+    if c["normal"]:
+        return _HIGH if c["high"] else _NORMAL
+    if c["sub_pos"]:
+        return _SUB_POS_MIN if c["sub_min"] else _SUB_POS
+    if c["sub_neg"]:
+        return _SUB_NEG_MIN if c["sub_min"] else _SUB_NEG
+    for key, cid in (("zero_pos", _ZERO_POS), ("zero_neg", _ZERO_NEG),
+                     ("inf", _INF), ("nan", _NAN)):
+        if c[key]:
+            return cid
+
+
+@cache
+def _class_tables(f16):
+    """Byte codes, the (high code | low code) -> class id table read off
+    `_classify_counts` for one element of every code pair, and the high
+    byte codes that need the low byte."""
+    hi, lo = _byte_codes(f16)
+    ids = bytearray(256)
+    for hb in {hi[v]: v for v in range(256)}.values():
+        for lb in {lo[v]: v for v in range(256)}.values():
+            ids[hi[hb] | lo[lb]] = _class_id(f16, hb << 8 | lb)[0]
+    unsettled = tuple(bytes([c]) for c in sorted(set(hi)) if c > 1)
+    return hi, lo, bytes(ids), unsettled
+
+
+def _classes_of(f16, buf):
+    """Class id of every 16-bit little-endian element of ``buf``."""
+    hi, lo, ids, unsettled = _class_tables(f16)
+    codes = buf[1::2].translate(hi)
+    if not any(c in codes for c in unsettled):
+        return codes    # every high byte settles its element
+    mixed = int.from_bytes(codes, "little") | \
+        int.from_bytes(buf[0::2].translate(lo), "little")
+    return mixed.to_bytes(len(codes), "little").translate(ids)
+
+
+def _tally(cls):
+    """(class id -> count for every class but plain normal, plain normals)."""
+    rest = cls.translate(None, _NORMAL)     # the usual class goes in one pass
+    return {cid: rest.count(cid) for cid in _RARE}, len(cls) - len(rest)
+
+
+def _count_classes(cls, counts):
+    """Fold one chunk of class ids into the per-tensor class counts.
+    Returns how many of the chunk's elements are subnormal."""
+    n, plain = _tally(cls)
+    sub_pos = n[_SUB_POS] + n[_SUB_POS_MIN]
+    sub_neg = n[_SUB_NEG] + n[_SUB_NEG_MIN]
+    counts["zero_pos"] += n[_ZERO_POS]
+    counts["zero_neg"] += n[_ZERO_NEG]
+    counts["sub_pos"] += sub_pos
+    counts["sub_neg"] += sub_neg
+    counts["sub_min"] += n[_SUB_POS_MIN] + n[_SUB_NEG_MIN]
+    counts["normal"] += plain + n[_HIGH]
+    counts["high"] += n[_HIGH]
+    counts["inf"] += n[_INF]
+    counts["nan"] += n[_NAN]
+    return sub_pos + sub_neg
+
+
+def _row_piece(cls, subs, a, b):
+    """Elements ``[a, b)`` of one chunk, a contiguous piece of one row:
+    class counts + subnormal runs."""
+    seg = _new_row()
+    size = b - a
+    n, plain = _tally(cls[a:b])
+    seg["sub_min"] = n[_SUB_POS_MIN] + n[_SUB_NEG_MIN]
+    seg["sub"] = sub = n[_SUB_POS] + n[_SUB_NEG] + seg["sub_min"]
+    seg["normal"], seg["high"] = plain + n[_HIGH], n[_HIGH]
+    seg["inf"], seg["nan"] = n[_INF], n[_NAN]
+    seg["len"] = size
+    seg["nonzero"] = size - n[_ZERO_POS] - n[_ZERO_NEG]
+    if sub == size:
+        seg["pre"] = seg["suf"] = seg["run"] = size
+    elif sub * 8 < size:    # few subnormals: walk them
+        cur, prev = 0, -2
+        j = subs.find(_ONE, a, b)
+        while j >= 0:
+            cur = cur + 1 if j == prev + 1 else 1
+            if seg["pre"] == j - a:     # still in the run that starts the piece
+                seg["pre"] += 1
+            if cur > seg["run"]:
+                seg["run"] = cur
+            prev = j
+            j = subs.find(_ONE, j + 1, b)
+        seg["suf"] = cur if prev == b - 1 else 0
+    else:                   # many: measure the runs between the gaps
+        piece = subs[a:b]
+        seg["pre"] = size - len(piece.lstrip(_ONE))
+        seg["suf"] = size - len(piece.rstrip(_ONE))
+        seg["run"] = max(map(len, piece.split(b"\x00")))
+    return seg
+
+
+def _audit_tensor_data(f16, cols, chunks):
+    """Stream [rows, cols] byte chunks -> counts + flagged rows.
 
     ``cols == 0`` disables the row cluster (non-2-D tensor): only the
     global class counts are accumulated.
@@ -177,31 +275,40 @@ def _audit_tensor_data(f16, cols, elem_iter):
     counts = {k: 0 for k in _COUNTS}
     out = {"rows_with_sub": 0, "flagged": 0, "rows_done": 0, "hits": []}
     pos = 0
-    cur = _new_row()
-    cur_open = False
-    for elems in elem_iter:
-        n = len(elems)
+    cur = None
+    for buf in chunks:
+        cls = _classes_of(f16, buf)
+        n_sub = _count_classes(cls, counts)
+        n = len(cls)
+        if not cols:
+            pos += n
+            continue
+        subs = cls.translate(_SUB_MARK) if n_sub else bytes(n)
         i = 0
         while i < n:
-            if not cols:
-                _audit_segment(f16, elems[i:n], counts)
-                pos += n - i
-                i = n
-                continue
             row = pos // cols
             off = pos % cols
+            if not off:
+                # whole rows without a subnormal: none of them is flagged
+                j = subs.find(_ONE, i)
+                clean = ((j if j >= 0 else n) - i) // cols
+                if clean:
+                    out["rows_done"] += clean
+                    pos += clean * cols
+                    i += clean * cols
+                    continue
             k = min(cols - off, n - i)
-            if not cur_open:
-                cur_open, cur_row = True, row
-                cur = _new_row()
-            seg = _audit_segment(f16, elems[i:i + k], counts)
-            _row_join(cur, seg)
+            piece = _row_piece(cls, subs, i, i + k)
+            if cur is None:
+                cur = piece
+            else:
+                _row_join(cur, piece)
             pos += k
             i += k
             if off + k == cols:
                 _row_close(cols, row, cur, out)
-                cur_open = False
-    if cur_open:
+                cur = None
+    if cur is not None:
         # a tensor whose last row is incomplete would have failed shape
         # validation upstream; here it means a truncated read
         raise AuditError("truncated tensor data (row left open)")
@@ -243,8 +350,8 @@ def _dtype_elems_bytes(dtype):
     return None
 
 
-def _iter_elems(f, begin, end):
-    """Yield element tuples over the byte range, even-aligned chunks."""
+def _iter_chunks(f, begin, end):
+    """Yield the byte range in even-aligned chunks."""
     f.seek(begin)
     left = end - begin
     while left > 0:
@@ -252,7 +359,9 @@ def _iter_elems(f, begin, end):
         buf = f.read(n)
         if len(buf) != n:
             raise AuditError("short read inside tensor data")
-        yield _elems_of(buf)
+        if n & 1:
+            _elems_of(buf)  # an odd byte range fails as the decode did
+        yield buf
         left -= n
 
 
@@ -375,7 +484,7 @@ def audit(path, include_configs=False):
                 f16 = dtype == "F16"
                 cols = shape[1] if len(shape) == 2 else 0
                 counts, rows = _audit_tensor_data(
-                    f16, cols, _iter_elems(f, begin, end))
+                    f16, cols, _iter_chunks(f, begin, end))
                 if end - begin != elems * 2:
                     raise AuditError(f"{sh.name}:{name}: data_offsets "
                                      f"length {end - begin} != "
