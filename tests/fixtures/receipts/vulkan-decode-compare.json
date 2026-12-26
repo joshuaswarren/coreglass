@@ -1,0 +1,6 @@
+{
+  "schema": "coreglass/vulkan-decode-compare/v1",
+  "prov": "replay",
+  "baseline": {"engine": "omarchy-mlx", "source": "request-reported baseline; no trace supplied", "tok_s": 7.59},
+  "reference": {"engine": "SandRunes/TensorFold (reference engine unconfirmed)", "source": "request-reported reference; no trace supplied", "tok_s": 53.48}
+}

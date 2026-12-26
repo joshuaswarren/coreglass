@@ -181,6 +181,7 @@ import tempfile
 from collections import Counter
 from operator import itemgetter
 from pathlib import Path
+from typing import TypeGuard
 
 from coreglass import (
     attunekv,
@@ -1031,6 +1032,132 @@ def _vulkan_trace(d, path):
         out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
     if malformed:
         out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
+    return out
+
+
+_DECODE_WORK = ("device", "driver", "model", "quantization", "prompt_id", "decode_config")
+
+
+def _decode_uint(value, minimum=0) -> TypeGuard[int]:
+    return type(value) is int and minimum <= value < 2**63
+
+
+def _decode_window(capture):
+    if not isinstance(capture, dict):
+        return None
+    start, end, tokens = (capture.get(k) for k in ("start_ns", "end_ns", "tokens"))
+    if _decode_uint(start) and _decode_uint(end) and _decode_uint(tokens, 1) and end > start:
+        return start, end, tokens
+    return None
+
+
+def _decode_dispatch_bounds(spans):
+    for row in spans:
+        if not isinstance(row, dict) or not isinstance(row.get("track"), str):
+            raise ValueError("malformed trace span")
+        if row["track"] != "gpu":
+            continue
+        name = row.get("name")
+        if not isinstance(name, str):
+            raise ValueError("unnamed GPU span")
+        if name.startswith("vkCmdDispatch"):
+            ts, dur = row.get("ts_ns"), row.get("dur_ns")
+            if not _decode_uint(ts) or not _decode_uint(dur, 1):
+                raise ValueError("invalid dispatch timestamp")
+            yield ts, ts + dur
+
+
+def _decode_dispatch_ns(trace, start, end):
+    if (not isinstance(trace, dict) or trace.get("schema") != "vulkan-trace/1"
+            or type(trace.get("dropped_spans")) is not int or trace["dropped_spans"] != 0
+            or not isinstance(trace.get("spans"), list)):
+        return None
+    try:
+        intervals = [(max(start, a), min(end, b)) for a, b in _decode_dispatch_bounds(trace["spans"])
+                     if max(start, a) < min(end, b)]
+    except ValueError:
+        return None
+    return _union(intervals) if intervals else None
+
+
+def _decode_rate(arm):
+    """Use the capture window or a quoted rate, never mix the two."""
+    if "capture" in arm:
+        if "tok_s" not in arm and (window := _decode_window(arm["capture"])):
+            start, end, tokens = window
+            wall_ns = end - start
+            return tokens * 1e9 / wall_ns, wall_ns / tokens / 1e6, window
+    elif (rate := _positive(arm.get("tok_s"))) is not None:
+        if _finite(ms := 1000 / rate):
+            return rate, ms, None
+    return None
+
+
+def _vulkan_decode_arm(out, side, arm, src, prov):
+    if not isinstance(arm, dict) or not all(
+            isinstance(arm.get(k), str) and arm[k].strip() for k in ("engine", "source")):
+        out["flags"].append(f"{side}: engine or source not captured")
+        return None
+    if not (timing := _decode_rate(arm)):
+        out["flags"].append(f"{side}: supply exactly one of tok_s or capture, with a positive rate or valid window")
+        return None
+    rate, ms, window = timing
+    label = f"{side}: {arm['engine']}"
+    derived = "demo" if prov == "demo" else "modeled"
+    out["attribution"].extend([
+        _att("gpu", f"{label} decode rate", rate, "tok/s", src, derived if window else prov, note=arm["source"]),
+        _att("gpu", f"{label} wall time", ms, "ms/token", src, derived, note="1000 / decode rate"),
+    ])
+    if window:
+        start, end, tokens = window
+        if (ns := _decode_dispatch_ns(arm["capture"].get("trace"), start, end)) is not None:
+            return rate, ms, ns / tokens / 1e6
+    out["flags"].append(f"{side}: complete in-window GPU dispatch timing not captured")
+    return rate, ms, None
+
+
+def _decode_work_mismatches(baseline, reference):
+    left, right = (arm.get("workload") for arm in (baseline, reference))
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return list(_DECODE_WORK)
+    return [key for key in _DECODE_WORK
+            if not isinstance(left.get(key), str) or not left[key].strip() or left[key] != right.get(key)]
+
+
+def _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, prov):
+    if missing := _decode_work_mismatches(d["baseline"], d["reference"]):
+        out["flags"].append(f"Matched workload not established ({', '.join(missing)}); no bottleneck ranking")
+    elif base_gpu is not None and ref_gpu is not None:
+        if d["baseline"]["capture"]["tokens"] != d["reference"]["capture"]["tokens"]:
+            out["flags"].append("Decode windows have different token counts; no bottleneck ranking")
+            return
+        rows = [(base_gpu - ref_gpu, "Observed GPU dispatch coverage"),
+                ((base_ms - base_gpu) - (ref_ms - ref_gpu), "Time outside observed GPU dispatches")]
+        for value, label in sorted(rows, reverse=True):
+            out["attribution"].append(_att("gpu", label, value, "ms/token delta", src, prov,
+                                          note="Baseline minus reference; positive makes the baseline slower"))
+        out["flags"].append("A timing delta is not a root cause. Time outside GPU dispatches can include "
+                            "other GPU work, submission, waits, host work or idle time.")
+
+
+def _vulkan_decode_compare(d, path):
+    src, prov = _src(path), d.get("prov")
+    out = {"tool": "Vulkan decode", "kind": "vulkan-decode-compare", "attribution": [], "headroom": [], "flags": []}
+    if prov not in ("measured", "replay", "demo"):
+        out["flags"].append("Receipt provenance must be measured, replay or demo")
+        return out
+    a, b = (_vulkan_decode_arm(out, side, d.get(side), src, prov) for side in ("baseline", "reference"))
+    if a is None or b is None:
+        return out
+    derived = "demo" if prov == "demo" else "modeled"
+    base_rate, base_ms, base_gpu = a
+    ref_rate, ref_ms, ref_gpu = b
+    if _finite(ratio := ref_rate / base_rate):
+        out["attribution"].append(_att("gpu", "Reference / baseline decode rate", ratio, "x", src, derived,
+                                      note="Descriptive ratio; check workload and capture flags before comparing"))
+    out["attribution"].append(_att("gpu", "Baseline minus reference wall time", base_ms - ref_ms, "ms/token",
+                                  src, derived, note="Descriptive gap; not evidence of a bottleneck"))
+    _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, derived)
     return out
 
 
@@ -5802,6 +5929,8 @@ def _detect_json(d):
         return "sandwich-norm-bench"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
+    if schema == "coreglass/vulkan-decode-compare/v1":
+        return "vulkan-decode-compare"
     if schema == "vulkan-compile-stats/1":
         return "vulkan-compile"
     if schema == "omarchy-ane.parakeet-encoder-islands.v1":
@@ -5984,6 +6113,7 @@ def _parse(path):
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
+                      "vulkan-decode-compare": _vulkan_decode_compare,
                       "ane-islands": _ane_islands,
                       "hawkeye-check": _hawkeye_check,
                       "cuda-llmprobe": _cuda_llmprobe, "cuda-pick": _cuda_pick,

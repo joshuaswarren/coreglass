@@ -134,6 +134,7 @@ RECEIPTS = {
     "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
     "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
     "verify-sync": ("CUDA sync check", "cuda-xray verify-sync"),
+    "vulkan-decode-compare": ("Vulkan decode comparison", "paired decode rates or decode-window Vulkan traces"),
     "vulkan-timings": ("llama.cpp Vulkan op timings", "GGML_VK_PERF_LOGGER=1"),
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
