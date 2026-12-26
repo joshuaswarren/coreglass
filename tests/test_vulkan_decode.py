@@ -31,7 +31,7 @@ class VulkanDecodeTests(unittest.TestCase):
              "trace": {"file": "decode.jsonl", "submit_blocks": [10, 15]},
              "bandwidth": {"dram_bytes": 5_000_000_000_000, "peak_gbps": 200}},
             {"engine": "SandRunes", "decode_tokens": 5348, "decode_seconds": 100},
-            {"engine": "TensorFold", "decode_tokens": 700, "decode_seconds": 20},
+            {"engine": "TensorFold", "decode_tokens": 20, "decode_seconds": 0.5},
         ]
 
     def trace(self, *rows):
@@ -81,6 +81,7 @@ class VulkanDecodeTests(unittest.TestCase):
         self.assertAlmostEqual(sand["speedup_vs_baseline"], 53.48 / 7.59)
         self.assertIsNone(sand["barriers"])
         self.assertIsNone(fold["bandwidth_efficiency_pct"])
+        self.assertEqual(fold["decode_tok_s"], 40)
         text = self.run_cli()
         for value in ("omarchy-mlx", "53.48", "7.59", "not captured"):
             self.assertIn(value, text)
@@ -101,6 +102,7 @@ class VulkanDecodeTests(unittest.TestCase):
                 self.assertIn(message, stderr.getvalue())
 
     def test_zero_counts_are_distinct_from_a_missing_capture(self):
+        self.runs = self.runs[:2]
         self.runs[0]["trace"]["submit_blocks"] = [10, 10]
         self.trace(
             call(10, "vkQueueSubmit", "VK_SUCCESS", submitCount=2, pSubmits=[
@@ -109,7 +111,7 @@ class VulkanDecodeTests(unittest.TestCase):
             ]),
             "not a trace block",  # outside the requested window
         )
-        baseline, sand, _ = json.loads(self.run_cli("--json"))["runs"]
+        baseline, sand = json.loads(self.run_cli("--json"))["runs"]
         self.assertEqual((baseline["dispatches"], baseline["barriers"]), (0, 0))
         self.assertIsNone(sand["dispatches"])
 
@@ -164,3 +166,9 @@ class VulkanDecodeTests(unittest.TestCase):
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
             self.run_cli("--json")
         self.assertIn("at least one comparison", stderr.getvalue())
+        self.runs.append({"engine": "SandRunes", "decode_tokens": 1, "decode_seconds": 1})
+        self.runs[0]["trace"] = {"file": "decode.jsonl", "submit_blocks": "12"}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self.run_cli("--json")
+        self.assertIn("trace.submit_blocks must be [first, last]", stderr.getvalue())
