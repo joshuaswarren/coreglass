@@ -1,8 +1,11 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
+from coreglass import __main__ as cli
 from coreglass import rank_timeline
 
 LINK = 15e9  # 15 GB/s
@@ -159,6 +162,23 @@ class Refusals(unittest.TestCase):
 
 
 class Output(unittest.TestCase):
+    def test_xray_omits_only_the_undefined_ratio_for_a_single_member(self):
+        solo = collective("solo", start=0.0, end=10.0)
+        shared = collective("shared", start=20.0, end=120.0)
+        trace = doc([rank(0, [solo, shared]), rank(1, [shared])])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "trace.json"
+            path.write_text(json.dumps(trace))
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                cli.main(["xray", str(path), "--json"])
+        report = json.loads(stdout.getvalue())
+        rows = {row["label"]: row for row in report["attribution"]}
+        self.assertEqual(rows["solo arrival spread"]["value"], 0.0)
+        self.assertIn("no positive modeled byte floor", rows["solo arrival spread"]["note"])
+        self.assertNotIn("solo window / byte floor", rows)
+        self.assertAlmostEqual(rows["shared window / byte floor"]["value"], 1.5)
+
     def test_describe_names_ranks_collectives_and_statuses(self):
         text = rank_timeline.describe(rank_timeline.analyze(four_ranks([100.0, 5000.0, 105.0, 110.0],
                                                                        ends=[900.0, 5200.0, 980.0, 950.0])))

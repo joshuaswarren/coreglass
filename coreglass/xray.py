@@ -5235,8 +5235,12 @@ def _rank_timeline_report(d, path):
         note = f"{item['status']}; {len(item['members'])} ranks"
         if item["straggler_rank"] is not None:
             note += f", last in rank {item['straggler_rank']}"
+        if item["byte_floor_us"] <= 0:
+            note += "; no positive modeled byte floor"
         rows.append(_att("host", f"{item['name']} arrival spread", item["arrival_spread_us"], "us", src,
                          prov="measured", note=note))
+        if item["byte_floor_us"] <= 0:
+            continue  # A one-member ring has no inter-rank traffic; the ratio is undefined.
         rows.append(_att("host", f"{item['name']} window / byte floor",
                          item["window_us"] / item["byte_floor_us"], "x", src, prov="modeled",
                          note=f"{item['stagger_us']:.6g} us stagger + {item['unattributed_us']:.6g} us "
