@@ -374,5 +374,72 @@ class Cli(unittest.TestCase):
         self.assertIn(dead_scan.RULE_DEAD_ROWS, out)
 
 
+def decode_bf16_reference(buf, dtype="BF16"):
+    """The BF16 arm _decode shipped before the array shift: one struct.pack
+    per element. Kept here as the equivalence reference."""
+    import struct
+    words = struct.unpack(f"<{len(buf) // 2}H", buf)
+    return struct.unpack(f"<{len(words)}f",
+                         b"".join(struct.pack("<I", w << 16)
+                                 for w in words))
+
+
+class TestDecodeEquivalence(unittest.TestCase):
+    """The array-shift BF16 decode must produce the same bytes, element for
+    element, as the struct.pack loop it replaced, and the scan counts must
+    not move when the two arms are swapped in."""
+
+    @staticmethod
+    def _bits(buf):
+        """The decoded floats as bytes, so NaN payloads compare equal too."""
+        return struct.pack(f"<{len(buf) // 2}f", *dead_scan._decode(buf, "BF16"))
+
+    @staticmethod
+    def _bits_reference(buf):
+        return struct.pack(f"<{len(buf) // 2}f", *decode_bf16_reference(buf))
+
+    def test_decode_bit_exact_on_random_inputs(self):
+        rng = random.Random(20261226)
+        self.assertEqual(self._bits(b""), b"")
+        # every 16-bit pattern, in a shuffle: covers +-0.0, subnormals,
+        # infinities and every NaN payload
+        all_words = list(range(1 << 16))
+        rng.shuffle(all_words)
+        buf = struct.pack(f"<{len(all_words)}H", *all_words)
+        self.assertEqual(self._bits(buf), self._bits_reference(buf))
+        for _ in range(32):
+            n = rng.randrange(0, 4097) * 2   # even byte counts only
+            blob = bytes(rng.randrange(256) for _ in range(n))
+            with self.subTest(n=n):
+                self.assertEqual(self._bits(blob), self._bits_reference(blob))
+
+    def test_scan_counts_unchanged_under_decode_swap(self):
+        rng = random.Random(77)
+        for cols, rows in ((16, 7), (40, 5), (3, 9)):
+            flat = []
+            for _ in range(rows):
+                for _ in range(cols):
+                    pick = rng.random()
+                    if pick < 0.3:
+                        flat.append(0.0 if rng.random() < 0.5 else -0.0)
+                    elif pick < 0.4:
+                        flat.append(rng.uniform(-1e-5, 1e-5))
+                    else:
+                        flat.append(rng.gauss(0.0, 0.02))
+            blob = encode(flat, "BF16")
+            near_rms = 1e-4
+            with mock.patch.object(dead_scan, "CHUNK_BYTES", 256), \
+                    mock.patch.object(dead_scan, "_PROBE_ELEMS", 4), \
+                    mock.patch.object(dead_scan, "_STEP_ELEMS", 3):
+                new_full = dead_scan._scan_full(io.BytesIO(blob), 0, len(blob), "BF16", rows, cols, near_rms)
+                new_prefix = dead_scan._scan_prefix(io.BytesIO(blob), 0, len(blob), "BF16", rows, cols, near_rms)
+                with mock.patch.object(dead_scan, "_decode", decode_bf16_reference):
+                    old_full = dead_scan._scan_full(io.BytesIO(blob), 0, len(blob), "BF16", rows, cols, near_rms)
+                    old_prefix = dead_scan._scan_prefix(io.BytesIO(blob), 0, len(blob), "BF16", rows, cols, near_rms)
+            self.assertEqual(new_full, old_full)
+            self.assertEqual(new_prefix, old_prefix)
+            self.assertEqual(new_full["rows_done"], rows)
+
+
 if __name__ == "__main__":
     unittest.main()
