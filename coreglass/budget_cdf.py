@@ -15,6 +15,7 @@ in neither set, so the guard names it: a sandbox that breaks on one model's hard
 import json
 import math
 import statistics
+from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
@@ -118,11 +119,10 @@ def _solved(tasks, names, arm):
     return sorted(t for n in names for t in tasks[n][arm] if t is not None)
 
 
-def _curve(tasks, names, arm):
+def _curve(solved, total):
     """The budget CDF as its steps: [tokens, share of attempts solved within them]."""
-    total = sum(len(tasks[n][arm]) for n in names)
     steps = {}
-    for i, tokens in enumerate(_solved(tasks, names, arm), 1):
+    for i, tokens in enumerate(solved, 1):
         steps[tokens] = i / total
     return [[tokens, share] for tokens, share in steps.items()]
 
@@ -150,8 +150,11 @@ def analyze(doc, budgets=None, prov="measured"):
     if not isinstance(asked, list):
         raise ValueError('"budgets" must be a list of token counts')
     asked = sorted({_budget(b, "budget") for b in asked})
-    complete = {task for tasks in settings.values() for task in tasks
-                if all(len(by_task.get(task, {}).get(arm, ())) == expected for by_task in settings.values() for arm in arms)}
+    # Count full coverage once per task/setting instead of rechecking every
+    # setting for each occurrence of a task.
+    coverage = Counter(task for tasks in settings.values() for task, by_arm in tasks.items()
+                       if all(len(graded) == expected for graded in by_arm.values()))
+    complete = {task for task, hits in coverage.items() if hits == len(settings)}
     out, findings = [], []
 
     def finding(kind, setting, detail, **fields):
@@ -161,7 +164,8 @@ def analyze(doc, budgets=None, prov="measured"):
         everything = sorted(task for task, by_arm in tasks.items() if all(by_arm[arm] for arm in arms))
         if not everything:
             raise ValueError(f"setting {setting!r}: no task is graded for both arms")
-        one_arm = {arm: sorted(t for t, by_arm in tasks.items() if by_arm[arm] and t not in everything) for arm in arms}
+        one_arm = {arm: sorted(t for t, by_arm in tasks.items() if by_arm[arm] and not by_arm[other])
+                   for arm, other in zip(arms, reversed(arms))}
         for arm, lost in one_arm.items():
             if lost:
                 shown = ", ".join(lost[:5]) + (f" and {len(lost) - 5} more" if len(lost) > 5 else "")
@@ -181,21 +185,30 @@ def analyze(doc, budgets=None, prov="measured"):
             limits = sorted(set(statistics.quantiles(spent, n=4, method="inclusive"))) if len(spent) > 1 else spent
         rows = []
         for budget in [*limits, None]:
-            whole, row = _difference(tasks, everything, arms, budget)
-            rows.append({"budget": budget, "set": ALL, **row, "sign_flip": False})
+            whole, whole_row = _difference(tasks, everything, arms, budget)
+            rows.append({"budget": budget, "set": ALL, **whole_row, "sign_flip": False})
             for name, members in sets.items():
-                part, row = _difference(tasks, members, arms, budget)
+                # Every subset is filtered from everything in the same order.
+                if len(members) == len(everything):
+                    ci = whole_row["ci95"]
+                    part_row = {**whole_row, "ci95": None if ci is None else ci.copy()}
+                    rows.append({"budget": budget, "set": name, **part_row, "sign_flip": False})
+                    continue
+                part, part_row = _difference(tasks, members, arms, budget)
                 flipped = whole * part < 0
-                rows.append({"budget": budget, "set": name, **row, "sign_flip": flipped})
+                rows.append({"budget": budget, "set": name, **part_row, "sign_flip": flipped})
                 if flipped:
                     finding("sign-flip", setting,
                             f"at {_limit(budget)}, {arms[1]} is {100 * float(part):+.1f} points against {arms[0]} on the "
                             f"{len(members)} {name} tasks but {100 * float(whole):+.1f} on all {len(everything)} graded "
                             "tasks: the task selection decides who leads",
                             metric="solved", budget=budget, subset=name)
-        both = [t for t in everything if all(_solved(tasks, [t], arm) for arm in arms)]
-        part, shared = _cost(tasks, both, arms)
+        both = [t for t in everything if all(any(tokens is not None for tokens in tasks[t][arm]) for arm in arms)]
         whole, overall = _cost(tasks, everything, arms)
+        if len(both) == len(everything):
+            part, shared = whole, None if overall is None else dict(overall)
+        else:
+            part, shared = _cost(tasks, both, arms)
         cost = {"both-solve": shared, ALL: overall}
         if part * whole < 0:
             finding("sign-flip", setting,
@@ -207,7 +220,7 @@ def analyze(doc, budgets=None, prov="measured"):
         out.append({"setting": setting, "left_out": [t for t in everything if t not in complete],
                     "one_arm_only": one_arm,
                     "never_graded": sorted(t for t, by_arm in tasks.items() if not any(by_arm.values())),
-                    "curves": {arm: _curve(tasks, curve_tasks, arm) for arm in arms},
+                    "curves": {arm: _curve(solved[arm], sum(len(tasks[t][arm]) for t in curve_tasks)) for arm in arms},
                     "median_solved": {arm: statistics.median(s) if s else None for arm, s in solved.items()},
                     "rows": rows, "tokens_per_solved": cost})
     return {"schema": SCHEMA, "prov": prov, "arms": arms, "attempts_per_task": expected, "settings": out,
