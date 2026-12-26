@@ -3065,7 +3065,7 @@ def _metal_counters(found, path):
             name = metal_counters.COUNTERS[f"{unit}_limiter"][0].removesuffix(" Limiter")
             row = _att("gpu", prefix + f"{name} stall points", round(delta, 3), "points",
                        src, prov="modeled", note="Limiter minus utilization, points of this unit's peak")
-            out["attribution"].append({**row, "scope": scope["name"]})
+            out["attribution"].append({**row, "counter": f"{unit}_stall_points", "scope": scope["name"]})
         if i >= metal_counters.MAX_ENCODERS:
             continue
         nax = values.get(metal_counters.NAX_UTIL)
