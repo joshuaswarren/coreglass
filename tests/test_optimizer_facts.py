@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +17,31 @@ EMPTY = {**CAPTURE, "refusals": []}
 
 
 class OptimizerFactsTest(unittest.TestCase):
+    def test_matched_clang_capture_removal_is_not_an_applied_transformation(self):
+        # Clang 14, -O3 and loop-vectorize remarks:
+        # for (int i = 0; i < n; ++i) out[i] = __builtin_sqrtf(in[i]);
+        # The only flag changed was -fmath-errno (before) to -fno-math-errno (after).
+        blocker = {
+            "kernel": "roots", "pass": "vectorization", "site": "roots.loop",
+            "reason": "library-call-not-vectorizable",
+            "detail": "loop not vectorized: library call cannot be vectorized",
+        }
+        snapshot = {"schema": optimizer_facts.SCHEMA, "producer": "clang-14", "prov": "replay"}
+        with tempfile.TemporaryDirectory() as tmp:
+            before, facts, report = (Path(tmp) / name for name in ("before.json", "facts.json", "report.json"))
+            before.write_text(json.dumps({**snapshot, "refusals": [blocker]}), encoding="utf-8")
+            facts.write_text(json.dumps({**snapshot, "refusals": []}), encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-m", "coreglass", "optimizer-facts", f"--facts={facts}",
+                 f"--baseline={before}", f"--emit={report}"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("no longer reported roots / vectorization / roots.loop", proc.stdout)
+            self.assertNotIn("applied", proc.stdout)
+            saved = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(saved["changes"], [{"kind": "removed", "before": blocker, "after": None}])
+            self.assertIn(blocker["detail"], "\n".join(xray.parse(report)["flags"]))
+
     def test_canonical_order_and_explanations_for_each_pass(self):
         report = optimizer_facts.analyze(CAPTURE)
         source_rows = CAPTURE["refusals"]

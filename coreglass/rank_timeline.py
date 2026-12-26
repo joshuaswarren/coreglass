@@ -135,6 +135,20 @@ def _collectives(ranks, link):
     return out
 
 
+def collective_bound_inputs(doc):
+    """Project the shared trace windows into physical-bounds inputs."""
+    link, _, ranks = _parse(doc)
+    rows = []
+    for item in _collectives(ranks, link):
+        n = len(item["members"])
+        if n < 2:
+            continue
+        key = "payload_bytes" if "payload_bytes" in item else "wire_bytes_per_rank"
+        rows.append({"name": item["name"], "ranks": n, key: item[key], "link_bytes_per_s": link,
+                     "observed_us": item["window_us"], "rank_arrival_spread_us": item["arrival_spread_us"]})
+    return rows
+
+
 def analyze(doc):
     """Decompose a per-rank trace into per-rank totals and per-collective windows."""
     link, label, ranks = _parse(doc)

@@ -691,13 +691,21 @@ def _kernel_roofline_parser(sub):
     kr.set_defaults(fn=lambda a: _emit_report(a, kr, lambda: kernel_roofline.inspect(a.path), kernel_roofline.describe))
 
 
+def _physical_bounds_report(path):
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(doc, dict) and doc.get("schema") == rank_timeline.SCHEMA:
+        doc = {**doc, "schema": physical_bounds.SCHEMA, "collectives": rank_timeline.collective_bound_inputs(doc)}
+    return physical_bounds.analyze(doc)
+
+
 def _physical_bounds_parser(sub):
     pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
                                               "and GPU vs wall-clock repeat jitter; exit 1 on findings")
-    pb.add_argument("path", type=Path, metavar="PROFILE.json", help="a coreglass/physical-bounds/v1 profile")
+    pb.add_argument("path", type=Path, metavar="PROFILE.json",
+                    help="a coreglass/physical-bounds/v1 profile or coreglass/rank-trace/v1 per-rank trace")
     pb.add_argument("--json", action="store_true", help="print the JSON report")
     pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
-    pb.set_defaults(fn=lambda a: _emit_report(a, pb, lambda: physical_bounds.inspect(a.path), physical_bounds.describe))
+    pb.set_defaults(fn=lambda a: _emit_report(a, pb, lambda: _physical_bounds_report(a.path), physical_bounds.describe))
 
 
 def _mem_cliff_parser(sub):
