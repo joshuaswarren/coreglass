@@ -391,6 +391,36 @@ class NumericalTests(unittest.TestCase):
         self.assertFalse(gate.batch_check(base_case(batch=spec))["ok"])
 
 
+class PackedParityTests(unittest.TestCase):
+    def test_tied_peak_keeps_first_flat_index_after_equal_block(self):
+        n = 2 * gate._TENSOR_BLOCK + 7
+        first = gate._TENSOR_BLOCK
+        values = [1.0] * n
+        for dtype, step in (("f32", 2**-23), ("f16", 2**-10), ("bf16", 2**-7)):
+            with self.subTest(dtype=dtype):
+                changed = values.copy()
+                changed[first] = changed[-1] = 1.0 + step
+                reference = tensor(dtype, [n], values)
+                candidate = tensor(dtype, [n], changed)
+                accuracy = gate.accuracy_check({"accuracy": {"candidate": candidate, "reference": reference}})
+                batch = gate.batch_check({"batch": {"single": reference, "row": 1,
+                                                    "batched": tensor(dtype, [2, n], values + changed)}})
+                for report in (accuracy, batch):
+                    self.assertEqual((report["ok"], report["max_ulp"], report["argmax"]), (True, 1, first))
+                deterministic = gate.determinism_check({"determinism": [reference, candidate, reference]})
+                self.assertEqual(deterministic["mismatched_runs"], [1])
+
+    def test_bf16_truncation_and_signed_zero_still_use_scalar_rules(self):
+        n = gate._TENSOR_BLOCK + 3
+        reference = tensor("bf16", [n], [1.0] * (n - 1) + [0.0])
+        rounded = tensor("bf16", [n], [1.0 + 2**-23] * (n - 1) + [0.0])
+        negative_zero = tensor("bf16", [n], rounded["data"][:-1] + [-0.0])
+        deterministic = gate.determinism_check({"determinism": [reference, rounded, negative_zero]})
+        self.assertEqual(deterministic["mismatched_runs"], [2])
+        accuracy = gate.accuracy_check({"accuracy": {"candidate": negative_zero, "reference": reference}})
+        self.assertEqual((accuracy["max_ulp"], accuracy["argmax"]), (1, n - 1))
+
+
 class GateDriverTests(unittest.TestCase):
     def test_full_case_passes(self):
         r = gate.gate(base_case())
