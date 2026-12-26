@@ -211,7 +211,7 @@ RUNS = (
     ("jitter-race", {"--cmd": "echo out 1", "--control": "echo out $COREGLASS_JITTER_SEED", "--runs": "2", "--delay-ns": "10", "--seed": "3",
                      "--output-regex": r"out (\d)", "--timeout": "60", "--json": True}, 1),
     ("stage-repeat", {"path": "stages.json", **EMIT}, 0),
-    ("kernel-roofline", {"path": "kernel-roofline.json", **EMIT}, 0),
+    ("kernel-roofline", {"path": "kernel-roofline.json", "--json": True, **EMIT}, 0),
     ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
     # looped-moe
