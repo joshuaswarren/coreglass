@@ -506,6 +506,11 @@ profile offline. At least one row is required across the `collectives`, `rooflin
 arrays. Any array may be omitted. Each row can have a `name`. See the
 [synthetic profile](../tests/fixtures/receipts/physical-bounds.json) for a complete example.
 
+You can also give `physical-bounds` a `coreglass/rank-trace/v1` trace directly. For each collective shared by at
+least two traced ranks, it uses the window from first arrival to last completion, the measured arrival spread,
+and the trace's byte counts and rate. Capture all participants with a common clock. Rank-level host stall totals
+are not copied into a collective's window. The same `repeat_jitter` array can accompany the trace.
+
 - **Collectives:** Supply `ranks` (at least two), the `observed_us` duration of one collective, and the one-way
   `link_bytes_per_s` ceiling available to the rank on the modeled path (not the sum of send and receive rates).
   For ring all-reduce, `payload_bytes` is the full input tensor on one rank, expressed in the wire representation;

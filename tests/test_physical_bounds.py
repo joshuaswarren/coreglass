@@ -3,6 +3,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -186,6 +188,41 @@ class Validation(unittest.TestCase):
 
 
 class Integration(unittest.TestCase):
+    def test_cli_gates_rank_traces_without_relabeling_host_stall(self):
+        trace = json.loads(SAMPLE.with_name("rank-trace.json").read_text(encoding="utf-8"))
+        jitter = json.loads(SAMPLE.read_text(encoding="utf-8"))["repeat_jitter"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path, emitted = Path(tmp) / "trace.json", Path(tmp) / "report.json"
+
+            def run_trace(doc):
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                proc = subprocess.run(
+                    [sys.executable, "-m", "coreglass", "physical-bounds", str(path), "--json", "--emit", str(emitted)],
+                    capture_output=True, text=True, check=False,
+                )
+                report = json.loads(emitted.read_text(encoding="utf-8"))
+                self.assertEqual(json.loads(proc.stdout), report)
+                return proc.returncode, report
+
+            code, report = run_trace({**trace, "repeat_jitter": jitter})
+            self.assertEqual(code, 1)
+            self.assertEqual(report["findings"],
+                             ["allreduce.1: check-attribution", "synthetic serving repeats: wall-only-jitter"])
+            self.assertEqual(xray.parse(emitted)["flags"], report["findings"])
+            (result,) = report["collectives"]
+            self.assertEqual(result["observed_us"], 2755)
+            self.assertEqual(result["rank_arrival_spread_us"], 2405)
+            self.assertAlmostEqual(result["trace_over_floor"], 27.55)
+            self.assertNotIn("host_stall_us", result)
+
+            for rank in trace["ranks"]:
+                (span,) = [s for s in rank["spans"] if s["kind"] == "collective"]
+                rank["spans"] = [{**span, "start_us": 100, "end_us": 300}]
+            code, report = run_trace(trace)
+            self.assertEqual(code, 0)
+            self.assertEqual(report["findings"], [])
+            self.assertAlmostEqual(report["collectives"][0]["trace_over_floor"], 2)
+
     def test_sample_exposes_findings_and_xray_recomputes_them(self):
         r = pb.inspect(SAMPLE)
         self.assertEqual(r["schema"], pb.REPORT_SCHEMA)

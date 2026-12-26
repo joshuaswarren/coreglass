@@ -242,7 +242,7 @@ check collective trace attribution, device roofline, TP swizzle padding, and GPU
 
 | option | kind | default | what it does |
 |---|---|---|---|
-| ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile |
+| ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile or coreglass/rank-trace/v1 per-rank trace |
 | `--json` | flag | - | print the JSON report |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
