@@ -532,7 +532,7 @@ inspect Hugging Face weight headers and compare small tensor prefixes
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``repo` (argument)` | text | `-` | Hugging Face model repository |
-| ``file` (argument)` | file | `-` | repo-relative .safetensors or .gguf file (one shard) |
+| ``file` (argument)` | file | `-` | repo-relative .safetensors, .safetensors.index.json or .gguf file |
 | `--revision` | text | `main` | source revision (default: main); pin a commit for repeatability |
 | `--against` | text | `-` | compare with this revision |
 | `--against-repo` | text | `-` | with --against, use a different repo |
