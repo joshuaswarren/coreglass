@@ -39,6 +39,7 @@ import json
 import math
 import statistics
 import struct
+import threading
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
@@ -84,13 +85,17 @@ _BYTE_POS = tuple(tuple(i for i in range(8) if (b >> i) & 1) for b in range(256)
 _BYTE_POS_HI = tuple(tuple(i + 8 for i in range(8) if (b >> i) & 1) for b in range(256))
 _INT_TYPE_SET = {int}
 _LGAMMA_FACT = [math.lgamma(k + 1) for k in range(256)]
+_LGAMMA_LOCK = threading.Lock()
 _BULK_READ_MAX_BYTES = 4 * 1024 * 1024
 
 
 def _ensure_lgamma(limit):
-    cur = len(_LGAMMA_FACT)
-    if limit >= cur:
-        _LGAMMA_FACT.extend(math.lgamma(k + 1) for k in range(cur, limit + 1))
+    if limit >= len(_LGAMMA_FACT):
+        # Extend under a lock and re-read the length inside it: two callers
+        # that both pass the outer check must not append overlapping ranges.
+        with _LGAMMA_LOCK:
+            _LGAMMA_FACT.extend(
+                math.lgamma(k + 1) for k in range(len(_LGAMMA_FACT), limit + 1))
     return _LGAMMA_FACT
 
 
