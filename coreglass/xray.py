@@ -172,13 +172,14 @@ import bisect
 import contextlib
 import hashlib
 import json
-import os
 import math
+import os
 import re
 import statistics
 import sys
 import tempfile
 from collections import Counter
+from operator import itemgetter
 from pathlib import Path
 
 from coreglass import (
@@ -1025,27 +1026,35 @@ def _vulkan_compile(d, path):
     src = _src(path)
     out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
-    rows = _dicts(d.get("pipelines"))
+    rows = []
+    hits = bad_ms = 0
+    for p in _dicts(d.get("pipelines")):
+        ms = p.get("compile_ms")
+        if _finite(ms):
+            ms = float(ms)
+        else:
+            ms = 0.0
+            bad_ms += 1
+        hits += bool(p.get("cache_hit"))
+        rows.append((ms, p))
 
-    def compile_ms(p):
-        # a pipeline row whose compile_ms is no number timed nothing
-        return float(p["compile_ms"]) if _finite(p.get("compile_ms")) else 0.0
-
-    total_ms = sum(compile_ms(p) for p in rows)
-    hits = sum(1 for p in rows if p.get("cache_hit"))
+    time_key = itemgetter(0)
+    total_ms = sum(map(time_key, rows))
+    rows.sort(key=time_key, reverse=True)
     per_stage = {}
-    for p in sorted(rows, key=lambda p: -compile_ms(p)):
+    attribution = out["attribution"]
+    for ms, p in rows:
         stage = str(p.get("stage") or "shader")
-        ms = compile_ms(p)
-        per_stage.setdefault(stage, [0.0, 0])
-        per_stage[stage][0] += ms
-        per_stage[stage][1] += 1
-        if ms:
-            out["attribution"].append(_att(
+        stats = per_stage.get(stage)
+        if stats is None:
+            stats = per_stage[stage] = [0.0, 0]
+        stats[0] += ms
+        stats[1] += 1
+        if ms and len(attribution) < 12:
+            attribution.append(_att(
                 "gpu", f"{stage} compile {p.get('module') or ''}".strip(), round(ms, 3), "ms", src,
                 share=round(ms / total_ms, 4) if total_ms else None,
                 note="cache hit" if p.get("cache_hit") else None))
-    out["attribution"] = out["attribution"][:12]
     out["compile"] = [_comp("gpu", f"{stage} compiles", n, "pipelines", src, note=f"{round(ms, 3)} ms total")
                       for stage, (ms, n) in sorted(per_stage.items(), key=lambda kv: -kv[1][0])]
     if rows:
@@ -1053,7 +1062,6 @@ def _vulkan_compile(d, path):
                                      prov="modeled", note="share of pipeline compiles served from the cache"))
     else:
         out["flags"].append("no pipeline rows in the receipt")
-    bad_ms = sum(1 for p in rows if not _finite(p.get("compile_ms")))
     if bad_ms:
         out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
     out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
