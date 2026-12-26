@@ -215,7 +215,7 @@ class App:
             raise SystemExit("a capture is in the comparison twice")
         specs = [str(p) for p in paths]
         if len(paths) > 1:
-            steps = [{r["label"] for r in remote.phases(p)["results"]} for p in paths]
+            steps = [{r["label"] for r in run["results"]} for run in remote.phases_many(paths)]
             common = set.intersection(*steps)
             if not common:
                 raise SystemExit("the marked captures share no LLM step")
