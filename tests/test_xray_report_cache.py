@@ -40,7 +40,7 @@ class ReportParseCache(unittest.TestCase):
             self.assertEqual(len(files), 1)
             doc = json.loads(files[0].read_text())
             self.assertEqual(doc["schema"], "coreglass/xray-report-cache/v1")
-            self.assertIn("receipt_sha256", doc)
+            self.assertIn("receipt_key", doc)
             self.assertEqual(doc["report"], direct)
 
     def test_second_receipt_gets_its_own_cache_entry(self):
@@ -169,6 +169,56 @@ class ReportParseCache(unittest.TestCase):
             self.assertEqual(len(set(staged)), workers)
             entry, = cache.iterdir()
             self.assertEqual(json.loads(entry.read_text())["report"], expected)
+
+    def test_a_parser_change_invalidates_the_cached_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            p = folder / "trace.json"
+            p.write_text(json.dumps(_trace(60)))
+            cache = folder / "cache"
+            first = xray.load_report(p, cache_dir=cache)
+            entry, = cache.glob("*.json")
+            parses = 0
+            real_ingest = xray.ingest
+
+            def counting(paths, **kw):
+                nonlocal parses
+                parses += 1
+                return real_ingest(paths, **kw)
+
+            # a new parser must not resurrect the old parser's report
+            with patch.object(xray, "ingest", counting), \
+                    patch.object(xray, "_parser_stamp", return_value="0" * 16):
+                second = xray.load_report(p, cache_dir=cache)
+            self.assertEqual(parses, 1)  # re-parsed, not served the stale entry
+            self.assertEqual(second, first)
+            self.assertEqual(len(list(cache.glob("*.json"))), 2)  # stale entry kept its own name
+
+    def test_a_report_with_skipped_rows_is_not_cached(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            p = folder / "junk.json"
+            p.write_text('{"schema": "not-a-receipt/v0", "rows": []}')
+            report = xray.load_report(p, cache_dir=folder / "cache")
+            self.assertTrue(report["skipped"])
+            cache = folder / "cache"
+            self.assertEqual(list(cache.glob("*.json")) if cache.exists() else [], [])
+
+    def test_cache_keeps_at_most_max_entries(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            cache = folder / "cache"
+            with patch.object(xray, "CACHE_MAX_ENTRIES", 2):
+                for seed in range(4):
+                    p = folder / f"r{seed}.json"
+                    p.write_text(json.dumps(_trace(50, seed=seed)))
+                    xray.load_report(p, cache_dir=cache)
+            files = sorted(cache.glob("*.json"), key=lambda f: f.stat().st_mtime_ns)
+            self.assertEqual(len(files), 2)  # only the newest survive
+            # the surviving entries still serve their receipts byte-identically
+            for seed in (2, 3):
+                p = folder / f"r{seed}.json"
+                self.assertEqual(xray.load_report(p, cache_dir=cache), xray.load_report(p))
 
 if __name__ == "__main__":
     unittest.main()

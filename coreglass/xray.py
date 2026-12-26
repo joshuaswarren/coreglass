@@ -176,6 +176,7 @@ import os
 import math
 import re
 import statistics
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -6237,6 +6238,47 @@ DIFF_SCHEMA = "coreglass/xray-diff/v1"
 
 
 CACHE_SCHEMA = "coreglass/xray-report-cache/v1"
+CACHE_MAX_ENTRIES = 32  # each entry is a whole parsed report; a small working set is enough
+
+_PARSER_STAMP = None
+
+
+def _parser_stamp():
+    """Fingerprint of the parser's code, folded into the cache key so a code
+    change that alters parsed output never resurrects an old report. The
+    package version stays fixed between commits; the loaded coreglass module
+    sources do not."""
+    global _PARSER_STAMP
+    if _PARSER_STAMP is None:
+        digest = hashlib.blake2b(digest_size=8)
+        for name in sorted(sys.modules):
+            mod = sys.modules.get(name)
+            if mod is None or not name.startswith("coreglass."):
+                continue
+            src_file = getattr(mod, "__file__", None)
+            digest.update(name.encode())
+            digest.update(b"\0")
+            try:
+                digest.update(Path(src_file).read_bytes() if src_file else b"")
+            except OSError:
+                digest.update(b"unreadable")
+            digest.update(b"\0")
+        _PARSER_STAMP = digest.hexdigest()
+    return _PARSER_STAMP
+
+
+def _prune_cache(cache_dir):
+    """Keep the newest CACHE_MAX_ENTRIES; older reports are dead weight
+    (stale parser stamps, edited receipts) and each holds a full report."""
+    try:
+        entries = sorted(cache_dir.glob("*.json"), key=lambda f: f.stat().st_mtime_ns)
+    except OSError:
+        return
+    for stale in entries[:-CACHE_MAX_ENTRIES]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
 
 def load_report(path, *, cache_dir=None):
@@ -6271,6 +6313,7 @@ def _cached_load(p, cache_dir):
     # Use the same path spelling the report embeds, not the resolved path.
     # A filesystem path cannot contain NUL, which separates it from the receipt bytes.
     digest = hashlib.blake2b(os.fsencode(p) + b"\0", digest_size=16)
+    digest.update(_parser_stamp().encode())
     digest.update(raw)
     key = digest.hexdigest()
     cache_path = cache_dir / f"{key}.json"
@@ -6280,13 +6323,15 @@ def _cached_load(p, cache_dir):
     except (OSError, ValueError):
         hit = None
     if isinstance(hit, dict) and hit.get("schema") == CACHE_SCHEMA \
-            and hit.get("receipt_sha256") == key:
+            and hit.get("receipt_key") == key:
         report = hit.get("report")
         if isinstance(report, dict) and report.get("schema") == REPORT_SCHEMA \
                 and isinstance(report.get("attribution"), list):
             return report
     report = ingest([p])
-    payload = {"schema": CACHE_SCHEMA, "receipt_sha256": key, "report": report}
+    if report.get("skipped"):
+        return report  # a failed or partial parse is not worth pinning; a later parser may read it
+    payload = {"schema": CACHE_SCHEMA, "receipt_key": key, "report": report}
     staged = None
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -6297,6 +6342,7 @@ def _cached_load(p, cache_dir):
             json.dump(payload, fh)
         os.replace(staged, cache_path)  # a reader sees either nothing or a whole cache file
         staged = None
+        _prune_cache(cache_dir)
     except OSError:
         pass  # a full disk or a read-only dir never breaks the report itself
     finally:
