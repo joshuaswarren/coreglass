@@ -208,6 +208,10 @@ RUNS = (
     ("export", {"--view": "replay", "--name": "run.jsonl", "--out": "p.png"}, 0),
     ("export", {"--view": "compare", "--names": "run.jsonl,again.jsonl", "--out": "c.png"}, 0),
     ("export", {"--view": "live", "--app": "http://127.0.0.1:1", "--out": "l.png"}, 1),
+    # Reject a non-weight path before either the app or shell can make a network request.
+    ("tensor-xray", {"repo": "example/model", "file": "config.json", "--revision": "main", "--against": "candidate",
+                     "--against-repo": "example/other", "--against-file": "model.gguf", "--tensor": "layer",
+                     "--against-tensor": "other", "--sample-values": "32", **EMIT}, 2),
     # Benchmarks and what their numbers prove
     ("abba-stats", {"--trials": "10", "--sigma": "1", "--advantage": "0.5", "--alpha": "0.05", "--json": True, "--out": "out.json"}, 1),
     ("abab", {"--a": "echo {load} 2", "--b": "echo {load} 1", "--load": ["7"], "--pairs": "5", "--warmup": "0", "--metric": "ms", "--timeout": "60",

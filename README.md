@@ -607,6 +607,23 @@ A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
 
+## Remote weight inspection
+
+`coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
+It reads only the header with HTTP byte ranges and refuses a server that returns the whole file. Add `--against REV`
+to compare tensor names, shapes, dtypes, and metadata across revisions; this does not establish weight equality.
+`HF_TOKEN` can authenticate the initial Hugging Face request, and air-gapped mode blocks the command.
+
+```sh
+coreglass tensor-xray OWNER/REPO model.safetensors --revision main --against candidate --json
+```
+
+Install the `tensor-xray` extra (`pip install -e '.[tensor-xray]'` from this checkout) for optional NumPy sampling.
+`--tensor NAME --sample-values N` reads a bounded prefix from that tensor, not the checkpoint. For a diff, the shapes
+must match; `--against-file` and `--against-tensor` can name the matching tensor in another file. Sampling supports
+Safetensors F64/F32/F16/BF16, integer and bool dtypes, and GGUF F64/F32/F16/BF16, integer, Q4_0, Q4_K and Q8_0 tensors.
+It compares stored order without remapping layouts and cannot detect changes beyond the sampled prefix.
+
 ## Eval receipts
 
 `coreglass eval` scores how far inference work sits from its roofline and whether a long stream keeps up —

@@ -777,6 +777,27 @@ def _budget_parser(sub):
     bc.set_defaults(fn=lambda a: _emit_report(a, bc, lambda: budget_cdf.inspect(a.path, a.budget), budget_cdf.describe))
 
 
+def _tensor_xray_parser(sub):
+    from . import tensor_xray
+
+    tx = sub.add_parser("tensor-xray", help="inspect Hugging Face weight headers and compare small tensor prefixes")
+    tx.add_argument("repo", metavar="OWNER/REPO", help="Hugging Face model repository")
+    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors or .gguf file (one shard)")
+    tx.add_argument("--revision", default="main", help="source revision (default: %(default)s); pin a commit for repeatability")
+    tx.add_argument("--against", metavar="REV", help="compare with this revision")
+    tx.add_argument("--against-repo", metavar="OWNER/REPO", help="with --against, use a different repo")
+    tx.add_argument("--against-file", metavar="FILE", help="with --against, use a different file")
+    tx.add_argument("--tensor", metavar="NAME", help="sample this tensor's prefix; omit for header-only inspection")
+    tx.add_argument("--against-tensor", metavar="NAME", help="with --against, align the sample to this same-shape tensor")
+    tx.add_argument("--sample-values", type=_positive_int, default=tensor_xray.DEFAULT_SAMPLE, metavar="N",
+                    help="maximum values in the prefix, rounded down to whole quantization blocks (default: %(default)s)")
+    tx.add_argument("--json", action="store_true", help="print the JSON report")
+    tx.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report")
+    tx.set_defaults(fn=lambda a: _emit_report(a, tx, lambda: tensor_xray.inspect(
+        a.repo, a.file, revision=a.revision, against=a.against, against_repo=a.against_repo, against_file=a.against_file,
+        tensor=a.tensor, against_tensor=a.against_tensor, sample_values=a.sample_values), tensor_xray.describe))
+
+
 def _compression_parsers(sub):
     """`hard-strata` and `mtp-audit` (Workbooks #333 and #338)."""
     hs = sub.add_parser("hard-strata", help="does a mean score hide a loss on hard reasoning? Compares each stratum of "
@@ -1869,6 +1890,7 @@ def build_parser():
                                              "Muse-Glimmer RMSNorm bf16(w+1) canary, NVFP4 token_embd scale guard")
     ig.add_argument("path", nargs="?", type=Path,
                     help="optional GGUF file for header checks (canary always runs)")
+    _tensor_xray_parser(sub)
     kvp = sub.add_parser("kv-cert-probe", help="per-layer KV certificate fallback-rate and warm-vs-priming "
                                                "break-even probe (Workbook #191): flags high-fallback early "
                                                "layers to auto-exclude; 10b-K/6b-V asymmetric tile bytes; "
