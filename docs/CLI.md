@@ -525,6 +525,24 @@ did an export drop the multi-token-prediction (MTP) head, is the head of a GGUF 
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `tensor-xray`
+
+inspect Hugging Face weight headers and compare small tensor prefixes
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``repo` (argument)` | text | `-` | Hugging Face model repository |
+| ``file` (argument)` | file | `-` | repo-relative .safetensors or .gguf file (one shard) |
+| `--revision` | text | `main` | source revision (default: main); pin a commit for repeatability |
+| `--against` | text | `-` | compare with this revision |
+| `--against-repo` | text | `-` | with --against, use a different repo |
+| `--against-file` | file | `-` | with --against, use a different file |
+| `--tensor` | text | `-` | sample this tensor's prefix; omit for header-only inspection |
+| `--against-tensor` | text | `-` | with --against, align the sample to this same-shape tensor |
+| `--sample-values` | number | `4096` | maximum values in the prefix, rounded down to whole quantization blocks (default: 4096) |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report |
+
 ## KV cache and decode
 
 ### `attunekv`

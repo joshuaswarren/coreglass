@@ -5,6 +5,9 @@ description = "See where local inference loses speed on Apple Silicon under Linu
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+tensor-xray = ["numpy>=1.26"]
+
 [project.scripts]
 coreglass = "coreglass.__main__:main"
 

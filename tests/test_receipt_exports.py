@@ -31,6 +31,7 @@ import test_tco_diff as ttd
 import test_train_health as tth
 from test_model_stats import make_gguf
 from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
+from test_tensor_xray import mock_safetensors_range, safetensors
 
 from coreglass import __main__ as cli
 from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, physical_bounds, requant_audit
@@ -122,6 +123,7 @@ FILES = {
 }
 # (command, what is typed into its form, exit code). The options that no other test uses are here too.
 RUNS = (
+    ("tensor-xray", {"repo": "example/model", "file": "model.safetensors"}, 0),
     ("inspect-quant", {"path": "clean.gguf"}, 0),
     ("inspect-quant", {"path": "crushed.gguf"}, 1),
     ("dead-scan", {"path": "dead.safetensors", "--near-rms": "0.001", "--near-fail-pct": "10"}, 1),
@@ -191,7 +193,12 @@ class Forms(unittest.TestCase):
     def run_form(self, command, values):
         """(exit code, standard output, standard error) of what the app runs for this form."""
         out, err, code = io.StringIO(), io.StringIO(), 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            if command == "tensor-xray":
+                stack.enter_context(mock.patch("coreglass.airgap.open",
+                                               side_effect=mock_safetensors_range(safetensors([1, 2, 3, 4])[0])))
             try:
                 cli.main(app_tools.argv(self.parser, command, values))
             except SystemExit as stop:
