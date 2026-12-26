@@ -88,6 +88,20 @@ class MetalNaxTests(unittest.TestCase):
         self.assertIn("air.simdgroup_matrix_8x8_multiply_accumulate",
                       next(iter(r["simdgroup_matrix_signatures"])))
 
+    def test_symbol_matches_respect_module_bounds_and_counting_rules(self):
+        matrix = b"air.simdgroup_matrix_8x8_load.v64f32"
+        target = b"air64_v28-apple-macosx26.2.0"
+        first = (b"air64_vbroken\x00" + target + b"\x00" + matrix + b"\x00" + matrix
+                 + b"\x00gemm_splitk_nax_gemm_splitk_nax\x00"
+                 + b"matmul2d_descriptorELi8ELi32ELi")
+        second = b"128E\x00matmul2d_descriptorELi0ELimatmul2d_descriptorELi16ELi32ELi128E"
+        report = metal_nax.scan(self._write(_metallib([_wrapped_module(first), _wrapped_module(second)])))
+        self.assertEqual(report["air_targets"], [target.decode()])
+        self.assertEqual(report["simdgroup_matrix_signatures"], {matrix.decode(): 2})
+        self.assertEqual(report["nax_op_histogram"], {"descriptor": 2, "matrix_load": 1})
+        self.assertEqual(report["kernel_family_mentions"], {"gemm_splitk_nax": 2, "generic_nax_suffix": 2})
+        self.assertEqual(report["matmul2d_shapes"], [{"m": 16, "n": 32, "k": 128, "modules": 1}])
+
     def test_describe_lists_ops(self):
         payload = b"gemm_splitk_nax..matmul2d_descriptor..air.simdgroup_matrix_8x8_load"
         r = metal_nax.inspect(self._write(_metallib([_wrapped_module(payload)])))
