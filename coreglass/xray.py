@@ -1117,7 +1117,7 @@ def _ane_text(text, path):
     out = {"tool": "ane-run", "kind": "exec-time", "attribution": [], "headroom": [], "flags": [], "meta": {},
            "timeline": [], "compile": []}
     runs = []
-    for m in _ANE_EXEC.finditer(text):
+    for m in _ANE_EXEC.finditer(text) if "exec ms over" in text else ():
         label, calls, samples, lo, _p10, _p25, med, _p75, _p90, p99, hi, mean, _pipe = m.groups()
         runs.append({"label": label, "calls": int(calls), "samples": int(samples or calls), "min": float(lo),
                      "median": float(med), "p99": float(p99), "max": float(hi),
@@ -1129,11 +1129,11 @@ def _ane_text(text, path):
         _latency_rows(out, r, src, share=round(share, 4) if _finite(share) else None)
     if len(runs) > 16:
         out["flags"].append(f"{len(runs)} exec summaries in the log; the 16 slowest are shown")
-    for m in _ANE_WALL.finditer(text):
+    for m in _ANE_WALL.finditer(text) if "pipeline wall " in text else ():
         wall, calls, per_call, rate = m.groups()
         out["attribution"].append(_att("ane", "pipeline throughput", float(rate), "calls/s", src,
                                        note=f"{calls} calls in {wall} ms wall, {per_call} ms/call"))
-    for m in _HWXC.finditer(text):
+    for m in _HWXC.finditer(text) if "compiled target=" in text else ():
         target, artifacts, fmt, output = m.groups()
         out["compile"].append(_comp("ane", f"mil-hwxc {target}", int(artifacts), "artifacts", src,
                                     note=f"format {fmt}, output {output}" if fmt else f"output {output}"))
@@ -1172,7 +1172,7 @@ def _ane_call_rows(text):
     """((prompt, step), program, wall ms, exec ms) per CALL row, the rows with no exec time, and every nonblank line."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     calls, missing = [], 0
-    for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines)):
+    for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines if "\t" in ln)):
         try:
             exec_ms = float(m.group(5))
         except ValueError:  # float(text) only ever raises ValueError: text that
@@ -1192,6 +1192,8 @@ def _ane_calls(text, path):
     prompt, step, program index, host round-trip ms around the CALL, the device exec ms the session reports, and
     (newer runs) the CPU of the decode thread. Host round-trip minus device exec is the per-call send, read and
     session IPC cost: the host-versus-device split of every submit."""
+    if "\t" not in text:
+        return None
     calls, missing, lines = _ane_call_rows(text)
     if not calls or len(calls) + missing < 0.9 * lines:
         return None
@@ -1499,8 +1501,18 @@ def cuda_resources(text):
     return kernels
 
 
+# The union of the literal tokens `cuda_resources` and
+# `cuobjdump_local_zero_gate` can act on, folded: a text carrying none of them
+# claims nothing here.
+_CUDA_TEXT_TOKENS = re.compile(
+    r"/\*|arch|compiling|function|used|bytes|compile|local|fatbin|ptxas"
+    r"|resource|reg|stack|shared|constant|texture|surface|sampler")
+
+
 def _cuda_ptxas_sass_text(text, path):
     """Read ptxas -v resource blocks and cuobjdump --dump-sass sections."""
+    if not _CUDA_TEXT_TOKENS.search(text.lower()):
+        return None
     src = _src(path)
     kernels = cuda_resources(text)
     local_ok, local_reasons = bench_gates.cuobjdump_local_zero_gate(text)
@@ -3914,6 +3926,8 @@ def _hk_anatomy(text, path):
     Borealis lane's capture). Compute records flag NAX (cooperative-matrix)
     streams and bind each program's instr/gpr/thread/spill counters to the
     dispatch that ran it; render records do the same per stage."""
+    if " s=" not in text and "hk frame anatomy" not in text:
+        return None
     src = _src(path)
     lines = text.splitlines()
     header = next((_HKFA_HEADER.match(ln) for ln in lines[:40]
@@ -3925,13 +3939,15 @@ def _hk_anatomy(text, path):
         if ln.startswith("#"):
             end = _HKFA_END.match(ln) or end
             continue
-        unmodeled.update(_HKFA_UNMODELED.findall(ln))
-        m = _HKFA_SUBMIT.match(ln)
+        if "=" in ln:
+            unmodeled.update(_HKFA_UNMODELED.findall(ln))
+        c0 = ln[:1]
+        m = _HKFA_SUBMIT.match(ln) if c0 == "S" else None
         if m:
             submits.append({"s": int(m[1]), "cmds": int(m[4]), "recs": int(m[5]),
                             "dropped": int(m[6]), "cpu_ns": int(m[7]), "result": int(m[8])})
             continue
-        m = _HKFA_COMPUTE.match(ln)
+        m = _HKFA_COMPUTE.match(ln) if c0 == "C" else None
         if m:
             ts = _HKFA_TSNS.search(ln)
             us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
@@ -3951,7 +3967,7 @@ def _hk_anatomy(text, path):
                             "ts": [int(t) for t in ts[1].split(",")] if ts else [],
                             "progs": _HKFA_PROG.findall(ln)})
             continue
-        m = _HKFA_RENDER.match(ln)
+        m = _HKFA_RENDER.match(ln) if c0 == "R" else None
         if m:
             ts = _HKFA_TSNS.search(ln)
             us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
@@ -4267,9 +4283,13 @@ _PPROF_ROW = re.compile(
 def _cpuxray_pprof_text(text, path):
     """cpu-xray `pprof` markdown output: per-function attributed/flat/cumulative
     sample-percent table (discovery evidence, sampled)."""
+    if "|" not in text:
+        return None
     src = _src(path)
     rows = []
     for line in text.splitlines():
+        if "|" not in line:
+            continue
         m = _PPROF_ROW.match(line.strip())
         if not m:
             continue
@@ -4324,7 +4344,7 @@ def _engine_stats(text, path):
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        m = _KV_INT.match(ln)
+        m = _KV_INT.match(ln) if ln[-1].isdigit() else None
         if m:
             counters[m.group(1)] = int(m.group(2))
             kv_lines += 1
@@ -4450,6 +4470,7 @@ _PERF_BAD = r"<not (?:counted|supported)>"
 _PERF_TEXT = re.compile(rf"^\s*({_PERF_BAD}|\d[\d,.]*)\s+(?:(msec)\s+)?(\S+)(.*)$")
 _PERF_CSV = re.compile(rf"^({_PERF_BAD}|\d[\d.]*)([,;|\t])")
 _PERF_ELAPSED = re.compile(r"([\d.]+)(?:\s+\+-\s+[\d.]+)?\s+seconds time elapsed")
+_PERF_CSV_FIRST = re.compile(r"^[\d<]", re.M)
 
 
 def _perf_num(s):
@@ -4486,8 +4507,12 @@ def _perf_text_rows(text):
 
 def _perf_csv_rows(text):
     """perf stat -x<sep>: value, unit, event, [variance% with -r], runtime, pct, ..."""
+    if not _PERF_CSV_FIRST.search(text):
+        return None
     rows, var_seen = [], False
     for line in text.splitlines():
+        if not (line[:1].isdigit() or line.startswith("<")):
+            continue
         m = _PERF_CSV.match(line)
         f = line.split(m.group(2)) if m else []
         if len(f) < 5 or not re.search(r"[A-Za-z]", f[2]):
@@ -4641,15 +4666,16 @@ def _ring_timeline(text, path):
     clock level. Flags rows out of newest-first ring order (a dump taken mid-wrap) and rc != 0
     submissions. Capture one device per dump: a glob that matches two rings concatenates them and
     reads as one wrapped ring."""
-    head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    lines = text.splitlines()
+    head = next((ln for ln in lines if ln.startswith("#")), "")
     names = f"{head} {Path(path).name}"
     named = "agx_timeline" in names or "ane_timeline" in names
     rows = []
-    for ln in text.splitlines():
+    for ln in lines:
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        m = _RING_ROW.match(ln)
+        m = _RING_ROW.match(ln) if ln[0].isdigit() else None
         if not m or (m[9] and not named):
             return None  # a non-ring line: this file belongs to another parser
         rows.append({"seq": int(m[1]), "submit": int(m[2]), "start": int(m[3]), "end": int(m[4]),
@@ -4718,6 +4744,8 @@ def _onedisp_text(text, path):
     receipt counts refusals by clause and keeps the distinct gate-value signatures, so
     the clause that vetoes real-decode shapes is visible without a debugger. An accepted
     call prints nothing: only refused clauses appear."""
+    if "SDPA-ONEDISP" not in text:
+        return None
     src = _src(path)
     per_reason = {}   # reason -> [count, {(fields minus refuse) signature: n}]
     refused = 0
@@ -6027,9 +6055,11 @@ def _parse(path):
     stats = _engine_stats(text, path)
     if stats:
         return stats
-    lines = text.split()
-    if len(lines) > 1 and all(ln.isdigit() for ln in lines):
-        return _ane_raw([int(ln) for ln in lines], path)
+    probe = text.split(None, 8)
+    if len(probe) > 1 and all(t.isdigit() for t in probe[:8]):
+        lines = text.split()
+        if len(lines) > 1 and all(ln.isdigit() for ln in lines):
+            return _ane_raw([int(ln) for ln in lines], path)
     calls = _ane_calls(text, path)
     if calls:
         return calls
