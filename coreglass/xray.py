@@ -369,11 +369,17 @@ def _gpu_waits(name):
 
 def _split_passes(spans):
     """metal-xray's `gpu.pass` encloses the dispatches on its track: keep only the pass time outside them."""
-    ran = {}
+    if not any(name == "gpu.pass" and _finite(start) and _finite(dur) and dur > 0
+               for track, name, start, dur in spans):
+        return spans  # no pass spans at all: nothing to split, keep the same rows
+    passes, ran = set(), {}
     for track, name, start, dur in spans:
-        if name != "gpu.pass" and _finite(dur) and dur > 0 and not _gpu_waits(name):
+        if name == "gpu.pass":
+            if _finite(start) and _finite(dur) and dur > 0:
+                passes.add(track)
+        elif _finite(dur) and dur > 0 and not _gpu_waits(name):
             ran.setdefault(track, []).append((start, start + dur))
-    ran = {track: _merged(intervals) for track, intervals in ran.items()}
+    ran = {track: _merged(ran[track]) for track in passes if track in ran}
     out = []
     for track, name, start, dur in spans:
         free = _outside(start, start + dur, ran.get(track, [])) \
@@ -407,24 +413,27 @@ def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
 WATERFALL_BINS = 40
 
 
-def _waterfall_rows(src, spans, tracks, top):
+def _waterfall_rows(src, tracks):
     """When each track's top names ran: the covered fraction of every bin of the receipt's one shared window."""
     lo, hi = min(t["lo"] for t in tracks.values()), max(t["hi"] for t in tracks.values())
-    step, ran, rows = ((hi - lo) / WATERFALL_BINS if _finite(hi - lo) else 0), {}, []
-    for track, name, start, dur in spans:
-        if _finite(start) and _finite(dur) and dur > 0:
-            ran.setdefault((track, name), []).append((start, start + dur))
+    step, rows = ((hi - lo) / WATERFALL_BINS if _finite(hi - lo) else 0), []
     for track, t in tracks.items():
         kernels = []
-        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+        for name, (ns, count) in t["top_names"]:
             if ns <= 0:
                 continue
-            covered, bins = _merged(ran[track, name]), [0.0] * WATERFALL_BINS
+            covered, bins = _merged(t["name_iv"][name]), [0.0] * WATERFALL_BINS
             for start, end in covered:
                 a, b = ((start - lo) / step if step and _finite(start - lo) else 0,
                         (end - lo) / step if step and _finite(end - lo) else 0)
-                for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
-                    bins[i] += min(b, i + 1) - max(a, i)
+                ia, ib = int(a), min(WATERFALL_BINS, math.ceil(b))
+                if ia >= ib:
+                    continue
+                for i in range(ia + 1, ib - 1):
+                    bins[i] += 1.0  # a bin strictly inside the span is fully covered
+                bins[ia] += min(b, ia + 1) - a
+                if ib - 1 > ia:
+                    bins[ib - 1] += min(b, ib) - (ib - 1)
             busy_c = sum(b - a for a, b in covered)
             kernels.append({"track": track, "name": name,
                             "start_ms": round((covered[0][0] - lo) / 1e6, 6) if _finite(covered[0][0] - lo) else None,
@@ -448,23 +457,28 @@ def _spans_record(tool, kind, src, spans, top=12):
         if not _finite(start):
             continue
         dur = max(dur, 0) if _finite(dur) else 0
-        t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
+        t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "name_iv": {},
+                                      "lo": start, "hi": start + dur})
         t["durs"].append(dur)
-        if dur > 0 and not _gpu_waits(name):
-            t["iv"].append((start, start + dur))
+        if dur > 0:
+            t["name_iv"].setdefault(name, []).append((start, start + dur))
+            if not _gpu_waits(name):
+                t["iv"].append((start, start + dur))
         total = t["names"].setdefault(name, [0, 0])
         total[0] += dur
         total[1] += 1
         t["lo"], t["hi"] = min(t["lo"], start), max(t["hi"], start + dur)
+    for t in tracks.values():
+        t["top_names"] = sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]
     if not tracks:
         out["flags"].append("the trace holds no timed spans")
-    elif rows := _waterfall_rows(src, spans, tracks, top):
+    elif rows := _waterfall_rows(src, tracks):
         out["waterfall"] = rows
     for track, t in tracks.items():
         busy, wall, total = _union(t["iv"]), t["hi"] - t["lo"], sum(t["durs"])
         out["timeline"].append(_track_row(track, src, t["durs"], busy, wall))
         comp = _component(track)
-        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+        for name, (ns, count) in t["top_names"]:
             if ns and _finite(ns):
                 out["attribution"].append(_att(comp, name, round(ns / 1e6, 6), "ms", src,
                                                share=round(ns / total, 4) if _finite(total) else None,
