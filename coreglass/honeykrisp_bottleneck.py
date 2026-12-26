@@ -442,9 +442,17 @@ def _normalize_shader(name, isa, fields, src, *, matrix=None):
     alu_pct = round(100.0 * alu / instrs, 1) if (alu is not None and instrs and instrs > 0) else None
 
     row = {"isa": isa, "fields": f}
-    occ = (vulkan_stats.occupancy_agx(row) if isa == "agx"
-           else vulkan_stats.occupancy_amd(row) if isa == "amd"
-           else vulkan_stats.occupancy_xe(row) if isa == "intel" else None)
+    if isa == "agx":
+        occ = vulkan_stats.occupancy_agx(row)
+    elif isa == "amd":
+        amd_row = dict(f)
+        if "subgroups_per_simd" in amd_row and "max_waves" not in amd_row:
+            amd_row["max_waves"] = amd_row["subgroups_per_simd"]
+        occ = vulkan_stats.occupancy_amd(amd_row)
+    elif isa == "intel":
+        occ = vulkan_stats.occupancy_xe(row)
+    else:
+        occ = None
 
     out = {
         "name": name,
