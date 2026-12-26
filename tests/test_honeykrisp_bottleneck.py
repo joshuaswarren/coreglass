@@ -268,6 +268,26 @@ class TraceVsPhysicalBoundReport(unittest.TestCase):
             self.assertTrue(any("cross-device roof projection" in c for c in projected["caveats"]),
                             projected["caveats"])
 
+    def test_mixed_devices_are_rejected_with_and_without_explicit_gpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m5 = _write(tmp, "m5.ndjson", _gpu_profile_ndjson(device="Apple M5 Max (G17C)", decode_ns=20_000))
+            m2 = _write(tmp, "m2.ndjson", _gpu_profile_ndjson(device="Apple M2 Max (G14C B1)", decode_ns=1_000_000))
+            # Single-device M5 Max works cleanly
+            solo = hb.analyze([m5])
+            self.assertEqual(solo["axes"]["dram_bandwidth"]["status"], "bandwidth-bound")
+            # Mixed M5 + M2 must be rejected rather than silently averaged under one roof
+            with self.assertRaisesRegex(ValueError, "mixed GPU devices"):
+                hb.analyze([m5, m2])
+            with self.assertRaisesRegex(ValueError, "mixed GPU devices"):
+                hb.analyze([m5, m2], gpu="m5-max")
+
+    def test_same_device_aliases_still_pair_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m5 = _write(tmp, "m5.ndjson", _gpu_profile_ndjson(device="Apple M5 Max (G17C)"))
+            report = hb.analyze([m5, FIXTURES / "hk-anatomy.log"])
+        self.assertEqual(report["physical_bounds"]["name"], "Apple M5 Max")
+        self.assertEqual(len(report["sources"]), 2)
+
     def test_hk_anatomy_ts_all_caveat_and_model_roofline(self):
         with tempfile.TemporaryDirectory() as tmp:
             gguf = Path(tmp) / "tiny.gguf"

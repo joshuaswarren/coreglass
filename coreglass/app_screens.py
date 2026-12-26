@@ -25,16 +25,20 @@ from . import app_binary_point, app_budget, app_checks, app_energy, app_fused_gg
 SCREENS = [
     {"id": "shaders", "title": "Shader counters", "about": "What the compiler made of each shader, and what a change did to it.",
      "cards": [
-         {"command": "vk-bottleneck", "title": "Honeykrisp / Vulkan bottleneck report",
-          "about": "Trace-vs-Physical-Bound bottleneck report combining Vulkan/Honeykrisp GPU traces and AGX2/AGX3 "
-                   "shader or pipeline statistics against a calibrated hardware roof (e.g. m5-max).",
-          "fields": ["paths", "--gpu", "--gpu-cores", "--model", "--top", "--json", "--emit"]},
          {"command": "xray", "title": "Compare two shader logs",
           "about": "Registers, spills, instructions and code size of each kernel, before and after. For AGX, Intel and RADV "
                    "shader logs, Vulkan pipeline statistics, Metal and CUDA counters.",
           "fields": ["--diff", "--counter-gate", "--top"]},
          {"command": "agx-stats", "title": "Every AGX shader of a log", "about": "Registers, scratch and spills of each shader.",
           "fields": ["path", "--expect"]}]},
+    {"id": "vulkan-bottleneck", "title": "Vulkan & Honeykrisp bottleneck",
+     "about": "Trace-vs-Physical-Bound bottleneck report combining Vulkan/Honeykrisp GPU traces and AGX2/AGX3 "
+              "shader or pipeline statistics against a calibrated hardware roof.",
+     "cards": [
+         {"command": "vk-bottleneck", "title": "Honeykrisp / Vulkan bottleneck report",
+          "about": "Correlate GPU traces, shaderdb, pipeline stats, or HK_FRAME_ANATOMY against calibrated DRAM "
+                   "bandwidth and compute roofs (e.g. m5-max).",
+          "fields": ["paths", "--gpu", "--gpu-cores", "--model", "--top", "--json", "--emit"]}]},
     {"id": "exl3", "title": "EXL3 K-slabs", "about": "Read rate of the EXL3 matrix-vector kernel split into slabs, and the fused "
                                                      "sandwich RMSNorm.",
      "cards": [

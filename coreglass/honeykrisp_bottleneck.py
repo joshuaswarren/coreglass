@@ -72,12 +72,50 @@ _DEVICE_PROFILES = (
     (r"\brtx\s+3090\b(?!\s+ti\b)", "rtx3090"),
 )
 
+# Apple silicon codename aliases so e.g. "Apple G17C" (HK_FRAME_ANATOMY) and
+# "Apple M5 Max (G17C)" (MLX_OMARCHY_GPU_PROFILE) share one device identity,
+# while truly different GPUs (M5 Max vs M2 Max) stay distinct.
+_APPLE_FAMILY_ALIASES = (
+    (r"\bapple\s+m5\s+max\b|\bg17c\b|\bg18c\b", "apple:m5-max"),
+    (r"\bapple\s+m5\s+pro\b|\bg17s\b|\bg18s\b", "apple:m5-pro"),
+    (r"\bapple\s+m5\s+ultra\b|\bg17d\b|\bg18d\b", "apple:m5-ultra"),
+    (r"\bapple\s+m5\b|\bg17g\b|\bg18g\b", "apple:m5"),
+    (r"\bapple\s+m4\s+max\b|\bg16c\b", "apple:m4-max"),
+    (r"\bapple\s+m4\s+pro\b|\bg16s\b", "apple:m4-pro"),
+    (r"\bapple\s+m4\b|\bg16g\b", "apple:m4"),
+    (r"\bapple\s+m3\s+ultra\b|\bg15d\b", "apple:m3-ultra"),
+    (r"\bapple\s+m3\s+max\b|\bg15c\b", "apple:m3-max"),
+    (r"\bapple\s+m3\s+pro\b|\bg15s\b", "apple:m3-pro"),
+    (r"\bapple\s+m3\b|\bg15g\b", "apple:m3"),
+    (r"\bapple\s+m2\s+ultra\b|\bg14d\b", "apple:m2-ultra"),
+    (r"\bapple\s+m2\s+max\b|\bg14c\b", "apple:m2-max"),
+    (r"\bapple\s+m2\s+pro\b|\bg14s\b", "apple:m2-pro"),
+    (r"\bapple\s+m2\b|\bg14g\b", "apple:m2"),
+    (r"\bapple\s+m1\s+ultra\b|\bg13d\b", "apple:m1-ultra"),
+    (r"\bapple\s+m1\s+max\b|\bg13c\b", "apple:m1-max"),
+    (r"\bapple\s+m1\s+pro\b|\bg13s\b", "apple:m1-pro"),
+    (r"\bapple\s+m1\b|\bg13g\b", "apple:m1"),
+)
+
 _COOPMAT_NAME = re.compile(r"coopmat|nax", re.IGNORECASE)
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "info": 3}
 
 
 def _plain(text):
     return re.sub(r"\s+", " ", re.sub(r"\((?:r|tm)\)", "", str(text or "").lower())).strip()
+
+
+def _device_identity(device):
+    """Canonical physical-GPU identity for mixed-device validation."""
+    plain = _plain(device)
+    for pattern, stem in _DEVICE_PROFILES:
+        if re.search(pattern, plain):
+            return f"profile:{stem}"
+    for pattern, family in _APPLE_FAMILY_ALIASES:
+        if re.search(pattern, plain):
+            return family
+    base = re.sub(r"\s*\([^)]*\)", "", plain).strip()
+    return f"raw:{base or plain}"
 
 
 def _round(value, digits=2):
@@ -1112,13 +1150,19 @@ def analyze(paths, *, gpu=None, gpu_cores=None, model=None, context=roofline.DEF
         reasons = "; ".join(f"{s['src']}: {s['error']}" for s in collected["skipped"])
         raise ValueError(f"no recognized Vulkan/Honeykrisp receipts ({reasons})")
 
+    distinct_devices = {_device_identity(d) for d in collected["devices"] if d}
+    if len(distinct_devices) > 1:
+        raise ValueError(
+            f"mixed GPU devices cannot share one bottleneck verdict ({', '.join(collected['devices'])}); "
+            "run vk-bottleneck separately per device")
+
     physical, resolved_cores, profile_note = _resolve_profile(gpu, collected["devices"], gpu_cores=gpu_cores)
     caveats = list(collected["caveats"])
     if profile_note:
         caveats.append(profile_note)
     elif gpu and physical and collected["devices"]:
         prof_plain = _plain(physical["name"])
-        if not any(prof_plain in _plain(d) or (physical.get("profile_key") == "m5-max"
+        if not all(prof_plain in _plain(d) or (physical.get("profile_key") == "m5-max"
                    and re.search(r"\bg17c\b|\bg18c\b", _plain(d))) for d in collected["devices"]):
             caveats.append(f"cross-device roof projection: physical bounds are {physical['name']} ({physical['matched_by']}), "
                            f"while trace captured on {', '.join(collected['devices'])}")
