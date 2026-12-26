@@ -17,15 +17,16 @@ def safetensors(values):
     return data + raw, len(data)
 
 
-def gguf(name, code, *, type_id=8):
+def gguf(name, code, *, type_id=8, token_count=4):
     def string(value):
         raw = value.encode()
         return struct.pack("<Q", len(raw)) + raw
 
     header = struct.pack("<4sIQQ", b"GGUF", 3, 1, 2)
     header += string("general.name") + struct.pack("<I", 8) + string(name)
-    header += string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 4)
-    header += b"".join(map(string, ("a", "abcde", "", "a really long token")))
+    tokens = ("a", "abcde", "", "a really long token") * (token_count // 4)
+    header += string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, len(tokens))
+    header += b"".join(map(string, tokens))
     if type_id == 12:
         # Two Q4_K blocks, all sub-block scales 2 and minima 1; low nibble 3, high nibble 7.
         block = struct.pack("<ee", 0.5, 1) + bytes([2] * 4 + [1] * 4 + [18] * 4 + [0x73] * 128)
@@ -118,6 +119,13 @@ class TensorXrayTest(unittest.TestCase):
         self.assertEqual(sampled["sample_diff"]["compared_prefix_values"], 32)
         samples = [(path, start, end) for path, start, end in self.requests if end > ends[path]]
         self.assertEqual(samples, [("main/model.gguf", base, base + 34), ("new/model.gguf", new, new + 34)])
+
+    def test_large_gguf_string_array_is_batched_without_fetching_weights(self):
+        self.files["main/model.gguf"], start = gguf("vocab", 0, token_count=8192)
+        with patch.object(airgap, "open", self._open):
+            tensor_xray.inspect("a/b", "model.gguf")
+        self.assertLess(len(self.requests), 100)
+        self.assertTrue(all(stop <= start for _, _, stop in self.requests))
 
     def test_gguf_q4_k_block_sample(self):
         self.files["main/model.gguf"], start = gguf("q4_k", 0, type_id=12)

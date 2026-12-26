@@ -98,6 +98,10 @@ class _Header:
         if end > len(self.data):
             self.data.extend(self.source.read(len(self.data), end))
 
+    def hint(self, minimum):
+        if len(self.data) - self.pos < min(4096, minimum // 2):
+            self.ensure(self.pos + min(minimum, 256 << 10))
+
     def take(self, count):
         start = self.pos
         self.ensure(start + count)
@@ -119,7 +123,7 @@ class _Header:
             if item == 8:
                 values = []
                 for left in range(count, 0, -1):
-                    self.ensure(self.pos + 8 * left)  # remaining strings contain at least their length prefixes
+                    self.hint(8 * left)  # remaining strings contain at least their length prefixes
                     values.append(self.string())
                 return values
             if item in model_stats._GGUF_SCALARS:
@@ -177,13 +181,13 @@ def _gguf(source):
         raise ValueError(f"{source.name}: expected little-endian GGUF v2/v3")
     metadata = {}
     for left in range(kv_count, 0, -1):
-        header.ensure(header.pos + left * 13 + tensor_count * 24)
+        header.hint(left * 13 + tensor_count * 24)
         key = header.string()
         (kind,) = header.unpack("<I")
         metadata[key] = header.value(kind)
     rows = []
     for left in range(tensor_count, 0, -1):
-        header.ensure(header.pos + left * 24)
+        header.hint(left * 24)
         name = header.string()
         (ndims,) = header.unpack("<I")
         if not 1 <= ndims <= 4:
