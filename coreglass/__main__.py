@@ -87,6 +87,20 @@ def _repeat_cmd(args, parser, tool):
     raise SystemExit(0 if report.get("ok", True) else 1)
 
 
+def _abab_stop_cmd(args, parser):
+    """Print the abab-stop verdict; exit 1 when the benchmark has not decided."""
+    try:
+        report = repeatability.abab_stop(json.loads(Path(args.path).read_text(encoding="utf-8")),
+                                         max_pairs=args.max_pairs)
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(f"abab-stop: {exc}")
+    out = json.dumps(report, indent=1, allow_nan=False)
+    if args.emit:
+        Path(args.emit).write_text(out + "\n", encoding="utf-8")
+    print(out if args.json else repeatability.text(report))
+    raise SystemExit(0 if report.get("ok", True) else 1)
+
+
 def _nothing_read(command, skipped):
     """End with 2 after the report: nothing that was given could be judged, and 0 would tell a gate that all is well."""
     more = f" (and {len(skipped) - 1} more)" if len(skipped) > 1 else ""
@@ -1756,6 +1770,18 @@ def build_parser():
                     help="limit per run (default 600)")
     ba.add_argument("--samples", metavar="SAMPLES.json",
                     help="summarize recorded ABAB pairs instead of running commands")
+    asp = sub.add_parser("abab-stop", help="did this ABAB series already decide at the fewest pairs? "
+                                           "Per-load verdicts (as abab) and the prospective pair count for "
+                                           "0.8 power; stop only when every load is b-better inside its "
+                                           "budget; exit 1 when the benchmark must keep running or cannot "
+                                           "decide (RSI-1: most of a benchmark's cost is runs no gate needs)")
+    asp.add_argument("path", type=Path, metavar="SAMPLES.json",
+                     help='recorded pairs, {"better": "higher"|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}')
+    asp.add_argument("--max-pairs", type=_positive_int, default=16, metavar="N",
+                     help="largest pair count the power check may call for (default 16, minimum 5)")
+    asp.add_argument("--emit", metavar="RECEIPT.json", help="also write the JSON receipt")
+    asp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    asp.set_defaults(fn=lambda a: _abab_stop_cmd(a, asp))
     ba.add_argument("--selftest", action="store_true",
                     help="planted-error selftest (Workbook #355): write regressions into an honest seeded run and "
                          "check that abab and race-audit still catch each one; exit 1 on a miss")

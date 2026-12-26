@@ -816,6 +816,17 @@ run two commands A B A B ... on the same load and summarize the paired gains as 
 | `--emit` | file | `-` | also write the JSON receipt |
 | `--json` | flag | - | print the JSON receipt |
 
+### `abab-stop`
+
+did this ABAB series already decide at the fewest pairs? Per-load verdicts (as abab) and the prospective pair count for 0.8 power; stop only when every load is b-better inside its budget; exit 1 when the benchmark must keep running or cannot decide (RSI-1: most of a benchmark's cost is runs no gate needs)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | recorded pairs, {"better": "higher"\|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]} |
+| `--max-pairs` | number | `16` | largest pair count the power check may call for (default 16, minimum 5) |
+| `--emit` | file | `-` | also write the JSON receipt |
+| `--json` | flag | - | print the JSON receipt |
+
 ### `race-audit`
 
 does B's win over A hold across loads? Wilson 95%% win-rate interval and flip budget over ABAB receipts (Workbook #295); exit 1 unless B stably wins

@@ -4,6 +4,17 @@
 
 ### Added
 
+- `abab-stop` (and `abab-stop/v1`): did this ABAB series already decide, at the fewest
+  pairs? Most of a repeat-run benchmark's cost is runs no gate ever needs, so the
+  stopper joins `abab`'s per-load verdicts with a prospective pair count — the observed
+  effect and noise, sized for 0.8 power under the same normal approximation the CI
+  already leans on. It stops only when every load says `b-better` in both comparisons
+  *and* fits the `--max-pairs` budget (never below `MIN_PAIRS`, so a stopped series
+  stays a full `race-audit`/`race-diverge` input); anything else names why it keeps
+  running (`load-not-decided`, `power-unmeasurable`, `effect-too-small`) and exits 1,
+  and the receipt carries the exact pair count the next iteration should run — on the
+  worked 4-load example, 40 runs instead of 128 (69% less benchmark for the same
+  verdict the gates would have reached).
 - `mas-fault` attributes a multi-agent run's failure to a fault layer
   (Workbook #378). It scores the five evidence channels of a trace against
   the task's own contract — `Y` the final answer, `Y^m` each step's output,
