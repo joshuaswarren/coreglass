@@ -502,5 +502,58 @@ class CliTest(unittest.TestCase):
         self.assertEqual(json.loads(out)["schema"], "coreglass/msl-lint/v1")
 
 
+class FastOwnersAndConflictParityTest(unittest.TestCase):
+    def test_first_other_simd_witness_matches_lexicographic_order(self):
+        # All 1024 threads read s[0] and then write s[0]: witness must be (0, 32), certain=True.
+        body = "threadgroup float s[1024]; float v = s[0]; s[0] = v + x[tid];"
+        report = lint(body, threads=1024)
+        self.assertEqual(len(report["races"]), 2)
+        war = [r for r in report["races"] if r["kind"] == "WAR"][0]
+        self.assertEqual((war["element"], war["threads"], war["certain"]), ([0], [0, 32], True))
+
+    def test_cross_simd_only_above_sure_threads_reports_first_witness(self):
+        # Without --threads, sure=64. Threads 64..127 race on s[0] -> warning, first witness [64, 65].
+        body = "threadgroup float s[128]; if (tid >= 64u && tid < 128u) { float v = s[0]; s[0] = v + x[tid]; }"
+        report = lint(body)
+        war = [r for r in report["races"] if r["kind"] == "WAR"][0]
+        self.assertEqual((war["element"], war["threads"], war["certain"]), ([0], [64, 65], False))
+
+    def test_first_owner_in_later_simd_when_second_owner_stays_in_simd0(self):
+        # Writer runs on threads 0 and 32; reader runs on threads 0..31 only.
+        # Lexicographically first cross-SIMD certain pair is (32, 0).
+        body = ("threadgroup float s[64]; "
+                "if (tid == 0u || tid == 32u) s[0] = x[tid]; "
+                "if (tid < 32u) x[tid] = s[0];")
+        report = lint(body, threads=64)
+        self.assertEqual([(r["kind"], r["threads"], r["certain"]) for r in report["races"]],
+                         [("WAW", [0, 32], True), ("RAW", [32, 0], True)])
+
+    def test_nested_private_loops_with_three_vars_and_guards(self):
+        body = """
+        threadgroup float tile[4][4][4];
+        if (tid < 64u) {
+            for (uint i = 0u; i < 2u; ++i) {
+                for (uint j = 0u; j < 2u; ++j) {
+                    for (uint k = 0u; k < 2u; ++k) {
+                        if (j + k < 3u) tile[i][j][k] = x[tid];
+                    }
+                }
+            }
+        }
+        """
+        report = lint(body, threads=64)
+        self.assertEqual([(r["kind"], r["element"], r["threads"], r["certain"]) for r in report["races"]],
+                         [("WAW", [0, 0, 0], [0, 32], True)])
+
+    def test_simdgroup_barrier_synced_intra_simd_vs_unsynced_cross_simd(self):
+        body = """
+        threadgroup float s[8];
+        if (tid == 0u) s[0] = x[tid];
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < 32u) x[tid] = s[0];
+        """
+        self.assertEqual(races(body, threads=64), [])
+
+
 if __name__ == "__main__":
     unittest.main()

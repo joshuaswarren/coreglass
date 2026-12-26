@@ -262,18 +262,23 @@ def parse_xcode_csv(text):
     columns = {}
     for i, name in enumerate(header):  # Xcode repeats some names; the first column wins
         columns.setdefault(counter_key(name), i)
+    # Resolve the projection once in report order. A debugger export often contains
+    # unrelated columns and only a subset of the counters this parser knows about.
+    projection = [(key, columns[key]) for key in COUNTERS if key in columns]
+    labels = tuple(columns.get(key) for key in ("commandbuffer_label", "encoder_label", "index"))
     scopes, other, seen = [], 0, {}
     for cells in table:
-        row = {key: cells[i].strip() for key, i in columns.items() if i < len(cells)}
-        counters = {key: {"value": value} for key in COUNTERS if (value := _number(row.get(key))) is not None}
+        width = len(cells)
+        counters = {key: {"value": value} for key, i in projection
+                    if i < width and (value := _number(cells[i].strip())) is not None}
         if not counters:
             continue
         # Xcode writes 0.00, not a blank, in the compute columns of a render encoder
         if not any(counters.get(key, {}).get("value") for key in (OCCUPANCY, NAX_UTIL, NAX_LIMITER)):
             other += 1
             continue
-        name = " / ".join(filter(None, (row.get("commandbuffer_label"), row.get("encoder_label")))) \
-            or f"encoder {row.get('index') or len(scopes) + 1}"
+        command, encoder, index = (cells[i].strip() if i is not None and i < width else "" for i in labels)
+        name = " / ".join(filter(None, (command, encoder))) or f"encoder {index or len(scopes) + 1}"
         seen[name] = seen.get(name, 0) + 1
         if seen[name] > 1:  # equal labels must not fold into one row
             name += f" #{seen[name]}"
