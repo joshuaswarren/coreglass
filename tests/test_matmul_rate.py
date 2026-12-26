@@ -123,6 +123,28 @@ class Prefill(unittest.TestCase):
         self.assertEqual(matmul_rate._tiles_of(matmul(21, 2560, 1008, batch=3), 1008), {(32, 32), (32, 64), (32, 128), (32, 256)})
         self.assertEqual(matmul_rate._tiles_of(call._replace(groups=(32, 4, 5)), 1008), set())
 
+    def test_repeated_dispatches_keep_their_grid_and_input_bounds(self):
+        loose = matmul(64, 2560, 4096, spare=1 << 22, ns=7)
+        tight = matmul(64, 2560, 4096, ns=11)
+        rows, left = matmul_rate.prefill([loose, loose, tight])
+        self.assertFalse(left)
+        self.assertEqual(sum(r["flop"][1] for r in rows), 3 * 2 * tight.n * 2560)
+        self.assertEqual(sum(r["ns"] for r in rows), 25)
+
+        different_grid = tight._replace(groups=(tight.groups[0], 33, 1))
+        rows, left = matmul_rate.prefill([tight, tight, different_grid])
+        self.assertEqual((rows, left), ([], {FULL_N: 33}))
+
+    def test_repeated_dispatches_keep_fractional_timing_order(self):
+        first = matmul(63, 2560, 9728, ns=float(2**53))
+        short = matmul(63, 2560, 9728, X32, ns=1.0)
+        (row,), left = matmul_rate.prefill([first, short, short])
+        self.assertFalse(left)
+        self.assertEqual(row["calls"], 3)
+        self.assertEqual(row["ns"], first.ns)
+        self.assertEqual(row["kernels"], {FULL_N: first.ns, X32: 2.0})
+        self.assertEqual(row["flop"], [3 * 2 * first.n * 2560] * 2)
+
     def test_a_larger_input_buffer_never_narrows_the_range(self):
         exact = matmul_rate.prefill([matmul(63, 2560, 4096)])[0][0]["flop"]
         loose = matmul_rate.prefill([matmul(63, 2560, 4096, spare=1 << 20)])[0][0]["flop"]
