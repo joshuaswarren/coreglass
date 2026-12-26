@@ -688,6 +688,16 @@ pre-bench kernel verifier (Workbook #142): LOCAL:0 zero spill + SMEM ceiling, <=
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `kernel-roofline`
+
+profile GPU dispatches against calibrated compute and DRAM roofs, with occupancy, register residency and stalls
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/kernel-roofline/v1 capture |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `dead-scan`
 
 dead-row scan over local safetensors weights: bit-exact +0.0/-0.0 dead rows and near-zero RMS plateau per 2-D tensor; quant dtypes reported not-measurable, never 0%%; exit 1 on findings
@@ -846,6 +856,17 @@ run two commands A B A B ... on the same load and summarize the paired gains as 
 | `--samples` | file | `-` | summarize recorded ABAB pairs instead of running commands |
 | `--selftest` | flag | - | planted-error selftest (Workbook #355): write regressions into an honest seeded run and check that abab and race-audit still catch each one; exit 1 on a miss |
 | `--negative-control` | flag | - | run the built-in known-bad and honest inputs; exit 1 if one is misjudged |
+| `--emit` | file | `-` | also write the JSON receipt |
+| `--json` | flag | - | print the JSON receipt |
+
+### `abab-stop`
+
+did this ABAB series already decide at the fewest pairs? Per-load verdicts (as abab) and the prospective pair count for 0.8 power; stop only when every load is b-better inside its budget; exit 1 when the benchmark must keep running or cannot decide (RSI-1: most of a benchmark's cost is runs no gate needs)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | recorded pairs, {"better": "higher"\|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]} |
+| `--max-pairs` | number | `16` | largest pair count the power check may call for (default 16, minimum 5) |
 | `--emit` | file | `-` | also write the JSON receipt |
 | `--json` | flag | - | print the JSON receipt |
 
