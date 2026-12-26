@@ -12,8 +12,10 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from operator import itemgetter
 
-_HEADER = {"ID", "Kernel Name", "Metric Name", "Metric Unit", "Metric Value"}
+_METRIC = ("ID", "Kernel Name", "Metric Name", "Metric Unit", "Metric Value")
+_HEADER = set(_METRIC)
 _IDENTITY = ("Process ID", "Device", "Context", "Stream", "ID", "Kernel Name")
 _STATE = re.compile(r"smsp__average_warps_issue_stalled_([a-z_]+)_per_issue_active\.ratio")
 _PC_STATE = "smsp__pcsamp_warps_issue_stalled_"
@@ -69,30 +71,36 @@ class Launch:
 def parse(text):
     """Read the native metric table, ignoring profiler banners and app stdout."""
     launches = {}
-    header = None
+    metric_of = None
     for cells in csv.reader(io.StringIO(text.lstrip("\ufeff"))):
-        if _HEADER <= set(cells):
-            header = cells
+        if "Metric Name" in cells and _HEADER <= set(cells):
+            # Bind only the columns we use, including when another header
+            # starts a section. Missing optional columns share a blank slot.
+            width = len(cells)
+            columns = {name: i for i, name in enumerate(cells)}
+            metric_of = itemgetter(*(columns[c] for c in _METRIC))
+            key_of = itemgetter(*(columns.get(c, width) for c in _IDENTITY))
+            details_of = itemgetter(*(columns.get(c, width) for c in ("CC", "Grid Size", "Block Size")))
             continue
-        if header is None or len(cells) != len(header):
+        if metric_of is None or len(cells) != width:
             continue
-        row = dict(zip(header, cells))
-        ident, name = row["ID"], row["Kernel Name"]
-        if not ident.isdecimal() or not name or not row["Metric Name"]:
+        cells.append("")
+        ident, name, metric, unit, raw = metric_of(cells)
+        if not ident.isdecimal() or not name or not metric:
             continue  # in particular, a rule/result row is not a metric
         try:
-            value = float(row["Metric Value"].replace(",", ""))
+            value = float(raw.replace(",", ""))
         except ValueError:
             continue  # e.g. N/A or an instanced metric, not a launch scalar
         if not math.isfinite(value):
             continue
-        key = tuple(row.get(col, "") for col in _IDENTITY)
-        if key not in launches:
-            launches[key] = Launch(name, ident, row.get("CC", ""),
-                                   row.get("Grid Size", ""), row.get("Block Size", ""))
+        key = key_of(cells)
+        launch = launches.get(key)
+        if launch is None:
+            launch = launches[key] = Launch(name, ident, *details_of(cells))
         # A metric can be shown in multiple sections; it still describes one
         # launch, not multiple work items to sum.
-        launches[key].metrics.setdefault(row["Metric Name"], (value, row["Metric Unit"]))
+        launch.metrics.setdefault(metric, (value, unit))
     return list(launches.values())
 
 
