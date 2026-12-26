@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -138,6 +139,47 @@ class RecompileStorm(unittest.TestCase):
     def test_limit_must_be_positive(self):
         with self.assertRaises(ValueError):
             guards.recompile_storm("x", limit=0)
+
+    def test_storm_accepts_parsed_records(self):
+        # the CLI parses once for the receipt and once for the storm
+        recs = guards.recompile_records(DYNAMO_LOG)
+        self.assertEqual(guards.recompile_storm(DYNAMO_LOG, records=recs),
+                         guards.recompile_storm(DYNAMO_LOG))
+
+    def test_records_match_the_per_line_regex_reference(self):
+        # retired scan: _GUARD_REASON + _RECOMPILE_LINE on every line
+        ref_line = re.compile(r"recompil", re.IGNORECASE)
+        log = "\n".join([
+            "eval frame ran 3 guards ok",                       # noise
+            "SELF.layer_idx == 0 guard failure on fn `upper`",  # SELF uppercase
+            "guard failure L['self'].depth == 2 on function `m.forward`",
+            "Recompiling function m.forward triggered by L['self'].depth == 2",
+            "guard failure L['self'].depth == 2 on function `m.forward`",  # dup
+            "Recompiling function m.forward triggered by shape change",
+            "hit recompile limit on function `m.forward`",
+            "guard failure on function `lonely`",               # no int attr
+        ])
+        want = {}
+        for line in log.splitlines():
+            attr = guards.int_guard_attr(line)
+            is_recompile = ref_line.search(line)
+            if not attr and not is_recompile:
+                continue
+            fn = guards._FUNC_NAME.search(line)
+            name = fn.group(1) if fn else "?"
+            rec = want.setdefault(name, {"name": name, "recompiles": 0,
+                                         "guard_failures": []})
+            if is_recompile:
+                rec["recompiles"] += 1
+            if attr and line.strip() not in rec["guard_failures"]:
+                rec["guard_failures"].append(line.strip())
+        got = guards.recompile_records(log)
+        self.assertEqual(got, list(want.values()))
+        by_name = {r["name"]: r for r in got}
+        # the duplicate guard line lands once in guard_failures
+        self.assertEqual(len(by_name["m.forward"]["guard_failures"]), 2)
+        self.assertEqual(by_name["upper"]["guard_failures"],
+                         ["SELF.layer_idx == 0 guard failure on fn `upper`"])
 
 
 class IsoTokenGuard(unittest.TestCase):

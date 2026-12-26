@@ -1058,8 +1058,10 @@ def _guard_findings(args, parser):
                     static_hits.append(hit)
                     findings.append(hit)
             else:
-                code_objects += guards.recompile_records(text)
-                ok, reasons = guards.recompile_storm(text, limit=args.limit)
+                records = guards.recompile_records(text)
+                code_objects += records
+                ok, reasons = guards.recompile_storm(
+                    text, limit=args.limit, records=records)
                 findings += reasons
         if args.emit:
             receipt = {"schema": "coreglass/torch-compile-report/v1",
