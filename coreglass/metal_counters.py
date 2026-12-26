@@ -471,6 +471,8 @@ class _XctraceState:
             i = bisect.bisect_right(starts, s0) - 1
             if i < 0:
                 i = 0
+            elif ends[i] <= s0:
+                i += 1
             self.win_cursor = i
         if i >= n:
             return 0.0
@@ -480,7 +482,7 @@ class _XctraceState:
         we = ends[i]
         if ws <= s0 and e0 <= we:
             return e0 - s0
-        total = (e0 if e0 < we else we) - (s0 if s0 > ws else ws)
+        total = max(0.0, (e0 if e0 < we else we) - (s0 if s0 > ws else ws))
         i += 1
         while i < n:
             ws = starts[i]

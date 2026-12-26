@@ -684,6 +684,57 @@ class Xctrace(Case):
         _, ulp_report = self._assert_matches_reference("ulp_in_window.xml", ulp_xml)
         self.assertEqual(ulp_report["scopes"][0]["counters"]["kernel_occupancy"]["samples"], 1)
 
+    def test_backward_timestamp_straddling_gap_matches_reference(self):
+        # Reproducer: compute windows [0, 10) and [20, 30); rows [25, 27) val=10 then
+        # backward [15, 25) val=80. Gap [10, 20) must never subtract from [20, 25) overlap.
+        win_node = (
+            '<node><schema name="metal-gpu-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>channel-name</mnemonic><engineering-type>gpu-channel-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time>0</start-time><duration>10</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            '<row><start-time>20</start-time><duration>10</duration><gpu-channel-name>Compute</gpu-channel-name></row>\n'
+            "</node>\n"
+        )
+        cnt_node = (
+            '<node><schema name="metal-gpu-counter-intervals">'
+            "<col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>"
+            "<col><mnemonic>duration</mnemonic><engineering-type>duration</engineering-type></col>"
+            "<col><mnemonic>name</mnemonic><engineering-type>gpu-counter-name</engineering-type></col>"
+            "<col><mnemonic>value</mnemonic><engineering-type>fixed-decimal</engineering-type></col>"
+            "<col><mnemonic>gpu</mnemonic><engineering-type>metal-device-name</engineering-type></col>"
+            "</schema>\n"
+            '<row><start-time id="s0">25</start-time><duration id="d0">2</duration>'
+            '<gpu-counter-name id="n0">Kernel Occupancy</gpu-counter-name>'
+            '<fixed-decimal id="v0">10</fixed-decimal><metal-device-name id="g0">Apple M5</metal-device-name></row>\n'
+            '<row><start-time id="s1">15</start-time><duration id="d1">10</duration>'
+            '<gpu-counter-name ref="n0"/><fixed-decimal id="v1">80</fixed-decimal><metal-device-name ref="g0"/></row>\n'
+            "</node>\n"
+        )
+        for label, body in (
+            ("backward_gap_standard.xml", win_node + cnt_node),
+            ("backward_gap_reversed.xml", cnt_node + win_node),
+            ("backward_gap_multiline.xml", (win_node + cnt_node).replace("<row>", "<row>\n  ")),
+        ):
+            _, report = self._assert_matches_reference(
+                label, '<?xml version="1.0"?>\n<trace-query-result>\n' + body + "</trace-query-result>\n"
+            )
+            occ = report["scopes"][0]["counters"]["kernel_occupancy"]
+            self.assertEqual(occ["samples"], 2)
+            self.assertAlmostEqual(occ["value"], 60.0)
+
+        # Direct sweep stress: arbitrary out-of-order samples across disjoint gaps vs _covered.
+        windows = [[0.0, 10.0], [20.0, 30.0], [45.0, 55.0], [80.0, 90.0]]
+        state = metal_counters._XctraceState(windows=windows)
+        spans = [
+            (85.0, 95.0), (15.0, 25.0), (12.0, 18.0), (-5.0, 5.0), (35.0, 85.0),
+            (10.0, 20.0), (10.0, 22.0), (28.0, 48.0), (0.0, 90.0), (92.0, 99.0),
+            (15.0, 19.0), (15.0, 25.0), (50.0, 52.0), (31.0, 44.0), (31.0, 46.0),
+        ]
+        for s0, e0 in spans:
+            self.assertAlmostEqual(state.covered(s0, e0), metal_counters._covered(windows, s0, e0))
+
 
 class Report(Case):
     def test_reports_validate(self):
