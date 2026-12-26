@@ -232,18 +232,36 @@ def analyze(doc, miss=None, prov="measured"):
             candidates.append(c)
 
     # K: per declared edge, d_e^miss of the last delivery; an edge that never fired misses all of it.
+    def edge_miss(e, h):
+        missing = [k for k in e["requires"] if h["context"].get(k) is None]
+        d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
+        return missing, d
+
     edge_rows, k_bad = [], []
     for e in edges:
         runs = [(s["pos"], h) for s in steps if s["agent"] == e["from"] for h in s["handoffs"] if h["to"] == e["to"]]
         if runs:
             pos, h = runs[-1]
-            missing = [k for k in e["requires"] if h["context"].get(k) is None]
+            missing, d = edge_miss(e, h)
         else:
             # The omission is visible by the receiver's first step, even if the sender runs later.
             pos = min(last_step.get(e["from"], len(steps)), first_step.get(e["to"], len(steps)))
             missing = list(e["requires"])
-        d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
+            d = Fraction(len(missing), len(e["requires"])) if e["requires"] else Fraction(0)
         fired = not runs or (bool(e["requires"]) and d >= floor)
+        if fired and runs:
+            # Date an unrecovered omission to where the failing streak began, not the last retry;
+            # if no earlier delivery ever satisfied the edge, it was missing by the receiver's first step.
+            had_good = False
+            for prev_pos, prev_h in reversed(runs[:-1]):
+                _, prev_d = edge_miss(e, prev_h)
+                if prev_d >= floor:
+                    pos = prev_pos
+                else:
+                    had_good = True
+                    break
+            if not had_good:
+                pos = min(pos, first_step.get(e["to"], len(steps)))
         edge_rows.append({"from": e["from"], "to": e["to"], "requires": list(e["requires"]),
                           "missing": missing, "d_miss": float(d), "deliveries": len(runs), "fired": fired})
         if fired:

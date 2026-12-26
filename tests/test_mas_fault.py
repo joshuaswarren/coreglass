@@ -221,6 +221,61 @@ class SafeguardsTest(unittest.TestCase):
                                  [("tool-error", pos), ("step-failed", pos)])
                 self.assertEqual([c["pos"] for c in report["channels"]["Ym"]], [pos + 1])
 
+    def test_a_failed_retry_cannot_move_missing_context_after_receiver_symptoms(self):
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "planner", "output": "plan",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "ok": False,
+                 "tools": [{"name": "search", "args": {"q": "draft"}, "ok": False}]},
+                {"agent": "planner", "output": "retry",
+                 "handoff": {"to": "coder", "context": {}}},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}],
+            tools=[{"name": "search", "required_args": ["q"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertEqual(report["primary"]["pos"], 0)
+        self.assertEqual(report["edges"][0]["deliveries"], 2)
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
+                         [("tool-error", 1), ("step-failed", 1)])
+        self.assertEqual(report["channels"]["F"], [])
+        self.assertEqual(report["channels"]["Ym"], [])
+
+    def test_a_late_bad_delivery_still_precedes_earlier_receiver_symptoms(self):
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "coder", "ok": False},
+                {"agent": "planner", "output": "late",
+                 "handoff": {"to": "coder", "context": {}}},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "P")
+        self.assertEqual(report["primary"]["kind"], "missing-context")
+        self.assertEqual(report["primary"]["pos"], 0)
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
+                         [("step-failed", 0)])
+
+    def test_a_later_bad_delivery_does_not_suppress_a_failure_after_a_good_delivery(self):
+        report = mas_fault.analyze(doc(
+            steps=[
+                {"agent": "planner", "output": "plan",
+                 "handoff": {"to": "coder", "context": {"spec": "v1"}}},
+                {"agent": "coder", "ok": False},
+                {"agent": "planner", "output": "drop",
+                 "handoff": {"to": "coder", "context": {}}},
+                {"agent": "coder", "ok": False},
+                {"agent": "planner", "output": "still-dropped",
+                 "handoff": {"to": "coder", "context": {}}},
+            ],
+            edges=[{"from": "planner", "to": "coder", "requires": ["spec"]}]))
+        self.assertEqual(report["attribution"], "A")
+        self.assertEqual(report["primary"]["kind"], "step-failed")
+        self.assertEqual(report["primary"]["pos"], 1)
+        self.assertEqual([c["pos"] for c in report["channels"]["K"]], [2])
+        self.assertEqual([(c["kind"], c["pos"]) for c in report["suppressed"]],
+                         [("step-failed", 3)])
+
     def test_the_final_is_a_symptom_of_an_earlier_fault(self):
         report = mas_fault.analyze(doc(
             steps=[{"agent": "planner", "output": "p",
