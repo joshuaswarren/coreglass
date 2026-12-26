@@ -631,7 +631,8 @@ def map_pool(fn, items, workers=4):
     if len(items) < 2:
         return [fn(i) for i in items]
     import multiprocessing as mp
-    from concurrent.futures import BrokenProcessPool, ProcessPoolExecutor
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
     try:
         ctx = mp.get_context("fork")
         pool = ProcessPoolExecutor(max_workers=min(workers, len(items)), mp_context=ctx)
