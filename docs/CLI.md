@@ -245,6 +245,16 @@ per-kernel DRAM saturation vs the peak roof, estimated L2/SLC hit rates, and the
 | ``path` (argument)` | file | `-` | a coreglass/mem-trace/v1 profile |
 | `--json` | flag | - | print the JSON report |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
+### `rank-timeline`
+
+per-rank compute/collective/host-stall timeline of a multi-GPU trace: rank-stagger vs byte-floor decomposition, JSON and SVG export; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/rank-trace/v1 per-rank trace |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+| `--svg` | file | `-` | write the per-rank timeline as SVG |
 
 ### `agx-stats`
 

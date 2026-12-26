@@ -38,6 +38,7 @@ from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
 PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+RANKS = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
 FILES = {
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
     "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
@@ -66,6 +67,14 @@ FILES = {
                            "working_bytes": 1_000_000},
                           {"name": "spill", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 950_000,
                            "working_bytes": 64_000_000}]},
+    "rank-clean.json": {"schema": "coreglass/rank-trace/v1", "link_bytes_per_s": 15e9,
+                        "ranks": [{"rank": 0, "spans": [{"kind": "compute", "start_us": 0, "end_us": 100},
+                                                       {"kind": "collective", "name": "ar", "payload_bytes": 1000000,
+                                                        "start_us": 100, "end_us": 205}]},
+                                  {"rank": 1, "spans": [{"kind": "compute", "start_us": 0, "end_us": 102},
+                                                        {"kind": "collective", "name": "ar", "payload_bytes": 1000000,
+                                                         "start_us": 102, "end_us": 205}]}]},
+    "rank-gap.json": RANKS,
     "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
@@ -120,6 +129,8 @@ RUNS = (
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
     ("mem-cliff", {"path": "mem.json"}, 1),
+    ("rank-timeline", {"path": "rank-clean.json"}, 0),
+    ("rank-timeline", {"path": "rank-gap.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
     ("optimizer-facts", {"--facts": "facts.json"}, 0),

@@ -562,6 +562,27 @@ reached DRAM for the same window. A measured `hit_rate` (0..1) may be given inst
 
 Statuses and the cliff are findings; exit codes are 0 for no findings, 1 on a finding, and 2 for an unreadable
 or invalid profile. Both the input and emitted JSON open with `coreglass xray`.
+## Per-rank timelines and rank stagger (`coreglass rank-timeline`)
+
+`coreglass rank-timeline TRACE.json --emit report.json --svg timeline.svg` reads a `coreglass/rank-trace/v1`
+per-rank trace: `link_bytes_per_s` plus `ranks`, each carrying its ordered, non-overlapping `spans` of
+`compute`, `collective`, `host_stall`, and `idle` (spans carry `start_us`/`end_us`; a collective span also names
+its collective and carries `payload_bytes` or `wire_bytes_per_rank`, the same two byte keys as
+`physical-bounds`). Every rank that joins a named collective must carry the same byte count on a distinct rank.
+
+Each shared collective is decomposed at rank resolution: per-rank arrival times, the arrival spread (last minus
+first arrival, the rank stagger), the ring all-reduce byte floor over the member count, the window end to end,
+and what remains — launch latency, protocol cost, and stalls folded into the collective spans. The dominant piece
+names the status: `stagger-dominated` (the late arrival alone covers the wire floor), `wire-dominated`,
+`unattributed` (neither stagger nor the floor covers it), or `below-bound` (the traced window beats the floor,
+which contradicts the trace scope or the byte count). The last arrival names the straggler rank. Per-rank totals
+split compute, collective, host stall, and idle. See the
+[synthetic trace](../tests/fixtures/receipts/rank-trace.json) for a complete example.
+
+`--svg` writes the timeline: one row per rank, spans colored by class, and every collective's arrival spread
+banded across all rows so the straggler reads at a glance. Exit codes are 0 for no findings, 1 for a
+below-bound, stagger-dominated, or unattributed collective, and 2 for an unreadable or inconsistent trace.
+`--json` prints the report; both the input and emitted JSON can be opened with `coreglass xray`.
 
 ## Eval receipts (`coreglass eval`)
 

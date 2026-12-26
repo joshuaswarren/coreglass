@@ -11,6 +11,11 @@
   last hitting footprint names. Statuses (`above-roof`, `saturated`,
   `cache-rescued`, `memory-light`) say which wall each kernel ran into;
   `--emit` feeds `coreglass xray` as the `mem-cliff` kind.
+- `rank-timeline` decomposes a multi-GPU per-rank trace into compute,
+  collective, host-stall, and idle totals, then splits every shared
+  collective's window into rank-arrival stagger, the link's byte floor, and
+  unattributed time, naming the straggler rank. `--svg` exports the timeline
+  with the arrival spread banded across all ranks.
 - `mas-fault` attributes a multi-agent run's failure to a fault layer
   (Workbook #378). It scores the five evidence channels of a trace against
   the task's own contract — `Y` the final answer, `Y^m` each step's output,
