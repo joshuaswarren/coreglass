@@ -37,7 +37,9 @@ from coreglass import ane_binary_point, app_tools, fused_pass, physical_bounds, 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
 PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+KERNEL_ROOFLINE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
 FILES = {
+    "kernel-roofline.json": KERNEL_ROOFLINE,
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
     "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
     "mtp.gguf": tma.gguf(tma.GgufTest.BLOCKS, {"glm4moe.nextn_predict_layers": 1}),
@@ -108,6 +110,7 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
+    ("kernel-roofline", {"path": "kernel-roofline.json"}, 0),
     ("physical-bounds", {"path": "physical-clean.json"}, 0),
     ("physical-bounds", {"path": "physical-gap.json"}, 1),
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),

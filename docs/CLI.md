@@ -677,6 +677,16 @@ pre-bench kernel verifier (Workbook #142): LOCAL:0 zero spill + SMEM ceiling, <=
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `kernel-roofline`
+
+profile GPU dispatches against calibrated compute and DRAM roofs, with occupancy, register residency and stalls
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/kernel-roofline/v1 capture |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `dead-scan`
 
 dead-row scan over local safetensors weights: bit-exact +0.0/-0.0 dead rows and near-zero RMS plateau per 2-D tensor; quant dtypes reported not-measurable, never 0%%; exit 1 on findings
