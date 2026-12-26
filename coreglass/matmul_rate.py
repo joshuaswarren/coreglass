@@ -16,7 +16,7 @@ is left out and counted."""
 
 import math
 import re
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, namedtuple
 from functools import lru_cache
 
 # ns is the span's time. gap_ns is None, except for the first dispatch of a submission: the time since the submission
@@ -27,7 +27,6 @@ _QUANT_GROUPS = (32, 64, 128)
 _QUANT_RE = re.compile(r"Q([2-8])(?:G(\d+))?")
 _FUSED = re.compile(r"Swiglu|Multi")  # more than one weight matrix, so some are past the fifth buffer
 _MANY_ROWS = re.compile(r"Batch|Rows|Outgate|Top1|Greedy|6C|Epi")  # or another order of the buffers
-_MISSING = object()
 
 
 def allocated(size):
