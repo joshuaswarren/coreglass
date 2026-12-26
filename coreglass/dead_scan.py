@@ -32,6 +32,7 @@ Report schema: ``coreglass/dead-scan/v1``.  Exit 1 on findings.
 
 from __future__ import annotations
 
+import array
 import math
 import struct
 from pathlib import Path
@@ -83,10 +84,12 @@ def _float(value: Any, name: str, *, minimum: float = 0.0,
 def _decode(buf: bytes, dtype: str) -> list[float]:
     """Decode a byte chunk to floats (row RMS needs values, not bits)."""
     if dtype == "BF16":
-        words = struct.unpack(f"<{len(buf) // 2}H", buf)
-        return struct.unpack(f"<{len(words)}f",
-                             b"".join(struct.pack("<I", w << 16)
-                                     for w in words))
+        # A BF16 word widened to 32 bits is exactly the F32 with the same
+        # bits, so the shift runs on a C array instead of one struct.pack
+        # call per element. The bytes out are the same, element for element.
+        words = array.array("H", buf)
+        widened = array.array("I", [w << 16 for w in words])
+        return struct.unpack(f"<{len(widened)}f", widened.tobytes())
     if dtype == "F16":
         return list(struct.unpack(f"<{len(buf) // 2}e", buf))
     return list(struct.unpack(f"<{len(buf) // 4}f", buf))
