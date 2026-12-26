@@ -33,6 +33,9 @@ _APPLE_COUNTERS = {
     "register_pressure_influence": "register_influence_pct",
     "memory_request_stalls_influence": "memory_wait_influence_pct",
     "last_level_cache_limiter": "llc_limiter_pct",
+    "neural_accelerator_limiter": "nax_limiter_pct",
+    "neural_accelerator_utilization": "nax_util_pct",
+    "instruction_throughput_limiter": "instruction_limiter_pct",
 }
 _AMD_METADATA = {"vgpr_spill_count": "vgpr_spills", "sgpr_spill_count": "sgpr_spills"}
 # GPU-time numbers are separate: a debugger frame is not an AMD kernel dispatch.
@@ -41,7 +44,9 @@ METRICS = {
     "registers": ("Allocated registers/thread", "registers"), "occupancy_pct": ("Achieved occupancy", "%"),
     "spill_bytes": ("Compiler-reported spilled bytes", "B"), "scratch_bytes": ("Private scratch allocation", "B"),
     "vgpr_spills": ("Compiler VGPR spills", "registers"), "sgpr_spills": ("Compiler SGPR spills", "registers"),
-    "alu_util_pct": ("ALU utilization", "%"), "alu_limiter_pct": ("ALU limiter", "%"),
+    "alu_util_pct": ("Selected ALU pipe utilization", "%"), "alu_limiter_pct": ("Selected ALU pipe limiter", "%"),
+    "nax_util_pct": ("Neural Accelerator utilization", "%"), "nax_limiter_pct": ("Neural Accelerator limiter", "%"),
+    "instruction_limiter_pct": ("Aggregate instruction throughput limiter", "%"),
     "alu_gap_points": ("ALU limiter minus utilization", "points"),
     "memory_busy_pct": ("Vector memory unit busy", "%"), "llc_limiter_pct": ("Last-level cache limiter", "%"),
     "memory_wait_influence_pct": ("Memory-request stalls influence", "% influence"),
@@ -51,6 +56,7 @@ METRICS = {
     "wait_barrier_cycles": ("Barrier-wait cycles summed across SQs", "cycles"),
     "wait_ifetch_cycles": ("Instruction-fetch wait cycles summed across SQs", "cycles"),
     "external_read_requests": ("External read requests", "requests"),
+    "fetch_size_kib": ("Reported FETCH_SIZE", "KiB"),
     "dram_read_bytes": ("DRAM read traffic", "B"), "dram_read_gbs": ("Profiled DRAM read rate", "GB/s"),
 }
 ISA_LABELS = {"alu": "ALU", "matrix": "Matrix", "device": "Device-memory", "flat": "Flat-memory",
@@ -120,12 +126,14 @@ def _amd(path, kernel, dispatch):
             if row["Kernel_Name"] != kernel or (dispatch is not None and row["Dispatch_Id"] != str(dispatch)):
                 continue
             key = tuple(row.get(k) for k in ("Process_Id", "Queue_Id", "Agent_Id", "Dispatch_Id",
-                                             "Start_Timestamp", "End_Timestamp"))
+                                             "Start_Timestamp", "End_Timestamp", "VGPR_Count", "Scratch_Size"))
             groups.setdefault(key, []).append(row)
     if len(groups) != 1:
         raise ValueError(f"{path.name}: {kernel!r} selected {len(groups)} dispatches; select one dispatch in one PMC pass")
     rows = next(iter(groups.values()))
     pmc = {r["Counter_Name"]: _number(r["Counter_Value"]) for r in rows}
+    if len(pmc) != len(rows):
+        raise ValueError(f"{path.name}: repeated counter in one dispatch; use one aggregated CSV pass")
     metrics = {key: pmc[name] for name, key in _AMD_COUNTERS.items() if pmc.get(name) is not None}
     first = rows[0]
     for col, key in (("VGPR_Count", "registers"), ("Scratch_Size", "scratch_bytes")):
@@ -136,8 +144,11 @@ def _amd(path, kernel, dispatch):
         metrics["dispatch_us"] = duration_ns / 1000
     notes = []
     if (read_kib := pmc.get("FETCH_SIZE")) is not None:
-        if read_kib == 0 and (pmc.get("GL2C_EA_RDREQ_sum") or 0) > 0:
-            notes.append("FETCH_SIZE was zero while external read requests were nonzero; DRAM byte rate not captured")
+        metrics["fetch_size_kib"] = read_kib
+        # Real gfx1201 captures can report zero even during a memory workload.
+        # Retain the raw counter, but do not turn that into a bandwidth verdict.
+        if read_kib == 0:
+            notes.append("FETCH_SIZE reported zero; gfx1201 can return zero for this counter, so DRAM read rate is not inferred")
         else:
             metrics["dram_read_bytes"] = read_kib * 1024
             if duration_ns > 0:
@@ -150,8 +161,8 @@ def _apple(path, kernel):
     if not isinstance(doc, dict) or not metal_counters.is_gpudebug(doc):
         raise ValueError(f"{path.name}: expected a single-shader Metal GPU debugger export")
     found = metal_counters.parse_gpudebug(doc)
-    if not found["scopes"]:
-        raise ValueError(f"{path.name}: no captured shader counters")
+    if len(found["scopes"]) != 1:
+        raise ValueError(f"{path.name}: capture counters for exactly one shader")
     shader = doc.get("shader") or {}
     if isinstance(shader, dict) and shader.get("Name") not in (None, kernel):
         raise ValueError(f"{path.name}: shader name does not match {kernel!r}")
@@ -190,9 +201,10 @@ def _arm(root, arm, apple):
     counters = _artifact(root, arm.get("counters"))
     if apple:
         metrics, notes, device, pipe = _apple(counters, kernel)
+        agent = None
     else:
-        metrics, notes, device = _amd(counters, kernel, arm.get("dispatch"))
-        pipe = None
+        metrics, notes, agent = _amd(counters, kernel, arm.get("dispatch"))
+        device = pipe = None  # ROCm's Agent_Id is local to this capture, not a physical GPU identity
         if (meta_name := arm.get("metadata")) is not None:
             meta = _artifact(root, meta_name).read_text(encoding="utf-8")
             names = re.findall(r"(?m)^\s*(?:-\s*)?\.name:\s*([^\n]+)", meta)
@@ -200,7 +212,7 @@ def _arm(root, arm, apple):
                 raise ValueError("AMD metadata must contain exactly one matching .name; use symbol for a mangled name")
             for name, value in re.findall(r"(?m)^\s*\.(vgpr_spill_count|sgpr_spill_count):\s*(\d+)\s*$", meta):
                 metrics[_AMD_METADATA[name]] = int(value)
-    return {"kernel": kernel, "device": device, "alu_pipe": pipe, "metrics": metrics,
+    return {"kernel": kernel, "device": device, "agent": agent, "alu_pipe": pipe, "metrics": metrics,
             "isa": evidence, "notes": notes}
 
 
@@ -252,7 +264,8 @@ def describe(report):
     for name in ("baseline", "candidate"):
         arm = report[name]
         pipe = f" ({arm['alu_pipe']} pipe)" if arm["alu_pipe"] else ""
-        lines.append(f"  {name}: {arm['kernel']}{pipe}")
+        agent = f", profiler {arm['agent']}" if arm.get("agent") else ""
+        lines.append(f"  {name}: {arm['kernel']}{pipe}{agent}")
         for key, (label, unit) in METRICS.items():
             if key in arm["metrics"]:
                 lines.append(f"    {label}: {arm['metrics'][key]:g} {unit}")

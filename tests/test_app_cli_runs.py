@@ -90,6 +90,7 @@ RUNS = (
     ("memory-pareto", {"path": "memory.json"}, 1),
     ("memory-pareto", {"path": "memory.json", "--candidate": "compact", "--max-leaks": "1", "--json": True, "--emit": "out.json"}, 0),
     ("shader-profile", {"path": "shader-capture.json", "--live": True, "--json": True, "--emit": "out.json"}, 0),
+    ("shader-profile", {"path": "shader-capture.json", "--json": True, "--emit": "out.json"}, 0),
 )
 
 

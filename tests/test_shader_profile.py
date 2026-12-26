@@ -15,6 +15,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 # Published gfx1201 RX 9070 XT capture, MIT (see fixtures/shader-profile/LICENSE.txt):
 # https://github.com/doplxyz/rdna4-gfx1201-tooling-verification/blob/e327cdbf9eee6029de8859dbbe0801452acb8f5b/logs/gl2c_724_profstd/sanity/r_counter_collection.csv
 RADEON = FIXTURES / "shader-profile" / "gfx1201-rocprofv3.csv"
+# Same benchmark, a separate PMC pass with the original zero-valued counter:
+# https://github.com/doplxyz/rdna4-gfx1201-tooling-verification/blob/e327cdbf9eee6029de8859dbbe0801452acb8f5b/logs/gl2c_724_profstd/derived/r_counter_collection.csv
+RADEON_FETCH = RADEON.with_name("gfx1201-fetch-zero.csv")
 METAL = FIXTURES / "xray" / "metal-counters-gpudebug.json"
 KERNEL = "read_f4(HIP_vector_type<float, 4u> const*, float*, unsigned long)"
 # Representative llvm-objdump and Apple GPU disassembly excerpts. These are
@@ -89,6 +92,18 @@ class ShaderProfile(unittest.TestCase):
         self.assertEqual(base["isa"]["sites"], [{"pc": "0x108", "op": "s_wait_loadcnt", "kind": "wait"}])
         self.assertNotIn("dram_read_gbs", base["metrics"])
 
+    def test_real_radeon_zero_fetch_counter_does_not_claim_zero_bandwidth(self):
+        shutil.copyfile(RADEON_FETCH, self.folder / "amd.csv")
+        (self.folder / "isa.txt").write_text(AMD_ASM)
+        arm = {"kernel": KERNEL, "counters": "amd.csv", "disassembly": "isa.txt", "dispatch": 2}
+        report = shader_profile.inspect(_document(self.folder, arm, arm, "gfx1201"))
+        base = report["baseline"]
+        self.assertEqual(base["metrics"]["fetch_size_kib"], 0)
+        self.assertNotIn("dram_read_gbs", base["metrics"])
+        self.assertIn("DRAM read rate is not inferred", base["notes"][0])
+        self.assertEqual(base["agent"], "Agent 1")
+        self.assertIsNone(base["device"])
+
     def test_apple_g18_counter_capture_keeps_frame_and_pipe_semantics(self):
         shutil.copyfile(METAL, self.folder / "metal.json")
         (self.folder / "isa.txt").write_text(APPLE_ASM)
@@ -100,6 +115,8 @@ class ShaderProfile(unittest.TestCase):
         self.assertAlmostEqual(base["metrics"]["occupancy_pct"], 17.09)
         self.assertEqual((base["alu_pipe"], base["metrics"]["alu_util_pct"]), ("integer_and_conditional", 19.67))
         self.assertAlmostEqual(base["metrics"]["alu_gap_points"], 9.1)
+        self.assertEqual(base["metrics"]["nax_limiter_pct"], 82.44)
+        self.assertGreater(base["metrics"]["instruction_limiter_pct"], base["metrics"]["alu_limiter_pct"])
         self.assertEqual(base["metrics"]["memory_wait_influence_pct"], 0.82)
         self.assertNotIn("dispatch_us", base["metrics"])
         self.assertNotIn("frame_gpu_ms", report["deltas"])
