@@ -1,10 +1,12 @@
 import io
 import json
+import random
 import struct
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from coreglass import __main__ as cli
 from coreglass import dead_scan
@@ -197,6 +199,132 @@ class Scan(unittest.TestCase):
             p.write_bytes(bytes(raw[:-2]))   # drop the last row's bytes
             with self.assertRaises(dead_scan.ScanError):
                 dead_scan.inspect(p)
+
+
+def encode(values, dtype):
+    """Tensor bytes for a flat value list; BF16 keeps the top half of the float32."""
+    if dtype == "F32":
+        return struct.pack(f"<{len(values)}f", *values)
+    if dtype == "F16":
+        return struct.pack(f"<{len(values)}e", *values)
+    words = struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values))
+    return struct.pack(f"<{len(values)}H", *(w >> 16 for w in words))
+
+
+def row_kinds(cols, near_rms, rng):
+    """Rows that sit on every branch of the scan, for one width."""
+    nan, inf = float("nan"), float("inf")
+    weights = [rng.gauss(0.0, 0.02) for _ in range(cols)]
+    tiny = [rng.uniform(-1e-5, 1e-5) for _ in range(cols)]
+    edge = near_rms or 1e-4  # every element at the threshold: RMS lands on either side of it
+    return [
+        [0.0] * cols,                                   # dead, +0.0
+        [-0.0] * cols,                                  # dead, -0.0
+        [0.0] * (cols - 1) + [-0.0],                    # dead, -0.0 only at the end
+        [0.0] * (cols - 1) + [0.5],                     # zeros, then live at the end
+        [0.0] * (cols - 1) + [1e-6],                    # zeros, then a value too small to matter
+        [-0.0] + [0.0] * (cols - 2) + [3.0],            # -0.0 first, live at the end
+        weights,                                        # ordinary: live inside the probe
+        tiny,                                           # near-zero to the end
+        tiny[:-1] + [2.0],                              # undecided until the last element
+        [edge] * cols,
+        [edge * 0.999] * cols,
+        [edge * 1.001] * cols,
+        [nan] + weights[1:],                            # NaN before anything settles
+        weights[:-1] + [nan],                           # NaN after the row is live
+        tiny[:-1] + [nan],                              # NaN at the end of an undecided row
+        [0.0] * (cols - 1) + [nan],
+        [inf] + tiny[1:],
+        tiny[:-1] + [-inf],
+        [1e-30] * cols,                                 # nonzero bits, squares near nothing
+    ]
+
+
+class PrefixScan(unittest.TestCase):
+    """_scan_prefix must return exactly what a full decode of every element returns."""
+
+    def both(self, blob, dtype, rows, cols, near_rms):
+        full = dead_scan._scan_full(io.BytesIO(blob), 0, len(blob), dtype, rows, cols, near_rms)
+        prefix = dead_scan._scan_prefix(io.BytesIO(blob), 0, len(blob), dtype, rows, cols, near_rms)
+        return full, prefix
+
+    def test_matches_full_decode_on_every_branch(self):
+        rng = random.Random(389)
+        checked = 0
+        for chunk, probe, step in ((8 << 20, 16, 4096), (64, 2, 3), (8, 1, 1), (4096, 16, 5)):
+            with mock.patch.object(dead_scan, "CHUNK_BYTES", chunk), \
+                    mock.patch.object(dead_scan, "_PROBE_ELEMS", probe), \
+                    mock.patch.object(dead_scan, "_STEP_ELEMS", step):
+                for cols in (8, 9, 17, 100):
+                    for near_rms in (0.0, 1e-4, 0.5):
+                        kinds = row_kinds(cols, near_rms, rng)
+                        rng.shuffle(kinds)
+                        flat = [v for row in kinds for v in row]
+                        for dtype in ("BF16", "F16", "F32"):
+                            blob = encode(flat, dtype)
+                            full, prefix = self.both(blob, dtype, len(kinds), cols, near_rms)
+                            with self.subTest(chunk=chunk, probe=probe, step=step, cols=cols,
+                                              near_rms=near_rms, dtype=dtype):
+                                self.assertEqual(prefix, full)
+                                self.assertGreaterEqual(full["dead_rows"], 3)
+                            checked += 1
+        self.assertEqual(checked, 4 * 4 * 3 * 3)
+
+    def test_zero_threshold_still_counts_dead_rows(self):
+        # With near_rms 0 every prefix "reaches the threshold"; a row is live
+        # only once it has also shown a nonzero element.
+        for dtype in ("BF16", "F16", "F32"):
+            blob = encode([0.0] * 64 + [-0.0] * 64 + [0.0] * 63 + [1.0], dtype)
+            full, prefix = self.both(blob, dtype, 3, 64, 0.0)
+            self.assertEqual(prefix, full)
+            self.assertEqual((prefix["dead_rows"], prefix["dead_pos_rows"], prefix["dead_neg_rows"],
+                              prefix["near_zero_rows"]), (2, 1, 1, 0))
+
+    def test_late_value_decides_a_zero_prefixed_row(self):
+        cols = dead_scan._STEP_ELEMS * 2 + 5  # the nonzero element sits past two skipped zero windows
+        for last, near in ((0.75, 0), (1e-6, 1)):
+            blob = encode([0.0] * (cols - 1) + [last], "F32")
+            full, prefix = self.both(blob, "F32", 1, cols, 1e-4)
+            self.assertEqual(prefix, full)
+            self.assertEqual((prefix["dead_rows"], prefix["near_zero_rows"]), (0, near))
+
+    def test_row_split_across_chunks(self):
+        rng = random.Random(7)
+        cols = 37
+        flat = [v for row in row_kinds(cols, 1e-4, rng) for v in row]
+        rows = len(flat) // cols
+        for chunk in (4, 12, 148, 152):  # 148 is one F32 row exactly; the others cut rows open
+            with mock.patch.object(dead_scan, "CHUNK_BYTES", chunk):
+                full, prefix = self.both(encode(flat, "F32"), "F32", rows, cols, 1e-4)
+            self.assertEqual(prefix, full, chunk)
+
+    def test_short_data_is_still_rejected(self):
+        blob = encode([0.5] * 64, "F32")
+        for scan in (dead_scan._scan_full, dead_scan._scan_prefix):
+            with self.assertRaisesRegex(dead_scan.ScanError, "short read"):
+                scan(io.BytesIO(blob[:-4]), 0, len(blob), "F32", 4, 16, 1e-4)
+
+    def test_narrow_tensors_keep_the_full_decode(self):
+        seen = []
+        with mock.patch.object(dead_scan, "_scan_full", lambda *a: seen.append("full")), \
+                mock.patch.object(dead_scan, "_scan_prefix", lambda *a: seen.append("prefix")):
+            for cols in (1, dead_scan._PREFIX_MIN_COLS - 1, dead_scan._PREFIX_MIN_COLS, 4096):
+                dead_scan._scan_tensor(None, 0, 0, "F32", 1, cols, 1e-4)
+        self.assertEqual(seen, ["full", "full", "prefix", "prefix"])
+
+    def test_report_is_unchanged_end_to_end(self):
+        rng = random.Random(11)
+        cols = 48
+        kinds = row_kinds(cols, 1e-4, rng)
+        flat = [v for row in kinds for v in row]
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m.safetensors"
+            write_safetensors(p, {"w": ("F32", [len(kinds), cols], flat)})
+            report = dead_scan.inspect(p)
+            with mock.patch.object(dead_scan, "_PREFIX_MIN_COLS", cols + 1):
+                reference = dead_scan.inspect(p)
+        self.assertEqual(report, reference)
+        self.assertEqual(report["totals"]["dead_rows"], 3)
 
 
 class Cli(unittest.TestCase):
