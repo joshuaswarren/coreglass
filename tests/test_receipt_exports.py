@@ -23,6 +23,7 @@ import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
 import test_metal_nax as tmn
 import test_mtp_audit as tma
+import test_optimizer_facts as tof
 import test_prefix_cache_probe as tpc
 import test_race_timing_tools as trt
 import test_repeatability as tre
@@ -81,6 +82,18 @@ FILES = {
                             "prompt_tokens": 512},
     "race.json": RACE,
     "mas.json": RECEIPTS["mas-fault"],
+    "facts.json": tof.CAPTURE,
+    "before-facts.json": tof.EMPTY,
+    "crossover.json": {"ane": {"schema": "coreglass/model-roofline/v1",
+                               "profile": {"name": "Apple ANE (neural)", "F": 9e12, "BW": 60e9},
+                               "prefill": {"flops": 1638400000000.0, "bytes": 1200000000.0},
+                               "decode": {"flops": 200000000.0, "bytes": 8000000.0}},
+                       "gpu": {"schema": "coreglass/model-roofline/v1",
+                               "profile": {"name": "Apple M5 Max GPU", "F": 65e12, "BW": 560e9},
+                               "prefill": {"flops": 1638400000000.0, "bytes": 1200000000.0},
+                               "decode": {"flops": 200000000.0, "bytes": 1200000.0}},
+                       "measured": {"prefill_ms": {"Apple M5 Max GPU": 120.0, "Apple ANE (neural)": 340.0},
+                                    "decode_ms": {"Apple M5 Max GPU": 22.0, "Apple ANE (neural)": 9.0}}},
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
     "forge.json": tfp.M2_MAX,
@@ -113,6 +126,9 @@ RUNS = (
     ("physical-bounds", {"path": "physical-jitter.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
+    ("optimizer-facts", {"--facts": "facts.json"}, 0),
+    ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json"}, 0),
+    ("split-crossover", {"path": "crossover.json"}, 0),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.

@@ -172,7 +172,11 @@ def crossover(ane_receipt, gpu_receipt, *, ane_side_receipt=None, gpu_side_recei
             "floors": floors,
             "crossover_engine": crossover_engine,
             "findings": findings,
-            "ok": not any(f["kind"] in ("modeled-only", "no-split") for f in findings) or bool(measured)}
+            "ok": not any(f["kind"] in ("modeled-only", "no-split") for f in findings) or bool(measured),
+            # The receipts the floors came from, so a reader recomputes them instead of trusting
+            # this report (a roofline receipt carries its inputs the same way, and `coreglass
+            # xray` derives its rows from them again).
+            "ane": ane_receipt, "gpu": gpu_receipt, "measured": measured}
 
 
 def describe(report):

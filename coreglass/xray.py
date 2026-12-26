@@ -127,6 +127,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   model roofline       schema "coreglass/model-roofline/v1" (`roofline --model --emit`): modeled decode
                        and prefill floors of one model on one device
+  split crossover      schema "coreglass/split-crossover/v1" (`split-crossover --emit`): which engine
+                       each phase of a split run favors, from two embedded roofline receipts, with
+                       the measured legs as the referee when the run carries them
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
   attunekv             schema "coreglass/attunekv/v1" (`coreglass attunekv --emit`), or
                        the event itself: positions recomputed, KV bytes kept, output
@@ -187,9 +190,11 @@ from coreglass import (
     matmul_rate,
     metal_counters,
     ncu_counters,
+    optimizer_facts,
     physical_bounds,
     pipeline_stats,
     roofline,
+    split_crossover,
     tco,
     token_ab,
 )
@@ -5188,6 +5193,15 @@ def _looped_moe(d, path):
             "attribution": attribution, "headroom": [], "flags": flags}
 
 
+def _optimizer_facts(d, path):
+    report = optimizer_facts.analyze(d)
+    label = f"{report['producer']} optimizer refusals"
+    rows = [_att("host", label, len(report["refusals"]), "refusals", _src(path), prov=report["prov"])]
+    return {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+            "attribution": rows, "headroom": [],
+            "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+
+
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
@@ -5244,6 +5258,39 @@ def _model_roofline_report(d, path):
     if left := d["model"].get("unmodeled"):
         more = f"; and {len(left) - 1} more" if len(left) > 1 else ""
         out["flags"].append(f"{name}: the ceiling leaves out a part of the model, so it can be too high: {left[0]}{more}")
+    return out
+
+
+def _split_crossover_report(d, path):
+    # The floors again from the side receipts the report embeds, as for a roofline receipt: a
+    # stale or edited floor must not decide a CI gate. A floor stays modeled even when the run
+    # measured a leg, and a measured leg is a row only when the receipt carries one.
+    r = split_crossover.crossover(d["ane"], d["gpu"], measured=d.get("measured"))
+    ane, gpu, src = r["engines"]["ane"], r["engines"]["gpu"], _src(path)
+    out = {"tool": "coreglass", "kind": "split-crossover", "flags": [], "headroom": [], "attribution": [],
+           "meta": {"engines": f"{ane} vs {gpu}", "prov": r["prov"]}}
+    for phase in split_crossover.PHASES:
+        floor = r["floors"].get(phase)
+        if floor:
+            component = "ane" if floor["winner"] == ane else "gpu"
+            out["attribution"].append(_att(component, f"{phase} roofline floor",
+                                           floor["ane_ms"] if component == "ane" else floor["gpu_ms"], "ms",
+                                           src, prov="modeled",
+                                           note=f"{phase} favors {floor['winner']} "
+                                                f"({floor['ratio']:.2f}x the other engine's floor)"))
+    measured = d.get("measured")
+    if isinstance(measured, dict):
+        for phase in split_crossover.PHASES:
+            legs = measured.get(f"{phase}_ms")
+            named = {engine: ms for engine, ms in legs.items()
+                     if isinstance(ms, (int, float)) and not isinstance(ms, bool) and _finite(ms)} \
+                if isinstance(legs, dict) else {}
+            if named:
+                best = min(named, key=named.get)
+                component = "ane" if best == ane else "gpu" if best == gpu else "host"
+                out["attribution"].append(_att(component, f"measured {phase}", named[best], "ms", src,
+                                               note=f"{best} wins the measured {phase}"))
+    out["flags"] = [f"{f['kind']}: {f['detail']}" for f in r["findings"]]
     return out
 
 
@@ -5591,12 +5638,16 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
+    if schema == optimizer_facts.SCHEMA:
+        return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
         return "model-roofline"
+    if schema == split_crossover.SCHEMA:
+        return "split-crossover"
     if schema == locate_error.SCHEMA:
         return "locate-error"
     if schema == gate.SCHEMA:
@@ -5730,9 +5781,11 @@ def _parse(path):
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
+                      "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
+                      "split-crossover": _split_crossover_report,
                       "locate-error": _locate_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]
