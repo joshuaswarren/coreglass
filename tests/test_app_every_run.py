@@ -109,6 +109,10 @@ def files(folder):
                                      "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
                        "prompt_tokens": 512},
         "facts.json": tof.CAPTURE, "before-facts.json": tof.EMPTY,
+        "vulkan.json": {"workload": "demo", "runs": [
+            {"engine": "baseline", "decode_tokens": 64, "decode_seconds": 4},
+            {"engine": "candidate", "decode_tokens": 64, "decode_seconds": 2},
+        ]},
         "kernel.json": WINS, "decode.json": trt.series(45.0, -1.0, 0.05), "digests.json": DIGESTS,
         "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
         "spc.json": {"metric": "ms", "values": [10.0, 10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.05, 9.95, 14.0]},
@@ -305,6 +309,7 @@ RUNS = (
     ("xray", {"--attest": "profile.json", "--attest-key": "seed.json", "--attest-kernel": "rmsnorm_kernel", "--out": "out.json"}, 0),
     ("xray", {"--attest-verify": "signed.json"}, 0),
     ("xray", {"--vulkan-stats": ["pipeline-stats-llama.log"], "--workset-bytes": "1000", "--l3-bytes": "2000", "--json": True}, 1),
+    ("xray", {"--vulkan-decode": "vulkan.json", "--json": True, "--out": "out.json"}, 0),
     ("xray", {"--metal-air-cert": ["missing.air"]}, 2),
     ("xray", {"--stream-float-audit": "model", "--include-configs": True, "--json": True}, 0),
     ("xray", {"--weight-axes": "m.gguf", "--json": True}, 0),
