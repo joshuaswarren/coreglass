@@ -295,6 +295,16 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
+decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
+For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
+and decode work. Serving memory samples are not phase-aligned or proof of a Vulkan OOM.
+
+```sh
+coreglass xray stock-timing.jsonl --json
+coreglass xray gpu.jsonl --mlx-markers markers.jsonl --json
+```
+
 **Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
 counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
 

@@ -46,6 +46,7 @@ import test_train_health as tth
 import test_verify_ptx as tvp
 from test_app_xray_cost import KEY
 from test_export_receipts import trace
+from test_xray import mlx_profile, ndjson
 
 from coreglass import __main__ as cli
 from coreglass import app as appmod
@@ -145,6 +146,10 @@ def files(folder):
         (folder / name).write_bytes((FIXTURES / "receipts" / name).read_bytes())
     for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
+    (folder / "gpu.jsonl").write_text(mlx_profile())
+    (folder / "markers.jsonl").write_text(ndjson({"t": 1_001_000_000, "p": "prefill_start"}))
+    (folder / "memory.json").write_text(json.dumps(
+        {"tokens": 32768, "mem_available_kb_baseline": 2048, "pair_peak_footprint_kb": 1024}))
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
     for name, rate in (("run", 10.0), ("again", 12.0)):
         rows, manifest = capture(rate)
@@ -294,6 +299,7 @@ RUNS = (
                        "--green-contains": "1 passed", "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
+    ("xray", {"paths": ["gpu.jsonl"], "--mlx-markers": "markers.jsonl", "--mlx-memory": "memory.json"}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
     ("xray", {"paths": ["roofline.json", "nothing.txt"], "--bundle": "bundle.json", **COST, "--json": True}, 0),
     ("xray", {"paths": ["roofline.json"], "--facts": ["ftlc-facts.json"], "--bounds-gate": "5", "--json": True}, 0),

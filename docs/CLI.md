@@ -165,6 +165,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``paths` (argument)` | file | `-` | receipt file(s); unrecognized ones are reported |
+| `--mlx-markers` | file | `-` | join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers |
+| `--mlx-memory` | file | `-` | add sampled system headroom from omarchy-mlx qualify_backend_context.py |
 | `--json` | flag | - | print the report dict instead of markdown (implied by --summary) |
 | `--summary` | flag | - | print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the report; pair with --top |
 | `--term` | flag | - | print the terminal tables and kernel timeline even into a pipe; a terminal gets them by default, a pipe or -o gets the full markdown |
