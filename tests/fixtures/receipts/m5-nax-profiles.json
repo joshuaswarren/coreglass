@@ -1,0 +1,41 @@
+{
+  "device": "Apple M5 Ultra, 80 GPU cores, 256 GB",
+  "profiles": {
+    "baseline_high": {
+      "counters": {
+        "neural_accelerator--neural_accelerator_limiter": {
+          "average": 82.4423367615649,
+          "unit": "Percentage of Peak Neural Accelerator Performance",
+          "min": 0,
+          "max": 91.98313714499253,
+          "middle_80_percent_median": 84.40304676654107
+        },
+        "neural_accelerator--neural_accelerator_utilization": {
+          "average": 80.87776369409717,
+          "unit": "Percentage of Peak Neural Accelerator Performance",
+          "min": 0,
+          "max": 90.58520703685062,
+          "middle_80_percent_median": 82.78597231014469
+        }
+      }
+    },
+    "baseline_medium": {
+      "counters": {
+        "neural_accelerator--neural_accelerator_limiter": {
+          "average": 83.33852373655877,
+          "unit": "Percentage of Peak Neural Accelerator Performance",
+          "min": 0,
+          "max": 92.06367443200025,
+          "middle_80_percent_median": 87.832504874183
+        },
+        "neural_accelerator--neural_accelerator_utilization": {
+          "average": 81.87225533712237,
+          "unit": "Percentage of Peak Neural Accelerator Performance",
+          "min": 0,
+          "max": 90.66067641179792,
+          "middle_80_percent_median": 86.30420547698851
+        }
+      }
+    }
+  }
+}

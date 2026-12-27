@@ -605,7 +605,7 @@ def _collect_inputs(paths):
                     {"kernel": a["label"], "gpu_ms": a["value"],
                      "share_pct": round(100.0 * a["share"], 1) if a.get("share") is not None else None,
                      "note": a.get("note"), "src": src}
-                    for a in rec.get("attribution", []) if a.get("component") == "gpu"
+                    for a in rec.get("attribution", []) if a.get("component") == "gpu" and a["unit"] == "ms"
                 ][:12]
                 host_share = next((round(100.0 * a["share"], 1) for a in rec.get("attribution", [])
                                    if a.get("component") == "host" and a.get("share") is not None), None)

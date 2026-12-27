@@ -126,6 +126,7 @@ RECEIPTS = {
     "serving-waves": ("omarchy-mlx serving waves", "omarchy-mlx stock-timing.jsonl"),
     "shader-profile": ("Metal shader profile", "metal-xray shader"),
     "shader-profile-ab": ("Shader profile A/B", "coreglass shader-profile --emit"),
+    "sme2-latency": ("ARM64 SME2 load latency", "Arm C1 membench CSV with CME counters"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
