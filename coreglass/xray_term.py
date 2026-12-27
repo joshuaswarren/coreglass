@@ -121,7 +121,7 @@ def render(report, top=10, width=100):
                           a["label"]) for a in bg["anomalies"]], top, width)
     lines += _per_dollar(report, top, width)
     lines += _table("COMPILE", ("target", "value", "what"),
-                    [(c["target"], xray._fmt(c["value"], c["unit"]), c["label"]) for c in report["compile"]], top, width)
+                    [(c["target"], xray._compile_value(c), c["label"]) for c in report["compile"]], top, width)
     lines += _notes("CAVEATS", report["flags"], top, width)
     lines += _notes("SKIPPED", [f"{s['src']}: {s['error']}" for s in report["skipped"]], top, width)
     lines.append("Notes and sources for every row: add -o report.md")

@@ -467,10 +467,26 @@ through the per-receipt one, and every finding names its JSON path. Exit is 1 on
 `prov` or `share` outside its domain, a row whose `src` is not in `sources`, an inference the report never marked
 `modeled`) and 0 with warnings only. `--json` prints the same verdict as machine-readable findings for a CI gate.
 
+`coreglass xray model.litertlm` reads only the LiteRT-LM v1 header. For the
+[Gemma 4 E4B Core AI layout](https://huggingface.co/KamilPyc/gemma-4-E4B-it-coreai/tree/main/recipe),
+the ANE payload estimate counts the decoder and MTP drafter, not word tables, the drafter's
+auxiliary model, vision, or alignment gaps. It's a file budget, not measured residency.
+Supply your own matched decode rates (off, on) and resident bytes when available, for example:
+
+```bash
+coreglass xray model.litertlm --drafter-tok-s 20 27 --ane-resident-bytes 3000000000 --json
+```
+
+These example inputs give `1.35x`, not a benchmark of the linked model. Without measurements,
+residency and speedup stay null. `litertlm[]` in the JSON report keeps system metadata,
+section offsets, exact byte totals and ratios per file. Each entry can be saved separately
+as a `coreglass/litertlm/v1` receipt; the app imports that snapshot instead of copying weights.
+
 Recognized receipts (sniffed by content, any mix in one call):
 
 | Producer | Receipt | What it contributes |
 |---|---|---|
+| LiteRT-LM | `.litertlm` or `coreglass/litertlm/v1` JSON | decoder, drafter, vision and support budgets, Core AI ANE footprint and paired drafter speedup |
 | cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy and labeled heuristics; the SASS instruction census (global/shared load and store widths, async/TMA/PDL/atomics/SHFL by class, tensor-op and FP8 classes) with its narrow-global-load share; the occupancy cliff as headroom (registers to cut for another block per SM); `unavailable_fields` as evidence unknowns |
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |

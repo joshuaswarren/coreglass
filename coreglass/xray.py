@@ -139,6 +139,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
 
 Compile statistics:
 
+  LiteRT-LM bundle     LITERTLM v1 header or coreglass/litertlm/v1 snapshot:
+                       section budgets, Core AI payload and paired drafter rates
+
   mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
                        task descriptors per MIL operation
   anec package         schema "mil-hwxc.h<T>-anec-package.v<N>": ANEC program-pack
@@ -192,6 +195,7 @@ from coreglass import (
     guards,
     kernel_counters,
     kernel_roofline,
+    litertlm,
     locate_error,
     looped_moe,
     matmul_rate,
@@ -6245,10 +6249,56 @@ def _splitk_trace(d, path):
     return out
 
 
+def _litertlm(header, path):
+    """Static byte counts are not time attribution or live ANE counters."""
+    info = litertlm.inspect(header)
+    rows, flags = [], []
+
+    def add(target, label, value, unit="bytes", note="", prov="measured"):
+        rows.append({"target": target, "label": label, "value": value, "unit": unit,
+                     "note": note, "prov": prov, "src": _src(path)})
+
+    metadata = info["system_metadata"]
+    add("LiteRT-LM", f"Bundle v{info['version']}", info["file_bytes"],
+        note=json.dumps(metadata, sort_keys=True) if metadata else "")
+    if info["drafter_speedup"] is not None:
+        off, on = info["drafter_tok_s"]
+        add("Drafter", "Decode speedup (on / off)", info["drafter_speedup"], "x",
+            f"{on:g} / {off:g} tok/s", "modeled")
+    else:
+        flags.append("Drafter speedup not captured; supply --drafter-tok-s OFF ON.")
+    for part, size in info["partition_bytes"].items():
+        add("Partition", part.replace("_", " "), size, prov="modeled")
+    if info["ane_payload_bytes"] is not None:
+        add("Core AI", "ANE payload estimate", info["ane_payload_bytes"],
+            note="prefill_decode + mtp_drafter, excluding incompatible backends", prov="modeled")
+        add("Core AI", "ANE payload / file", 100 * info["ane_payload_fraction"], "%", prov="modeled")
+        flags.append("ANE payload assumes the Core AI decoder/drafter layout; not runtime ANE residency.")
+    else:
+        flags.append("Core AI ANE payload not identified.")
+    if info["ane_resident_bytes"] is not None:
+        add("ANE", "Resident footprint", info["ane_resident_bytes"])
+        add("ANE", "Resident / file", 100 * info["ane_resident_to_file"], "%", prov="modeled")
+    else:
+        flags.append("ANE residency not captured; supply --ane-resident-bytes N.")
+    add("LiteRT-LM", "Header", info["header_bytes"])
+    add("LiteRT-LM", "Padding", info["padding_bytes"], prov="modeled")
+    for i, s in enumerate(info["sections"]):
+        model = s["items"].get("model_type", "")
+        label = f"{i}: {s['data_type']} {model}".strip()
+        add("Section", "".join(c if c.isprintable() else "?" for c in label), s["bytes"],
+            note=f"{s['partition']} [{s['begin_offset']}, {s['end_offset']})")
+    return {"tool": "litertlm", "kind": "litertlm-bundle", "attribution": [], "headroom": [],
+            "compile": rows, "flags": flags, "litertlm": {"src": _src(path), **info},
+            "meta": info["system_metadata"]}
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
     schema = d.get("schema")
+    if schema == litertlm.SCHEMA:
+        return "litertlm-bundle"
     if schema == "cuda-xray-analyze/1":
         return "cuda-analyze"
     if schema in ("cuda-xray-dossier/1",):
@@ -6434,6 +6484,8 @@ def _scrub_huge(node):
 
 def _parse(path):
     path = Path(path)
+    if litertlm.is_bundle(path):
+        return _litertlm(litertlm.read_header(path), path)
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
@@ -6470,6 +6522,7 @@ def _parse(path):
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "anec-package": _anec_package, "anep-package": _anep_package,
+                      "litertlm-bundle": _litertlm,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
@@ -6626,14 +6679,19 @@ def _record_device(rec):
     return None
 
 
-def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
     records, skipped = [], []
+    if litertlm_metrics and len(paths) != 1:
+        raise ValueError("ANE residency and drafter rates require one .litertlm file")
     for p in paths:
         try:
-            rec = parse(p)
+            if litertlm_metrics:
+                rec = _litertlm({**litertlm.read_header(Path(p)), **litertlm_metrics}, p)
+            else:
+                rec = parse(p)
         except Exception as exc:  # noqa: BLE001 — one bad receipt never sinks the report
             skipped.append({"src": str(p), "error": f"parser failed: {exc}"})
             continue
@@ -6733,6 +6791,9 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    bundles = [rec["litertlm"] for rec in records if "litertlm" in rec]
+    if bundles:
+        report["litertlm"] = bundles
     if workloads:
         report["workloads"] = workloads
     if waterfall:
@@ -6872,6 +6933,8 @@ def load_report(path, *, cache_dir=None):
     lives in its own directory, outside the receipt listing."""
     p = Path(path)
     try:
+        if litertlm.is_bundle(p):  # neither text decoding nor the whole-file cache is safe here
+            return ingest([p])
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
     except (OSError, ValueError):  # ValueError: no JSON, or bytes that are no text. `ingest` names such a file as skipped
         d = None
@@ -6946,6 +7009,8 @@ def reading(*paths):
         from coreglass import xray_schema  # it imports this module
         for path in dict.fromkeys(map(str, paths)):
             try:
+                if litertlm.is_bundle(Path(path)):
+                    continue
                 saved = json.loads(Path(path).read_text())
             except (OSError, ValueError):
                 continue
@@ -7467,6 +7532,18 @@ def _fmt(v, unit):
     return f"{v} {unit}".strip()
 
 
+def _compile_value(row):
+    value, unit = row["value"], row["unit"]
+    if row.get("tool") == "litertlm":
+        if unit in ("%", "x"):
+            return f"{value:.4g}{unit}"
+        if unit == "bytes":
+            for power, suffix in ((30, "GiB"), (20, "MiB"), (10, "KiB")):
+                if value >= 1 << power:
+                    return f"{value / (1 << power):.4g} {suffix}"
+    return _fmt(value, unit)
+
+
 def _cell(v):
     return str(v).replace("|", "\\|") if v is not None else ""
 
@@ -7561,7 +7638,7 @@ def markdown(report, title="xray"):
         lines.append("| target | value | label | note | tool | src |")
         lines.append("|---|---|---|---|---|---|")
         for c in report["compile"]:
-            lines.append(f"| {c['target']} | {_fmt(c['value'], c['unit'])} | {_cell(c['label'])} | "
+            lines.append(f"| {c['target']} | {_compile_value(c)} | {_cell(c['label'])} | "
                          f"{_cell(c.get('note'))} | {c['tool']} | `{c['src']}` |")
         lines.append("")
     if report["skipped"]:

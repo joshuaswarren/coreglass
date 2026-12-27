@@ -60,6 +60,7 @@ RECEIPTS = {
     "ane-counters": ("ANE driver counters", "statistics file of the Neural Engine driver"),
     "anec-package": ("ANE package", "mil-hwxc package manifest"),
     "anep-package": ("ANE package for H18G", "mil-hwxc h18g-anep-package manifest"),
+    "litertlm-bundle": ("LiteRT-LM / Core AI", ".litertlm header or coreglass/litertlm/v1 JSON"),
     "app-wall-receipt": ("CUDA app wall time", "cuda-xray app wall receipt"),
     "attune-handoff": ("AttuneKV handoff events", "neuralsplice KV handoff records"),
     "attunekv": ("AttuneKV report", "coreglass attunekv --emit"),
