@@ -91,19 +91,10 @@ def _elements_for_sizes(w_size, s_size, quant):
     return found
 
 
-def _elements(binds, quant):
-    """[(quantization group, fewest, most)] weights that fit both the weight and the scale buffer."""
-    return _elements_for_sizes(binds[1][2], binds[2][2], quant)
-
-
 @lru_cache(maxsize=1024)
 def _divisors(n):
     small = [d for d in range(1, math.isqrt(n) + 1) if n % d == 0]
     return tuple(sorted({*small, *(n // d for d in small)}))
-
-
-def _is_one_row(d):
-    return _one_row_kernel_kind(d.kernel) != 0 and len(d.binds) == 5
 
 
 def _limits(dispatches, wanted=None):
@@ -208,15 +199,6 @@ def _shapes_from_bounds(w_size, s_size, quant, width, gcd_n, most_inputs, most_o
             if k_lo <= k_hi:
                 found.append((outputs, k_lo, k_hi))
     return found
-
-
-def _shapes(calls, most_inputs, most_outputs):
-    """Every (N, lowest K, highest K) that the buffers of these calls allow; they all bind the same weights."""
-    # K <= N x (input bytes / (n x bytes of one input))
-    width = min(c.binds[0][2] / (c.n * (4 if "X32" in c.kernel else 2)) for c in calls)
-    gcd_n = math.gcd(*{c.n for c in calls})
-    return _shapes_from_bounds(calls[0].binds[1][2], calls[0].binds[2][2], _quant(calls[0].kernel),
-                               width, gcd_n, most_inputs, most_outputs)
 
 
 @lru_cache(maxsize=4096)
@@ -447,15 +429,6 @@ def decode(dispatches):
     ]
     out_rows.sort(key=lambda r: -r["ns"])
     return out_rows, Counter(left_d)
-
-
-def _work(d):
-    binds = d.binds
-    if len(binds) == 5:
-        sizes = (binds[0][2], binds[1][2], binds[2][2], binds[3][2], binds[4][2])
-    else:
-        sizes = tuple(b[2] for b in binds)
-    return d.kernel, d.n, d.groups, sizes
 
 
 def untimed(dispatches):
