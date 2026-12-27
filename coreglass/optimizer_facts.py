@@ -20,6 +20,19 @@ PROVENANCE = ("measured", "replay", "modeled", "demo")
 IDENTITY = ("kernel", "pass", "site")
 _FIELDS = (*IDENTITY, "reason", "detail")
 _EFFECTS = ("may_throw", "allocates", "syscall")
+_FTLC_COUNT_KEYS = (
+    "functions_analyzed",
+    "runtime_functions_skipped",
+    "inlined_calls",
+    "refused_calls",
+    "vectorized_loops",
+    "refused_loops",
+    "effect_barriers",
+    "spill_functions",
+    "total_spill_slots",
+    "total_code_bytes",
+    "total_ir_after",
+)
 _MISSING = object()
 
 _INLINING_REASONS = (
@@ -308,6 +321,21 @@ def _from_ftlc(doc, where, *, include_runtime=False):
     }
 
 
+def _validate_ftlc_block(ftlc, where):
+    if not isinstance(ftlc, dict):
+        raise ValueError(f"{where}: expected an object")
+    version = ftlc.get("version")
+    if type(version) is not int or version != FTLC_VERSION:
+        raise ValueError(f"{where}.version: expected version {FTLC_VERSION}")
+    _nonneg_int(ftlc, "opt", where, required=True)
+    if type(ftlc.get("include_runtime")) is not bool:
+        raise ValueError(f"{where}.include_runtime: expected a boolean")
+    for key in _FTLC_COUNT_KEYS:
+        _nonneg_int(ftlc, key, where, required=True)
+    _nonneg_int(ftlc, "total_ir_before", where)
+    return dict(ftlc)
+
+
 def _snapshot(doc, where, *, include_runtime=False):
     if is_ftlc_facts(doc):
         return _from_ftlc(doc, where, include_runtime=include_runtime)
@@ -332,8 +360,8 @@ def _snapshot(doc, where, *, include_runtime=False):
         indexed[identity] = refusal
     out = {"schema": SCHEMA, "producer": producer, "prov": prov,
            "refusals": [indexed[key] for key in sorted(indexed)]}
-    if isinstance(doc.get("ftlc"), dict):
-        out["ftlc"] = dict(doc["ftlc"])
+    if "ftlc" in doc:
+        out["ftlc"] = _validate_ftlc_block(doc["ftlc"], f"{where}.ftlc")
     return out
 
 

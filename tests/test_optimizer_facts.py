@@ -16,6 +16,28 @@ CAPTURE = json.loads(FIXTURE.read_text(encoding="utf-8"))
 EMPTY = {**CAPTURE, "refusals": []}
 
 
+def ftlc_summary(**updates):
+    block = {
+        "version": 1,
+        "opt": 2,
+        "include_runtime": False,
+        "functions_analyzed": 1,
+        "runtime_functions_skipped": 0,
+        "inlined_calls": 1,
+        "refused_calls": 0,
+        "vectorized_loops": 1,
+        "refused_loops": 0,
+        "effect_barriers": 0,
+        "spill_functions": 0,
+        "total_spill_slots": 0,
+        "total_code_bytes": 128,
+        "total_ir_before": None,
+        "total_ir_after": 64,
+    }
+    block.update(updates)
+    return block
+
+
 class OptimizerFactsTest(unittest.TestCase):
     def test_matched_clang_capture_removal_is_not_an_applied_transformation(self):
         # Clang 14, -O3 and loop-vectorize remarks:
@@ -92,6 +114,27 @@ class OptimizerFactsTest(unittest.TestCase):
             optimizer_facts.analyze(CAPTURE, baseline={**EMPTY, "producer": "other-compiler"})
         with self.assertRaisesRegex(ValueError, r"facts\.refusals\[0\]\.detail"):
             optimizer_facts.analyze({**CAPTURE, "refusals": [{**row, "detail": ""}]})
+
+    def test_coreglass_ftlc_block_is_validated_before_use(self):
+        ftlc = ftlc_summary()
+        report = optimizer_facts.analyze({**EMPTY, "ftlc": ftlc})
+        self.assertEqual(report["ftlc"], ftlc)
+        with self.assertRaisesRegex(ValueError, r"facts\.ftlc\."):
+            optimizer_facts.analyze({**EMPTY, "ftlc": {"opt": 2}})
+        for key, value in (("inlined_calls", -5), ("refused_calls", "many")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, rf"facts\.ftlc\.{key}"):
+                optimizer_facts.analyze({**EMPTY, "ftlc": {**ftlc, key: value}})
+
+    def test_xray_validate_rejects_negative_coreglass_ftlc_counts(self):
+        ftlc = ftlc_summary(inlined_calls=-5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "facts.json"
+            path.write_text(json.dumps({**EMPTY, "ftlc": ftlc}), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as exit_:
+                cli.main(["xray", "--validate", str(path)])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("facts.ftlc.inlined_calls", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_equals_style_flag_writes_reusable_xray_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
