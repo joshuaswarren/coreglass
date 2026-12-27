@@ -487,6 +487,16 @@ skipped receipts. The rules are
 the same as everywhere else: raw counters are `prov: measured`, derived percentages name their rule and are
 `prov: modeled`, and a missing ceiling renders as "no ceiling" — never a plausible fill.
 
+`coreglass xray --json` keeps compiler resources on each `kernels` entry, including kernels outside the display limit.
+`occupancy.pct` is a model. Vulkan reports the driver's subgroups per SIMD or names the register model.
+Metal reports the lowest workload `occupancy_factor` as a percentage. A dispatch's `lane_fill_pct` counts lanes
+used in its sample workgroup. Neither lane fill nor the PSO thread limit measures runtime occupancy.
+
+`shared_memory` gives bytes per workgroup and the memory space (LDS, workgroup or threadgroup).
+Metal prefers PSO reflection to an AIR estimate. `pct_of_limit` needs a reported per-threadgroup limit.
+`warnings` contains `register-spill` for positive compiler spill counts. The units stay separate in `counters`:
+`spilled_registers`, `spill_ops` or `spill_bytes`. Scratch space alone does not prove a spill.
+
 `coreglass xray --validate REPORT.json` (`coreglass/xray_schema.py`, `coreglass/xray-schema/v1`) checks that
 shape mechanically instead of trusting it: a saved report goes through the report contract, anything else that
 parses as a receipt goes through the per-receipt one. It reports `{path, severity, message}` findings at the

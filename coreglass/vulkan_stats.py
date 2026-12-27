@@ -33,7 +33,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from . import pipeline_stats
+from . import kernel_counters, pipeline_stats
 
 AUDIT_SCHEMA = "coreglass/vulkan-stats/v1"
 DEFAULT_L3_BYTES = 96 << 20  # RDNA3-class Infinity Cache; --l3-bytes overrides
@@ -64,7 +64,7 @@ _STAGE_RE = re.compile(
 # "VGPRs: 24", "num_sgprs = 96", "LDS: 0", "Scratch: 0", "ScratchSize: 0 bytes",
 # "Spilled VGPRs: 0", "spill_stores: 0" — one key: value per line.
 _KV_RE = re.compile(
-    r"^\s*(vgprs?|sgprs?|lds|scratch(?:size)?|spilled?\s*vgprs?|spilled?\s*sgprs?|"
+    r"^\s*(vgprs?|sgprs?|lds(?: size)?|scratch(?: ?size)?|subgroups per simd|spilled?\s*vgprs?|spilled?\s*sgprs?|"
     r"spill(?:ed)?s?|code\s*size|wave(?:size|64|32)?|waves?(?:\s*per\s*cu)?|"
     r"max(?:imum)?\s*waves?)\s*[:=]\s*([0-9xa-f]+)\s*(bytes?|b|w(?:ave)?64|w32)?\s*$",
     re.IGNORECASE)
@@ -120,9 +120,11 @@ def occupancy_amd(stage):
     # pct saturates at 100: a driver count above the documented GFX10_3+
     # ceiling (e.g. a GFX12 wave32 part) is at/above full occupancy, not
     # a >100% reading.
-    return {"subgroups_per_simd": subgroups, "cap": cap,
-            "pct": min(100.0, round(100.0 * subgroups / cap, 1)),
-            "wave_size": 32 if wave32 else 64}
+    result = {"subgroups_per_simd": subgroups, "cap": cap,
+              "pct": min(100.0, round(100.0 * subgroups / cap, 1))}
+    if stage.get("wave") in (32, 64):
+        result["wave_size"] = stage["wave"]
+    return result
 
 
 def occupancy_xe(stage):
@@ -205,8 +207,9 @@ def _parse_agx_line(line):
         fields.setdefault(key, int(num.replace(",", "")))
     if not (fields.keys() & _AGX_MARKERS):
         return None
-    if "spills" in fields or "fills" in fields:
-        fields["spilled"] = fields.get("spills", 0) + fields.get("fills", 0)
+    spill, _ = kernel_counters.shader_spill("agx", fields)
+    if spill is not None:
+        fields["spilled"] = spill
     row = {"stage": stage, "isa": "agx", "fields": fields}
     row.update(fields)
     return row
@@ -227,8 +230,9 @@ def _parse_xe_line(line):
         fields["grf"] = fields.pop("grf_registers")
     if "scratch_memory_size" in fields:
         fields["scratch"] = fields.pop("scratch_memory_size")
-    if "spills" in fields:
-        fields["spilled"] = fields.get("spills", 0) + fields.get("fills", 0)
+    spill, _ = kernel_counters.shader_spill("intel", fields)
+    if spill is not None:
+        fields["spilled"] = spill
     if not fields:
         return None
     row = {"stage": stage, "isa": "intel", "fields": fields}
@@ -243,7 +247,8 @@ _VUID_RE = re.compile(r"\b(VUID[-\w]+)\b")
 _STAT_KEYS = {
     "vgpr": "vgprs", "vgprs": "vgprs",
     "sgpr": "sgprs", "sgprs": "sgprs",
-    "lds": "lds", "scratch": "scratch", "scratchsize": "scratch",
+    "lds": "lds", "lds size": "lds", "scratch": "scratch", "scratchsize": "scratch", "scratch size": "scratch",
+    "subgroups per simd": "max_waves",
     "spilled vgprs": "spilled_vgprs", "spilled vgpr": "spilled_vgprs",
     "spilled sgprs": "spilled_sgprs", "spilled sgpr": "spilled_sgprs",
     "spilled": "spilled", "spills": "spilled", "spill": "spilled",
@@ -268,6 +273,8 @@ def _shaderstat_token(line):
     kv = _KV_RE.match(line)
     if kv:
         return "resource", (kv.group(1).lower().strip(), _num(kv.group(2)))
+    if line.lstrip().startswith("*****") and not line.strip("* \t"):
+        return "blank", None
     folded = line.casefold()
     # Both header grammars contain this token; casefold also covers long-s.
     if "shader" in folded:
@@ -288,8 +295,14 @@ def parse_shaderstats(text):
     tokenize = lru_cache(maxsize=2048)(_shaderstat_token)
     shaders = []
     cur = None
+    previous = ""
     for line in text.splitlines():
         kind, payload = tokenize(line)
+        if kind == "header" and line.strip("* \t").upper() == "SHADER STATS" and previous.rstrip().endswith(":"):
+            if cur and cur.get("_has_stats"):
+                shaders.append(cur)
+            cur = {"stage": previous.rstrip()[:-1].strip().lower()}
+        previous = line
         if kind == "resource":
             if cur is None:
                 cur = {"stage": None}
@@ -355,22 +368,51 @@ def parse_shaderstats(text):
     if pstats := pipeline_stats.parse(text):
         for r in pstats["rows"]:
             f = dict(r["fields"])
-            if "spills" in f or "fills" in f:
-                f["spilled"] = f.get("spills", 0) + f.get("fills", 0)
+            if r["isa"] != "amd":
+                spill, _ = kernel_counters.shader_spill(r["isa"], f)
+                if spill is not None:
+                    f["spilled"] = spill
             row = {"stage": r["stage"], "isa": r["isa"], "fields": f}
             row.update(f)
             shaders.append(row)
     return shaders
 
 
-def _occupancy_for_shader(s):
-    """Occupancy summary for one parsed shader row (AMD, Intel Xe, or Apple AGX)."""
-    isa = s.get("isa")
-    if isa == "intel":
-        return occupancy_xe(s)
-    if isa == "agx":
-        return occupancy_agx(s)
-    return occupancy_amd(s)
+def shader_resources(isa, fields, spilled):
+    """The same per-shader evidence for xray receipts and the standalone Vulkan audit."""
+    occupancy = None
+    if isa == "amd":
+        occupancy = occupancy_amd(fields)
+        basis = ("driver subgroups/SIMD" if fields.get("max_waves") else
+                 "waves/CU divided by two" if fields.get("waves_per_cu") else
+                 "aligned VGPR allocation" if fields.get("wave") else "aligned VGPR allocation, wave64 model")
+    elif isa == "intel":
+        occupancy = occupancy_xe(fields)
+        basis = "GRF allocation mode"
+    elif isa == "agx":
+        occupancy = occupancy_agx(fields)
+        if occupancy:
+            occupancy.update(wave_size=32, subgroups_per_core=occupancy["threads"] // 32)
+            basis = occupancy["source"] + " threads, SIMD32"
+    if occupancy:
+        occupancy.update(prov="modeled", basis=basis)
+    size = fields.get("lds", fields.get("workgroup_memory_size"))
+    return kernel_counters.resources(occupancy, "LDS" if isa == "amd" else "workgroup", size, spilled)
+
+
+def occupancy_text(occ):
+    if not occ:
+        return ""
+    if "subgroups_per_simd" in occ:
+        count = f"{occ['subgroups_per_simd']} subgroups/SIMD"
+        cap = f"{occ['cap']} subgroups"
+    elif "subgroups_per_core" in occ:
+        count = f"{occ['subgroups_per_core']} subgroups/core"
+        cap = f"{occ['cap']} threads"
+    else:
+        count = f"{occ['warps']} threads/vector engine"
+        cap = f"{occ['cap']} threads"
+    return f"{count}, {occ['pct']}% modeled occupancy ({occ['basis']}, cap {cap})"
 
 
 def parse_validation(text):
@@ -420,7 +462,13 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
     for name, text in texts:
         for s in parse_shaderstats(text):
             s["source"] = name
-            s["occupancy"] = _occupancy_for_shader(s)
+            isa = s.get("isa", "amd")
+            observed, total = kernel_counters.shader_spill(isa, s)
+            s.update(shader_resources(isa, s, observed))
+            if total is not None:
+                s["spilled_total"] = total
+            elif observed:
+                s["spilled_min"] = observed
             shaders.append(s)
         v = parse_validation(text)
         for sev, n in v["counts"].items():
@@ -438,19 +486,17 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
             if pct < 50.0:
                 occupancy["low"] += 1
     for s in shaders:
-        spilled = (s.get("spilled") or 0) + (s.get("spilled_vgprs") or 0) + \
-                  (s.get("spilled_sgprs") or 0)
+        spilled = s.get("spilled_total", s.get("spilled_min"))
         scratch = s.get("scratch") or 0
         if spilled:
             findings.append({"kind": "shader-spill", "stage": s["stage"],
-                             "spilled": spilled, "source": s["source"]})
+                             "spilled": spilled, "partial": "spilled_min" in s, "source": s["source"]})
         if scratch:
             findings.append({"kind": "shader-scratch", "stage": s["stage"],
                              "scratch": scratch, "source": s["source"]})
         if s.get("isa") == "agx" and (s.get("loop_cf_drains") or 0) > 0:
             findings.append({"kind": "agx3-loop-cf-drain", "stage": s["stage"],
                              "loop_cf_drains": s["loop_cf_drains"], "source": s["source"]})
-        s["spilled_total"] = spilled
     for msg in validation["messages"]:
         if msg["severity"] == "error":
             findings.append({"kind": "validation-error",
@@ -480,9 +526,8 @@ def audit_text(report):
         lines.append(f"  occupancy: worst={occ['worst_pct']}% best={occ['best_pct']}% "
                      f"below-50%={occ['low']}/{occ['total']}")
     for s in report["shaders"]:
+        occ_txt = occupancy_text(s.get("occupancy"))
         if s.get("isa") == "agx":
-            occ = s.get("occupancy")
-            occ_txt = f" Occ={occ['pct']}%" if occ else ""
             agx3 = []
             if s.get("carriers"):
                 agx3.append(f"Carriers={s['carriers']}")
@@ -490,15 +535,15 @@ def audit_text(report):
                 agx3.append(f"LoopCFDrains={s['loop_cf_drains']}")
             tail = (" " + " ".join(agx3)) if agx3 else ""
             lines.append(f"    {s['stage'] or '?'}: GPRs={s.get('gprs', '?')} "
-                         f"Threads={s.get('threads', '?')}{occ_txt} "
-                         f"Spilled={s.get('spilled_total', 0)} "
-                         f"Scratch={s.get('scratch', 0)}{tail}")
+                         f"Threads={s.get('threads', '?')} {occ_txt} "
+                         f"Spilled={s.get('spilled_total', '?')} "
+                         f"Scratch={s.get('scratch', '?')}{tail}")
             continue
         wave = f"wave{s['wave']}" if s.get("wave") else "wave?"
         lines.append(f"    {s['stage'] or '?'}: VGPRs={s.get('vgprs', '?')} "
                      f"SGPRs={s.get('sgprs', '?')} LDS={s.get('lds', '?')} "
-                     f"Spilled={s.get('spilled_total', 0)} "
-                     f"Scratch={s.get('scratch', 0)} {wave}")
+                     f"Spilled={s.get('spilled_total', '?')} "
+                     f"Scratch={s.get('scratch', '?')} {wave} {occ_txt}".rstrip())
     c = report["validation"]["counts"]
     if c:
         lines.append("  validation: " +
@@ -516,7 +561,8 @@ def audit_text(report):
         for f in report["findings"][:15]:
             kind = f["kind"]
             if kind == "shader-spill":
-                lines.append(f"    {f['stage']}: {f['spilled']} spilled regs")
+                prefix = "at least " if f.get("partial") else ""
+                lines.append(f"    {f['stage']}: {prefix}{f['spilled']} spilled regs")
             elif kind == "shader-scratch":
                 lines.append(f"    {f['stage']}: scratch {f['scratch']} B")
             elif kind == "agx3-loop-cf-drain":

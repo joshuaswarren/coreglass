@@ -57,6 +57,8 @@ KEYS = {
 _SIGNS = (("amd", {"VGPRs", "SGPRs"}), ("intel", {"SENDs"}), ("agx", {"GPRs", "Uniforms"}),
           ("nvidia", {"Number of GPRs"}), ("nvidia", {"Register Count"}))
 _NOT_COUNTERS = {"Driver pipeline hash", "Hash", "Source hash", "Max polygons"}
+_RESOURCE_COUNTS = {"vgprs", "sgprs", "gprs", "grf", "spilled_vgprs", "spilled_sgprs", "spills", "fills",
+                    "scratch", "lds", "workgroup_memory_size", "threads", "max_waves", "dispatch_width"}
 
 _GGML_HEAD_PREFIX = "ggml_vulkan: pipeline stats for "
 _GGML_STAT_PREFIX = "ggml_vulkan:   "
@@ -73,7 +75,7 @@ def _value(text):
             number = kind(text)
         except ValueError:
             continue
-        return number if math.isfinite(number) else None
+        return number if kind is int or math.isfinite(number) else None
     return None
 
 
@@ -164,6 +166,10 @@ def parse(text):
                 if n not in _NOT_COUNTERS:
                     unmapped.add(n)
             elif (number := _value(v)) is not None:
+                if field in _RESOURCE_COUNTS:
+                    if not 0 <= number < 2**64 or int(number) != number:
+                        continue
+                    number = int(number)
                 fields[field] = number
         if isa == "amd" and subgroup in (32, 64):
             fields["wave"] = subgroup

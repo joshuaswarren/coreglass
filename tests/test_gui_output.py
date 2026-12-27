@@ -225,6 +225,13 @@ class Output(unittest.TestCase):
             with self.subTest(schema):
                 self.assertEqual(not_on_the_page(reports, text), [], "The view of this report in RENDER leaves these fields out")
 
+    def test_kernel_memory_limit_without_a_saved_percentage(self):
+        report = xray.ingest([gui.FIXTURES / "metal-dispatch-profile.json"])
+        del report["kernels"][0]["shared_memory"]["pct_of_limit"]
+        page, = gui.rendered([report])
+        self.assertIn("4096 B threadgroup · 32768 B limit · reflection", page)
+        self.assertNotIn("undefined%", page)
+
     def test_each_value_of_x_ray_has_its_provenance_and_its_note(self):
         """The text of a diff leaves them out. The page has room for them, and a number without its provenance is not ours."""
         for schema in ("coreglass/xray-diff", "coreglass/xray-report"):

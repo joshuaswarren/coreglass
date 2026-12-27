@@ -38,6 +38,10 @@ button.mini{padding:3px 8px;font-size:12px}
 .tag{display:inline-block;font:700 10px 'JetBrains Mono',monospace;letter-spacing:.08em;padding:1px 6px;margin:5px 4px 0 0;
   border-radius:6px;border:1px solid var(--edge);color:var(--dim)}
 #stage{overflow:auto;padding:22px 26px 60px;min-width:0}
+@media (max-width:700px){
+  #app{grid-template-columns:minmax(0,1fr);grid-template-rows:30% minmax(0,1fr)}
+  #stage{padding:14px}
+}
 .stagebar{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .stagebar .t{font:800 22px Inter,sans-serif;letter-spacing:.01em}
 .screen{width:100%;aspect-ratio:16/9;border:0;border-radius:16px;display:block;background:var(--bg);
@@ -294,7 +298,22 @@ function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(
   ${(r.skipped||[]).length?`<div class="log">${r.skipped.map(s=>esc(`${s.src}: ${s.error}`)).join('\n')}</div>`:''}
   ${restView(r,['schema','tools','flags','attribution','headroom','compile','kernels','skipped'])}`}
 function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.flatMap(k=>Object.keys(k.counters||{})))].filter(c=>ks.some(k=>k.counters&&k.counters[c]!==null&&k.counters[c]!==undefined));
-  return xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],ks.slice(0,500).map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))
+  const shown=ks.slice(0,500),resources=shown.filter(k=>k.occupancy||k.shared_memory||k.warnings);
+  return xTable('kernel resources',['kernel','subgroups','occupancy','lane fill','basis','shared memory','warnings'],
+    resources.map(k=>{
+      const o=k.occupancy||{},m=k.shared_memory;
+      const groups=o.subgroups_per_simd!=null?withUnit(o.subgroups_per_simd,'/SIMD'):
+        o.subgroups_per_core!=null?withUnit(o.subgroups_per_core,'/core'):withUnit(o.subgroups_per_workgroup,'/workgroup');
+      const memory=[];
+      if(m){
+        memory.push(`${m.bytes} B ${m.space}`);
+        if(m.limit_bytes)memory.push(m.pct_of_limit==null?`${m.limit_bytes} B limit`:`${m.pct_of_limit}% of ${m.limit_bytes} B`);
+        memory.push(m.prov)}
+      return [esc(k.kernel),groups,withUnit(o.pct,'%'),withUnit(o.lane_fill_pct,'%'),
+        esc([o.prov,o.basis].filter(Boolean).join(' · ')),esc(memory.filter(Boolean).join(' · ')),
+        esc((k.warnings||[]).join(', '))]}))
+    +xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],
+      shown.map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))
     +(ks.length>500?`<div class="hx">${ks.length-500} more kernels are not shown. coreglass xray --json has them all</div>`:'')}
 const toolTags=r=>`<div class="sub">${(r.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')||'no recognized receipts'}</div>`;
 const withUnit=(v,unit)=>v===null||v===undefined?'–':esc(v+unit);

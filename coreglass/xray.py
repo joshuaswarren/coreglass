@@ -328,8 +328,8 @@ def _g(v, spec="g"):
         return str(v)
 
 
-def _comp(target, label, value, unit, src, note=None):
-    row = {"target": target, "label": label, "value": value, "unit": unit, "prov": "measured", "src": src}
+def _comp(target, label, value, unit, src, note=None, prov="measured"):
+    row = {"target": target, "label": label, "value": value, "unit": unit, "prov": prov, "src": src}
     if note:
         row["note"] = note
     return row
@@ -3016,13 +3016,40 @@ def _metal_byte_count(value):
 
 def _metal_spill_total(air):
     """An explicit total or two measured components, never a one-sided sum."""
-    reported = air.get("spill_bytes")
+    reported = _metal_byte_count(air.get("spill_bytes"))
     if reported is not None:
-        return _metal_byte_count(reported)
+        return reported
     stores, loads = (_metal_byte_count(air.get(key)) for key in ("spill_stores", "spill_loads"))
     if stores is not None and loads is not None:
         return _metal_byte_count(stores + loads)
     return None
+
+
+def _metal_groups(threads, width):
+    """Lane fill describes one workgroup, not the fraction of resident SIMD groups."""
+    if not threads or not width:
+        return {}
+    groups = (threads + width - 1) // width
+    return {"wave_size": width, "threads_per_workgroup": threads, "subgroups_per_workgroup": groups,
+            "lane_fill_pct": round(100 * threads / (groups * width), 1)}
+
+
+def _metal_occupancy(workloads):
+    """metal-xray models each workload with SIMD32. Keep the limiting workload's geometry."""
+    valid = (w for w in workloads if _finite(w.get("occupancy_factor")) and 0 <= w["occupancy_factor"] <= 1)
+    worst = min(valid, key=itemgetter("occupancy_factor"), default=None)
+    if worst is None:
+        return None
+    return {"prov": "modeled", "basis": "minimum workload occupancy_factor",
+            "pct": round(100 * worst["occupancy_factor"], 1),
+            **_metal_groups(_metal_byte_count(worst.get("threads_per_tg")), 32)}
+
+
+def _metal_group_note(occ):
+    if not occ or "subgroups_per_workgroup" not in occ:
+        return ""
+    return (f"{occ['subgroups_per_workgroup']} subgroups/workgroup (SIMD{occ['wave_size']}, "
+            f"{occ['lane_fill_pct']:g}% lane fill)")
 
 
 def _metal_analyze(d, path):
@@ -3039,10 +3066,24 @@ def _metal_analyze(d, path):
         out["flags"].append(str(f))
     regs = air.get("est_live_regs_32b")
     static_tg = _metal_byte_count(air.get("static_tg_bytes"))
+    pso_static_tg = _metal_byte_count(air.get("pso_static_tg_bytes"))
+    shared = pso_static_tg if pso_static_tg is not None else static_tg
+    if shared is None:
+        shared = _metal_byte_count(air.get("disjoint_tg_peak_bytes"))
+    spill = _metal_spill_total(air)
+    workloads = _dicts(est.get("workload_costs"))
+    occupancy = _metal_occupancy(workloads)
+    kernel = out["meta"]["kernel"] or "kernel"
+    resources = kernel_counters.resources(occupancy, "threadgroup", shared, spill,
+                                          prov="reflection" if pso_static_tg is not None else "modeled")
     out["kernels"] = kernel_counters.kernel(
-        out["meta"]["kernel"] or "kernel", src, registers=regs, max_threads=air.get("pso_max_threads_per_tg"),
-        shared_bytes=air.get("disjoint_tg_peak_bytes", static_tg),
-        scratch_bytes=air.get("private_alloca_bytes"), barriers=air.get("barriers_total"))
+        kernel, src, resources=resources, registers=regs, max_threads=air.get("pso_max_threads_per_tg"),
+        shared_bytes=shared, spill_bytes=spill, scratch_bytes=air.get("private_alloca_bytes"),
+        barriers=air.get("barriers_total"))
+    if occupancy:
+        note = "; ".join(filter(None, (str(kernel), occupancy["basis"], _metal_group_note(occupancy))))
+        out["compile"] = [_comp("shader", "modeled subgroup occupancy", occupancy["pct"], "%", src,
+                                note=note, prov="modeled")]
     if regs:
         out["attribution"].append(_att(
             "gpu", "live registers (AIR proxy)", regs, "regs32", src,
@@ -3074,7 +3115,7 @@ def _metal_analyze(d, path):
                                        "B", src, prov="modeled",
                                        note=fe.get("private_alloca_bytes") or
                                        "static layout hypothesis, not measured"))
-    if (pso_static_tg := _metal_byte_count(air.get("pso_static_tg_bytes"))) is not None:
+    if pso_static_tg is not None:
         out["attribution"].append(_att(
             "gpu", "PSO static threadgroup", pso_static_tg, "B", src,
             prov="reflection", note=fe.get("pso_static_tg_bytes") or
@@ -3085,17 +3126,8 @@ def _metal_analyze(d, path):
             prov="reflection", note=fe.get("pso_max_threads_per_tg") or
             "reflection if supplied, not occupancy: TG-SRAM/register pressure "
             "lowers residency"))
-    # Workbook #359 (DeeStiz/quench): explicit register-spill and shader code
-    # size counters. Producers that measured them stamp them under air_profile
-    # (quench's lane: `spill_bytes`, or `spill_stores`/`spill_loads` byte
-    # counts, and `code_size_bytes`/`air_bytes`); today's upstream analyze
-    # receipt leaves them out, so absence stays an unknown — never a fabricated
-    # zero. A measured zero row is still emitted when a producer stamped the
-    # field, so a later 0 -> N spill move shows up as a diff alarm, not a new row.
-    spill = _metal_spill_total(air)
     if spill is not None:
         if spill > 0:
-            kernel = out["meta"].get("kernel") or air.get("function_name") or "kernel"
             out["attribution"].append(_att("gpu", "register spill", spill, "B", src,
                                            note="spill stores+loads bytes — register "
                                                 "pressure is spilling to memory"))
@@ -3197,7 +3229,7 @@ def _metal_analyze(d, path):
             out["flags"].append(f"widest loop load is {width} B — below one 16 B float4; "
                                 "vectorize the load to lift coalescing")
     # per-workload regime split: mem vs compute vs launch microseconds
-    wcs = [w for w in _dicts(est.get("workload_costs")) if _finite(w.get("est_total_us"))]  # no total, no share
+    wcs = [w for w in workloads if _finite(w.get("est_total_us"))]  # no total, no share
     if wcs:
         total = sum(w.get("est_total_us") or 0 for w in wcs)
         if total > 0 and _finite(total):
@@ -3326,12 +3358,31 @@ def _metal_dispatch_profile(d, path):
     cores = chip.get("gpu_cores")
     emitted = 0
     under_filled = []
-    for k in _dicts(d.get("kernels"))[:12]:
+    limit_kb = _positive(chip.get("max_tg_mem_kb"))
+    limit = _metal_byte_count(limit_kb * 1024) if limit_kb else None
+    out["kernels"] = []
+    for i, k in enumerate(_dicts(d.get("kernels"))):
+        name = str(k.get("name") or "?")
+        out["flags"].extend(metal_reference_gate(k))
+        shape = k.get("sample_tg")
+        occ = None
+        if isinstance(shape, dict):
+            threads = math.prod(_metal_byte_count(shape.get(axis)) or 0 for axis in "xyz")
+            occ = _metal_groups(threads, _metal_byte_count(k.get("simd_width")))
+            if occ:
+                occ.update(prov="modeled", basis="sample threadgroup and SIMD width")
+        tg = _metal_byte_count(k.get("static_tg_bytes"))
+        spill = _metal_spill_total(k)
+        resources = kernel_counters.resources(occ, "threadgroup", tg, spill, prov="reflection", limit=limit)
+        out["kernels"].extend(kernel_counters.kernel(
+            name, src, resources=resources, shared_bytes=tg, spill_bytes=spill,
+            max_threads=_metal_byte_count(k.get("max_threads_per_tg"))))
+        if spill:
+            out["flags"].append(f"{name}: register spill: {spill} B")
         ms = k.get("gpu_ms")
-        if not isinstance(ms, (int, float)) or isinstance(ms, bool):
+        if i >= 12 or not isinstance(ms, (int, float)) or not _finite(ms):
             continue
         emitted += 1
-        name = str(k.get("name") or "?")
         pct = k.get("share_pct")
         share = _share01(pct / 100.0) if _finite(pct) else None
         bits = [f"{k.get('calls')} calls"]
@@ -3340,9 +3391,12 @@ def _metal_dispatch_profile(d, path):
         tgs = k.get("avg_tgs_per_call")
         if isinstance(tgs, (int, float)) and not isinstance(tgs, bool):
             bits.append(f"{tgs} TGs/call")
-        tg = k.get("static_tg_bytes")
-        if isinstance(tg, (int, float)) and not isinstance(tg, bool) and tg:
+        if occ:
+            bits.append(_metal_group_note(occ))
+        if tg is not None:
             bits.append(f"{tg} B static TG ({k.get('tg_occupancy_tier') or '?'})")
+            if limit:
+                bits.append(f"{resources['shared_memory']['pct_of_limit']:g}% of threadgroup limit")
         if isinstance(k.get("max_threads_per_tg"), (int, float)) and k["max_threads_per_tg"]:
             bits.append(f"{k['max_threads_per_tg']} threads/TG")
         out["attribution"].append(_att("gpu", name, round(ms, 3), "ms", src,
@@ -3379,9 +3433,6 @@ def _metal_dispatch_profile(d, path):
                                if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else ""))
     if not emitted:
         out["flags"].append("no kernel rows in the receipt")
-    # every row is reference-gated; only the display rows above carry the 12-row cap
-    for k in _dicts(d.get("kernels")):
-        out["flags"].extend(metal_reference_gate(k))
     return out
 
 
@@ -3880,63 +3931,14 @@ def parse_shaderdb_text(text, path):
     return rows
 
 
-# Per-SIMD VGPR register-file size for the occupancy estimate, in
-# wave64-VGPR units — ac_gpu_info.c num_physical_wave64_vgprs_per_simd:
-# 768 for the RDNA3 dGPUs (NAVI31/32) and all of GFX12 (RDNA4), 512 for the
-# other GFX10+ parts. We quote the dGPU figure (the parts coreglass
-# qualifies); wave32 doubles it (64 / wave_size in radv_get_max_waves).
-# GFX10_3+ allocation granularity is 8 (wave64) / 16 (wave32) and the
-# per-SIMD wave ceiling is max_waves_per_simd = 16.
-_OCC_PHYS_W64_VGPRS = 768
-_OCC_MAX_WAVES_PER_SIMD = 16
-
-
-def _occ_align(v, g):
-    return -(-v // g) * g
-
-
 def occupancy_amd(r):
-    """Theoretical occupancy for an AMD/RADV shader (GFX12/RDNA4, RDNA3).
-
-    ``max_waves`` is the driver's own ``Subgroups per SIMD`` — already the
-    per-SIMD wave count capped at the hardware ceiling, used unclamped.
-    With no driver count, the register-file estimate follows
-    radv_get_max_waves: min(16, physical_vgprs // align(vgprs, g)) with
-    physical_vgprs = 768 (wave64) / 1536 (wave32) and g = 8 / 16. pct
-    saturates at 100 when the driver count exceeds the documented
-    GFX10_3+ ceiling."""
-    f = r["fields"]
-    wave32 = f.get("wave") == 32
-    cap = _OCC_MAX_WAVES_PER_SIMD
-    if f.get("max_waves"):
-        subgroups = int(f["max_waves"])
-    elif f.get("vgprs"):
-        phys = _OCC_PHYS_W64_VGPRS * (2 if wave32 else 1)
-        subgroups = min(cap, phys // _occ_align(int(f["vgprs"]),
-                                                16 if wave32 else 8))
-    else:
-        return None
-    if subgroups <= 0:
-        return None
-    return {"subgroups_per_simd": subgroups, "cap": cap,
-            "pct": min(100.0, round(100.0 * subgroups / cap, 1)),
-            "wave_size": 32 if wave32 else 64}
+    """Theoretical occupancy for an AMD/RADV shaderdb row."""
+    return vulkan_stats.occupancy_amd(r["fields"])
 
 
 def occupancy_xe(r):
-    """Theoretical occupancy for an Intel Xe/Xe2 shader (Arc Pro B60).
-
-    A Vector Engine has 8 hardware threads and the register file is not a
-    shared pool: each thread's GRF seat is fixed — 128 registers in
-    small-GRF mode, 256 in large-GRF mode (Intel Xe GPU architecture
-    guide). grf <= 128 runs small mode (8 threads); grf > 128 must be
-    large mode (4 threads)."""
-    f = r["fields"]
-    grf = f.get("grf") or f.get("grf_registers")
-    if not grf:
-        return None
-    warps = 8 if int(grf) <= 128 else 4
-    return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
+    """Theoretical occupancy for an Intel Xe shaderdb row."""
+    return vulkan_stats.occupancy_xe(r["fields"])
 
 
 def occupancy_agx(r):
@@ -3951,16 +3953,18 @@ def _shader_view(r):
     no spill counter at all: zero is then not a measurement."""
     f, isa = r["fields"], r.get("isa", "agx")
     if isa == "amd":
-        sv, ss = f.get("spilled_vgprs", 0), f.get("spilled_sgprs", 0)
-        return {"spill": sv + ss, "spill_unit": "spilled regs", "spill_known": "spilled_vgprs" in f,
-                "spill_note": f"{sv} spilled VGPRs / {ss} spilled SGPRs" if sv or ss else None,
-                "regs": f.get("vgprs", 0), "regs_unit": "vgprs",
-                "regs_note": f"{f.get('vgprs', 0)} VGPRs / {f.get('sgprs', 0)} SGPRs" if "vgprs" in f else None}
-    spills, fills = f.get("spills", 0), f.get("fills", 0)
-    regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
-    return {"spill": spills + fills, "spill_unit": "spill-ops", "spill_known": "spills" in f,
-            "spill_note": f"{spills} spills / {fills} fills" if spills or fills else None,
-            "regs": regs, "regs_unit": unit, "regs_note": f"{regs} {unit}" if regs else None}
+        spill_unit = "spilled regs"
+        note = f"{f.get('spilled_vgprs', '?')} spilled VGPRs / {f.get('spilled_sgprs', '?')} spilled SGPRs"
+        regs, unit = f.get("vgprs", 0), "vgprs"
+        regs_note = f"{regs} VGPRs / {f.get('sgprs', '?')} SGPRs" if "vgprs" in f else None
+    else:
+        spill_unit = "spill-ops"
+        note = f"{f.get('spills', '?')} spills / {f.get('fills', '?')} fills"
+        regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
+        regs_note = f"{regs} {unit}" if regs else None
+    spill, total = kernel_counters.shader_spill(isa, f)
+    return {"spill": spill or 0, "spill_unit": spill_unit, "spill_known": total is not None,
+            "spill_note": note if spill else None, "regs": regs, "regs_unit": unit, "regs_note": regs_note}
 
 
 # Field keys -> note labels, shared across ISAs. Covers the counters Mesa's
@@ -4007,9 +4011,8 @@ def _shaderdb(path, rows):
         dedup[key]["count"] += 1
     for r in dedup.values():
         r["view"] = _shader_view(r)
-        r["occupancy"] = (occupancy_amd(r) if r["isa"] == "amd"
-                          else occupancy_xe(r) if r["isa"] == "intel"
-                          else occupancy_agx(r) if r["isa"] == "agx" else None)
+        r["resources"] = vulkan_stats.shader_resources(r["isa"], r["fields"], r["view"]["spill"])
+        r["occupancy"] = r["resources"].get("occupancy")
     kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
@@ -4018,7 +4021,6 @@ def _shaderdb(path, rows):
     isas = sorted({r["isa"] for r in dedup.values()})
     out = {"tool": "shaderdb", "kind": "agx/xe-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {"shaders": unique, "shown": len(rows), "isas": isas}, "kernels": kernels}
-    spill_total = sum(r["view"]["spill"] for r in dedup.values())
     top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
     gpr_max = top_regs["view"]["regs"] if top_regs else 0
     named = Counter(r["stage"] for r in dedup.values())
@@ -4031,22 +4033,25 @@ def _shaderdb(path, rows):
                  else f"{r['stage']} shader ({f.get('code_size', '?')} B)")
         note_bits = [b for b in (v["spill_note"], f"{scratch} B scratch" if scratch else None, v["regs_note"]) if b]
         note_bits += [f"{f[k]} {name}" for k, name in _SHADER_NOTES if f.get(k)]
+        if r["occupancy"]:
+            note_bits.append(vulkan_stats.occupancy_text(r["occupancy"]))
         if r.get("workgroup_size"):
             note_bits.append(f"workgroup {r['workgroup_size']}")
         if r.get("source_blake3"):
             note_bits.append(f"blake3 {r['source_blake3'].strip('{} ').split(',')[0]}")
         if r["count"] > 1:
             note_bits.append(f"x{r['count']} compiles")
-        value, unit = ((v["spill"], v["spill_unit"]) if v["spill"] else (v["regs"], v["regs_unit"]) if v["regs"]
-                       else (instrs or 0, "instrs"))
+        if v["spill"] and v["spill_known"]:
+            value, unit = v["spill"], v["spill_unit"]
+        elif v["regs"]:
+            value, unit = v["regs"], v["regs_unit"]
+        else:
+            value, unit = instrs or 0, "instrs"
         out["attribution"].append(_att("gpu", label, value, unit, src, share=None, note="; ".join(note_bits) or None))
         if named[r["stage"]] == 1:  # the label has the instruction count, which changes with the build; a diff pairs by this
             out["attribution"][-1]["pair_as"] = f"{r['stage']} shader"
-        if v["spill"]:
-            out["flags"].append(f"{label}: {v['spill_note']}, {scratch} B scratch — register pressure spills "
-                                "to memory")
-        elif r["isa"] == "agx" and r.get("occupancy") and r["occupancy"]["threads"] < vulkan_stats.AGX_MAX_THREADS:
-            occ = r["occupancy"]
+        occ = r["occupancy"]
+        if not v["spill"] and r["isa"] == "agx" and occ and occ["threads"] < vulkan_stats.AGX_MAX_THREADS:
             cliff = (f" — cut {occ['regs_to_cut_next']} gprs to <= {occ['next_step_max_gprs']} for "
                      f"{occ['next_threads']} threads" if occ.get("regs_to_cut_next") else "")
             out["flags"].append(f"{label}: {v['regs']} gprs drops AGX residency to "
@@ -4054,6 +4059,12 @@ def _shaderdb(path, rows):
         if r["isa"] == "agx" and (f.get("loop_cf_drains") or 0) > 0:
             out["flags"].append(f"{label}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s) — "
                                 "async ops serialize inside a loop")
+    for r in dedup.values():
+        if r["view"]["spill"]:
+            scratch = r["fields"].get("scratch")
+            extra = f", {scratch} B scratch" if scratch is not None else ""
+            out["flags"].append(f"{r['stage']} shader: {r['view']['spill_note']}{extra} — register pressure spills "
+                                "to memory")
     if unique:
         # a shader whose driver reports no spill counter is not spill-free, it is unknown
         known = [r for r in dedup.values() if r["view"]["spill_known"]]
@@ -4062,7 +4073,9 @@ def _shaderdb(path, rows):
         out["meta"]["max_gprs"] = gpr_max
         if has_scratch:
             out["meta"]["max_scratch_bytes"] = scratch_max
-        if known:
+        spill_total = None
+        if len(known) == unique and ("amd" not in isas or isas == ["amd"]):
+            spill_total = sum(r["view"]["spill"] for r in known)
             out["meta"]["total_spill_ops"] = spill_total
         if len(known) < unique:
             out["evidence"] = {"unknowns": [{"what": "spill counters the driver did not report",
@@ -4074,9 +4087,15 @@ def _shaderdb(path, rows):
         spill_unit = "spilled regs" if isas == ["amd"] else "ops"
         out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit, reported in (
             ("unique shaders", unique, "shaders", True), ("spill-free shaders", spill_free, "shaders", known),
-            ("spill and fill ops, all shaders", spill_total, spill_unit, known),
+            ("spill and fill ops, all shaders", spill_total, spill_unit, spill_total is not None),
             ("largest register count", gpr_max, top_regs["view"]["regs_unit"], True),
             ("largest scratch", scratch_max, "B", has_scratch)) if reported]
+        shared = (r for r in dedup.values() if "shared_memory" in r["resources"])
+        peak = max(shared, key=lambda r: r["resources"]["shared_memory"]["bytes"], default=None)
+        if peak:
+            memory = peak["resources"]["shared_memory"]
+            out["compile"].append(_comp("shader", "largest shared memory", memory["bytes"], "B", src,
+                                        note=f"{peak['stage']}: {memory['space']} per workgroup"))
         if alu_total:
             out["compile"].append(_comp("shader", "ALU instructions, all shaders",
                                         alu_total, "instrs", src))
@@ -4090,7 +4109,7 @@ def _shaderdb(path, rows):
                                 "low_occupancy_shaders": below})
             out["compile"].append(_comp(
                 "shader", "worst occupancy", worst["occupancy"]["pct"], "%", src,
-                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps', worst['occupancy'].get('threads')))} of {worst['occupancy']['cap']})"))
+                note=f"{worst['stage']} shader: {vulkan_stats.occupancy_text(worst['occupancy'])}", prov="modeled"))
             if below:
                 out["headroom"].append(_head(
                     "occupancy below 50%", round(100.0 * below / len(occ_rows), 1),
@@ -4100,7 +4119,7 @@ def _shaderdb(path, rows):
             out["headroom"].append(_head(
                 "spill-free shader share", 100.0 * spill_free / len(known),
                 100.0, "%", src, prov="modeled",
-                note="share of unique captured shaders with zero spill/fill ops"))
+                note=f"{spill_free} of {len(known)} shaders with complete spill counters have zero spills"))
         if alu_total and instr_total:
             out["headroom"].append(_head(
                 "ALU instruction share", 100.0 * alu_total / instr_total,

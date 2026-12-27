@@ -63,14 +63,46 @@ def total(*values):
     return sum(present) if present else None
 
 
-def kernel(name, src, ident=None, **counters):
+def resources(occupancy, space, size, spill, *, prov="measured", limit=None):
+    """Keep compiler limits and modeled ratios separate from the numeric counters used by --diff."""
+    result = {}
+    if occupancy:
+        result["occupancy"] = occupancy
+    if size is not None:
+        memory = {"space": space, "bytes": size, "prov": prov}
+        if limit:
+            memory.update(limit_bytes=limit, pct_of_limit=round(100 * size / limit, 1))
+        result["shared_memory"] = memory
+    if spill and spill > 0:
+        result["warnings"] = ["register-spill"]
+    return result
+
+
+def kernel(name, src, ident=None, *, resources=None, **counters):
     """One kernel's counters as a list of zero or one record, ready to extend a receipt's
     `kernels`. `ident` names the kernel more exactly than `name` does (a mangled name, a
     source hash); it is tried first when two reports are paired."""
     counters = {key: value for key, value in counters.items() if _number(value) is not None}
-    if not counters:
+    if not counters and not resources:
         return []
-    return [{"kernel": str(name), **({"ident": str(ident)} if ident else {}), "src": src, "counters": counters}]
+    row = {"kernel": str(name), "src": src, "counters": counters}
+    if ident:
+        row["ident"] = str(ident)
+    if resources:
+        row.update(resources)
+    return [row]
+
+
+def shader_spill(isa, fields):
+    """Return (observed count, exact total). One positive counter proves a spill, not the total."""
+    if isa == "amd" and "spilled" in fields:
+        return fields["spilled"], fields["spilled"]
+    keys = ("spilled_vgprs", "spilled_sgprs") if isa == "amd" else ("spills", "fills")
+    first, second = (fields.get(k) for k in keys)
+    if first is None or second is None:
+        return first or second or None, None
+    count = first + second
+    return count, count
 
 
 def shader(row, src):
@@ -80,12 +112,13 @@ def shader(row, src):
                 "code_bytes": f.get("code_size"), "cycles": f.get("cycles"), "latency": f.get("latency"),
                 "inverse_throughput": f.get("inv_throughput"),
                 "shared_bytes": f.get("lds", f.get("workgroup_memory_size"))}
+    _, spill_total = shader_spill(isa, f)
     if isa == "amd":
         counters.update(registers=f.get("vgprs"), scalar_registers=f.get("sgprs"), max_waves=f.get("max_waves"),
-                        spilled_registers=total(f.get("spilled_vgprs"), f.get("spilled_sgprs")))
+                        spilled_registers=spill_total)
     else:
         counters.update(registers=f.get("grf") if isa == "intel" else f.get("gprs", f.get("registers")),
-                        spill_ops=total(f.get("spills"), f.get("fills")))
+                        spill_ops=spill_total)
     if isa == "agx":
         counters["max_threads"] = f.get("threads")
         for src_key, dst_key in (("carriers", "wait_carriers"), ("cf_drains", "cf_drains"),
@@ -98,7 +131,7 @@ def shader(row, src):
         counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
     elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
         counters["max_warps"] = f.get("max_warps")
-    return kernel(row["stage"], src, ident=row.get("source_blake3"), **counters)
+    return kernel(row["stage"], src, ident=row.get("source_blake3"), resources=row.get("resources"), **counters)
 
 
 # ---------------------------------------------------------------------------

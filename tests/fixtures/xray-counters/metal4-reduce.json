@@ -1,0 +1,47 @@
+{
+  "backend": "local_xcrun_air",
+  "chip": "m5_10c",
+  "compile_error": null,
+  "air_profile": {
+    "function_name": "metal4_reduce_tile",
+    "metal_std": "metal4.0",
+    "compile_backend": "local_xcrun_air",
+    "static_tg_bytes": 16384,
+    "pso_static_tg_bytes": null,
+    "pso_max_threads_per_tg": null,
+    "private_alloca_bytes": 0,
+    "est_live_regs_32b": 11,
+    "barriers_total": 1,
+    "disjoint_tg_peak_bytes": 16384,
+    "compile_provenance": {
+      "effective_metal_std": "metal4.0",
+      "compile_succeeded": true
+    }
+  },
+  "cost_estimate": {
+    "function_name": "metal4_reduce_tile",
+    "evidence_kind": "static_hypothesis",
+    "workload_costs": [
+      {
+        "workload": {
+          "M": 64,
+          "N": 1024,
+          "K": 1024
+        },
+        "threads_per_tg": 256,
+        "num_tgs": 16,
+        "waves_per_core": 1.6,
+        "occupancy_factor": 0.5,
+        "coalescing_efficiency": 0.72,
+        "tile_reuse_factor": 62.06,
+        "compulsory_mb": 2.25,
+        "modeled_traffic_mb": 4.125,
+        "est_launch_us": 1.98,
+        "est_mem_us": 20.236,
+        "est_compute_us": 52.861,
+        "est_total_us": 59.9,
+        "dominant_regime": "COMPUTE_OR_OCCUPANCY_BOUND"
+      }
+    ]
+  }
+}
