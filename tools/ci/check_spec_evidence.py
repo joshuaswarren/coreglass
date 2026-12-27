@@ -25,6 +25,19 @@ def git_paths(*args):
     return {Path(os.fsdecode(name)) for name in raw.split(b"\0") if name}
 
 
+def verified_sources(path, doc):
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path}: expected a Hawkeye cell object")
+    if doc.get("verification") != "run-verified":
+        return
+    for side in ("naive", "optimized"):
+        entry = doc.get(side)
+        name = entry.get("file") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            raise ValueError(f"{path}: expected a local filename in {side}.file")
+        yield path.parent / name
+
+
 def check(files, changed_examples):
     kernels = set()
     evidence = {}
@@ -42,8 +55,8 @@ def check(files, changed_examples):
             if required or (in_matrix and path.name == "config.json"):
                 raise ValueError(f"{path}: {exc}") from exc
             continue  # unrelated JSON, including intentionally malformed test inputs
-        if in_matrix and path.name == "config.json" and doc.get("verification") == "run-verified":
-            kernels.update(path.parent / doc[side]["file"] for side in ("naive", "optimized"))
+        if in_matrix and path.name == "config.json":
+            kernels.update(verified_sources(path, doc))
         if required or (isinstance(doc, dict) and doc.get("schema") == spec_check.EVIDENCE_SCHEMA):
             report = spec_check.check(evidence=path)
             if not report["ok"]:

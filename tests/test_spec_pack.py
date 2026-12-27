@@ -681,10 +681,17 @@ class SpecPackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
                 ci.check([source], {source})
             config = source.with_name("config.json")
-            config.write_text(json.dumps({"verification": "run-verified", "naive": {"file": source.name},
-                                          "optimized": {"file": "optimized.cpp"}}))
+            cell = {"verification": "run-verified", "naive": {"file": source.name},
+                    "optimized": {"file": "optimized.cpp"}}
+            config.write_text(json.dumps(cell))
+            assert set(ci.verified_sources(config, cell)) == {source, source.with_name("optimized.cpp")}
             with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
                 ci.check([source, config], set())
+            for bad, error in [([], "Hawkeye cell"), (cell | {"naive": {}}, "naive.file"),
+                               (cell | {"optimized": None}, "optimized.file")]:
+                config.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, error):
+                    ci.check([source, config], set())
 
 
     def test_ci_rejects_unsafe_evidence_even_outside_the_controls(self):

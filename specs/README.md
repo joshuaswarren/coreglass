@@ -78,7 +78,7 @@ capability without a known cap, fails as `unjudged`.
 
 ## CI
 
-On pull requests and pushes to `main`, Python tests runs these checks from a full checkout before pytest:
+On pull requests and pushes to `main`, CI runs these checks from a full checkout before pytest:
 
 ```sh
 python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
@@ -92,7 +92,8 @@ suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add`
 For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
 with top-level `prov` set to `measured` and `source_sha256` set to the lowercase SHA-256 of the source bytes.
 Include `NUM-ULP-ACCURACY` (output against reference) and `NUM-BIT-DETERMINISM` (two runs on the same input).
-CI validates the submitted numbers offline; it does not run kernels or authenticate the capture.
+CI applies the pack's ULP limit even if a standalone `coreglass gate` case uses a custom `tolerance_ulp`.
+It validates the submitted numbers offline; it does not run kernels or authenticate the capture.
 
 Only unchanged Hawkeye examples from #63 may remain without measurements. Marking a cell `run-verified`
 requires evidence for both kernels. The gate covers `.cu`, `.cuh`, `.hip`, `.comp`, `.metal`, `.cl`, `.wgsl`,
