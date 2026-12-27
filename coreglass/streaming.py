@@ -39,16 +39,19 @@ def _series(values, label):
 def buckets(stamps, bucket_s=BUCKET_S, t0=None):
     """Split token emit stamps (unix s, one per streamed token) into wall-clock buckets.
     Bucket 0 starts at `t0` (default: the first token); each bucket covers
-    [start, start + bucket_s). Every returned bucket holds at least one token: buckets
-    are emitted only while stamps remain, so a leading `t0` gap shows up as
-    `tokens: 0` rows and nothing trails the last token. `span_s` is the in-bucket
-    production window (first to last token; 0.0 below two tokens)."""
+    [start, start + bucket_s). A leading or interior gap shows up as `tokens: 0`
+    rows and nothing trails the last token. `span_s` is the in-bucket production
+    window (first to last token; 0.0 below two tokens)."""
+    return _stream_buckets(stamps, bucket_s, t0)[1]
+
+
+def _stream_buckets(stamps, bucket_s, t0):
     bucket_s = _finite(bucket_s, "bucket_s")
     if bucket_s <= 0:
         raise ValueError("bucket_s must be positive")
     vals = sorted(_finite(s, "stamp") for s in _series(stamps, "stamps"))
     if not vals:
-        return []
+        return vals, []
     start = _finite(t0, "t0") if t0 is not None else vals[0]
     if vals[-1] - start > MAX_BUCKETS * bucket_s:
         raise ValueError(f"the stamps span {vals[-1] - start:g} s, more than {MAX_BUCKETS} buckets of {bucket_s:g} s")
@@ -64,7 +67,7 @@ def buckets(stamps, bucket_s=BUCKET_S, t0=None):
                      "tokens": j - i, "span_s": vals[j - 1] - vals[i] if j - i > 1 else 0.0})
         i = j
         start = end
-    return rows
+    return vals, rows
 
 
 def rtf_summary(stamps, realtime_tok_s, bucket_s=BUCKET_S, t0=None):
@@ -73,8 +76,7 @@ def rtf_summary(stamps, realtime_tok_s, bucket_s=BUCKET_S, t0=None):
     realtime_tok_s = _finite(realtime_tok_s, "realtime_tok_s")
     if realtime_tok_s <= 0:
         raise ValueError("realtime_tok_s must be positive")
-    vals = sorted(_finite(s, "stamp") for s in _series(stamps, "stamps"))
-    rows = buckets(vals, bucket_s, t0)
+    vals, rows = _stream_buckets(stamps, bucket_s, t0)
     scored = []
     for row in rows:
         row["rtf"] = (round(row["span_s"] * realtime_tok_s / (row["tokens"] - 1), 4)

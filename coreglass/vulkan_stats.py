@@ -33,8 +33,30 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from . import pipeline_stats
+
 AUDIT_SCHEMA = "coreglass/vulkan-stats/v1"
 DEFAULT_L3_BYTES = 96 << 20  # RDNA3-class Infinity Cache; --l3-bytes overrides
+AGX_MAX_THREADS = 1024
+# Apple AGX (AGX2/AGX3, M1-M5) per-thread 16-bit GPR budget -> max resident threads/core
+# (32 SIMD-32 groups = 1024 threads at <=104 half-registers, down to 384 at <=256).
+AGX_OCCUPANCY_STEPS = (
+    (104, 1024),
+    (112, 896),
+    (128, 832),
+    (136, 768),
+    (144, 704),
+    (160, 640),
+    (184, 576),
+    (208, 512),
+    (232, 448),
+    (256, 384),
+)
+
+_AGX_NAMED = re.compile(r"^(?:--|shaderdb)\s+(\S.*?):?\s+(?=[A-Z]{2,3}\s+shader:)")
+_AGX_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9]{0,7})\s+shader:\s*(.*)$")
+_AGX_MARKERS = frozenset({"gprs", "uniforms", "threads", "alu", "fscib", "ic", "preamble_inst",
+                          "carriers", "cf_drains", "loop_cf_drains", "staging_copies"})
 
 _STAGE_RE = re.compile(
     r"(?:shader\s+stats\s+for|shader\s*:|shader\s+(?:stage|type)\s*[:=])\s*"
@@ -125,6 +147,71 @@ def occupancy_xe(stage):
     return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
 
 
+def occupancy_agx(stage):
+    """Theoretical occupancy and GPR cliff for an Apple AGX / Honeykrisp shader row.
+
+    Prefers the compiler's own ``threads`` count when present (capped at 1024
+    threads = 32 SIMD-32 groups per compute unit), otherwise looks up ``gprs``
+    (16-bit half-registers) in ``AGX_OCCUPANCY_STEPS``. When ``gprs`` is known
+    and residency is below 1024 threads, computes the exact register reduction
+    needed to climb to the next residency step and to full occupancy."""
+    fields = stage.get("fields") if isinstance(stage.get("fields"), dict) else {}
+    raw_threads = stage.get("threads") if stage.get("threads") is not None else fields.get("threads")
+    raw_gprs = stage.get("gprs") if stage.get("gprs") is not None else fields.get("gprs")
+    gprs = int(raw_gprs) if isinstance(raw_gprs, (int, float)) and not isinstance(raw_gprs, bool) and raw_gprs > 0 else None
+    threads, source = None, None
+    if isinstance(raw_threads, (int, float)) and not isinstance(raw_threads, bool) and raw_threads > 0:
+        threads, source = int(raw_threads), "driver"
+    elif gprs is not None:
+        for max_regs, step_threads in AGX_OCCUPANCY_STEPS:
+            if gprs <= max_regs:
+                threads, source = step_threads, "register-table"
+                break
+        else:
+            threads, source = AGX_OCCUPANCY_STEPS[-1][1], "register-table"
+    if threads is None or threads <= 0:
+        return None
+    out = {"threads": threads, "cap": AGX_MAX_THREADS,
+           "pct": min(100.0, round(100.0 * threads / AGX_MAX_THREADS, 1)),
+           "source": source}
+    if gprs is not None and threads < AGX_MAX_THREADS:
+        higher = [(max_regs, st) for max_regs, st in AGX_OCCUPANCY_STEPS if st > threads]
+        if higher:
+            next_regs, next_threads = higher[-1]
+            if gprs > next_regs:
+                out["next_threads"] = next_threads
+                out["next_step_max_gprs"] = next_regs
+                out["regs_to_cut_next"] = gprs - next_regs
+            full_regs = AGX_OCCUPANCY_STEPS[0][0]
+            if gprs > full_regs:
+                out["regs_to_cut_full"] = gprs - full_regs
+    return out
+
+
+def _parse_agx_line(line):
+    """One Honeykrisp AGX ``CS shader:`` (or named ``-- k: CS shader:``) line -> shader row, or None."""
+    stripped = line.strip()
+    if "shader:" not in stripped or stripped.startswith("CS SIMD"):
+        return None
+    named = _AGX_NAMED.match(stripped)
+    m = _AGX_LINE.match(stripped[named.end():] if named else stripped)
+    if not m:
+        return None
+    stage, rest = (named.group(1) if named else m.group(1)), m.group(2)
+    fields = {}
+    rest2 = _XE_SPILLS.sub(lambda mm: f"{mm.group(1)} spills, {mm.group(2)} fills", rest)
+    for num, label in _XE_NUM.findall(rest2):
+        key = label.strip().lower().replace(" ", "_")
+        fields.setdefault(key, int(num.replace(",", "")))
+    if not (fields.keys() & _AGX_MARKERS):
+        return None
+    if "spills" in fields or "fills" in fields:
+        fields["spilled"] = fields.get("spills", 0) + fields.get("fills", 0)
+    row = {"stage": stage, "isa": "agx", "fields": fields}
+    row.update(fields)
+    return row
+
+
 def _parse_xe_line(line):
     """One Intel Xe ``CS SIMD* shader:`` line -> shader row, or None."""
     m = _XE_LINE.match(line.strip())
@@ -191,9 +278,11 @@ def _shaderstat_token(line):
 
 
 def parse_shaderstats(text):
-    """Per-shader stat rows -> [{stage, vgprs, sgprs, lds, scratch, spilled_*, wave}].
+    """Per-shader stat rows -> [{stage, vgprs, sgprs, lds, scratch, spilled_*, wave, ...}].
 
-    Parses RADV shaderstats blocks and Intel Xe ``CS SIMD* shader:`` lines."""
+    Parses RADV shaderstats blocks, Intel Xe ``CS SIMD* shader:`` lines,
+    Honeykrisp AGX ``* shader:`` lines, and ``VK_KHR_pipeline_executable_properties``
+    captures (llama.cpp ``GGML_VK_PIPELINE_STATS`` and Fossilize CSV)."""
     # Compiler dumps repeat identical stat rows and disassembly across shaders.
     # Reuse their tokens within this capture, not the mutable output rows.
     tokenize = lru_cache(maxsize=2048)(_shaderstat_token)
@@ -227,6 +316,13 @@ def parse_shaderstats(text):
                     cur = None
                 shaders.append(xe)
                 continue
+            agx = _parse_agx_line(line)
+            if agx:
+                if cur is not None and cur.get("_has_stats"):
+                    shaders.append(cur)
+                    cur = None
+                shaders.append(agx)
+                continue
             stage_m = _STAGE_RE.search(line)
             if stage_m:
                 # Rename an empty block, or close a populated one.
@@ -253,13 +349,27 @@ def parse_shaderstats(text):
         shaders.append(cur)
     for s in shaders:
         s.pop("_has_stats", None)
+    # Also ingest VK_KHR_pipeline_executable_properties captures (llama.cpp / Fossilize),
+    # which prefix every row with "ggml_vulkan:   " or format as CSV so the line loop above
+    # never matches them.
+    if pstats := pipeline_stats.parse(text):
+        for r in pstats["rows"]:
+            f = dict(r["fields"])
+            if "spills" in f or "fills" in f:
+                f["spilled"] = f.get("spills", 0) + f.get("fills", 0)
+            row = {"stage": r["stage"], "isa": r["isa"], "fields": f}
+            row.update(f)
+            shaders.append(row)
     return shaders
 
 
 def _occupancy_for_shader(s):
-    """Occupancy summary for one parsed shader row (AMD or Intel Xe)."""
-    if s.get("isa") == "intel":
+    """Occupancy summary for one parsed shader row (AMD, Intel Xe, or Apple AGX)."""
+    isa = s.get("isa")
+    if isa == "intel":
         return occupancy_xe(s)
+    if isa == "agx":
+        return occupancy_agx(s)
     return occupancy_amd(s)
 
 
@@ -337,6 +447,9 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
         if scratch:
             findings.append({"kind": "shader-scratch", "stage": s["stage"],
                              "scratch": scratch, "source": s["source"]})
+        if s.get("isa") == "agx" and (s.get("loop_cf_drains") or 0) > 0:
+            findings.append({"kind": "agx3-loop-cf-drain", "stage": s["stage"],
+                             "loop_cf_drains": s["loop_cf_drains"], "source": s["source"]})
         s["spilled_total"] = spilled
     for msg in validation["messages"]:
         if msg["severity"] == "error":
@@ -367,6 +480,20 @@ def audit_text(report):
         lines.append(f"  occupancy: worst={occ['worst_pct']}% best={occ['best_pct']}% "
                      f"below-50%={occ['low']}/{occ['total']}")
     for s in report["shaders"]:
+        if s.get("isa") == "agx":
+            occ = s.get("occupancy")
+            occ_txt = f" Occ={occ['pct']}%" if occ else ""
+            agx3 = []
+            if s.get("carriers"):
+                agx3.append(f"Carriers={s['carriers']}")
+            if s.get("loop_cf_drains"):
+                agx3.append(f"LoopCFDrains={s['loop_cf_drains']}")
+            tail = (" " + " ".join(agx3)) if agx3 else ""
+            lines.append(f"    {s['stage'] or '?'}: GPRs={s.get('gprs', '?')} "
+                         f"Threads={s.get('threads', '?')}{occ_txt} "
+                         f"Spilled={s.get('spilled_total', 0)} "
+                         f"Scratch={s.get('scratch', 0)}{tail}")
+            continue
         wave = f"wave{s['wave']}" if s.get("wave") else "wave?"
         lines.append(f"    {s['stage'] or '?'}: VGPRs={s.get('vgprs', '?')} "
                      f"SGPRs={s.get('sgprs', '?')} LDS={s.get('lds', '?')} "
@@ -392,6 +519,8 @@ def audit_text(report):
                 lines.append(f"    {f['stage']}: {f['spilled']} spilled regs")
             elif kind == "shader-scratch":
                 lines.append(f"    {f['stage']}: scratch {f['scratch']} B")
+            elif kind == "agx3-loop-cf-drain":
+                lines.append(f"    {f['stage']}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s)")
             elif kind == "validation-error":
                 lines.append(f"    validation {f.get('vuid') or 'error'}: {f['line'][:80]}")
             elif kind == "hot-set-aliasing":

@@ -26,7 +26,7 @@ import test_fused_pass as tfp
 import test_model_kinds as tmk
 import test_model_stats as tms
 import test_mtp_audit_remote as tmr
-from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, fused_pass, gguf_inspect, mtp_audit
+from coreglass import ane_binary_point, ane_energy, apppage, attn_grad, attunekv, b_sweep, batch_parity, budget_cdf, context_meter, fused_pass, gguf_inspect, honeykrisp_bottleneck, mtp_audit
 from coreglass import eval as evaluator
 from coreglass import requant_audit, roofline, tco, tco_diff, theme, xray
 from coreglass import app as appmod
@@ -131,6 +131,9 @@ def views():
         "coreglass/attunekv": (tmk.handoffs(), attunekv.describe),
         "coreglass/tco": ([tco_report()], lambda r: "\n".join(map(tco.summary_line, r["rows"]))),
         "coreglass/tco-diff": ([tco_change()], tco_diff.markdown),
+        "coreglass/vk-bottleneck": ([honeykrisp_bottleneck.analyze([gui.FIXTURES / "hk-anatomy.log"], gpu="m5-max"),
+                                     honeykrisp_bottleneck.analyze([gui.FIXTURES / "shaderdb-agx.log"])],
+                                    honeykrisp_bottleneck.describe),
         "coreglass/hard-strata": ([ths.hard_strata.analyze(doc) for doc in (ths.PAPER, ths.doc(("easy", 90, 88), ("hard", 0, 20)))],
                                   ths.hard_strata.describe),
         "coreglass/memory-pareto": ([tmpar.memory_pareto.analyze(tmpar.LEAKY, candidate="full"),

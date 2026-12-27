@@ -258,6 +258,8 @@ class SlabBench(Files):
         self.assertEqual({h["ceiling"] for h in report["headroom"]}, {610.0})
         (head,) = [h for h in report["headroom"] if "2560 in, 248320 out, 8 bits" in h["label"]]
         self.assertAlmostEqual(head["value"], 625.5, delta=0.11)
+        self.assertGreater(head["value"], head["ceiling"])
+        self.assertNotIn("bounds_gate", report)
 
     def test_no_loss_above_the_limit(self):
         """A kernel that is far from the memory bandwidth reads 606 MiB as fast as 600 MiB."""

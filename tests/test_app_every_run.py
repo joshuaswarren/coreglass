@@ -44,8 +44,10 @@ import test_race_timing_tools as trt
 import test_tco_diff as ttd
 import test_train_health as tth
 import test_verify_ptx as tvp
+import test_vulkan_decode as tvd
 from test_app_xray_cost import KEY
 from test_export_receipts import trace
+from test_xray import mlx_profile, ndjson
 
 from coreglass import __main__ as cli
 from coreglass import app as appmod
@@ -109,6 +111,7 @@ def files(folder):
                                      "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
                        "prompt_tokens": 512},
         "facts.json": tof.CAPTURE, "before-facts.json": tof.EMPTY,
+        "ftlc-facts.json": json.loads((FIXTURES / "receipts" / "ftlc-facts.json").read_text(encoding="utf-8")),
         "kernel.json": WINS, "decode.json": trt.series(45.0, -1.0, 0.05), "digests.json": DIGESTS,
         "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
         "spc.json": {"metric": "ms", "values": [10.0, 10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.05, 9.95, 14.0]},
@@ -135,6 +138,11 @@ def files(folder):
                                           "handoff": {"to": "coder", "context": {"spec": "s"}}},
                                          {"agent": "coder", "output": "code"}],
                                "final": {"agent": "coder", "output": "answer", "ok": False}}},
+        "vulkan-decode.json": {"workload": "llama decode, one GPU, steady window", "runs": [
+            {"engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
+             "trace": {"file": "vulkan-decode.jsonl", "submit_blocks": [10, 15]},
+             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200}},
+            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -142,9 +150,34 @@ def files(folder):
         (folder / name).write_bytes(content)
     for name in ("roofline.json", "model-roofline.json", "decode-ab.log"):
         (folder / name).write_bytes((FIXTURES / "receipts" / name).read_bytes())
-    for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
+    for name in ("cuda-profile.json", "cuda-ptxas.log", "hk-anatomy.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
+    (folder / "gpu.jsonl").write_text(mlx_profile())
+    (folder / "markers.jsonl").write_text(ndjson({"t": 1_001_000_000, "p": "prefill_start"}))
+    (folder / "memory.json").write_text(json.dumps(
+        {"tokens": 32768, "mem_available_kb_baseline": 2048, "pair_peak_footprint_kb": 1024}))
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
+    # A GFXReconstruct JSONL export: the recordings that the decode submits run, with prefill and a
+    # later submit outside the window [10, 15] of the manifest.
+    blocks = (
+        {"header": {"vulkan-version": "1.3.280"}},
+        tvd.call(0, "vkBeginCommandBuffer", "VK_SUCCESS", commandBuffer="0x2a"),
+        tvd.call(1, "vkCmdDispatch", commandBuffer=42),
+        tvd.call(2, "vkCmdPipelineBarrier", commandBuffer=42),
+        tvd.call(3, "vkCmdDispatch", commandBuffer=42),
+        tvd.call(4, "vkCmdPipelineBarrier2", commandBuffer=42),
+        tvd.call(5, "vkEndCommandBuffer", "VK_SUCCESS", commandBuffer=42),
+        tvd.call(6, "vkBeginCommandBuffer", "VK_SUCCESS", commandBuffer=7),
+        tvd.call(7, "vkCmdDispatchIndirect", commandBuffer=7),
+        tvd.call(8, "vkEndCommandBuffer", "VK_SUCCESS", commandBuffer=7),
+        tvd.submit(9, [7]),  # prefill, before the decode window
+        tvd.submit(10, [42, 7]),
+        tvd.submit(11, [42, 7]),
+        tvd.call(15, "vkQueueSubmit2KHR", "VK_SUCCESS", submitCount=1,
+                 pSubmits=[{"commandBufferInfoCount": 1, "pCommandBufferInfos": [{"commandBuffer": 42}]}]),
+        tvd.submit(20, [999]),  # after the decode window
+    )
+    (folder / "vulkan-decode.jsonl").write_text("\n".join(map(json.dumps, blocks)) + "\n", encoding="utf-8")
     for name, rate in (("run", 10.0), ("again", 12.0)):
         rows, manifest = capture(rate)
         (folder / f"{name}.jsonl").write_text(rows)
@@ -231,6 +264,8 @@ RUNS = (
                      "--output-regex": r"out (\d)", "--timeout": "60", "--json": True}, 1),
     ("stage-repeat", {"path": "stages.json", **EMIT}, 0),
     ("kernel-roofline", {"path": "kernel-roofline.json", "--json": True, **EMIT}, 0),
+    ("vk-bottleneck", {"paths": ["hk-anatomy.log"], "--gpu": "m5-max", "--gpu-cores": "40",
+                       "--model": "m.gguf", "--context": "1024", "--top": "5", **EMIT}, 1),
     ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
     ("mem-cliff", {"path": "mem.json", **EMIT}, 1),
     ("rank-timeline", {"path": "ranks.json", "--svg": "timeline.svg", **EMIT}, 1),
@@ -238,6 +273,7 @@ RUNS = (
     # looped-moe
     ("looped-moe", {"path": "loops.json", **EMIT}, 0),
     ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json", **EMIT}, 0),
+    ("optimizer-facts", {"--facts": "ftlc-facts.json", "--include-runtime": True, **EMIT}, 0),
     ("bench-receipt", {"path": "bench.json", "--json": True}, 0),
     ("budget-cdf", {"path": "budget.json", "--budget": ["100"], **EMIT}, 1),
     ("mas-fault", {"path": "mas.json", "--miss": "0.2", **EMIT}, 1),
@@ -292,8 +328,11 @@ RUNS = (
                        "--green-contains": "1 passed", "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
+    ("xray", {"paths": ["gpu.jsonl"], "--mlx-markers": "markers.jsonl", "--mlx-memory": "memory.json"}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
     ("xray", {"paths": ["roofline.json", "nothing.txt"], "--bundle": "bundle.json", **COST, "--json": True}, 0),
+    ("xray", {"paths": ["roofline.json"], "--facts": ["ftlc-facts.json"], "--bounds-gate": "5", "--json": True}, 0),
+    ("xray", {"paths": ["physical.json"], "--bounds-gate": "5", "--json": True}, 3),
     ("xray", {"--diff": ["before.json", "after.json"], "--compare": True, "--ci-gate": "5", "--top": "2", "--out": "diff.md"}, 3),
     ("xray", {"--diff": ["agx.log", "agx.log"], "--counter-gate": "5"}, 0),
     ("xray", {"--validate": "cuda-profile.json"}, 0),
@@ -305,6 +344,7 @@ RUNS = (
     ("xray", {"--attest": "profile.json", "--attest-key": "seed.json", "--attest-kernel": "rmsnorm_kernel", "--out": "out.json"}, 0),
     ("xray", {"--attest-verify": "signed.json"}, 0),
     ("xray", {"--vulkan-stats": ["pipeline-stats-llama.log"], "--workset-bytes": "1000", "--l3-bytes": "2000", "--json": True}, 1),
+    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True}, 0),
     ("xray", {"--metal-air-cert": ["missing.air"]}, 2),
     ("xray", {"--stream-float-audit": "model", "--include-configs": True, "--json": True}, 0),
     ("xray", {"--weight-axes": "m.gguf", "--json": True}, 0),
