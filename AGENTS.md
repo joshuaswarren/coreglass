@@ -41,6 +41,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Interleaved A/B benchmark on the same load | `coreglass abab --a CMD --b CMD --load NAME --emit abab.json` (on a shared machine, hold `gpu_lock` around the whole command) |
 | Does a kernel or config win hold across loads? | `coreglass race-audit abab.json [...]` (exit 1 unless B stably wins on 4+ loads) |
 | Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
+| Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound bottleneck report | `coreglass vk-bottleneck TRACE [STATS ...] --gpu m5-max` (`--model`, `--gpu-cores`, `--emit`; exit 1 on findings) |
 | Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
 | Does the attention backward pass hold a full score matrix, and does a batch slice get the gradient its copy gets? | `coreglass attn-grad receipt.json` (`--tol X` allows X times the copy's largest gradient; exit 1 on findings, also when the lengths are too short to tell or no view starts past 0) |

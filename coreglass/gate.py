@@ -67,6 +67,7 @@ CASE_SCHEMA = "coreglass/gate-case/1"
 SCHEMA = "coreglass/gate/v1"
 CHECKS = ("static", "accuracy", "determinism", "kl", "batch")
 DEFAULT_SMEM_BUDGET = 48 * 1024
+DEFAULT_TOLERANCE_ULP = 1
 DEFAULT_KL_MAX = 0.01
 DEFAULT_KL_TOP_K = 20
 DTYPES = ("f32", "f16", "bf16")
@@ -377,7 +378,7 @@ def accuracy_check(case):
         ref = _tensor(spec.get("reference"), "accuracy.reference")
     except ValueError as exc:
         return {"ok": False, "detail": str(exc)}
-    bound = case.get("tolerance_ulp", 1)
+    bound = case.get("tolerance_ulp", DEFAULT_TOLERANCE_ULP)
     try:
         out = _ulp_sweep(cand, ref, "accuracy", bound)
     except ValueError as exc:
@@ -524,7 +525,7 @@ def batch_check(case):
                 "detail": f"batch: shape mismatch {single['shape']} vs {batched['shape'][1:]}"}
     offset = row_i * inner
     cand_row = batched["data"][offset:offset + inner]
-    bound = case.get("tolerance_ulp", 1)
+    bound = case.get("tolerance_ulp", DEFAULT_TOLERANCE_ULP)
     max_ulp, argmax = _max_ulp(single["data"], cand_row, single["dtype"])
     ok = max_ulp <= bound
     return {"ok": ok, "check": "batch", "row": row_i, "batch_size": batched["shape"][0],

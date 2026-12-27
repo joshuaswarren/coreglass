@@ -76,6 +76,29 @@ The first observation fails: 48 registers leave 42 of the 48 warps of an sm_120.
 measured and fails; it is never taken as 0. An observation that the invariant cannot judge, such as a compute
 capability without a known cap, fails as `unjudged`.
 
+## CI
+
+On pull requests and pushes to `main`, CI runs these checks from a full checkout before pytest:
+
+```sh
+python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+python3 -m tools.ci.check_spec_evidence
+```
+
+The first file contains synthetic controls, not hardware measurements. The second command checks tracked
+`coreglass/spec-evidence/v1` JSON anywhere in the tree. Put new evidence in `specs/evidence/` or use the
+suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add` before checking locally.
+
+For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
+with top-level `prov` set to `measured` and `source_sha256` set to the lowercase SHA-256 of the source bytes.
+Include `NUM-ULP-ACCURACY` (output against reference) and `NUM-BIT-DETERMINISM` (two runs on the same input).
+CI judges these observations against the pack's ULP limit. It does not run kernels or authenticate the
+capture. A standalone `coreglass gate` case can still override its own `tolerance_ulp`.
+
+Only unchanged Hawkeye examples from #63 may omit measurements. Their sidecars are still checked if present.
+Marking a cell `run-verified` requires evidence for both kernels. The gate covers `.cu`, `.cuh`, `.hip`,
+`.comp`, `.metal`, `.cl`, `.wgsl`, `.glsl`, `.sycl` and Hawkeye's SYCL `.cpp` sources.
+
 ## The report
 
 ```json

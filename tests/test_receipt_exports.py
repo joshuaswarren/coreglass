@@ -123,6 +123,10 @@ FILES = {
     "other.json": [1.0, 3.0],
     "attempts.json": tbc.doc(tbc.rows("s", "t1", [10, 20], [5, 6]), tbc.rows("s", "t2", [10, None], [5, 6])),
     "digests.json": {"reference": ["a", "a"], "jitter": ["a"] * 30, "control_reference": "a", "control": ["a"] * 29 + ["b"]},
+    "vk-clean.log": (b"-- gemv_fast: CS shader: 440 instrs, 265 alu, 265 fscib, 84 ic, 3060 code size, "
+                     b"91 gprs, 66 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 34 preamble inst\n"),
+    "vk-spill.log": (b"-- gemv_spill: CS shader: 1991 instrs, 1810 alu, 1810 fscib, 905 ic, 15216 code size, "
+                     b"224 gprs, 96 uniforms, 1024 scratch, 448 threads, 3 loops, 8:10 spills:fills, 88 preamble inst\n"),
 }
 # (command, what is typed into its form, exit code). The options that no other test uses are here too.
 RUNS = (
@@ -163,6 +167,8 @@ RUNS = (
     ("causal-verify", {"base": "HEAD", "--cmd": "true", "--red-contains": "r", "--green-contains": "g"}, 2),
     ("kv-cert-probe", {"path": "cert.json"}, 1),
     ("kvqsa-probe", {"path": "kvqsa.json"}, 1),
+    ("vk-bottleneck", {"paths": ["vk-clean.log"]}, 0),
+    ("vk-bottleneck", {"paths": ["vk-spill.log"]}, 1),
     ("train-health", {"path": "train.json"}, 0),
     ("spc", {"path": "series.json", "--baseline": "8"}, 0),
     ("abab", {"--samples": "race.json"}, 0),

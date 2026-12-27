@@ -1,0 +1,20 @@
+{
+  "schema": "coreglass/spec-evidence/v1",
+  "prov": "demo",
+  "note": "Synthetic CI controls only, not measurements.",
+  "observations": [
+    {"invariant": "NUM-BIT-DETERMINISM", "dtype": "f16", "candidate": [1.5, -0.0], "reference": [1.5, -0.0]},
+    {"invariant": "NUM-ULP-ACCURACY", "dtype": "f16", "candidate": [1.0, 2.0], "reference": [1.0009765625, 2.0]},
+    {"invariant": "NUM-ULP-BATCH", "dtype": "bf16", "candidate": [1.0], "reference": [1.0078125]},
+    {"invariant": "NUM-KL-TOP-K", "values": {"kl_nats": 0.01, "top_k": 20}},
+    {"invariant": "ANE-TM-TIMEOUT-RANGE", "values": {"tm_timeout_ms": 100}},
+    {"invariant": "ANE-TM-HEADROOM", "values": {"elapsed_us": 750000, "tm_timeout_ms": 1000}},
+    {"invariant": "ANE-TM-REGRESSION-WINDOW", "values": {"tm_timeout_ms": 5000, "call_ms": 2001}},
+    {"invariant": "ANE-TM-ABORT-LATENCY", "values": {"abort_ms": 1999, "wedged": 0}},
+    {"invariant": "ANE-TM-RECOVERY", "lines": ["ane: tm completion failed: -110", "ane: tm recovered: idle"]},
+    {"invariant": "ANE-WDT-TIMEOUT-RANGE", "values": {"wdt_timeout_sec": 30}},
+    {"invariant": "ANE-WDT-PET-INTERVAL", "values": {"ping_interval_sec": 15, "wdt_timeout_sec": 30}},
+    {"invariant": "ANE-ENGINE-READ-GATE", "words": ["0x1f0003ff", "0x1f0003ff", "0x1f0003ff", "0x1f0003ff", "0x1f0003ff", "0x1f0003ff", "0x1f0003ff", "0x1f0003ff"]},
+    {"invariant": "ANE-FORBIDDEN-ACCESS", "accesses": [{"offset": "0x1050000", "op": "read"}, {"offset": "0x1400044", "op": "write"}]}
+  ]
+}

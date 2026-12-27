@@ -114,9 +114,14 @@ def render(report, top=10, width=100):
                       _num(t["spans"]), t["track"] + (f" · {t['label']}" if t.get("label") else ""))
                      for t in report["timeline"]], top, width)
     lines += _headroom(report, top, width)
+    bg = report.get("bounds_gate")
+    if isinstance(bg, dict) and bg.get("anomalies"):
+        lines += _table("PHYSICAL-BOUNDS GATE", ("kind", "ratio", "what"),
+                        [(a["kind"], f"{a['ratio']:.4g}x" if isinstance(a.get("ratio"), (int, float)) else "–",
+                          a["label"]) for a in bg["anomalies"]], top, width)
     lines += _per_dollar(report, top, width)
     lines += _table("COMPILE", ("target", "value", "what"),
-                    [(c["target"], xray._fmt(c["value"], c["unit"]), c["label"]) for c in report["compile"]], top, width)
+                    [(c["target"], xray._compile_value(c), c["label"]) for c in report["compile"]], top, width)
     lines += _notes("CAVEATS", report["flags"], top, width)
     lines += _notes("SKIPPED", [f"{s['src']}: {s['error']}" for s in report["skipped"]], top, width)
     lines.append("Notes and sources for every row: add -o report.md")

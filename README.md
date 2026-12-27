@@ -295,6 +295,50 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Offline Vulkan decode comparison.** Run
+`python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
+7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
+the replay does not identify a bottleneck. Use `--json` for structured output.
+
+A `coreglass/vulkan-decode-compare/v1` JSON receipt has `prov` (`measured`, `replay`, or `demo`),
+`baseline`, and `reference`. Each arm gives an `engine` and a `source` identifying its evidence. Supply
+either `tok_s` for a descriptive comparison or a `capture` with `start_ns`, `end_ns`, `tokens`
+(generated tokens in the steady decode window, excluding prefill and the first token), and an embedded
+`trace` in the existing `vulkan-trace/1` format. For example, a synthetic arm looks like this:
+
+```json
+{
+  "engine": "omarchy-mlx",
+  "source": "synthetic capture",
+  "workload": {"device": "fixture GPU", "driver": "fixture ICD", "model": "model revision",
+               "quantization": "Q4 format", "prompt_id": "tokenized prompt hash",
+               "decode_config": "context=2048, batch=1, greedy, no speculation"},
+  "capture": {"start_ns": 0, "end_ns": 100000000, "tokens": 2,
+              "trace": {"schema": "vulkan-trace/1", "dropped_spans": 0,
+                        "spans": [{"track": "gpu", "name": "vkCmdDispatch matvec",
+                                   "ts_ns": 10000000, "dur_ns": 50000000}]}}
+}
+```
+
+Run one receipt per reference (for example, one SandRunes pair and one TensorFold pair). To rank timing
+differences, X-Ray requires the six `workload` fields shown above to be nonempty and identical,
+the same generated token count, and usable GPU dispatches on both sides.
+Use device-timed `gpu` spans named `vkCmdDispatch…` calibrated into the same clock as their decode window;
+do not use CPU API-call durations. Overlaps count once, and spans are clipped at the window boundaries.
+The report ranks signed baseline-minus-reference deltas for dispatch coverage and the remaining wall time.
+That remainder is **not** a measurement of host overhead or GPU idle time; this comparison cannot identify
+bandwidth, driver, or kernel causes without more evidence. Nothing is compiled or run.
+
+**MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
+decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
+For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
+and decode work. Serving memory samples are not phase-aligned or proof of a Vulkan OOM.
+
+```sh
+coreglass xray stock-timing.jsonl --json
+coreglass xray gpu.jsonl --mlx-markers markers.jsonl --json
+```
+
 **Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
 counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
 
@@ -423,10 +467,26 @@ through the per-receipt one, and every finding names its JSON path. Exit is 1 on
 `prov` or `share` outside its domain, a row whose `src` is not in `sources`, an inference the report never marked
 `modeled`) and 0 with warnings only. `--json` prints the same verdict as machine-readable findings for a CI gate.
 
+`coreglass xray model.litertlm` reads only the LiteRT-LM v1 header. For the
+[Gemma 4 E4B Core AI layout](https://huggingface.co/KamilPyc/gemma-4-E4B-it-coreai/tree/main/recipe),
+the ANE payload estimate counts the decoder and MTP drafter, not word tables, the drafter's
+auxiliary model, vision, or alignment gaps. It's a file budget, not measured residency.
+Supply your own matched decode rates (off, on) and resident bytes when available, for example:
+
+```bash
+coreglass xray model.litertlm --drafter-tok-s 20 27 --ane-resident-bytes 3000000000 --json
+```
+
+These example inputs give `1.35x`, not a benchmark of the linked model. Without measurements,
+residency and speedup stay null. `litertlm[]` in the JSON report keeps system metadata,
+section offsets, exact byte totals and ratios per file. Each entry can be saved separately
+as a `coreglass/litertlm/v1` receipt; the app imports that snapshot instead of copying weights.
+
 Recognized receipts (sniffed by content, any mix in one call):
 
 | Producer | Receipt | What it contributes |
 |---|---|---|
+| LiteRT-LM | `.litertlm` or `coreglass/litertlm/v1` JSON | decoder, drafter, vision and support budgets, Core AI ANE footprint and paired drafter speedup |
 | cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy and labeled heuristics; the SASS instruction census (global/shared load and store widths, async/TMA/PDL/atomics/SHFL by class, tensor-op and FP8 classes) with its narrow-global-load share; the occupancy cliff as headroom (registers to cut for another block per SM); `unavailable_fields` as evidence unknowns |
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
@@ -437,7 +497,8 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
-| llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
+| llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp (including AGX3 wait carriers, control-flow drains, loop CF drains, staging copies, and loop copies) and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
+| coreglass | `vk-bottleneck` report (`coreglass/vk-bottleneck/v1`, `coreglass vk-bottleneck --emit`) | Honeykrisp / Vulkan Trace-vs-Physical-Bound bottleneck report correlating GPU traces (`MLX_OMARCHY_GPU_PROFILE`, `GGML_VK_PERF_LOGGER`, `HK_FRAME_ANATOMY`) and AGX2/AGX3 shader/pipeline stats against a hardware roof (`m5-max`, etc.): DRAM bandwidth and compute/NAX saturation, GPU busy/host gaps, workgroup grid starvation, and AGX GPR occupancy cliffs |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join. FLOP/s of the prefill matmuls by shape and weight GB/s of the one-row decode matmuls, each as a range where the buffer sizes leave the shape open. Dispatches whose start and end tick are equal, with the evidence for the time they took: recent Honeykrisp profiles have this for the first dispatch of every submission, so the GPU looks idle while it works. For the EXL3 GEMV: GB/s of trellis per call, with a chain of K-slabs as one read, and the workgroups for each compute unit. For the fused sandwich RMSNorm: time per boundary. The share of GPU time in dispatches with fewer workgroups than the GPU has compute units (RX 9070, RX 9070 XT, Arc Pro B60, RTX 5060 Ti) |
 | omarchy-mlx | `scripts/exl3_kslab_ab_bench.py --out`, `scripts/rms_norm_sandwich_ab_bench.py --out` | K-slabs against a single pass, judged by the noise of the control shapes, and whether the single pass loses read rate above the slab limit at all; the fused norm against the separate ops. Medians come from the samples |
@@ -607,11 +668,57 @@ A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
 
+### Compare Vulkan decode windows without a build
+
+```sh
+gfxrecon-convert --format jsonl --output run.jsonl run.gfxr
+python3 -m coreglass xray --vulkan-decode decode.json --json
+```
+
+Use an existing GFXReconstruct capture and converter. Coreglass reads the
+[JSONL export](https://github.com/LunarG/gfxreconstruct/blob/dev/tools/convert/README.md)
+with Python alone. Drop `--json` for a table. The first run sets the speedup baseline.
+
+Example manifest (demo data, not a benchmark):
+
+```json
+{
+  "workload": "same device, model, quantization, context, and batch",
+  "runs": [
+    {
+      "engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
+      "trace": {"file": "run.jsonl", "submit_blocks": [1200, 1620]},
+      "bandwidth": {"dram_bytes": 400000000000, "peak_gbps": 200}
+    },
+    {"engine": "SandRunes", "decode_tokens": 64, "decode_seconds": 2},
+    {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2.5}
+  ]
+}
+```
+
+Use steady decode totals, with prompt processing and warmup excluded. Match the
+workload across engines. Trace files are relative to the manifest. Give the
+first and last decode submit block `index` (inclusive), not `sub_index`. Start the
+capture early enough to include every command-buffer recording used by those
+submits. The window must not include unrelated GPU work. Coreglass counts one
+op per submitted dispatch and one barrier per `vkCmdPipelineBarrier[2][KHR]`
+call, including repeated submissions and secondary command buffers. It does not
+count workgroups, barrier descriptors, or GPU stall time.
+
+Supply DRAM bytes read plus written over the measured decode interval and a
+bandwidth ceiling for the same device. Effective GB/s is bytes per wall second
+divided by one billion. Efficiency is effective GB/s divided by the ceiling.
+Values over 100% are not clipped: check that the byte counters and ceiling use
+the same scope. Omit `trace` or `bandwidth` when not captured; the report shows
+those columns as missing. Counts and bandwidth identify differences, not how
+much time each difference caused.
+
 ## Remote weight inspection
 
-`coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
-It reads only the header with HTTP byte ranges and refuses a server that returns the whole file. Add `--against REV`
-to compare tensor names, shapes, dtypes, and metadata across revisions; this does not establish weight equality.
+`coreglass tensor-xray` inventories tensors in Hugging Face Safetensors and little-endian GGUF v2/v3 files.
+Pass a `.safetensors.index.json` file to compare a checkpoint or LoRA adapter across all its shards.
+Coreglass reads headers with HTTP byte ranges and refuses a server that returns the whole weight file.
+Add `--against REV` to compare tensor names, shapes, dtypes, and metadata across revisions.
 `HF_TOKEN` can authenticate the initial Hugging Face request, and air-gapped mode blocks the command.
 
 ```sh
@@ -622,7 +729,8 @@ Install the `tensor-xray` extra (`pip install -e '.[tensor-xray]'` from this che
 `--tensor NAME --sample-values N` reads a bounded prefix from that tensor, not the checkpoint. For a diff, the shapes
 must match; `--against-file` and `--against-tensor` can name the matching tensor in another file. Sampling supports
 Safetensors F64/F32/F16/BF16, integer and bool dtypes, and GGUF F64/F32/F16/BF16, integer, Q4_0, Q4_K and Q8_0 tensors.
-It compares stored order without remapping layouts and cannot detect changes beyond the sampled prefix.
+It compares stored order and cannot detect changes beyond the sampled prefix. For LoRA, select a stored factor
+such as `proj.lora_A.weight`; the command does not reconstruct the merged update.
 
 ## Eval receipts
 
@@ -1637,11 +1745,16 @@ Capture the decision at the compiler pass, then inspect or compare the captures 
 coreglass optimizer-facts --facts=facts.json
 coreglass optimizer-facts --facts=after.json --baseline=before.json --json --emit=diff.json
 coreglass xray diff.json
+coreglass xray --facts=facts.json --bounds-gate 5
 ```
 
-Inspired by [FTLC's `--facts`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed), this
-command reads **Coreglass producer captures**, not FTLC's native C/C++ facts format. Record a refusal where
-a pass makes its decision; Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
+Accepts both **Coreglass producer captures** (`coreglass/optimizer-facts/v1`) and native
+[FTLC `--facts=facts.json`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed)
+(`{"ftlc_facts": 1, "opt": N, "functions": [...]}`) captures. Native FTLC facts normalize non-inlined
+`calls`, non-vectorized `loops` (with nested pass refusals), effect barriers (`may_throw`, `allocates`,
+`syscall`), and register `spill_slots` into canonical refusal records; stdlib `"runtime": true` functions
+are skipped by default unless `--include-runtime` is set. Record a refusal where a pass makes its decision;
+Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
 
 ```json
 {

@@ -66,6 +66,107 @@ class HeaderParse(unittest.TestCase):
             trunc.write_bytes(struct.pack("<III", MAGIC, 3, 10))  # promises 10 tensors
             self.assertRaises(g.GgufError, g.read_gguf_header, trunc)
 
+    def test_arrays_and_chunk_boundary_round_trip(self):
+        """Scalar arrays, empty/non-empty string arrays crossing the 1 MiB read buffer,
+        and audit() skip-path parity against full read_gguf_header()."""
+        out = bytearray()
+        n_tensors = 3
+        n_kv = 6
+        out += struct.pack("<IIQQ", MAGIC, 3, n_tensors, n_kv)
+
+        def add_str(s):
+            b = s.encode("utf-8")
+            out.extend(struct.pack("<Q", len(b)))
+            out.extend(b)
+
+        # 1. general.alignment = 64
+        add_str("general.alignment")
+        out += struct.pack("<II", 4, 64)
+        # 2. float32 array (type 6)
+        floats = [0.5, -1.25, 3.5, 0.0]
+        add_str("tokenizer.ggml.scores")
+        out += struct.pack("<IIQ", 9, 6, len(floats))
+        out += struct.pack(f"<{len(floats)}f", *floats)
+        # 3. bool array (type 7 — stored as u8 in gguf_audit._VT_FMT)
+        bools = [0, 1, 1, 0]
+        add_str("flags.bools")
+        out += struct.pack("<IIQ", 9, 7, len(bools))
+        out += struct.pack(f"<{len(bools)}B", *bools)
+        # 4. empty array
+        add_str("empty.u32")
+        out += struct.pack("<IIQ", 9, 4, 0)
+        # 5. string array larger than 1 MiB to force multiple buffered refills + empty string
+        big_strings = ["", *[f"tok_{i:06d}_" + ("x" * 100) for i in range(11_000)], ""]
+        add_str("tokenizer.ggml.tokens")
+        out += struct.pack("<IIQ", 9, 8, len(big_strings))
+        for s in big_strings:
+            add_str(s)
+        # 6. large scalar array crossing chunk boundary (skipped by audit())
+        big_ints = list(range(300_000))
+        add_str("tokenizer.ggml.token_type")
+        out += struct.pack("<IIQ", 9, 5, len(big_ints))
+        out += struct.pack(f"<{len(big_ints)}i", *big_ints)
+
+        tensors = [
+            ("blk.0.attn_q.weight", [512, 256], Q4_K, 0),
+            ("blk.0.attn_k.weight", [256, 256], IQ2_XXS, 1024),
+            ("blk.0.ffn_down.weight", [100, 256], Q8_0, 2048),
+        ]
+        for name, dims, tid, off in tensors:
+            add_str(name)
+            out += struct.pack("<I", len(dims))
+            for d in dims:
+                out += struct.pack("<Q", d)
+            out += struct.pack("<IQ", tid, off)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "big.gguf"
+            p.write_bytes(bytes(out))
+            h = g.read_gguf_header(p)
+            self.assertEqual(h["kv"]["general.alignment"], 64)
+            self.assertEqual(h["kv"]["tokenizer.ggml.scores"], floats)
+            self.assertEqual(h["kv"]["flags.bools"], bools)
+            self.assertEqual(h["kv"]["empty.u32"], [])
+            self.assertEqual(len(h["kv"]["tokenizer.ggml.tokens"]), len(big_strings))
+            self.assertEqual(h["kv"]["tokenizer.ggml.tokens"][0], "")
+            self.assertEqual(h["kv"]["tokenizer.ggml.tokens"][-1], "")
+            self.assertEqual(h["kv"]["tokenizer.ggml.tokens"][5432], big_strings[5432])
+            self.assertEqual(h["kv"]["tokenizer.ggml.token_type"][-1], 299_999)
+            self.assertEqual(h["data_start"], -(-len(out) // 64) * 64)
+            self.assertEqual([t["name"] for t in h["tensors"]], [t[0] for t in tensors])
+
+            # audit() skip path must compute identical data_start, tensors, and findings
+            skipped = g._read_gguf_header(p, keep_kv=g._AUDIT_KV_KEYS)
+            self.assertEqual(skipped["data_start"], h["data_start"])
+            self.assertEqual(skipped["tensors"], h["tensors"])
+            report = g.audit([p])
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["files"][0]["tensors"], 3)
+
+            # Truncated scalar array and truncated string array must refuse under BOTH paths
+            trunc_scalar = Path(tmp) / "trunc_scalar.gguf"
+            ts_buf = bytearray(struct.pack("<IIQQ", MAGIC, 3, 0, 1))
+            k = b"arr"
+            ts_buf += struct.pack("<Q", len(k)) + k + struct.pack("<IIQ", 9, 5, 1000) + b"\x00" * 16
+            trunc_scalar.write_bytes(bytes(ts_buf))
+            self.assertRaises(g.GgufError, g.read_gguf_header, trunc_scalar)
+            self.assertRaises(g.GgufError, g.audit, [trunc_scalar])
+
+            trunc_str = Path(tmp) / "trunc_str.gguf"
+            tstr = bytearray(struct.pack("<IIQQ", MAGIC, 3, 0, 1))
+            tstr += struct.pack("<Q", len(k)) + k + struct.pack("<IIQ", 9, 8, 2)
+            tstr += struct.pack("<Q", 3) + b"abc" + struct.pack("<Q", 100) + b"short"
+            trunc_str.write_bytes(bytes(tstr))
+            self.assertRaises(g.GgufError, g.read_gguf_header, trunc_str)
+            self.assertRaises(g.GgufError, g.audit, [trunc_str])
+
+            bad_sub = Path(tmp) / "bad_sub.gguf"
+            bs = bytearray(struct.pack("<IIQQ", MAGIC, 3, 0, 1))
+            bs += struct.pack("<Q", len(k)) + k + struct.pack("<IIQ", 9, 99, 1)
+            bad_sub.write_bytes(bytes(bs))
+            self.assertRaises(g.GgufError, g.read_gguf_header, bad_sub)
+            self.assertRaises(g.GgufError, g.audit, [bad_sub])
+
 
 class QuantFallback(unittest.TestCase):
     def test_unaligned_ne0_flagged(self):
