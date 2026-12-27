@@ -295,6 +295,40 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Offline Vulkan decode comparison.** Run
+`python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
+7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
+the replay does not identify a bottleneck. Use `--json` for structured output.
+
+A `coreglass/vulkan-decode-compare/v1` JSON receipt has `prov` (`measured`, `replay`, or `demo`),
+`baseline`, and `reference`. Each arm gives an `engine` and a `source` identifying its evidence. Supply
+either `tok_s` for a descriptive comparison or a `capture` with `start_ns`, `end_ns`, `tokens`
+(generated tokens in the steady decode window, excluding prefill and the first token), and an embedded
+`trace` in the existing `vulkan-trace/1` format. For example, a synthetic arm looks like this:
+
+```json
+{
+  "engine": "omarchy-mlx",
+  "source": "synthetic capture",
+  "workload": {"device": "fixture GPU", "driver": "fixture ICD", "model": "model revision",
+               "quantization": "Q4 format", "prompt_id": "tokenized prompt hash",
+               "decode_config": "context=2048, batch=1, greedy, no speculation"},
+  "capture": {"start_ns": 0, "end_ns": 100000000, "tokens": 2,
+              "trace": {"schema": "vulkan-trace/1", "dropped_spans": 0,
+                        "spans": [{"track": "gpu", "name": "vkCmdDispatch matvec",
+                                   "ts_ns": 10000000, "dur_ns": 50000000}]}}
+}
+```
+
+Run one receipt per reference (for example, one SandRunes pair and one TensorFold pair). To rank timing
+differences, X-Ray requires the six `workload` fields shown above to be nonempty and identical,
+the same generated token count, and usable GPU dispatches on both sides.
+Use device-timed `gpu` spans named `vkCmdDispatch…` calibrated into the same clock as their decode window;
+do not use CPU API-call durations. Overlaps count once, and spans are clipped at the window boundaries.
+The report ranks signed baseline-minus-reference deltas for dispatch coverage and the remaining wall time.
+That remainder is **not** a measurement of host overhead or GPU idle time; this comparison cannot identify
+bandwidth, driver, or kernel causes without more evidence. Nothing is compiled or run.
+
 **MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
 decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
 For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
