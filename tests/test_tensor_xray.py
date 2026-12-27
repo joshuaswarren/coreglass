@@ -9,9 +9,9 @@ from coreglass import airgap, tensor_xray
 from coreglass.__main__ import main
 
 
-def safetensors(values):
+def safetensors(values, name="layer"):
     raw = struct.pack(f"<{len(values)}f", *values)
-    header = json.dumps({"__metadata__": {"format": "pt"}, "layer": {
+    header = json.dumps({"__metadata__": {"format": "pt"}, name: {
         "dtype": "F32", "shape": [len(values)], "data_offsets": [0, len(raw)]}}).encode()
     data = struct.pack("<Q", len(header)) + header
     return data + raw, len(data)
@@ -80,6 +80,78 @@ class TensorXrayTest(unittest.TestCase):
             self.reads.append(amount)
 
         return _Response(artifact[start:end + 1], 206, {"Content-Range": f"bytes {start}-{end}/{len(artifact)}"}, record)
+
+    def test_sharded_lora_prefix_diff_follows_each_index_without_reading_other_payloads(self):
+        index = "adapters/adapter_model.safetensors.index.json"
+        a, b = "proj.lora_A.weight", "proj.lora_B.weight"
+        a_path, b_path = "part-a.safetensors", "part-b.safetensors"
+        left = json.dumps({"weight_map": {a: a_path, b: b_path}}).encode()
+        right = json.dumps({"weight_map": {a: b_path, b: a_path}}).encode()
+        indexes = {f"main/{index}": left, f"new/{index}": right}
+        ends = {}
+        for rev, shards in (("main", {a_path: (a, 1), b_path: (b, 8)}),
+                            ("new", {b_path: (a, 3), a_path: (b, 9)})):
+            for shard, (name, value) in shards.items():
+                path = f"{rev}/adapters/{shard}"
+                self.files[path], ends[path] = safetensors([value] * 4, name)
+
+        def open_artifact(request, timeout):
+            path = request.full_url.split("/resolve/", 1)[1]
+            if path in indexes:
+                self.assertIsNone(request.get_header("Range"))
+                return _Response(indexes[path], 200, {}, lambda size: self.assertGreaterEqual(size, len(indexes[path])))
+            return self._open(request, timeout)
+
+        out = io.StringIO()
+        with patch.object(airgap, "open", open_artifact), self.assertRaises(SystemExit) as result, redirect_stdout(out):
+            main(["tensor-xray", "a/b", index, "--against", "new", "--tensor", a, "--sample-values", "2", "--json"])
+        self.assertEqual(result.exception.code, 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["header_diff"]["tensors_changed"], [])
+        self.assertEqual(set(report["source"]["tensors"]), {a, b})
+        self.assertEqual(report["source"]["sample"]["file"], f"adapters/{a_path}")
+        self.assertEqual(report["against"]["sample"]["file"], f"adapters/{b_path}")
+        self.assertEqual(report["sample_diff"]["rms"], 2)
+        self.assertEqual(report["source"]["index_bytes"], len(left))
+        self.assertEqual(report["source"]["bytes_fetched"], len(left) + sum(
+            end - start for path, start, end in self.requests if path.startswith("main/")))
+        samples = [(path, start, end) for path, start, end in self.requests if end > ends[path]]
+        selected = [f"main/adapters/{a_path}", f"new/adapters/{b_path}"]
+        self.assertEqual(samples, [(path, ends[path], ends[path] + 8) for path in selected])
+
+    def test_index_to_gguf_diff_uses_common_sample_length(self):
+        index = "model.safetensors.index.json"
+        self.files["main/part.safetensors"], start = safetensors([2] * 64)
+        self.files["new/model.gguf"], gguf_start = gguf("target", 8)
+
+        def open_artifact(request, timeout):
+            if request.full_url.endswith(index):
+                return _Response(b'{"weight_map":{"layer":"part.safetensors"}}', 200, {}, lambda _size: None)
+            return self._open(request, timeout)
+
+        with patch.object(airgap, "open", open_artifact):
+            report = tensor_xray.inspect("a/b", index, against="new", against_file="model.gguf",
+                                         tensor="layer", sample_values=40)
+        self.assertEqual(report["header_diff"]["tensors_changed"], ["layer"])
+        self.assertEqual(report["sample_diff"]["compared_prefix_values"], 32)
+        self.assertEqual(report["sample_diff"]["rms"], 2)
+        self.assertEqual(self.requests[-2:], [
+            ("main/part.safetensors", start, start + 128),
+            ("new/model.gguf", gguf_start, gguf_start + 34),
+        ])
+
+    def test_index_rejects_a_shard_missing_the_mapped_tensor(self):
+        index = "model.safetensors.index.json"
+        self.files["main/part.safetensors"], header_end = safetensors([1, 2], "actual")
+
+        def open_artifact(request, timeout):
+            if request.full_url.endswith(index):
+                return _Response(b'{"weight_map":{"missing":"part.safetensors"}}', 200, {}, lambda _size: None)
+            return self._open(request, timeout)
+
+        with patch.object(airgap, "open", open_artifact), self.assertRaisesRegex(ValueError, "missing.*part.safetensors"):
+            tensor_xray.inspect("a/b", index)
+        self.assertEqual(self.requests, [("main/part.safetensors", 0, 8), ("main/part.safetensors", 8, header_end)])
 
     def test_safetensors_header_and_cli_prefix_diff(self):
         path = "weights/model.safetensors"

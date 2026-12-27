@@ -15,7 +15,9 @@ import re
 import struct
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from dataclasses import dataclass
+from posixpath import dirname, join
 from urllib.parse import quote
 
 from . import airgap, model_stats
@@ -24,6 +26,8 @@ SCHEMA = "coreglass/tensor-xray/v1"
 DEFAULT_SAMPLE = 4096
 MAX_SAMPLE = 65536
 _HEADER_LIMIT = 64 << 20
+_INDEX_LIMIT = 8 << 20
+_INDEX_SUFFIX = ".safetensors.index.json"
 _SPAN = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 _REPO_SEGMENT = re.compile(r"[\w.-]+", re.ASCII)
 _SAFE_DTYPES = {
@@ -44,6 +48,16 @@ def _hf_url(repo, revision, file):
     return f"https://huggingface.co/{repo}/resolve/{quote(revision, safe='')}/{quote(file)}"
 
 
+def _request(url, **headers):
+    airgap.guard(url)
+    request = urllib.request.Request(url, headers={
+        "Accept-Encoding": "identity", "User-Agent": "coreglass tensor-xray", **headers,
+    })
+    if token := os.environ.get("HF_TOKEN"):
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
 class _RangeFile:
     def __init__(self, url, name):
         self.url, self.name = url, name
@@ -54,12 +68,7 @@ class _RangeFile:
         """Read [start, end), never consume a non-range response body."""
         if self.size is not None and end > self.size:
             raise ValueError(f"{self.name}: range is past end of file")
-        airgap.guard(self.url)
-        request = urllib.request.Request(self.url, headers={
-            "Range": f"bytes={start}-{end - 1}", "Accept-Encoding": "identity", "User-Agent": "coreglass tensor-xray",
-        })
-        if token := os.environ.get("HF_TOKEN"):
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        request = _request(self.url, Range=f"bytes={start}-{end - 1}")
         try:
             with airgap.open(request, timeout=30) as response:
                 span = _SPAN.fullmatch(response.headers.get("Content-Range", ""))
@@ -213,16 +222,71 @@ def _gguf(source):
     return metadata, tensors
 
 
+def _index(repo, revision, file):
+    request = _request(_hf_url(repo, revision, file))
+    try:
+        with airgap.open(request, timeout=30) as response:
+            data = response.read(_INDEX_LIMIT + 1)
+        if len(data) > _INDEX_LIMIT:
+            raise ValueError(f"index exceeds {_INDEX_LIMIT} bytes")
+        index = json.loads(data)
+        weight_map = index["weight_map"]
+        metadata = index.get("metadata", {})
+        if not isinstance(weight_map, dict) or not weight_map or not isinstance(metadata, dict):
+            raise ValueError("expected a nonempty weight_map and optional metadata object")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise ValueError(f"{file}: HTTP {exc.code} serving index") from None
+    except (http.client.HTTPException, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{file}: invalid Safetensors index: {exc}") from exc
+
+    names_by_file = defaultdict(list)
+    for name, shard in weight_map.items():
+        if (not isinstance(shard, str) or not shard.lower().endswith(".safetensors")
+                or any(part in ("", ".", "..") for part in shard.split("/"))):
+            raise ValueError(f"{file}: invalid Safetensors shard path for {name!r}")
+        names_by_file[join(dirname(file), shard)].append(name)
+    return metadata, names_by_file, len(data)
+
+
+@dataclass
+class _Artifact:
+    sources: list[_RangeFile]
+    tensors: dict[str, tuple[_RangeFile, _Tensor]]
+    metadata: dict
+    summary: dict
+
+    def count_bytes(self):
+        self.summary.update(
+            range_requests=sum(source.requests for source in self.sources),
+            bytes_fetched=sum(source.bytes for source in self.sources) + self.summary.get("index_bytes", 0),
+        )
+
+
 def _artifact(repo, revision, file):
-    kind = file.rsplit(".", 1)[-1].lower()
+    indexed = file.lower().endswith(_INDEX_SUFFIX)
+    kind = "safetensors" if indexed else file.rsplit(".", 1)[-1].lower()
     if kind not in {"safetensors", "gguf"}:
-        raise ValueError("expected a .safetensors or .gguf weight file")
-    source = _RangeFile(_hf_url(repo, revision, file), file)
-    metadata, tensors = (_gguf if kind == "gguf" else _safetensors)(source)
+        raise ValueError("expected a .safetensors file, .safetensors.index.json index or .gguf file")
+    metadata, names_by_file, index_bytes = _index(repo, revision, file) if indexed else ({}, {file: None}, 0)
+    sources, tensors = [], {}
+    for path, names in names_by_file.items():
+        source = _RangeFile(_hf_url(repo, revision, path), path)
+        sources.append(source)
+        file_metadata, entries = (_gguf if kind == "gguf" else _safetensors)(source)
+        if names is None:
+            metadata = file_metadata
+            names = entries.keys()
+        elif missing := [name for name in names if name not in entries]:
+            raise ValueError(f"{file}: missing tensors in {path}: {', '.join(missing)}")
+        tensors.update((name, (source, entries[name])) for name in names)
+
     summary = {"repo": repo, "revision": revision, "file": file, "format": kind,
-               "file_bytes": source.size, "header_bytes": source.bytes,
-               "metadata_keys": sorted(metadata), "tensors": {name: t.layout() for name, t in tensors.items()}}
-    return source, tensors, metadata, summary
+               "file_bytes": sum(source.size for source in sources), "header_bytes": sum(source.bytes for source in sources),
+               "metadata_keys": sorted(metadata), "tensors": {name: t.layout() for name, (_, t) in tensors.items()}}
+    if indexed:
+        summary.update(index_bytes=index_bytes, shards=list(names_by_file))
+    return _Artifact(sources, tensors, metadata, summary)
 
 
 def _sample(source, tensor, kind, count, np):
@@ -280,11 +344,11 @@ def inspect(repo, file, *, revision="main", against=None, against_repo=None, aga
         raise ValueError("--against-tensor requires --tensor")
     left = _artifact(repo, revision, file)
     right = None if against is None else _artifact(against_repo or repo, against, against_file or file)
-    report = {"schema": SCHEMA, "ok": True, "prov": "measured", "source": left[3]}
+    report = {"schema": SCHEMA, "ok": True, "prov": "measured", "source": left.summary}
     if right:
-        report["against"] = right[3]
-        a, b = left[3]["tensors"], right[3]["tensors"]
-        m, n = left[2], right[2]
+        report["against"] = right.summary
+        a, b = left.summary["tensors"], right.summary["tensors"]
+        m, n = left.metadata, right.metadata
         report["header_diff"] = {
             "tensors_added": sorted(b.keys() - a.keys()), "tensors_removed": sorted(a.keys() - b.keys()),
             "tensors_changed": sorted(k for k in a.keys() & b.keys() if a[k] != b[k]),
@@ -298,13 +362,13 @@ def inspect(repo, file, *, revision="main", against=None, against_repo=None, aga
             raise ValueError("tensor sampling needs NumPy: install 'coreglass[tensor-xray]' or use header-only mode") from None
         sides = [(left, tensor)] + ([(right, against_tensor or tensor)] if right else [])
         picked = []
-        for (source, tensors, _, summary), name in sides:
-            if name not in tensors:
-                raise ValueError(f"{source.name}: tensor {name!r} not found")
-            chosen = tensors[name]
-            # Keep the sample partial even for an artifact containing just one nonempty tensor.
-            limit = chosen.elements if any(t.elements for k, t in tensors.items() if k != name) else chosen.elements - 1
-            picked.append((source, chosen, summary, name, limit))
+        for artifact, name in sides:
+            if name not in artifact.tensors:
+                raise ValueError(f"{artifact.summary['file']}: tensor {name!r} not found")
+            source, chosen = artifact.tensors[name]
+            other_data = any(k != name and s is source and t.elements for k, (s, t) in artifact.tensors.items())
+            limit = chosen.elements if other_data else chosen.elements - 1
+            picked.append((source, chosen, artifact.summary, name, limit))
         if right and picked[0][1].shape != picked[1][1].shape:
             raise ValueError("sampled tensors must have the same shape")
         step = math.lcm(*(t.block for _, t, _, _, _ in picked))
@@ -315,13 +379,16 @@ def inspect(repo, file, *, revision="main", against=None, against_repo=None, aga
         for source, info, summary, name, _ in picked:
             values, size = _sample(source, info, summary["format"], count, np)
             summary["sample"] = {"tensor": name, "offset": info.offset, "bytes": size, **_stats(values, np)}
+            if "shards" in summary:
+                summary["sample"]["file"] = source.name
             samples.append(values)
         if right:
             a, b = samples
             valid = np.isfinite(a) & np.isfinite(b)
             report["sample_diff"] = _stats(b[valid] - a[valid], np) | {"compared_prefix_values": count}
-    for source, _, _, summary in (left, right) if right else (left,):
-        summary.update(range_requests=source.requests, bytes_fetched=source.bytes)
+    left.count_bytes()
+    if right:
+        right.count_bytes()
     return report
 
 
@@ -331,11 +398,13 @@ def describe(report):
         if key not in report:
             continue
         item = report[key]
+        index = f" and a {item['index_bytes']:,}-byte index" if "index_bytes" in item else ""
         lines.append(f"{item['repo']}@{item['revision']}/{item['file']}: {len(item['tensors'])} tensors, "
                      f"{len(item['metadata_keys'])} metadata keys; {item['bytes_fetched']:,} bytes from "
-                     f"{item['range_requests']} range requests")
+                     f"{item['range_requests']} range requests{index}")
         if sample := item.get("sample"):
-            lines.append(f"  {sample['tensor']}: first {sample['values']} values ({sample['finite']} finite), "
+            where = f" in {sample['file']}" if "file" in sample else ""
+            lines.append(f"  {sample['tensor']}{where}: first {sample['values']} values ({sample['finite']} finite), "
                          f"min {sample['min']}, max {sample['max']}, mean {sample['mean']}, RMS {sample['rms']}")
     if diff := report.get("header_diff"):
         lines.append("Header diff: " + ", ".join(f"{len(names)} {key.replace('_', ' ')}" for key, names in diff.items()))
