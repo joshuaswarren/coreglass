@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: spec v1 bundle (kernel, numerics, ANE safety)
+        run: python3 -m coreglass check-specs --specs specs --json
       - name: project venv with test deps
         run: |
           python3 -m venv .venv

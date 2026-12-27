@@ -632,5 +632,13 @@ class SpecPackTest(unittest.TestCase):
         assert "### `check-specs`" in (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
 
 
+    def test_ci_checks_the_spec_v1_bundle_before_the_test_suite(self):
+        """The required Python-tests job fails on a spec violation before it reaches pytest."""
+        workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
+        step = "- name: spec v1 bundle (kernel, numerics, ANE safety)\n        run: python3 -m coreglass check-specs --specs specs --json"
+        assert step in workflow
+        assert workflow.index(step) < workflow.index("- name: whole tests/ suite")
+
+
 if __name__ == "__main__":
     unittest.main()
