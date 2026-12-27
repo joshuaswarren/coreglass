@@ -529,10 +529,11 @@ are not copied into a collective's window. The same `repeat_jitter` array can ac
   physical roofline floor (`max(flops / peak_flops_per_s, hbm_bytes / hbm_bytes_per_s)`) and flags
   `below-bound` (`< 1×`) or `check-attribution` (`>= trace_gap_threshold`, default `5×`).
 - **X-Ray automatic anomaly gate (`--bounds-gate`):** `coreglass xray` evaluates `physical_bounds.gate_report`
-  across physical-bounds, rank-timeline, mem-cliff, roofline, kernel-roofline, physical bandwidth headroom rows,
+  across physical-bounds, rank-timeline, mem-cliff, roofline, kernel-roofline, DRAM-floor launch rates,
   and cross-receipt model-roofline vs measured decode throughput joins, emitting `bounds_gate`
-  (`coreglass/bounds-gate/v1`) whenever at least one physical bound is checked. `--bounds-gate MULT` exits `3`
-  when any anomaly fires or when no physical-bound check could be evaluated.
+  (`coreglass/bounds-gate/v1`) whenever at least one physical bound is checked. A bandwidth comparison
+  against an empirical reference (such as EXL3 read rate) is not a physical bound by itself.
+  `--bounds-gate MULT` exits `3` when any anomaly fires or when no physical-bound check could be evaluated.
 - **Swizzle:** Give `global_k`, `tp`, and `block_k` for an equally **K-sharded** kernel. Divide K by TP *before*
   rounding up to `BLOCK_K`; efficiency is useful local K divided by padded local K. The report shows both the local
   padding and the same tile's TP=1 efficiency. A 1536-wide K at TP=16 with `BLOCK_K=256` uses 96 of 256 lanes

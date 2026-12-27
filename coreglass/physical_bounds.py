@@ -2,7 +2,7 @@
 
 Also provides the automatic Trace-vs-Physical-Bound anomaly gate (`gate_report`)
 that evaluates `coreglass/xray-report/v2` reports across physical-bounds,
-rank-timeline, mem-cliff, roofline, kernel-roofline, bandwidth headroom, and
+rank-timeline, mem-cliff, roofline, kernel-roofline, DRAM-floor launch rates, and
 cross-receipt model-roofline vs measured decode comparisons (Workbook #388).
 """
 
@@ -276,20 +276,16 @@ def _is_physical_headroom(row):
     tool_kind = row.get("tool_kind") or row.get("tool") or ""
     if tool_kind in _BOUNDS_HEADROOM_TOOLS:
         return True
-    unit = row.get("unit")
-    label = str(row.get("label") or "")
-    if unit == "launches/s" and "DRAM floor" in label:
-        return True
-    if unit == "GB/s" and _pos_float(row.get("ceiling")) is not None:
-        return True
-    return False
+    # A GB/s headroom row may compare effective throughput with a benchmark
+    # calibration (e.g. EXL3), not with a limit on physical DRAM traffic.
+    return row.get("unit") == "launches/s" and "DRAM floor" in str(row.get("label") or "")
 
 
 def gate_report(report, *, gap_threshold=TRACE_GAP):
     """Automatic Trace-vs-Physical-Bound anomaly gate for an xray report.
 
     Evaluates physical-bound receipts (physical-bounds, rank-timeline, mem-cliff,
-    roofline, kernel-roofline), physical bandwidth/DRAM-floor headroom rows, and
+    roofline, kernel-roofline), DRAM-floor launch headroom rows, and
     cross-receipt model-roofline vs measured decode throughput joins.
     """
     gap = _finite(gap_threshold, "gap_threshold")

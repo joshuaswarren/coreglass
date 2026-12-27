@@ -425,8 +425,7 @@ def _bounds_gate_block(findings, report, path):
         for key in ("kind", "severity", "label", "src", "detail"):
             _field(findings, item, key, apath, kinds=_STR)
         for key in ("ratio", "threshold"):
-            _optional(findings, item, key, apath,
-                      lambda v, p, k=key: _field(findings, {k: v}, k, apath, kinds=_NUMBER))
+            _field(findings, item, key, apath, kinds=_NUMBER, required=False)
 
 
 def _tco_block(findings, report, path):

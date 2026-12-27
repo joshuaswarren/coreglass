@@ -313,6 +313,17 @@ class TimedRooflineAndBoundsGate(unittest.TestCase):
             self.assertTrue(rep_ok["bounds_gate"]["ok"])
             self.assertEqual(rep_ok["bounds_gate"]["anomalies"], [])
 
+    def test_bounds_gate_keeps_explicit_dram_limits(self):
+        gate = pb.gate_report({
+            "attribution": [{"tool_kind": "coreglass:mem-cliff", "label": "stream DRAM saturation",
+                             "value": 1.2, "unit": "x", "src": "memory.json"}],
+            "headroom": [{"label": "matmul launches/s at the DRAM floor", "value": 150,
+                          "ceiling": 100, "unit": "launches/s", "src": "launch.json"}],
+        })
+        self.assertFalse(gate["ok"])
+        self.assertEqual(gate["checks_evaluated"], 2)
+        self.assertEqual([a["kind"] for a in gate["anomalies"]], ["above-roof", "below-bound"])
+
     def test_xray_cross_receipt_model_roofline_vs_measured_decode_join(self):
         model_roof = {
             "schema": "coreglass/model-roofline/v1",
