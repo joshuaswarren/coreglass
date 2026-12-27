@@ -470,16 +470,15 @@ class StreamingBottleneck:
                           if extras else [pair.copy() for pair in base])
                     covered[track] = iv
                 free = _outside(start, start + dur, iv)
-                pieces = free if free != [(start, start + dur)] else None
-                if pieces is None:
-                    # fully uncovered pass: absorbed whole under its own name
+                if not free:
+                    continue
+                if free == [(start, start + dur)]:
                     self._absorb(track, "gpu.pass", start, dur, pos)
                     continue
-                tp = self._tpos
-                prev = tp.get(track)
+                prev = self._tpos.get(track)
                 if prev is None or pos < prev:
-                    tp[track] = pos
-                for a, b in pieces:
+                    self._tpos[track] = pos
+                for a, b in free:
                     # known-finite, positive, in-order: absorb inline
                     t = tracks.get(track)
                     if t is None:

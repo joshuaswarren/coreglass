@@ -83,6 +83,14 @@ class XrayParityTest(unittest.TestCase):
                                                   "ane.0", "cpu.0",
                                                   "ssd.0", "nax.0")))
 
+    def test_covered_pass_does_not_set_track_order(self):
+        report = self._xray_parity([
+            ("gpu.0", "gpu.pass", 0, 1000),
+            ("cpu", "prepare", 0, 1000),
+            ("gpu.0", "gemm", 0, 1000),
+        ])
+        self.assertEqual([row["track"] for row in report["timeline"]], ["cpu", "gpu.0"])
+
     def test_tied_rows_keep_xray_order(self):
         # equal-time rows: passes settle last in the streaming engine,
         # so names once arrived late — order must still match xray's
