@@ -17,11 +17,16 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Compare Hawkeye sources with the original unverified examples.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: spec v1 bundle (kernel, numerics, ANE safety)
-        run: python3 -m coreglass check-specs --specs specs --json
+        run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+      - name: Verify kernel numerics and submitted spec evidence
+        run: python3 -m tools.ci.check_spec_evidence
       - name: project venv with test deps
         run: |
           python3 -m venv .venv

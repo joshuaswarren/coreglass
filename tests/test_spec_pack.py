@@ -4,6 +4,7 @@ Offline: no GPU, no Neural Engine, no network. `python3 -m unittest tests.test_s
 """
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import shutil
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from coreglass import app_tools, reg_pressure, spec_check, vulkan_stats
 from coreglass.__main__ import build_parser, main
+from tools.ci import check_spec_evidence as ci
 
 SPECS = ROOT / "specs"
 ON = "0x1f0003ff"   # a pmgr word with ACTUAL 0xf
@@ -355,6 +357,8 @@ class SpecPackTest(unittest.TestCase):
             ("gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason"), ["pack"], "reason: expected the reason"),
             ("numerics.json", "NUM-KL-TOP-K", lambda inv: inv["metrics"]["kl_nats"].__setitem__("max", 0.02), ["drift"],
              "coreglass.gate:DEFAULT_KL_MAX is 0.01 in the code and 0.02 in the spec"),
+            ("numerics.json", "NUM-ULP-ACCURACY", _set("max_ulp", 2), ["drift"], "coreglass.gate:DEFAULT_TOLERANCE_ULP"),
+            ("numerics.json", "NUM-ULP-BATCH", _set("max_ulp", 2), ["drift"], "coreglass.gate:DEFAULT_TOLERANCE_ULP"),
             ("numerics.json", "NUM-ULP-ACCURACY", _set("max_ulp", 1.0), ["pack"], "max_ulp: expected a whole number"),
             ("numerics.json", "NUM-ULP-ACCURACY", _set("max_upl", 9), ["pack"], "unknown fields: max_upl"),
             ("numerics.json", "NUM-ULP-ACCURACY", _set("dtypes", ["f64"]), ["pack"], "dtypes: expected a list from f32, f16, bf16"),
@@ -573,12 +577,12 @@ class SpecPackTest(unittest.TestCase):
 
     def test_the_pack_is_not_changed_by_a_check(self):
         tmp_path = self.tmp()
-        before = {path.name: path.read_bytes() for path in SPECS.iterdir()}
+        before = {path: path.read_bytes() for path in SPECS.rglob("*") if path.is_file()}
         invariants, _, _ = spec_check.load_pack(SPECS)
         snapshot = copy.deepcopy(invariants)
         judged(tmp_path, *({"invariant": ident, **case[1]} for ident, case in CASES.items()))
         assert spec_check.load_pack(SPECS)[0] == snapshot
-        assert {path.name: path.read_bytes() for path in SPECS.iterdir()} == before
+        assert {path: path.read_bytes() for path in SPECS.rglob("*") if path.is_file()} == before
 
 
     # --- the command ------------------------------------------------------------------------------------------------------
@@ -632,12 +636,77 @@ class SpecPackTest(unittest.TestCase):
         assert "### `check-specs`" in (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
 
 
+    def test_ci_controls_cover_kernel_numerics_and_every_safety_bound(self):
+        path = SPECS / "evidence" / "ci.json"
+        code, out = run(path, "--json")
+        assert code == 0
+        checked = {obs["invariant"] for obs in json.loads(out.out)["observations"]}
+        expected = {key for key, inv in spec_check.load_pack(SPECS)[0].items()
+                    if key.startswith("NUM-") or inv["file"] == "ane-safety.json"}
+        assert checked == expected
+
+
+    def test_ci_requires_measured_numerics_for_this_kernel_revision(self):
+        source = self.tmp() / "add.cu"
+        source.write_text("kernel v1")
+        receipt = Path(str(source) + ci.SIDECAR)
+        with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
+            ci.check([source], set())
+        rows = [{"invariant": key, **CASES[key][0]} for key in sorted(ci.NUMERICS)]
+        doc = {"schema": spec_check.EVIDENCE_SCHEMA, "prov": "measured", "observations": rows,
+               "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+        files = [source, receipt]
+        receipt.write_text(json.dumps(doc))
+        ci.check(files, set())
+        for changes, error in [
+            ({"prov": "demo"}, "need measured"),
+            ({"observations": rows[:1]}, "missing NUM-ULP-ACCURACY"),
+            ({"observations": [rows[0], dict(rows[1], **CASES["NUM-ULP-ACCURACY"][1])]}, "2 ULP apart"),
+        ]:
+            receipt.write_text(json.dumps(doc | changes))
+            with self.assertRaisesRegex(ValueError, error):
+                ci.check(files, set())
+        receipt.write_text(json.dumps(doc))
+        source.write_text("kernel v2")
+        with self.assertRaisesRegex(ValueError, "source_sha256"):
+            ci.check(files, set())
+
+
+    def test_ci_only_exempts_unchanged_unverified_hawkeye_examples(self):
+        with contextlib.chdir(self.tmp()):
+            source = ci.MATRIX / "chip/strategy/naive.cpp"
+            source.parent.mkdir(parents=True)
+            source.write_text("example")
+            ci.check([source], set())
+            with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
+                ci.check([source], {source})
+            config = source.with_name("config.json")
+            config.write_text(json.dumps({"verification": "run-verified", "naive": {"file": source.name},
+                                          "optimized": {"file": "optimized.cpp"}}))
+            with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
+                ci.check([source, config], set())
+
+
+    def test_ci_rejects_unsafe_evidence_even_outside_the_controls(self):
+        with contextlib.chdir(self.tmp()):
+            folder = Path("specs/evidence")
+            folder.mkdir(parents=True)
+            path = folder / "bad.json"
+            path.write_text("{")
+            with self.assertRaisesRegex(ValueError, "bad.json"):
+                ci.check([path], set())
+            for key, inv in spec_check.load_pack(SPECS)[0].items():
+                if inv["file"] == "ane-safety.json":
+                    with self.subTest(invariant=key), self.assertRaisesRegex(ValueError, key):
+                        ci.check([evidence(Path("."), {"invariant": key, **CASES[key][1]})], set())
+
+
     def test_ci_checks_the_spec_v1_bundle_before_the_test_suite(self):
         """The required Python-tests job fails on a spec violation before it reaches pytest."""
         workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
-        step = "- name: spec v1 bundle (kernel, numerics, ANE safety)\n        run: python3 -m coreglass check-specs --specs specs --json"
-        assert step in workflow
-        assert workflow.index(step) < workflow.index("- name: whole tests/ suite")
+        bundle = "run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json"
+        evidence = "run: python3 -m tools.ci.check_spec_evidence"
+        assert workflow.index(bundle) < workflow.index(evidence) < workflow.index("- name: whole tests/ suite")
 
 
 if __name__ == "__main__":
