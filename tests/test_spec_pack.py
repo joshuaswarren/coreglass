@@ -680,6 +680,10 @@ class SpecPackTest(unittest.TestCase):
             ci.check([source], set())
             with self.assertRaisesRegex(ValueError, "unverified kernel numerics"):
                 ci.check([source], {source})
+            receipt = Path(str(source) + ci.SIDECAR)
+            receipt.write_bytes((SPECS / "evidence" / "ci.json").read_bytes())
+            with self.assertRaisesRegex(ValueError, "need measured evidence"):
+                ci.check([source, receipt], set())
             config = source.with_name("config.json")
             cell = {"verification": "run-verified", "naive": {"file": source.name},
                     "optimized": {"file": "optimized.cpp"}}

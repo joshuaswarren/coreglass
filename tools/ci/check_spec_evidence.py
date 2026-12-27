@@ -44,7 +44,8 @@ def check(files, changed_examples):
     for path in sorted(files):
         in_matrix = MATRIX in path.parents
         kernel = path.suffix.lower() in KERNELS or (in_matrix and path.suffix.lower() == ".cpp")
-        if kernel and (not in_matrix or path in changed_examples):
+        # Unchanged examples may omit a receipt, not submit a stale one.
+        if kernel and (not in_matrix or path in changed_examples or Path(str(path) + SIDECAR) in files):
             kernels.add(path)
         if path.suffix.lower() != ".json":
             continue

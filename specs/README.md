@@ -92,12 +92,12 @@ suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add`
 For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
 with top-level `prov` set to `measured` and `source_sha256` set to the lowercase SHA-256 of the source bytes.
 Include `NUM-ULP-ACCURACY` (output against reference) and `NUM-BIT-DETERMINISM` (two runs on the same input).
-CI applies the pack's ULP limit even if a standalone `coreglass gate` case uses a custom `tolerance_ulp`.
-It validates the submitted numbers offline; it does not run kernels or authenticate the capture.
+CI judges these observations against the pack's ULP limit. It does not run kernels or authenticate the
+capture. A standalone `coreglass gate` case can still override its own `tolerance_ulp`.
 
-Only unchanged Hawkeye examples from #63 may remain without measurements. Marking a cell `run-verified`
-requires evidence for both kernels. The gate covers `.cu`, `.cuh`, `.hip`, `.comp`, `.metal`, `.cl`, `.wgsl`,
-`.glsl`, `.sycl` and Hawkeye's SYCL `.cpp` sources.
+Only unchanged Hawkeye examples from #63 may omit measurements. Their sidecars are still checked if present.
+Marking a cell `run-verified` requires evidence for both kernels. The gate covers `.cu`, `.cuh`, `.hip`,
+`.comp`, `.metal`, `.cl`, `.wgsl`, `.glsl`, `.sycl` and Hawkeye's SYCL `.cpp` sources.
 
 ## The report
 
