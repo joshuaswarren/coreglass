@@ -195,6 +195,141 @@ class SuperblockLint(unittest.TestCase):
             cli.main(["xray", "--superblock-lint", str(p)])
         self.assertEqual(ctx.exception.code, 1)
 
+    def test_all_65536_f16_scales_parity(self):
+        import math
+        # Every possible 16-bit IEEE-754 binary16 word as IQ3_XXS super-scale.
+        pad96 = bytes(96)
+        raw = b"".join(struct.pack("<H", u) + pad96 for u in range(65536))
+        p = self._gguf([("all_f16", [65536 * 256, 1], IQ3_XXS, raw)])
+        r = wa.superblock_lint(p)
+        exp = {"zero_d": [], "negative_d": [], "nonfinite_d": []}
+        for u in range(65536):
+            (d,) = struct.unpack("<e", struct.pack("<H", u))
+            if not math.isfinite(d):
+                exp["nonfinite_d"].append(u)
+            elif d == 0:
+                exp["zero_d"].append(u)
+            elif d < 0:
+                exp["negative_d"].append(u)
+        t = r["tensors"][0]
+        self.assertEqual(t["counts"], {k: len(v) for k, v in exp.items()})
+        self.assertEqual(
+            t["listed_blocks"],
+            {k: v[:wa._MAX_LISTED] for k, v in exp.items()},
+        )
+        self.assertEqual(
+            [f["kind"] for f in r["findings"]],
+            ["superblock-zero-d", "superblock-negative-d", "superblock-nonfinite-d"],
+        )
+
+    def test_iq4xs_zero_sub_scales_all_d_classes(self):
+        # Verify d != 0 gating on zero_sub_scales across every f16 class:
+        # +0.0 (0x0000) and -0.0 (0x8000) must suppress zero_sub_scales;
+        # +subnormal, -subnormal, +normal, -normal, +inf, -inf, +nan, -nan must flag it.
+        d_words = (
+            0x0000,  # 0: +0.0 -> zero_d only
+            0x8000,  # 1: -0.0 -> zero_d only
+            0x0001,  # 2: +subnormal -> zero_sub_scales only
+            0x8001,  # 3: -subnormal -> negative_d + zero_sub_scales
+            0x3C00,  # 4: +1.0 -> zero_sub_scales only
+            0xBC00,  # 5: -1.0 -> negative_d + zero_sub_scales
+            0x7C00,  # 6: +inf -> nonfinite_d + zero_sub_scales
+            0xFC00,  # 7: -inf -> nonfinite_d + zero_sub_scales
+            0x7E00,  # 8: +nan -> nonfinite_d + zero_sub_scales
+            0xFE01,  # 9: -nan -> nonfinite_d + zero_sub_scales
+        )
+        sig_tail = b"\xaa\xaa\x00\x00\x00\x00" + bytes(128)
+        raw = b"".join(struct.pack("<H", u) + sig_tail for u in d_words)
+        p = self._gguf([("w", [len(d_words) * 256, 1], IQ4_XS, raw)])
+        r = wa.superblock_lint(p)
+        t = r["tensors"][0]
+        self.assertEqual(t["counts"], {
+            "zero_d": 2,
+            "negative_d": 2,
+            "nonfinite_d": 4,
+            "zero_sub_scales": 8,
+        })
+        self.assertEqual(t["listed_blocks"], {
+            "zero_d": [0, 1],
+            "negative_d": [3, 5],
+            "nonfinite_d": [6, 7, 8, 9],
+            "zero_sub_scales": [2, 3, 4, 5, 6, 7, 8, 9],
+        })
+
+    def test_iq4xs_payload_signature_offsets_and_boundaries(self):
+        # Embed b"\xaa\xaa\x00\x00\x00\x00" at every offset 0..135 inside
+        # 2-block windows (so offsets 131..135 cross into the next block).
+        # Offset 2 is the only true scales match; boundary crossings must not
+        # cause false positives or hide a real flat block right after them.
+        sig = b"\xaa\xaa\x00\x00\x00\x00"
+        healthy_d = struct.pack("<e", 1.0)
+        blocks = []
+        expected_zero_sub = []
+        for off in range(136):
+            pair = bytearray(healthy_d + b"\x01\x02\x03\x04\x05\x06" + b"\x55" * 128)
+            pair += bytearray(healthy_d + b"\x01\x02\x03\x04\x05\x06" + b"\x55" * 128)
+            pair[off:off + 6] = sig
+            blk_idx = len(blocks)
+            # Check block A and block B independently via bit-level spec.
+            for sub in (0, 1):
+                b = bytes(pair[sub * 136:(sub + 1) * 136])
+                blocks.append(b)
+                (d,) = struct.unpack_from("<e", b, 0)
+                if d != 0 and b[2:8] == sig:
+                    expected_zero_sub.append(blk_idx + sub)
+            # Follow every boundary-crossing offset with a clean flat block.
+            if off >= 130:
+                expected_zero_sub.append(len(blocks))
+                blocks.append(iq4xs_block(1.0, scales_h=0xAAAA, scales_l=b"\x00" * 4))
+        p = self._gguf([("sig_sweep", [len(blocks) * 256, 1], IQ4_XS, b"".join(blocks))])
+        r = wa.superblock_lint(p)
+        t = r["tensors"][0]
+        self.assertEqual(t["counts"].get("zero_sub_scales", 0), len(expected_zero_sub))
+        self.assertEqual(t["listed_blocks"].get("zero_sub_scales", []), expected_zero_sub[:wa._MAX_LISTED])
+
+    def test_chunk_boundary_invariance_and_short_read(self):
+        blocks = []
+        for i in range(40):
+            if i % 4 == 0:
+                blocks.append(iq4xs_block(0.0))
+            elif i % 4 == 1:
+                blocks.append(iq4xs_block(-0.5))
+            elif i % 4 == 2:
+                blocks.append(iq4xs_block(float("inf")))
+            else:
+                blocks.append(iq4xs_block(1.0, scales_h=0xAAAA, scales_l=b"\x00" * 4))
+        p = self._gguf([
+            ("f16_skip", [4], F16, struct.pack("<4e", 1, 2, 3, 4)),
+            ("empty_iq4", [128], IQ4_XS, b""),
+            ("mixed", [len(blocks) * 256, 1], IQ4_XS, b"".join(blocks)),
+        ])
+        ref = wa.superblock_lint(p)
+        self.assertEqual(ref["linted_tensors"], 2)
+        self.assertEqual(ref["tensors"][0]["blocks"], 0)
+        self.assertEqual(ref["tensors"][0]["counts"], {})
+        self.assertEqual(ref["tensors"][1]["counts"], {
+            "zero_d": 10, "negative_d": 10, "nonfinite_d": 10, "zero_sub_scales": 10,
+        })
+        for f in ref["findings"]:
+            self.assertEqual(len(f["block_indices"]), wa._MAX_LISTED)
+        orig_chunk = wa._LINT_CHUNK_BYTES
+        try:
+            for chunk in (1, 136, 272, 500, 2000):
+                wa._LINT_CHUNK_BYTES = chunk
+                self.assertEqual(wa.superblock_lint(p), ref)
+            # Truncate mid-tensor after multiple chunks and verify exact error message.
+            raw_file = p.read_bytes()
+            trunc = p.with_name("trunc.gguf")
+            cut = 300
+            trunc.write_bytes(raw_file[:-cut])
+            wa._LINT_CHUNK_BYTES = 272
+            nbytes = len(blocks) * 136
+            with self.assertRaises(ValueError) as ctx:
+                wa.superblock_lint(trunc)
+            self.assertIn(f"mixed: short read ({nbytes - cut} of {nbytes} B)", str(ctx.exception))
+        finally:
+            wa._LINT_CHUNK_BYTES = orig_chunk
+
 
 class KernelLink(unittest.TestCase):
     def _tree(self):
