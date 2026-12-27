@@ -1,0 +1,14 @@
+{
+  "schema": "coreglass/metal-nax/v1",
+  "file": "synthetic.metallib",
+  "ok": true,
+  "modules": {"wrapped_bitcode": 2, "nax_ops_present": 2, "cooperative_execution": 0},
+  "nax_op_histogram": {"matmul2d_run": 2},
+  "matmul2d_runs": {
+    "fp8e4m3 x fp8e4m3 -> f16": {"modules": 1, "direct": 1, "cooperative": 0},
+    "f16 x fp8e5m2 -> f32": {"modules": 1, "direct": 1, "cooperative": 0}
+  },
+  "int8_int32_modules": 0,
+  "fp8_fp8_modules": 1,
+  "fp8_mixed_modules": 1
+}
