@@ -40,7 +40,12 @@ KEYS = {
               "Max live registers": "max_live_registers", "Workgroup Memory Size": "workgroup_memory_size"},
     "agx": {"Instructions": "instrs", "ALU": "alu", "FSCIB": "fscib", "IC": "ic", "Code size": "code_size",
             "GPRs": "gprs", "Uniforms": "uniforms", "Scratch": "scratch", "Threads": "threads", "Loops": "loops",
-            "Spills": "spills", "Fills": "fills", "Preamble instructions": "preamble_inst"},
+            "Spills": "spills", "Fills": "fills", "Preamble instructions": "preamble_inst",
+            "Native instructions": "native", "Native immediate loads": "native_ldimm",
+            "Wait carriers": "carriers", "Control-flow drains": "cf_drains",
+            "Loop control-flow drains": "loop_cf_drains", "Staging copies": "staging_copies",
+            "Loop immediates": "loop_immediates", "Loop uniform copies": "loop_uniform_copies",
+            "Texture operations": "texture_operations"},
     # NVK, and "Register Count" from NVIDIA's own driver. NVK also counts moves between register files
     # ("Spills to reg"); those do not reach memory and are kept apart from spills.
     "nvidia": {"Instruction count": "instrs", "Static cycle count": "cycles", "Max warps/SM": "max_warps",

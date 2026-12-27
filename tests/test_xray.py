@@ -1113,7 +1113,7 @@ class Compile(unittest.TestCase):
         self.assertEqual({c["label"]: c["value"] for c in rec["compile"]}, {
             "unique shaders": 2, "spill-free shaders": 1, "spill and fill ops, all shaders": 13,
             "largest register count": 67, "largest scratch": 8192,
-            "ALU instructions, all shaders": 3410})
+            "ALU instructions, all shaders": 3410, "worst occupancy": 25.0})
 
 
 # mil-hwx-compiler emits `mil-hwxc.h<T>-anec-package.v<N>` manifests for real

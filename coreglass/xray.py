@@ -207,6 +207,7 @@ from coreglass import (
     split_crossover,
     tco,
     token_ab,
+    vulkan_stats,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -3791,6 +3792,11 @@ def occupancy_xe(r):
     return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
 
 
+def occupancy_agx(r):
+    """Theoretical occupancy and GPR cliff for an Apple AGX / Honeykrisp shader."""
+    return vulkan_stats.occupancy_agx(r)
+
+
 def _shader_view(r):
     """One shader's spill and register numbers in its own ISA's terms. RADV counts spilled registers per subgroup
     and keeps SGPRs and VGPRs apart (different register files: never summed); AGX, Intel and NVIDIA count spill and
@@ -3855,7 +3861,8 @@ def _shaderdb(path, rows):
     for r in dedup.values():
         r["view"] = _shader_view(r)
         r["occupancy"] = (occupancy_amd(r) if r["isa"] == "amd"
-                          else occupancy_xe(r) if r["isa"] == "intel" else None)
+                          else occupancy_xe(r) if r["isa"] == "intel"
+                          else occupancy_agx(r) if r["isa"] == "agx" else None)
     kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
@@ -3891,8 +3898,15 @@ def _shaderdb(path, rows):
         if v["spill"]:
             out["flags"].append(f"{label}: {v['spill_note']}, {scratch} B scratch — register pressure spills "
                                 "to memory")
-        elif r["isa"] == "agx" and v["regs"] >= 64:
-            out["flags"].append(f"{label}: {v['regs']} gprs at zero spills — near the AGX occupancy edge")
+        elif r["isa"] == "agx" and r.get("occupancy") and r["occupancy"]["threads"] < vulkan_stats.AGX_MAX_THREADS:
+            occ = r["occupancy"]
+            cliff = (f" — cut {occ['regs_to_cut_next']} gprs to <= {occ['next_step_max_gprs']} for "
+                     f"{occ['next_threads']} threads" if occ.get("regs_to_cut_next") else "")
+            out["flags"].append(f"{label}: {v['regs']} gprs drops AGX residency to "
+                                f"{occ['threads']}/{occ['cap']} threads ({occ['pct']}%){cliff}")
+        if r["isa"] == "agx" and (f.get("loop_cf_drains") or 0) > 0:
+            out["flags"].append(f"{label}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s) — "
+                                "async ops serialize inside a loop")
     if unique:
         # a shader whose driver reports no spill counter is not spill-free, it is unknown
         known = [r for r in dedup.values() if r["view"]["spill_known"]]
@@ -3929,7 +3943,7 @@ def _shaderdb(path, rows):
                                 "low_occupancy_shaders": below})
             out["compile"].append(_comp(
                 "shader", "worst occupancy", worst["occupancy"]["pct"], "%", src,
-                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps'))} of {worst['occupancy']['cap']})"))
+                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps', worst['occupancy'].get('threads')))} of {worst['occupancy']['cap']})"))
             if below:
                 out["headroom"].append(_head(
                     "occupancy below 50%", round(100.0 * below / len(occ_rows), 1),
@@ -4238,6 +4252,7 @@ def _hk_anatomy(text, path):
             for key, val in (("n", n), ("w", w), ("x", x)):
                 if val != "":
                     entry[key] = (entry[key] or 0) + int(val)
+    hk_kernels = []
     for (kind, h), p in sorted(progs.items(), key=lambda kv: -kv[1]["instrs"]):
         nax = ", NAX" if p["matrix"] else ""
         extra = (f", {p['n']} thr x {p['w']} grp, indirect x{p['x']}" if p["n"] is not None
@@ -4248,9 +4263,14 @@ def _hk_anatomy(text, path):
             "gpu", f"{kind} program {h}", p["instrs"], "instrs", src,
             note=f"{p['gprs']} gprs, {p['threads']} threads, {p['spill']} spill-ops, "
                  f"{scratch}, {p['draws']} draws{nax}{extra}"))
+        hk_kernels.extend(kernel_counters.kernel(
+            f"{kind} program {h}", src, ident=h, registers=p["gprs"], max_threads=p["threads"],
+            spill_ops=p["spill"], scratch_bytes=p["scratch"], instructions=p["instrs"]))
         if p["spill"]:
             out["flags"].append(f"{kind} program {h}: {p['spill']} spill-ops, "
                                 f"{scratch} — register pressure spills to memory")
+    if hk_kernels:
+        out["kernels"] = hk_kernels
     matrix_streams = [s for s in streams if s["kind"] == "C" and s["matrix"]]
     if matrix_streams:
         out["flags"].append(
@@ -5597,6 +5617,98 @@ def _optimizer_facts(d, path):
     return out
 
 
+def _vk_bottleneck_report(d, path):
+    """Ingest a ``coreglass/vk-bottleneck/v1`` Trace-vs-Physical-Bound report into xray."""
+    src = _src(path)
+    axes = d.get("axes") if isinstance(d.get("axes"), dict) else {}
+    pb = d.get("physical_bounds") if isinstance(d.get("physical_bounds"), dict) else None
+    attribution, headroom, compiled, flags = [], [], [], []
+    meta = {}
+    if pb and isinstance(pb.get("name"), str) and pb["name"].strip():
+        meta["device"] = pb["name"]
+        if isinstance(pb.get("gpu_cores"), int):
+            meta["gpu_cores"] = pb["gpu_cores"]
+
+    dram = axes.get("dram_bandwidth") if isinstance(axes.get("dram_bandwidth"), dict) else {}
+    if _finite(dram.get("achieved_gbs")):
+        peak_bw = dram.get("peak_bw_gbs") if _finite(dram.get("peak_bw_gbs")) else None
+        sat_txt = f"; {dram['saturation_pct']}% of {peak_bw} GB/s roof" if peak_bw and _finite(dram.get("saturation_pct")) else ""
+        attribution.append(_att(
+            "mem", "decode weight-read bandwidth", dram["achieved_gbs"], "GB/s", src, prov="modeled",
+            at_most=dram.get("at_most_gbs") if _finite(dram.get("at_most_gbs")) else None,
+            note=f"{dram.get('status', 'measured')}{sat_txt}"))
+        if peak_bw and peak_bw > 0 and dram["achieved_gbs"] >= 0:
+            headroom.append(_head(
+                "DRAM bandwidth vs physical roof", dram["achieved_gbs"], peak_bw, "GB/s", src, prov="modeled",
+                note=f"ceiling: {meta.get('device', 'calibrated GPU')} physical DRAM roof"))
+
+    comp = axes.get("compute_throughput") if isinstance(axes.get("compute_throughput"), dict) else {}
+    if _finite(comp.get("achieved_tflops")):
+        peak_f = comp.get("peak_tflops") if _finite(comp.get("peak_tflops")) else None
+        sat_txt = f"; {comp['saturation_pct']}% of {peak_f} TFLOP/s roof" if peak_f and _finite(comp.get("saturation_pct")) else ""
+        attribution.append(_att(
+            "gpu", "prefill matmul compute", comp["achieved_tflops"], "TFLOP/s", src, prov="modeled",
+            at_most=comp.get("at_most_tflops") if _finite(comp.get("at_most_tflops")) else None,
+            note=f"{comp.get('status', 'measured')}{sat_txt}"))
+        if peak_f and peak_f > 0 and comp["achieved_tflops"] >= 0:
+            headroom.append(_head(
+                "compute throughput vs physical roof", comp["achieved_tflops"], peak_f, "TFLOP/s", src, prov="modeled",
+                note=f"ceiling: {meta.get('device', 'calibrated GPU')} physical compute roof"))
+    elif _finite(comp.get("nax_stream_share_pct")):
+        headroom.append(_head(
+            "NAX matrix stream share", comp["nax_stream_share_pct"], 100.0, "%", src, prov="measured",
+            note="compute streams executing on the NAX matrix engine"))
+
+    act = axes.get("gpu_activity") if isinstance(axes.get("gpu_activity"), dict) else {}
+    if _finite(act.get("gpu_busy_pct")):
+        headroom.append(_head(
+            "GPU busy in trace window", act["gpu_busy_pct"], 100.0, "%", src, prov="modeled",
+            note=f"{act.get('status', 'measured')}; {act.get('gpu_busy_ms')} / {act.get('wall_ms')} ms"))
+
+    grid = axes.get("grid_parallelism") if isinstance(axes.get("grid_parallelism"), dict) else {}
+    if _finite(grid.get("starved_time_pct")):
+        attribution.append(_att(
+            "gpu", "under-filled grid share", grid["starved_time_pct"], "%", src, prov="modeled",
+            note=f"GPU time running fewer than {grid.get('gpu_cores')} workgroups ({grid.get('status')})"))
+
+    sh = axes.get("shader_compiler") if isinstance(axes.get("shader_compiler"), dict) else {}
+    if isinstance(sh.get("shader_count"), int) and sh["shader_count"] > 0:
+        compiled.append(_comp("gpu", "profiled shaders", sh["shader_count"], "shaders", src))
+        if isinstance(sh.get("spilling_shaders"), int):
+            compiled.append(_comp("gpu", "spilling shaders", sh["spilling_shaders"], "shaders", src))
+        if _finite(sh.get("worst_occupancy_pct")):
+            compiled.append(_comp(
+                "gpu", "worst shader occupancy", sh["worst_occupancy_pct"], "%", src,
+                note=sh.get("worst_occupancy_shader")))
+        agx3 = sh.get("agx3_totals") if isinstance(sh.get("agx3_totals"), dict) else {}
+        for key, label in (("loop_cf_drains", "AGX3 loop CF drains"), ("carriers", "AGX3 wait carriers"),
+                           ("staging_copies", "AGX3 staging copies")):
+            if _finite(agx3.get(key)) and agx3[key] > 0:
+                compiled.append(_comp("gpu", label, agx3[key], "ops", src))
+
+    seen_b = set()
+    for b in _dicts(d.get("bottlenecks")):
+        kind = b.get("kind")
+        if not isinstance(kind, str) or not kind.strip() or kind in seen_b:
+            continue
+        seen_b.add(kind)
+        comp_name = "host" if b.get("axis") == "gpu_activity" else "mem" if b.get("axis") == "dram_bandwidth" else "gpu"
+        val = b["headroom_factor"] if _finite(b.get("headroom_factor")) else 1.0
+        unit = "x" if _finite(b.get("headroom_factor")) else "finding"
+        note = " | ".join(x for x in (b.get("detail"), f"lever: {b['lever']}" if b.get("lever") else None) if x)
+        attribution.append(_att(
+            comp_name, f"bottleneck: {kind}", val, unit, src,
+            prov=b.get("prov") if b.get("prov") in ("measured", "modeled", "replay", "demo") else "modeled",
+            note=note or None))
+
+    for f in _dicts(d.get("findings")):
+        if isinstance(f.get("detail"), str) and f["detail"].strip():
+            flags.append(f"{f.get('kind', 'finding')}: {f['detail']}")
+
+    return {"tool": "coreglass", "kind": "vk-bottleneck", "attribution": attribution, "headroom": headroom,
+            "compile": compiled, "flags": flags, "meta": meta}
+
+
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
@@ -6081,6 +6193,8 @@ def _detect_json(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema == "coreglass/vk-bottleneck/v1":
+        return "vk-bottleneck"
     if schema in (mem_cliff.SCHEMA, mem_cliff.REPORT_SCHEMA):
         return "mem-cliff"
     if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
@@ -6233,6 +6347,7 @@ def _parse(path):
                       "looped-moe": _looped_moe,
                       "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
+                      "vk-bottleneck": _vk_bottleneck_report,
                       "mem-cliff": _mem_cliff_report,
                       "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,

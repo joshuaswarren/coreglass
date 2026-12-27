@@ -25,7 +25,7 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "mem-cliff", "rank-timeline",
+    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "vk-bottleneck", "mem-cliff", "rank-timeline",
                               "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
@@ -135,6 +135,7 @@ RECEIPTS = {
     "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
     "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
     "verify-sync": ("CUDA sync check", "cuda-xray verify-sync"),
+    "vk-bottleneck": ("Honeykrisp / Vulkan bottleneck report", "coreglass vk-bottleneck --emit"),
     "vulkan-timings": ("llama.cpp Vulkan op timings", "GGML_VK_PERF_LOGGER=1"),
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
@@ -223,7 +224,7 @@ def catalog(parser):
 def _fields(command, parser):
     for name, action in options(parser).items():
         spec = field(name, action, _others(parser, action))
-        if command == "roofline" and name == "--gpu":
+        if command in ("roofline", "vk-bottleneck") and name == "--gpu":
             spec["suggestions"] = roofline.profiles()  # a calibration file is also a valid value
         yield spec
 
