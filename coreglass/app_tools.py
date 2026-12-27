@@ -121,6 +121,7 @@ RECEIPTS = {
     "split-crossover": ("Split crossover", "coreglass split-crossover --json"),
     "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
     "sandwich-norm-bench": ("Sandwich RMSNorm A/B", "omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out"),
+    "serving-waves": ("omarchy-mlx serving waves", "omarchy-mlx stock-timing.jsonl"),
     "shader-profile": ("Metal shader profile", "metal-xray shader"),
     "shader-profile-ab": ("Shader profile A/B", "coreglass shader-profile --emit"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),

@@ -885,11 +885,11 @@ def _mlx_phase_rows(out, records, timed, spans, src, markers):
             flags.append(f"{phase} did not close: only observed work is shown; cause unknown")
         else:
             label = "time to first token" if phase == "prefill" else "marker window"
-            rows.append(_att("wall", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
+            rows.append(_att("host", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
         rows.extend(_mlx_phase_cost_rows(phase, host[phase], kernels[phase], src))
     decode = [t for t in tokens if _mlx_phase_at(windows, t) == "decode"]
     if decode and (elapsed := decode[-1] - decode[0]) > 0:
-        rows.append(_att("wall", "decode: emitted token rate",
+        rows.append(_att("host", "decode: emitted token rate",
                          (len(decode) - 1) * 1e9 / elapsed, "tok/s", str(markers)))
 
 
@@ -897,7 +897,7 @@ def _mlx_memory_rows(out, path):
     # qualify_backend_context.py stores the baseline minus the sampled low-water mark.
     receipt = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(receipt, dict):
-        raise ValueError("MLX memory input must be an omarchy-mlx context qualification receipt")
+        raise ValueError("MLX memory input must be an omarchy-mlx context qualification receipt")  # noqa: TRY004 - the CLI reports ValueError as bad input
     context, baseline, footprint = (receipt.get(k) for k in
                                     ("tokens", "mem_available_kb_baseline", "pair_peak_footprint_kb"))
     if not all(type(x) is int and _finite(x) for x in (context, baseline, footprint)) \
@@ -907,11 +907,11 @@ def _mlx_memory_rows(out, path):
     rows = out["attribution"]
     for name, kb in (("baseline system MemAvailable", baseline),
                      ("sampled system MemAvailable minimum", baseline - footprint)):
-        rows.append(_att("memory", f"{label}: {name}", kb / 1024, "MiB", str(path)))
+        rows.append(_att("mem", f"{label}: {name}", kb / 1024, "MiB", str(path)))
     steps = receipt.get("steps")
     near = steps.get("needle_near_cap") if isinstance(steps, dict) else None
     if isinstance(near, dict) and type(near.get("http")) is int and 100 <= near["http"] <= 599:
-        rows.append(_att("memory", f"{label}: near-cap request HTTP status", near["http"], "status", str(path)))
+        rows.append(_att("mem", f"{label}: near-cap request HTTP status", near["http"], "status", str(path)))
     out["flags"].append("memory receipt is not phase-aligned; sampled system MemAvailable is not a Vulkan heap budget or proof of OOM")
 
 
@@ -954,7 +954,7 @@ def _mlx_wave_memory(wave, label, src):
         ("sampled system SwapFree minimum", wave.get("min_swap_free")),
         ("sampled cgroup memory peak", wave.get("peak_cgroup")),
     )
-    return [_att("memory", f"{label}: {name}", value / 1024**3, "GiB", src)
+    return [_att("mem", f"{label}: {name}", value / 1024**3, "GiB", src)
             for name, value in metrics if _finite(value) and value >= 0]
 
 
@@ -968,9 +968,9 @@ def _mlx_wave_timing(results, label, src, rows, flags):
         return
     ttft = [r.get("ttft") for r in results]
     if all(_finite(t) and t >= 0 for t in ttft):
-        rows.append(_att("wall", f"{label}: median TTFT", statistics.median(ttft) * 1000, "ms", src))
+        rows.append(_att("host", f"{label}: median TTFT", statistics.median(ttft) * 1000, "ms", src))
     if (rate := _mlx_wave_decode(results)) is not None:
-        rows.append(_att("wall", f"{label}: aggregate decode", rate, "tok/s", src,
+        rows.append(_att("host", f"{label}: aggregate decode", rate, "tok/s", src,
                          note="excludes each first token; earliest first to latest last token across the wave"))
 
 
