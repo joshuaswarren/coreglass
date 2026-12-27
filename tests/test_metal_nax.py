@@ -135,6 +135,33 @@ class Matmul2dTypesTest(unittest.TestCase):
             "i8 x i8 -> i32": {"modules": 3, "cooperative": 1, "direct": 2}})
         self.assertIn("matmul2d i8 x i8 -> i32: 3 modules (1 cooperative, 2 direct)", metal_nax.describe(r))
 
+    def test_direct_fp8_run_without_descriptor_is_a_matrix_op(self):
+        r = self.scan(b"__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f16llvm.memcpy")
+        self.assertEqual(r["modules"]["nax_ops_present"], 1)
+        self.assertEqual(r["nax_op_histogram"], {"matmul2d_run": 1})
+        self.assertEqual(r["matmul2d_runs"]["fp8e4m3 x fp8e4m3 -> f16"],
+                         {"modules": 1, "cooperative": 0, "direct": 1})
+        self.assertEqual(r["fp8_fp8_modules"], 1)
+        text = metal_nax.describe(r)
+        self.assertNotIn("no NAX", text)
+        self.assertIn("FP8 x FP8", text)
+
+    def test_fp8_pairs_count_modules_not_symbols_or_output_types(self):
+        direct = b"__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f16"
+        coop = b"__tensorops_impl_matmul2d_op_run_cooperative_dv_fp8e4m3_tg_fp8e5m2_f32_v2"
+        r = self.scan(direct + direct + coop, coop, self.HALF)
+        self.assertEqual(r["fp8_fp8_modules"], 2)
+        self.assertEqual(r["nax_op_histogram"]["matmul2d_run"], 3)
+        self.assertEqual(r["modules"]["nax_ops_present"], 3)
+
+    def test_fp8_requires_two_inputs_in_the_same_run(self):
+        run = b"__tensorops_impl_matmul2d_op_run_"
+        r = self.scan(run + b"dv_f16_tg_fp8e5m2_f32" + run + b"dv_fp8e4m3_dv_f16_f32",
+                      b"kernel_fp8e4m3_fp8e4m3", run + b"dv_fp8e4m3_", b"dv_fp8e4m3_dv_f16")
+        self.assertEqual(r["fp8_fp8_modules"], 0)
+        self.assertEqual(r["nax_op_histogram"], {"matmul2d_run": 1})
+        self.assertNotIn("FP8 x FP8", metal_nax.describe(r))
+
     def test_every_form_of_the_symbol(self):
         for symbol, want in ((b"run_dv_b16_dv_b16_dv_f32", "b16 x b16 -> f32"),
                              (b"run_cooperative_f16_f16_dv_f32_v2", "f16 x f16 -> f32"),
