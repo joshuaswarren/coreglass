@@ -178,12 +178,9 @@ _STAGE_RULES = (
 # Text patterns for SandRunes (llama-bench / sandrune bench) and TensorFold (vulkan_tf).
 _SANDRUNE_HEADER = re.compile(
     r"---\s*(SANDRUNE\b[^-\n]*?)\s*\(([^)]+)\)\s*---", re.I)
-_LLAMA_BENCH_ROW = re.compile(
-    r"^\|\s*([^|]+?)\s*\|\s*([0-9.]+\s*[GMK]i?B)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*"
-    r"(?:[^|]*\|\s*)*?(tg\d+|pp\d+)\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*(?:±\s*([0-9]+(?:\.[0-9]+)?))?\s*\|",
-    re.I)
-_LLAMA_BENCH_TG_SIMPLE = re.compile(
-    r"\|\s*(tg(\d+))\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*(?:±\s*([0-9]+(?:\.[0-9]+)?))?\s*\|", re.I)
+_LLAMA_BENCH_SIZE = re.compile(r"[0-9.]+\s*[GMK]i?B", re.I)
+_LLAMA_BENCH_TG = re.compile(
+    r"\|\s*tg(\d+)\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*(?:±\s*[0-9]+(?:\.[0-9]+)?)?\s*\|", re.I)
 _SANDRUNE_TG_BW = re.compile(r"tg_bw~([0-9]+(?:\.[0-9]+)?)\s*GB/s", re.I)
 _SANDRUNE_FILE_GIB = re.compile(r"file=([0-9]+(?:\.[0-9]+)?)\s*GiB", re.I)
 
@@ -964,16 +961,14 @@ def _parse_sandrunes_text(text, src, label, tokens_override, prov="measured"):
                 sandrune_bw = _pos(float(bw_m.group(1)))
             if sz_m := _SANDRUNE_FILE_GIB.search(meta_str):
                 bench_size_bytes = float(sz_m.group(1)) * (1024.0 ** 3)
-        if m := _LLAMA_BENCH_ROW.match(line.strip()):
-            test_name = m.group(5).lower()
-            if test_name.startswith("tg"):
-                bench_model = bench_model or m.group(1).strip()
-                tg_tokens = tg_tokens or int(test_name[2:])
-                if (rate := _pos(float(m.group(6)))) is not None:
-                    tg_rates.append(rate)
-        elif m := _LLAMA_BENCH_TG_SIMPLE.search(line):
-            tg_tokens = tg_tokens or int(m.group(2))
-            if (rate := _pos(float(m.group(3)))) is not None:
+        if m := _LLAMA_BENCH_TG.search(line):
+            # Full tables can have any number of columns before tg. Split the
+            # prefix rather than backtracking over them; short rows omit the model.
+            prefix = line[:m.start()].strip().split("|", 5)
+            if len(prefix) >= 5 and not prefix[0] and _LLAMA_BENCH_SIZE.fullmatch(prefix[2].strip()):
+                bench_model = bench_model or prefix[1].strip()
+            tg_tokens = tg_tokens or int(m.group(1))
+            if (rate := _pos(float(m.group(2)))) is not None:
                 tg_rates.append(rate)
 
     if not timings and not tg_rates:

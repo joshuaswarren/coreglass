@@ -219,6 +219,15 @@ class EngineParsersTest(unittest.TestCase):
         self.assertAlmostEqual(ab_arm["wall_ms_per_tok"], 22.5, places=2)
         self.assertAlmostEqual(ab_arm["dispatches_per_tok"], 260.0, places=1)
 
+    def test_llama_bench_variable_columns_and_short_rows(self):
+        prefix = "| bonsai 27B | 3.53 GiB | 27.00 B | Vulkan |" + " |" * 1000
+        log = "\n".join([prefix + " malformed |", prefix + " pp512 | 100.0 |",
+                         prefix + " tg64 | 12.0 ± 0.1 |", "| tg64 | 14.0 |"])
+        arm = vk_decode_xray.parse_arm_text(log)
+        self.assertEqual(arm["workload"]["model"], "bonsai 27B")
+        self.assertEqual(arm["tokens"], 64)
+        self.assertEqual(arm["decode_tok_s"], 13.0)
+
     def test_sandrunes_combined_prof_and_llama_bench_json(self):
         log = _sandrune_prof_log(tg_tps=15.53, tokens=64, spills=0)
         arm = vk_decode_xray.parse_arm_text(log, src="sandrune-prof.log")
