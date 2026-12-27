@@ -101,6 +101,16 @@ def same(got, value, action):
     return got == want or isinstance(want, list) and list(got or [])[-len(want):] == want
 
 
+def xray_source():
+    """Source of the modules that build xray receipt records: xray.py plus every xray_* module.
+
+    G14 split the vendor analyzers out of xray.py into xray_<vendor>.py, so the kinds they
+    build are no longer in xray.py alone.
+    """
+    package = Path(xray.__file__).parent
+    return "\n".join(p.read_text() for p in [package / "xray.py", *sorted(package.glob("xray_*.py"))])
+
+
 def receipt_types(source):
     """(types, expressions that this cannot read) of the records that the source of xray.py makes."""
     types, unread = set(), []
@@ -162,7 +172,7 @@ class Parity(unittest.TestCase):
         self.assertEqual(shown, flags)
 
     def test_every_receipt_type_has_a_name_in_the_app(self):
-        types, unread = receipt_types(Path(xray.__file__).read_text())
+        types, unread = receipt_types(xray_source())
         self.assertGreater(len(types), 60)
         self.assertEqual(sorted(types - app_tools.RECEIPTS.keys()), [], "Add these receipt types to RECEIPTS in coreglass/app_tools.py")
         self.assertEqual(unread, [], "Write the kind of these records as a plain string, so that this test can see it")
@@ -186,11 +196,11 @@ class Parity(unittest.TestCase):
         """An entry for something that is gone, or a misspelled one. COMING holds the entries of open pull requests."""
         commands = {name for name, _ in app_tools.leaves(build_parser())}
         placed = {name for names in app_tools.GROUPS.values() for name in names}
-        types, _ = receipt_types(Path(xray.__file__).read_text())
+        types, _ = receipt_types(xray_source())
         self.assertEqual(sorted(((placed - commands) | (app_tools.RECEIPTS.keys() - types)) - app_tools.COMING), [])
 
     def test_a_receipt_type_of_an_open_pull_request_is_not_promised(self):
-        source = Path(xray.__file__).read_text()
+        source = xray_source()
         shown = {r["kind"] for r in app_tools.receipts(source)}
         self.assertEqual(shown, receipt_types(source)[0])
         self.assertEqual({r["kind"] for r in app_tools.receipts(source + " ".join(f'"{k}"' for k in app_tools.COMING))}, set(app_tools.RECEIPTS))

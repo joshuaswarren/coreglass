@@ -198,7 +198,7 @@ def not_on_the_page(reports, text):
 
 class Receipts(unittest.TestCase):
     def test_every_receipt_type_has_an_example(self):
-        types, _ = gui.receipt_types(Path(xray.__file__).read_text())
+        types, _ = gui.receipt_types(gui.xray_source())
         self.assertEqual(sorted(types - examples().keys()), [], "Add a small receipt of each type to tests/fixtures/receipts")
 
     @forms.needs_node

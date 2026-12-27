@@ -318,7 +318,7 @@ class Exl3(Forms):
         self.assertEqual(cards, ["xray", "xray"] if find_spec("coreglass.exl3_kernels") else None)
 
     def test_the_types_are_listed_only_when_xray_reads_them(self):
-        made = gui.receipt_types(Path(xray.__file__).read_text())[0]
+        made = gui.receipt_types(gui.xray_source())[0]
         with gui.served() as (_, port):
             listed = {r["kind"] for r in gui.call(port, "/api/tools")[1]["receipts"]}
         for kind in ("exl3-kslab-bench", "sandwich-norm-bench"):

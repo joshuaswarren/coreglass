@@ -1,0 +1,206 @@
+"""G14: `coreglass.xray` vendor analyzers live in separate, directly tested modules.
+
+`coreglass/xray.py` keeps the parse/ingest/diff pipeline and must stay under
+2,000 lines; each analyzer family sits in `coreglass/xray_<name>.py` and is
+re-exported from `xray`, so `from coreglass import xray` and every existing
+caller keeps working unchanged. These tests pin the module boundaries, the
+re-export identity and one direct call per module, on top of the end-to-end
+`xray.parse` coverage in the other `tests/test_xray_*.py` files.
+"""
+
+import ast
+import inspect
+import re
+import unittest
+from pathlib import Path
+
+from coreglass import (
+    xray,
+    xray_ane,
+    xray_common,
+    xray_cpu,
+    xray_cuda,
+    xray_metal,
+    xray_mlx,
+    xray_reports,
+    xray_vulkan,
+)
+
+PKG = Path(xray.__file__).resolve().parent
+
+MODULES = {
+    "common": xray_common,
+    "mlx": xray_mlx,
+    "ane": xray_ane,
+    "cuda": xray_cuda,
+    "metal": xray_metal,
+    "vulkan": xray_vulkan,
+    "cpu": xray_cpu,
+    "reports": xray_reports,
+}
+
+# Representative analyzer entry points per module. Each name must be defined in
+# its module AND be the very same object `coreglass.xray` re-exports.
+SAMPLE = {
+    "common": ("_att", "_finite", "_track_row", "_waterfall_rows"),
+    "mlx": ("_optbench_eval", "_mlx_gpu_profile", "_sushi_timeline", "_unwrap",
+            "ingest_mlx_phases"),
+    "ane": ("_ane_text", "_ane_call_rows", "_hwxc_plan", "_anec_package"),
+    "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
+    "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
+              "_metal_alarm", "_metal_counters"),
+    "vulkan": ("parse_shaderdb_text", "occupancy_amd", "occupancy_xe", "occupancy_agx",
+               "_vulkan_compile", "_decode_ab", "_vulkan_decode_compare"),
+    "cpu": ("_cpu_xray", "_perf_stat_text", "_ring_timeline", "_engine_stats"),
+    "reports": ("_ggml_timings", "_attunekv_report", "_roofline_report", "_hawkeye_check",
+                "_vk_bottleneck_report", "_litertlm"),
+}
+
+
+def _module_deps(key):
+    """Coreglass xray_* module names imported at module level by module `key`.
+
+    Only top-level imports count: a function-local import (xray_mlx.ingest_mlx_phases
+    imports ``build_report`` inside the function) cannot create an import cycle.
+    """
+    path = Path(MODULES[key].__file__)
+    tree = ast.parse(path.read_text())
+    deps = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "coreglass.xray":
+                deps.add("xray")
+            m = re.fullmatch(r"coreglass\.xray_(\w+)", node.module)
+            if m:
+                deps.add(m.group(1))
+            if node.module == "coreglass":
+                for alias in node.names:
+                    m = re.fullmatch(r"xray_(\w+)", alias.name)
+                    if m:
+                        deps.add(m.group(1))
+                    elif alias.name == "xray":
+                        deps.add("xray")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "coreglass.xray":
+                    deps.add("xray")
+                m = re.fullmatch(r"coreglass\.xray_(\w+)", alias.name)
+                if m:
+                    deps.add(m.group(1))
+    return deps
+
+
+class ModuleBoundaries(unittest.TestCase):
+    def test_xray_py_stays_under_the_2000_line_budget(self):
+        lines = (PKG / "xray.py").read_text().splitlines()
+        self.assertLess(len(lines), 2000, f"coreglass/xray.py is {len(lines)} lines")
+
+    def test_each_analyzer_module_is_its_own_file(self):
+        for key, mod in MODULES.items():
+            with self.subTest(module=key):
+                self.assertEqual(Path(mod.__file__).resolve(), PKG / f"xray_{key}.py")
+                tree = ast.parse(Path(mod.__file__).read_text())
+                defs = [n.name for n in tree.body
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                self.assertGreater(len(defs), 3, key)
+
+    def test_sample_entry_points_are_defined_in_their_module(self):
+        for key, names in SAMPLE.items():
+            tree = ast.parse(Path(MODULES[key].__file__).read_text())
+            defined = {n.name for n in tree.body if hasattr(n, "name")}
+            for name in names:
+                with self.subTest(module=key, name=name):
+                    self.assertIn(name, defined)
+
+    def test_xray_reexports_the_module_objects_not_copies(self):
+        for key, names in SAMPLE.items():
+            for name in names:
+                with self.subTest(module=key, name=name):
+                    obj = getattr(xray, name)
+                    self.assertIs(obj, getattr(MODULES[key], name))
+                    self.assertEqual(inspect.getmodule(obj), MODULES[key])
+
+    def test_no_analyzer_module_imports_coreglass_xray_at_module_level(self):
+        # A vendor module importing `coreglass.xray` at the top would be a cycle:
+        # xray.py imports every analyzer module at the top.
+        for key in MODULES:
+            with self.subTest(module=key):
+                self.assertNotIn("xray", _module_deps(key))
+
+    def test_common_is_a_leaf_and_the_import_graph_is_acyclic(self):
+        self.assertEqual(_module_deps("common"), set())
+        graph = {k: _module_deps(k) for k in MODULES}
+        state = {}
+
+        def visit(node, stack):
+            state[node] = 1
+            for dep in graph.get(node, ()):
+                if dep not in graph:
+                    continue
+                if state.get(dep) == 1:
+                    self.fail(f"import cycle: {' -> '.join(stack + [dep])}")
+                if state.get(dep) is None:
+                    visit(dep, stack + [dep])
+            state[node] = 2
+
+        for key in MODULES:
+            if state.get(key) is None:
+                visit(key, [key])
+
+
+class DirectModuleCalls(unittest.TestCase):
+    def test_common_rows_and_finite_filter(self):
+        row = xray_common._att("gpu", "decode", 100.0, "tok/s", "r.json")
+        self.assertEqual((row["component"], row["label"], row["value"], row["unit"]),
+                         ("gpu", "decode", 100.0, "tok/s"))
+        self.assertTrue(xray_common._finite(1.5))
+        self.assertFalse(xray_common._finite(float("nan")))
+        self.assertFalse(xray_common._finite(float("inf")))
+        self.assertFalse(xray_common._finite(True))
+
+    def test_mlx_tick_unwrap(self):
+        self.assertEqual(xray_mlx._unwrap([250, 4, 10], 8), [250, 260, 266])
+        self.assertEqual(xray_mlx._unwrap([250, 4], 64), [250, 4])
+
+    def test_ane_call_rows_drop_a_huge_exec_decimal(self):
+        calls, missing, lines = xray_ane._ane_call_rows(
+            "gemm\t1\t2\t10\t" + "9" * 400 + "\ngemm\t2\t3\t10\t5.0\n")
+        self.assertEqual((len(calls), missing, lines), (1, 1, 2))
+        self.assertEqual(calls[0][3], 5.0)
+
+    def test_cuda_resources_per_arch_and_register_counts(self):
+        text = (
+            "ptxas info    : Compiling entry function 'kernel' for 'sm_80'\n"
+            "ptxas info    : Function properties for kernel\n"
+            "    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\n"
+            "ptxas info    : Used 32 registers\n"
+        )
+        records = xray_cuda.cuda_resources(text)
+        self.assertIn(("kernel", "sm_80"), records)
+        self.assertEqual(records[("kernel", "sm_80")].get("registers"), 32)
+
+    def test_metal_byte_count_and_residency_tier(self):
+        self.assertIsNone(xray_metal._metal_byte_count(True))
+        self.assertEqual(xray_metal._metal_byte_count(1024.0), 1024)
+        self.assertEqual(xray_metal._tg_residency_tier(8192), 4)
+        self.assertIsNone(xray_metal._tg_residency_tier(-1))
+
+    def test_vulkan_occupancy_estimates(self):
+        self.assertEqual(xray_vulkan.occupancy_amd({"fields": {"max_waves": 4, "wave": 32}})["pct"],
+                         25.0)
+        self.assertEqual(xray_vulkan.occupancy_xe({"fields": {"grf": 256}}),
+                         {"warps": 4, "cap": 8, "pct": 50.0})
+
+    def test_cpu_perf_row_parse(self):
+        row = xray_cpu._perf_row("1,234", "cycles", "100.00")
+        self.assertEqual((row["value"], row["event"], row["bad"]), (1234.0, "cycles", False))
+        self.assertTrue(xray_cpu._perf_row("<not counted>", "cycles", "")["bad"])
+
+    def test_reports_dump_num(self):
+        self.assertEqual(xray_reports._dump_num(3), 3)
+        self.assertEqual(xray_reports._dump_num("3"), 0)
+        self.assertEqual(xray_reports._dump_num(True), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

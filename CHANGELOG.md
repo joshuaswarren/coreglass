@@ -342,6 +342,14 @@
   (`SIGSEGV`, 139), and a crash in native code is told from a kill. A Python
   traceback is named as a failure of Coreglass, with its last line.
 
+### Changed
+
+- `coreglass/xray.py` split its per-vendor analyzers into focused modules
+  (`xray_common`, `xray_mlx`, `xray_ane`, `xray_cuda`, `xray_metal`,
+  `xray_vulkan`, `xray_cpu`, `xray_reports`), leaving the parse/ingest/diff
+  pipeline in `xray.py` (under 2,000 lines). Every analyzer name is re-exported
+  from `coreglass.xray`, so existing callers are unchanged.
+
 ### Fixed
 
 - The `kl` check of `coreglass gate` counts probability that moves between the
