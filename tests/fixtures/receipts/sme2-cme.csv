@@ -1,0 +1,7 @@
+# latency: ns_per_load = elapsed_ns / loads; cpu=2 mem=dram cntfrq_hz=1000000000 loads=65536 reps=3 fresh=0 flush=0 sparse=0 seq=0 cme=1 events=cme
+mem,size_bytes,mode,rep,loads,ns_per_load,cycles_per_load,cme_cycles_per_load,cme_l1d_refill_inner_per_load,cme_l1d_refill_outer_per_load,cme_l1d_refill_rd_per_load,cme_l1d_refill_hwprf_per_load,cme_l1d_refill_wr_per_load,perf_cov
+# size=4096 lines=64 backing=hugetlb segments=1 sparse=0
+dram,4096,cme-repeat,0,65536,21.477,42.96,42.9475,0.0201,0.0462,0.0133,0.0540,0.0000,1.0000
+dram,4096,cme-repeat,1,65536,21.471,42.95,42.9363,0.0201,0.0522,0.0132,0.0602,0.0000,1.0000
+dram,4096,cme-repeat,2,65536,21.453,42.91,42.9004,0.0198,0.0528,0.0122,0.0614,0.0000,1.0000
+dram,4096,cme-best,-,-,21.453

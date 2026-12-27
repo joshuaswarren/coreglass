@@ -173,6 +173,7 @@ are `measured`.
 
 import bisect
 import contextlib
+import csv
 import hashlib
 import json
 import math
@@ -290,6 +291,14 @@ def _att(component, label, value, unit, src, prov="measured", share=None, note=N
         row["share"] = share
     if note:
         row["note"] = note
+    return row
+
+
+def _counter(component, key, label, value, unit, src, *, scope=None, prov="measured", note=None):
+    row = _att(component, f"{scope}: {label}" if scope else label, value, unit, src, prov=prov, note=note)
+    row["counter"] = key
+    if scope:
+        row["scope"] = scope
     return row
 
 
@@ -1220,19 +1229,59 @@ def _chrome_trace(events, path):
 # Vulkan (Honeykrisp on Apple Silicon Linux, any ICD elsewhere): timeline + compile stats
 # ---------------------------------------------------------------------------
 
+_DISPATCH_COUNTERS = {
+    "subgroup_occupancy_pct": ("Subgroup occupancy", "%"),
+    "dispatch_stall_cycles": ("Dispatch stall cycles", "cycles"),
+    "nax_active_cycles": ("NAX active cycles", "cycles"),
+    "nax_stall_cycles": ("NAX stall cycles", "cycles"),
+}
+
+
+def _count_dispatch(totals, name, counters):
+    """Counters are deltas for this dispatch. A missing sample contributes to neither sum nor divisor."""
+    invalid = 0
+    for key, value in counters.items():
+        if key not in _DISPATCH_COUNTERS:
+            continue
+        if key == "subgroup_occupancy_pct":
+            valid = _finite(value) and 0 <= value <= 100
+        else:
+            valid = type(value) is int and 0 <= value < 1 << 64
+        if not valid:
+            invalid += 1
+            continue
+        total, count = totals.get((name, key), (0, 0))
+        totals[name, key] = total + value, count + 1
+    return invalid
+
+
 def _vulkan_trace(d, path):
     """Vulkan timeline receipt (schema "vulkan-trace/1"): the capturing layer (a VK_LAYER trace or a
     Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
     src = _src(path)
-    spans = []
-    malformed = 0
+    spans, totals = [], {}
+    malformed = invalid = 0
     for s in _dicts(d.get("spans")):
-        if "ts_ns" in s and "dur_ns" in s and _finite(s["ts_ns"]) and _finite(s["dur_ns"]):
-            spans.append((str(s.get("track") or "gpu"), str(s.get("name") or "span"),
-                          int(s["ts_ns"]), int(s["dur_ns"])))
-        else:
+        if not (_finite(s.get("ts_ns")) and _finite(s.get("dur_ns"))):
             malformed += 1
+            continue
+        track, name = str(s.get("track") or "gpu"), str(s.get("name") or "span")
+        duration = int(s["dur_ns"])
+        spans.append((track, name, int(s["ts_ns"]), duration))
+        counters = s.get("counters")
+        if (isinstance(counters, dict) and duration > 0 and _component(track) == "gpu"
+                and name != "gpu.pass" and not _gpu_waits(name)):
+            invalid += _count_dispatch(totals, name, counters)
     out = _spans_record("vulkan", "timeline", src, spans)
+    for (name, key), (total, count) in totals.items():
+        label, unit = _DISPATCH_COUNTERS[key]
+        mean = unit == "%"
+        out["attribution"].append(_counter(
+            "gpu", key, label, round(total / count, 3) if mean else total, unit, src, scope=name,
+            prov="modeled" if mean and count > 1 else "measured",
+            note=f"{'Mean' if mean else 'Sum'} over {count} dispatch(es) with this counter"))
+    if invalid:
+        out["flags"].append(f"{invalid} invalid counter value(s) omitted from GPU dispatches")
     out["meta"] = {"device": d.get("device"), "layer": d.get("layer"), "api_version": d.get("api_version")}
     drops = d.get("dropped_spans")
     if drops:
@@ -3543,6 +3592,20 @@ def _shader_profile_ab(doc, path):
             "meta": {"chip": doc["arch"]}}
 
 
+def _gpudebug_profiles(doc, path):
+    """A gpudebug export can hold several runs. Keep limiter pairs and replay times local to each run."""
+    found = {"tool": "gpudebug", "meta": {"device": doc.get("device")}, "flags": [], "scopes": []}
+    for name, profile in doc["profiles"].items():
+        if not name or not isinstance(profile, dict) or not metal_counters.is_gpudebug(profile):
+            continue
+        run = metal_counters.parse_gpudebug(profile)
+        found["flags"].extend(f"{name}: {flag}" for flag in run["flags"])
+        for scope in run["scopes"]:
+            scope.update(name=name, gpu_ms=run["meta"]["gpu_ms"])
+            found["scopes"].append(scope)
+    return _metal_counters(found, path)
+
+
 def _metal_counters(found, path):
     """Apple GPU hardware counters (coreglass.metal_counters): one row per counter and scope. The
     values are percent of a unit's peak, not shares of run time, so no row carries a `share`."""
@@ -3569,6 +3632,9 @@ def _metal_counters(found, path):
             row = _att("gpu", prefix + f"{name} stall points", round(delta, 3), "points",
                        src, prov="modeled", note="Limiter minus utilization, points of this unit's peak")
             out["attribution"].append({**row, "counter": f"{unit}_stall_points", "scope": scope["name"]})
+        if scope.get("gpu_ms") is not None:
+            out["attribution"].append(_att("gpu", prefix + "profiled GPU time", scope["gpu_ms"], "ms", src,
+                                           note="profiler replay, not an application timing"))
         if i >= metal_counters.MAX_ENCODERS:
             continue
         nax = values.get(metal_counters.NAX_UTIL)
@@ -4024,6 +4090,7 @@ def _shaderdb(path, rows):
     top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
     gpr_max = top_regs["view"]["regs"] if top_regs else 0
     named = Counter(r["stage"] for r in dedup.values())
+    seen_labels = Counter()
     scratch_max = max((r["fields"].get("scratch", 0) for r in dedup.values()), default=0)
     for r in rows:
         f, v = r["fields"], r["view"]
@@ -4031,6 +4098,9 @@ def _shaderdb(path, rows):
         instrs = f.get("instrs", f.get("instructions"))
         label = (f"{r['stage']} shader ({instrs} instrs)" if instrs
                  else f"{r['stage']} shader ({f.get('code_size', '?')} B)")
+        seen_labels[label] += 1
+        if seen_labels[label] > 1:
+            label += f" #{seen_labels[label]}"
         note_bits = [b for b in (v["spill_note"], f"{scratch} B scratch" if scratch else None, v["regs_note"]) if b]
         note_bits += [f"{f[k]} {name}" for k, name in _SHADER_NOTES if f.get(k)]
         if r["occupancy"]:
@@ -4295,7 +4365,7 @@ _HKFA_SUBMIT = re.compile(r"^S s=(\d+) q=(\d+) pt=(\d+) cmds=(\d+) recs=(\d+) dr
                           r" cpu_ns=(-?\d+) result=(-?\d+)")
 _HKFA_COMPUTE = re.compile(r"^C s=(\d+) cb=(\d+) i=(\d+) dispatches=(\d+) api=(\d+)"
                            r" flushes=(\d+) merged=(\d+) imm=(\d+) rq=(\d+)"
-                           r" matrix=(\d+) scratch=(\S)")
+                           r"(?: m5_rq=\d+)? matrix=([01]) scratch=(\S)")
 _HKFA_RENDER = re.compile(r"^R s=(\d+) cb=(\d+) i=(\d+) fb=(\d+)x(\d+)x(\d+) ms=(\d+)"
                           r" tile=(\d+)x(\d+) tib=(\d+)B draws=(\d+) api=(\d+)")
 # fs= entries append :ss<sample-shading>, cs= entries append :n<threads>:w<groups>
@@ -4378,6 +4448,7 @@ def _hk_anatomy(text, path):
     # ts_ns stamps write 0 for "not written" — a stage with a missing stamp is
     # dropped from the range, never read as epoch 0.
     spans = []
+    nax_ns = nax_timed = 0
     for st in streams:
         t = st["ts"]
         ranges = []
@@ -4392,14 +4463,15 @@ def _hk_anatomy(text, path):
                 f"s{st['s']}.{st['cb']}.{st['i']}")
         if st["kind"] == "C" and st["matrix"]:
             name += " [NAX]"
+            nax_ns += t[1] - t[0]
+            nax_timed += 1
         spans.append(("gpu", name, ranges[0][0], ranges[-1][1] - ranges[0][0]))
     out = _spans_record("honeykrisp", "frame-anatomy", src, spans)
     if header:
         out["meta"].update({"chip": header[1], "chip_id": f"0x{header[2]}",
                             "ts_hz": int(header[3]), "every": int(header[4]),
                             "ts_mode": header[5]})
-    # Per-program counters deduped by hash — the same binary can appear on
-    # several streams; a program seen on any matrix stream is NAX-compiled.
+    # Matrix use belongs to the stream. Its flag does not identify the program that used NAX.
     progs = {}
     for st in streams:
         for p in st["progs"]:
@@ -4423,7 +4495,7 @@ def _hk_anatomy(text, path):
                     entry[key] = (entry[key] or 0) + int(val)
     hk_kernels = []
     for (kind, h), p in sorted(progs.items(), key=lambda kv: -kv[1]["instrs"]):
-        nax = ", NAX" if p["matrix"] else ""
+        nax = ", on a NAX stream" if p["matrix"] else ""
         extra = (f", {p['n']} thr x {p['w']} grp, indirect x{p['x']}" if p["n"] is not None
                  else (f", sample-shading x{p['ss']}" if p["ss"] else ""))
         scratch = (f"{p['scratch']} B scratch" if p["scratch"] is not None
@@ -4432,19 +4504,24 @@ def _hk_anatomy(text, path):
             "gpu", f"{kind} program {h}", p["instrs"], "instrs", src,
             note=f"{p['gprs']} gprs, {p['threads']} threads, {p['spill']} spill-ops, "
                  f"{scratch}, {p['draws']} draws{nax}{extra}"))
+        resources = vulkan_stats.shader_resources("agx", p, p["spill"]) if kind == "cs" else None
         hk_kernels.extend(kernel_counters.kernel(
             f"{kind} program {h}", src, ident=h, registers=p["gprs"], max_threads=p["threads"],
-            spill_ops=p["spill"], scratch_bytes=p["scratch"], instructions=p["instrs"]))
+            spill_ops=p["spill"], scratch_bytes=p["scratch"], instructions=p["instrs"], resources=resources))
         if p["spill"]:
             out["flags"].append(f"{kind} program {h}: {p['spill']} spill-ops, "
                                 f"{scratch} — register pressure spills to memory")
     if hk_kernels:
         out["kernels"] = hk_kernels
     matrix_streams = [s for s in streams if s["kind"] == "C" and s["matrix"]]
+    nax_dispatches = sum(s["dispatches"] for s in matrix_streams)
     if matrix_streams:
         out["flags"].append(
-            f"{len(matrix_streams)} compute stream(s) run on the NAX matrix engine "
-            f"({sum(s['dispatches'] for s in matrix_streams)} dispatches)")
+            f"{len(matrix_streams)} compute stream(s) use the NAX matrix engine ({nax_dispatches} dispatches)")
+    if nax_timed:
+        out["attribution"].append(_counter(
+            "gpu", "nax_stream_time_ns", "Time in NAX streams", nax_ns, "ns", src,
+            note=f"Sum of {nax_timed} of {len(matrix_streams)} sampled matrix streams with both GPU timestamps"))
     for s in submits:
         if s["result"]:
             out["flags"].append(f"submit s={s['s']} finished result={s['result']}")
@@ -4457,6 +4534,9 @@ def _hk_anatomy(text, path):
     spill_free = sum(1 for p in progs.values() if not p["spill"])
     total_us = sum(s["dur_us"] for s in streams if s["dur_us"] is not None)
     if n_c:
+        out["attribution"].append(_counter(
+            "gpu", "nax_stream_dispatches", "Dispatches in NAX streams", nax_dispatches, "dispatches", src,
+            note="All dispatches on sampled matrix=1 streams, including any non-matrix work"))
         out["headroom"].append(_head(
             "NAX matrix stream share", round(100.0 * len(matrix_streams) / n_c, 1), 100.0, "%", src,
             prov="measured", note=f"{len(matrix_streams)} of {n_c} compute streams carry the "
@@ -4871,6 +4951,64 @@ _PERF_ELAPSED = re.compile(r"([\d.]+)(?:\s+\+-\s+[\d.]+)?\s+seconds time elapsed
 _PERF_CSV_FIRST = re.compile(r"^[\d<]", re.M)
 
 
+# Arm C1-SME2 PMU. Issue queues may stall in the same cycle, so their counts are never added.
+_SME_EVENTS = {
+    "sme_inst_spec": ("SME speculative operations", "ops"),
+    "cme_cycles": ("SME2 unit cycles", "cycles"),
+    "cme_inst_retired": ("SME2 instructions retired", "instrs"),
+    "cme_op_retired": ("SME2 micro-ops retired", "ops"),
+    "cme_op_mmdp_issue": ("SME2 matrix multiply operations issued", "ops"),
+    "cme_stall": ("SME2 stalls", "cycles"),
+    "cme_stall_frontend": ("SME2 frontend stalls", "cycles"),
+    "cme_stall_backend": ("SME2 backend stalls", "cycles"),
+    **{f"cme_dispatch_stall_iq_{queue}": (f"SME2 dispatch stalls, {queue.upper()} queue full", "cycles")
+       for queue in ("dp0", "dp1", "ld")},
+}
+
+_CME_LOAD = {
+    "cme_cycles_per_load": ("SME2 unit cycles per load", "cycles/load"),
+    **{f"cme_l1d_refill_{key}_per_load": (f"SME2 L1D refills per load, {label}", "refills/load")
+       for key, label in (("inner", "inner"), ("outer", "outer"), ("rd", "read"), ("wr", "write"),
+                          ("hwprf", "hardware prefetch"))},
+}
+
+
+def _cme_samples(table):
+    """Best-of rows have a latency but no corresponding PMU sample."""
+    samples = defaultdict(list)
+    dropped = 0
+    for row in table:
+        mode = row.get("mode") or ""
+        if not mode.startswith("cme-") or mode.endswith("-best"):
+            continue
+        if _fnum(row["perf_cov"]) != 1 or not _positive(_fnum(row["loads"])):
+            dropped += 1
+            continue
+        scope = f"{row['mem']} {mode} {row['size_bytes']} B"
+        for key in _CME_LOAD:
+            value = _fnum(row.get(key))
+            if value is not None and value >= 0:
+                samples[scope, key].append(value)
+    return samples, dropped
+
+
+def _cme_latency(text, path):
+    table = csv.DictReader(line for line in text.splitlines() if line and not line.startswith("#"))
+    if not {"mem", "size_bytes", "mode", "loads", "cme_cycles_per_load", "perf_cov"} <= set(table.fieldnames or ()):
+        return None
+    samples, dropped = _cme_samples(table)
+    src = _src(path)
+    rows = []
+    for (scope, key), values in samples.items():
+        label, unit = _CME_LOAD[key]
+        rows.append(_counter("cpu", key, label, statistics.median(values), unit, src, scope=scope,
+                             prov="modeled" if len(values) > 1 else "measured",
+                             note=f"Median of {len(values)} fully counted samples"))
+    flags = [f"{dropped} SME2 samples without loads or full PMU coverage omitted"] if dropped else []
+    return {"tool": "membench", "kind": "sme2-latency", "attribution": rows, "headroom": [], "flags": flags,
+            "meta": {}}
+
+
 def _perf_num(s):
     try:
         v = float(str(s).replace(",", ""))
@@ -4880,9 +5018,9 @@ def _perf_num(s):
 
 
 def _perf_row(value, event, pct, var=None):
-    pct = _perf_num(pct) if pct not in (None, "") else None
+    coverage = _perf_num(pct) if pct not in (None, "") else 100.0
     return {"value": _perf_num(value), "bad": str(value).startswith("<"), "event": event,
-            "pct": pct, "var": var}
+            "pct": coverage, "var": var}
 
 
 def _perf_text_rows(text):
@@ -4916,16 +5054,20 @@ def _perf_csv_rows(text):
         if len(f) < 5 or not re.search(r"[A-Za-z]", f[2]):
             continue
         var = f[3][:-1] if f[3].endswith("%") else None
+        if var is not None and len(f) < 6:
+            continue
         var_seen |= var is not None
         rows.append(_perf_row(f[0], f[2], f[5] if var is not None else f[4], var))
     # CSV and JSON do not print the run count; None = repeated (-r), count unknown
-    return (rows, None if var_seen else 1, None) if len(rows) >= 2 else None
+    if len(rows) >= 2 or (rows and _sme_key(_perf_split(rows[0]["event"])[1]) in _SME_EVENTS):
+        return rows, None if var_seen else 1, None
+    return None
 
 
 def _perf_json_rows(records):
     rows = [_perf_row(r["counter-value"], r["event"], r.get("pcnt-running"),
                       f"{r['variance']:.2f}" if _finite(r.get("variance")) else None)
-            for r in records if "counter-value" in r and "event" in r]
+            for r in records if "counter-value" in r and isinstance(r.get("event"), str)]
     return rows, None if any(r["var"] for r in rows) else 1, None
 
 
@@ -4938,6 +5080,25 @@ def _perf_split(event):
     return pmu, {"cpu-cycles": "cycles"}.get(name, name), mod
 
 
+def _sme_key(name):
+    return name.lower().replace("-", "_")
+
+
+def _sme_event(out, row, key, src):
+    value = row["value"]
+    pct = row["pct"]
+    if value is None or value < 0 or pct is None or not 0 < pct <= 100:
+        out["flags"].append(f"{row['event']}: no valid PMU count")
+        return
+    scope = row["pmu"] or "all CPUs"
+    if row["mod"]:
+        scope += ":" + row["mod"]
+    label, unit = _SME_EVENTS[key]
+    out["attribution"].append(_counter(
+        "cpu", key, label, round(value), unit, src, scope=scope, prov="modeled" if pct < 100 else "measured",
+        note=f"perf scaled estimate, counted {pct:g}% of the time" if pct < 100 else None))
+
+
 def _perf_stat(parsed, path):
     rows, runs, elapsed_s = parsed
     src = _src(path)
@@ -4947,6 +5108,10 @@ def _perf_stat(parsed, path):
     for r in rows:
         pmu, name, mod = _perf_split(r["event"])
         r.update(pmu=pmu, name=name, mod=mod)
+        key = _sme_key(name)
+        if key in _SME_EVENTS:
+            _sme_event(out, r, key, src)
+            continue
         groups.setdefault(name, []).append(r)
         if pmu not in order:
             order.append(pmu)
@@ -6495,6 +6660,10 @@ def _detect_json(d):
         return "metal-shader-profile"
     if metal_counters.is_gpudebug(d):
         return "gpudebug-counters"
+    profiles = d.get("profiles")
+    if isinstance(profiles, dict) and any(name and isinstance(p, dict) and metal_counters.is_gpudebug(p)
+                                          for name, p in profiles.items()):
+        return "gpudebug-profiles"
     return None
 
 
@@ -6562,6 +6731,8 @@ def _parse(path):
     text = path.read_text(errors="replace")
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
+        return cme
     if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
         return found
     if "Address" in text and "Source" in text and (found := _ncu_source_csv(text, path)):
@@ -6583,6 +6754,8 @@ def _parse(path):
             return _chrome_trace(d["traceEvents"], path)
         if isinstance(d, dict) and _is_mlx_wave(d):
             return _mlx_waves([d], 0, path)
+        if isinstance(d, dict) and "counter-value" in d and isinstance(d.get("event"), str):
+            return _perf_stat(_perf_json_rows([d]), path)
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
@@ -6609,6 +6782,7 @@ def _parse(path):
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,
                       "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
+                      "gpudebug-profiles": _gpudebug_profiles,
                       "odr-elfmap": _odr_elfmap, "spill-cliff": _spill_cliff,
                       "cp-kv": _cp_kv, "bw": _bw_profile,
                       "exl3-kslab-bench": _exl3_kslab_bench,

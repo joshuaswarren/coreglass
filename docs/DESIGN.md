@@ -509,6 +509,25 @@ it by `tests/test_xray_counters.py`, which also pins the counters each producer 
 dropping — the SASS census and the occupancy cliff (cuda-xray), the loop/CFG shape and per-iteration byte
 volumes (metal-xray), the latency ladder and the `static_score` provenance of a source scan (cpu-xray).
 
+### Dispatch counters in `coreglass xray`
+
+Honeykrisp `HK_FRAME_ANATOMY` on M5 Max (G17C) marks a whole stream with `matrix=1`.
+`nax_stream_dispatches` counts all dispatches on those streams, including non-matrix work.
+`nax_stream_time_ns` sums the streams with two valid GPU stamps. Neither measures NAX utilization.
+For that, use Metal `gpudebug` counters. A `profiles` object maps run names to separate debugger exports.
+Each run keeps its own Neural Accelerator utilization, limiter and difference in percentage points.
+
+For instrumented `vulkan-trace/1` GPU spans, place measurements in `spans[].counters`.
+X-Ray sums `dispatch_stall_cycles`, `nax_active_cycles` and `nax_stall_cycles` per dispatch name.
+Supply per-dispatch deltas, not cumulative readings. `subgroup_occupancy_pct` is a percentage from 0 to 100.
+The report gives its arithmetic mean over dispatches that reported it. Missing counters stay absent.
+A gap between timestamps does not measure a stall. In each Honeykrisp compute kernel, `occupancy.subgroups_per_core`
+models resident SIMD32 groups against the 32-group limit per core. This limit comes from compiler statistics.
+
+On ARM64, `perf stat` text, CSV and JSON accept named SME events and Arm C1-SME2 `CME_*` events.
+X-Ray keeps `CME_CYCLES` separate from CPU cycles. The DP0, DP1 and LD dispatch stall counts can overlap.
+C1 membench CSV reports median cycles and L1D refills per load for each mode and footprint at full PMU coverage.
+
 ## Trace versus physical bounds (`coreglass physical-bounds`)
 
 `coreglass physical-bounds PROFILE.json --emit report.json` checks a normalized `coreglass/physical-bounds/v1`

@@ -196,6 +196,14 @@ class AgxOccupancyAndVulkanStats(unittest.TestCase):
 
 
 class TraceVsPhysicalBoundReport(unittest.TestCase):
+    def test_dispatch_stall_cycles_do_not_rank_as_gpu_milliseconds(self):
+        trace = {"schema": "vulkan-trace/1", "device": "Apple M5 Max (G17C)", "spans": [
+            {"name": "qmm", "track": "gpu", "ts_ns": 0, "dur_ns": 250_000,
+             "counters": {"dispatch_stall_cycles": 700, "subgroup_occupancy_pct": 50}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            report = hb.analyze([_write(tmp, "trace.json", json.dumps(trace))])
+        self.assertEqual([(k["kernel"], k["gpu_ms"]) for k in report["top_kernels"]], [("qmm", 0.25)])
+
     def test_m5_max_auto_detection_and_bottleneck_classification(self):
         with tempfile.TemporaryDirectory() as tmp:
             prof = _write(tmp, "m5.ndjson", _gpu_profile_ndjson(
