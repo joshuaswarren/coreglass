@@ -264,6 +264,26 @@ class Cli(unittest.TestCase):
                 # a looser gate still passes
                 main(["tco-diff", b, c, "--fail-on-regression", "40"])
 
+    def test_gate_checks_unrounded_regression(self):
+        import io
+        from contextlib import redirect_stdout
+
+        for rate, threshold, fails in ((94.99996, "5", True), (95, "5", False),
+                                       (95.00004, "5", False), (93, "7", False), (99.99996, "0", True)):
+            with self.subTest(rate=rate, threshold=threshold), tempfile.TemporaryDirectory() as tmp:
+                b = write(tmp, "b.json", receipt([{"device": "GB10", "decode_tok_s": 100}]))
+                c = write(tmp, "c.json", receipt([{"device": "GB10", "decode_tok_s": rate}]))
+                out = io.StringIO()
+                args = ["tco-diff", b, c, "--json", "--fail-on-regression", threshold]
+                with redirect_stdout(out):
+                    if fails:
+                        with self.assertRaises(SystemExit) as caught:
+                            main(args)
+                        self.assertEqual(caught.exception.code, 3)
+                    else:
+                        main(args)
+                self.assertAlmostEqual(json.loads(out.getvalue())["worst_regression_pct"], rate - 100, places=9)
+
     def test_bad_receipt_is_parser_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             bad = write(tmp, "b.json", {"x": 1})
