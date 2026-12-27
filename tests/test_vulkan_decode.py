@@ -133,6 +133,40 @@ class VulkanDecodeTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 2)
                 self.assertIn(expected, stderr.getvalue())
 
+    def test_nonfinite_derived_rates_name_the_field(self):
+        self.runs = self.runs[:2]
+        self.runs[0].pop("trace")
+        self.runs[0].pop("bandwidth")
+        for run in self.runs:
+            run["decode_seconds"] = 5e-324
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+            self.run_cli("--json")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("decode_tok_s must be finite", stderr.getvalue())
+
+    def test_overflowing_derived_rate_names_the_field(self):
+        self.runs = self.runs[:2]
+        self.runs[0].pop("trace")
+        self.runs[0].pop("bandwidth")
+        self.runs[0]["decode_tokens"] = 10**1000
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+            self.run_cli("--json")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("decode_tok_s must be finite", stderr.getvalue())
+
+    def test_nonfinite_speedup_names_the_field(self):
+        self.runs = [
+            {"engine": "baseline", "decode_tokens": 1, "decode_seconds": 1e305},
+            {"engine": "candidate", "decode_tokens": 1, "decode_seconds": 1e-308},
+        ]
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+            self.run_cli("--json")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("speedup_vs_baseline must be finite", stderr.getvalue())
+
     def test_out_uses_a_new_file_and_mode_rejects_receipt_paths(self):
         self.runs[0].pop("trace")
         output = self.root / "report.json"
