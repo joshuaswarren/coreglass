@@ -59,11 +59,24 @@ class KernelResources(unittest.TestCase):
         self.assertEqual(tile["occupancy"]["pct"], 25)
         self.assertEqual(tile["shared_memory"]["bytes"], 32768)
         self.assertEqual(tile["warnings"], ["register-spill"])
+        self.assertNotIn("spilled_total", tile)
+        self.assertIn("at least 2 spilled regs", vulkan_stats.audit_text(audit))
+        self.assertNotIn("spilled_registers", report["kernels"][0]["counters"])
+        self.assertNotIn("spill and fill ops, all shaders", [c["label"] for c in report["compile"]])
         self.assertNotIn("warnings", other)
         self.assertNotIn("shared_memory", other)
         self.assertIn("4 subgroups/SIMD", vulkan_stats.audit_text(audit))
         self.assertIn("Spilled=?", vulkan_stats.audit_text(audit))
         self.assertNotIn("0 spilled VGPRs", xray.markdown(report))
+
+    def test_spill_share_only_counts_complete_pairs(self):
+        text = ("part:\n*** SHADER STATS ***\nVGPRs: 44\nSpilled VGPRs: 3\n********************\n"
+                "full:\n*** SHADER STATS ***\nVGPRs: 16\nSpilled SGPRs: 0\nSpilled VGPRs: 0\n********************\n")
+        report = self.report(text)
+        share, = [h for h in report["headroom"] if h["label"] == "spill-free shader share"]
+        self.assertEqual(share["value"], 100)
+        self.assertIn("3 spilled VGPRs / ? spilled SGPRs", xray.markdown(report))
+        self.assertNotIn("spill and fill ops, all shaders", [c["label"] for c in report["compile"]])
 
     def test_metal4_air_reports_modeled_occupancy_and_static_memory(self):
         report = xray.ingest([AIR])

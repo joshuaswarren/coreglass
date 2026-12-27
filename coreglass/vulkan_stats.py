@@ -207,7 +207,8 @@ def _parse_agx_line(line):
         fields.setdefault(key, int(num.replace(",", "")))
     if not (fields.keys() & _AGX_MARKERS):
         return None
-    if (spill := kernel_counters.shader_spill("agx", fields)) is not None:
+    spill, _ = kernel_counters.shader_spill("agx", fields)
+    if spill is not None:
         fields["spilled"] = spill
     row = {"stage": stage, "isa": "agx", "fields": fields}
     row.update(fields)
@@ -229,7 +230,8 @@ def _parse_xe_line(line):
         fields["grf"] = fields.pop("grf_registers")
     if "scratch_memory_size" in fields:
         fields["scratch"] = fields.pop("scratch_memory_size")
-    if (spill := kernel_counters.shader_spill("intel", fields)) is not None:
+    spill, _ = kernel_counters.shader_spill("intel", fields)
+    if spill is not None:
         fields["spilled"] = spill
     if not fields:
         return None
@@ -366,8 +368,10 @@ def parse_shaderstats(text):
     if pstats := pipeline_stats.parse(text):
         for r in pstats["rows"]:
             f = dict(r["fields"])
-            if r["isa"] != "amd" and (spill := kernel_counters.shader_spill(r["isa"], f)) is not None:
-                f["spilled"] = spill
+            if r["isa"] != "amd":
+                spill, _ = kernel_counters.shader_spill(r["isa"], f)
+                if spill is not None:
+                    f["spilled"] = spill
             row = {"stage": r["stage"], "isa": r["isa"], "fields": f}
             row.update(f)
             shaders.append(row)
@@ -459,12 +463,12 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
         for s in parse_shaderstats(text):
             s["source"] = name
             isa = s.get("isa", "amd")
-            spilled = s.get("spilled")
-            if spilled is None and isa == "amd":
-                spilled = kernel_counters.shader_spill(isa, s)
-            s.update(shader_resources(isa, s, spilled))
-            if spilled is not None:
-                s["spilled_total"] = spilled
+            observed, total = kernel_counters.shader_spill(isa, s)
+            s.update(shader_resources(isa, s, observed))
+            if total is not None:
+                s["spilled_total"] = total
+            elif observed:
+                s["spilled_min"] = observed
             shaders.append(s)
         v = parse_validation(text)
         for sev, n in v["counts"].items():
@@ -482,11 +486,11 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
             if pct < 50.0:
                 occupancy["low"] += 1
     for s in shaders:
-        spilled = s.get("spilled_total")
+        spilled = s.get("spilled_total", s.get("spilled_min"))
         scratch = s.get("scratch") or 0
         if spilled:
             findings.append({"kind": "shader-spill", "stage": s["stage"],
-                             "spilled": spilled, "source": s["source"]})
+                             "spilled": spilled, "partial": "spilled_min" in s, "source": s["source"]})
         if scratch:
             findings.append({"kind": "shader-scratch", "stage": s["stage"],
                              "scratch": scratch, "source": s["source"]})
@@ -557,7 +561,8 @@ def audit_text(report):
         for f in report["findings"][:15]:
             kind = f["kind"]
             if kind == "shader-spill":
-                lines.append(f"    {f['stage']}: {f['spilled']} spilled regs")
+                prefix = "at least " if f.get("partial") else ""
+                lines.append(f"    {f['stage']}: {prefix}{f['spilled']} spilled regs")
             elif kind == "shader-scratch":
                 lines.append(f"    {f['stage']}: scratch {f['scratch']} B")
             elif kind == "agx3-loop-cf-drain":

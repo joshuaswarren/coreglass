@@ -94,12 +94,15 @@ def kernel(name, src, ident=None, *, resources=None, **counters):
 
 
 def shader_spill(isa, fields):
-    """A partial pair can prove a spill, but cannot establish zero spills."""
+    """Return (observed count, exact total). One positive counter proves a spill, not the total."""
+    if isa == "amd" and "spilled" in fields:
+        return fields["spilled"], fields["spilled"]
     keys = ("spilled_vgprs", "spilled_sgprs") if isa == "amd" else ("spills", "fills")
     first, second = (fields.get(k) for k in keys)
     if first is None or second is None:
-        return first or second or None
-    return first + second
+        return first or second or None, None
+    count = first + second
+    return count, count
 
 
 def shader(row, src):
@@ -109,12 +112,13 @@ def shader(row, src):
                 "code_bytes": f.get("code_size"), "cycles": f.get("cycles"), "latency": f.get("latency"),
                 "inverse_throughput": f.get("inv_throughput"),
                 "shared_bytes": f.get("lds", f.get("workgroup_memory_size"))}
+    _, spill_total = shader_spill(isa, f)
     if isa == "amd":
         counters.update(registers=f.get("vgprs"), scalar_registers=f.get("sgprs"), max_waves=f.get("max_waves"),
-                        spilled_registers=shader_spill(isa, f))
+                        spilled_registers=spill_total)
     else:
         counters.update(registers=f.get("grf") if isa == "intel" else f.get("gprs", f.get("registers")),
-                        spill_ops=shader_spill(isa, f))
+                        spill_ops=spill_total)
     if isa == "agx":
         counters["max_threads"] = f.get("threads")
         for src_key, dst_key in (("carriers", "wait_carriers"), ("cf_drains", "cf_drains"),

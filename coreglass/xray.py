@@ -3962,8 +3962,8 @@ def _shader_view(r):
         note = f"{f.get('spills', '?')} spills / {f.get('fills', '?')} fills"
         regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
         regs_note = f"{regs} {unit}" if regs else None
-    spill = kernel_counters.shader_spill(isa, f)
-    return {"spill": spill or 0, "spill_unit": spill_unit, "spill_known": spill is not None,
+    spill, total = kernel_counters.shader_spill(isa, f)
+    return {"spill": spill or 0, "spill_unit": spill_unit, "spill_known": total is not None,
             "spill_note": note if spill else None, "regs": regs, "regs_unit": unit, "regs_note": regs_note}
 
 
@@ -4021,7 +4021,6 @@ def _shaderdb(path, rows):
     isas = sorted({r["isa"] for r in dedup.values()})
     out = {"tool": "shaderdb", "kind": "agx/xe-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {"shaders": unique, "shown": len(rows), "isas": isas}, "kernels": kernels}
-    spill_total = sum(r["view"]["spill"] for r in dedup.values())
     top_regs = max(dedup.values(), key=lambda r: r["view"]["regs"], default=None)
     gpr_max = top_regs["view"]["regs"] if top_regs else 0
     named = Counter(r["stage"] for r in dedup.values())
@@ -4042,8 +4041,12 @@ def _shaderdb(path, rows):
             note_bits.append(f"blake3 {r['source_blake3'].strip('{} ').split(',')[0]}")
         if r["count"] > 1:
             note_bits.append(f"x{r['count']} compiles")
-        value, unit = ((v["spill"], v["spill_unit"]) if v["spill"] else (v["regs"], v["regs_unit"]) if v["regs"]
-                       else (instrs or 0, "instrs"))
+        if v["spill"] and v["spill_known"]:
+            value, unit = v["spill"], v["spill_unit"]
+        elif v["regs"]:
+            value, unit = v["regs"], v["regs_unit"]
+        else:
+            value, unit = instrs or 0, "instrs"
         out["attribution"].append(_att("gpu", label, value, unit, src, share=None, note="; ".join(note_bits) or None))
         if named[r["stage"]] == 1:  # the label has the instruction count, which changes with the build; a diff pairs by this
             out["attribution"][-1]["pair_as"] = f"{r['stage']} shader"
@@ -4070,7 +4073,9 @@ def _shaderdb(path, rows):
         out["meta"]["max_gprs"] = gpr_max
         if has_scratch:
             out["meta"]["max_scratch_bytes"] = scratch_max
-        if known:
+        spill_total = None
+        if len(known) == unique and ("amd" not in isas or isas == ["amd"]):
+            spill_total = sum(r["view"]["spill"] for r in known)
             out["meta"]["total_spill_ops"] = spill_total
         if len(known) < unique:
             out["evidence"] = {"unknowns": [{"what": "spill counters the driver did not report",
@@ -4082,7 +4087,7 @@ def _shaderdb(path, rows):
         spill_unit = "spilled regs" if isas == ["amd"] else "ops"
         out["compile"] = [_comp("shader", label, value, unit, src) for label, value, unit, reported in (
             ("unique shaders", unique, "shaders", True), ("spill-free shaders", spill_free, "shaders", known),
-            ("spill and fill ops, all shaders", spill_total, spill_unit, known),
+            ("spill and fill ops, all shaders", spill_total, spill_unit, spill_total is not None),
             ("largest register count", gpr_max, top_regs["view"]["regs_unit"], True),
             ("largest scratch", scratch_max, "B", has_scratch)) if reported]
         shared = (r for r in dedup.values() if "shared_memory" in r["resources"])
@@ -4114,7 +4119,7 @@ def _shaderdb(path, rows):
             out["headroom"].append(_head(
                 "spill-free shader share", 100.0 * spill_free / len(known),
                 100.0, "%", src, prov="modeled",
-                note="share of unique captured shaders with zero spill/fill ops"))
+                note=f"{spill_free} of {len(known)} shaders with complete spill counters have zero spills"))
         if alu_total and instr_total:
             out["headroom"].append(_head(
                 "ALU instruction share", 100.0 * alu_total / instr_total,
