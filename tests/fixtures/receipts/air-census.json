@@ -1,0 +1,48 @@
+{
+ "schema": "coreglass/metal-nax/v1",
+ "metallib": {
+  "version": "1.2",
+  "registry_id": "0x1234",
+  "file_size_bytes": 0,
+  "tag_list_offset": 88
+ },
+ "air_targets": [],
+ "modules": {
+  "wrapped_bitcode": 2,
+  "nax_ops_present": 2,
+  "cooperative_execution": 0
+ },
+ "nax_op_histogram": {
+  "matmul2d_run": 2
+ },
+ "matmul2d_runs": {
+  "f16 x fp8e5m2 -> f32": {
+   "modules": 1,
+   "cooperative": 0,
+   "direct": 1
+  },
+  "fp8e4m3 x fp8e4m3 -> f16": {
+   "modules": 1,
+   "cooperative": 0,
+   "direct": 1
+  },
+  "i8 x i8 -> i32": {
+   "modules": 1,
+   "cooperative": 1,
+   "direct": 0
+  }
+ },
+ "int8_int32_modules": 1,
+ "fp8_fp8_modules": 1,
+ "fp8_mixed_modules": 1,
+ "matmul2d_shapes": [],
+ "notes": [],
+ "kernel_family_mentions": {},
+ "simdgroup_matrix_signatures": {},
+ "prov": {
+  "counts": "measured",
+  "op_class_map": "modeled",
+  "note": "shipping metallibs carry AIR bitcode, not compiled G17G machine code; opcode class is the AIR-level NAX op that lowers onto the matrix unit"
+ },
+ "ok": true
+}

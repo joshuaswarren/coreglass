@@ -1,9 +1,10 @@
+import json
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
-from coreglass import metal_nax
+from coreglass import metal_nax, xray
 
 
 def _tag_list(names):
@@ -142,6 +143,7 @@ class Matmul2dTypesTest(unittest.TestCase):
         self.assertEqual(r["matmul2d_runs"]["fp8e4m3 x fp8e4m3 -> f16"],
                          {"modules": 1, "cooperative": 0, "direct": 1})
         self.assertEqual(r["fp8_fp8_modules"], 1)
+        self.assertEqual(r["fp8_mixed_modules"], 0)
         text = metal_nax.describe(r)
         self.assertNotIn("no NAX", text)
         self.assertIn("FP8 x FP8", text)
@@ -175,6 +177,57 @@ class Matmul2dTypesTest(unittest.TestCase):
     def test_a_module_that_runs_twice_counts_once(self):
         r = self.scan(self.INT8 + self.INT8 + self.COOPERATIVE)
         self.assertEqual(r["matmul2d_runs"]["i8 x i8 -> i32"], {"modules": 1, "cooperative": 1, "direct": 1})
+
+    def test_fp8_input_counts_are_per_module_not_per_symbol(self):
+        run = b"__tensorops_impl_matmul2d_op_run_"
+        pair = run + b"dv_fp8e4m3_dv_fp8e4m3_dv_f16"
+        coop = run + b"cooperative_dv_fp8e5m2_tg_fp8e5m2_f32"
+        mixed = run + b"dv_f16_tg_fp8e5m2_tg_f32_v2"
+        r = self.scan(pair + pair + coop + mixed, coop, mixed + mixed, self.HALF)
+        self.assertEqual(r["nax_op_histogram"]["matmul2d_run"], 4)
+        self.assertEqual(r["fp8_fp8_modules"], 2)
+        self.assertEqual(r["fp8_mixed_modules"], 2)
+        self.assertIn("one FP8 input", metal_nax.describe(r))
+
+    def test_fp8_text_and_truncated_runs_do_not_imply_fp8_inputs(self):
+        r = self.scan(b"fp8e4m3__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_",
+                      b"dv_f16", self.INT8)
+        self.assertEqual(r["nax_op_histogram"]["matmul2d_run"], 1)
+        self.assertEqual(r["fp8_fp8_modules"], 0)
+        self.assertEqual(r["fp8_mixed_modules"], 0)
+        self.assertEqual(r["int8_int32_modules"], 1)
+
+    def parse_receipt(self, report):
+        with tempfile.TemporaryDirectory() as d:
+            receipt = Path(d) / "scan.json"
+            receipt.write_text(json.dumps(report))
+            return xray.parse(receipt)
+
+    def test_xray_reads_static_counts_not_dispatches(self):
+        r = self.scan(b"__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f16")
+        rec = self.parse_receipt(r)
+        self.assertEqual((rec["tool"], rec["kind"]), ("metal-nax", "air-census"))
+        self.assertEqual(rec["attribution"], [])
+        counts = {row["label"]: row["value"] for row in rec["compile"]}
+        self.assertEqual(counts["matmul2d two FP8 inputs"], 1)
+        self.assertEqual(counts["matmul2d one FP8 input"], 0)
+        self.assertTrue(all(row["unit"] == "modules" and row["prov"] == "measured" for row in rec["compile"]))
+
+    def test_xray_rejects_impossible_counts(self):
+        r = self.scan(self.HALF)
+        r.update(fp8_mixed_modules=True, fp8_fp8_modules=2)
+        rec = self.parse_receipt(r)
+        self.assertFalse(any("FP8" in row["label"] for row in rec["compile"]))
+        self.assertIn("unknowns", rec["evidence"])
+        r["modules"] = None
+        self.assertIsNone(self.parse_receipt(r))
+
+    def test_old_receipt_does_not_invent_fp8_counts(self):
+        r = self.scan(self.HALF)
+        r.pop("fp8_fp8_modules")
+        r.pop("fp8_mixed_modules")
+        self.assertNotIn("FP8 input", metal_nax.describe(r))
+        self.assertFalse(any("FP8" in row["label"] for row in self.parse_receipt(r)["compile"]))
 
     def test_small_batches_are_noted(self):
         r = self.scan(self.INT8, self.HALF)

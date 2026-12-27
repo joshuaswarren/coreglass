@@ -74,6 +74,30 @@ def _metal_group_note(occ):
     return (f"{occ['subgroups_per_workgroup']} subgroups/workgroup (SIMD{occ['wave_size']}, "
             f"{occ['lane_fill_pct']:g}% lane fill)")
 
+def _metal_nax(d, path):
+    """Counts overlap across signatures. Read the scanner's module totals, never sum runs."""
+    modules = d.get("modules")
+    total = modules.get("wrapped_bitcode") if isinstance(modules, dict) else None
+    if d.get("ok") is not True or type(total) is not int or not 0 <= total < 2**64:
+        return None
+    src = _src(path)
+    rows = [_comp("gpu", "Metal AIR", total, "modules", src)]
+    for data, key, label in (
+        (modules, "nax_ops_present", "NAX ops present"),
+        (d, "int8_int32_modules", "matmul2d INT8 x INT8 to INT32"),
+        (d, "fp8_fp8_modules", "matmul2d two FP8 inputs"),
+        (d, "fp8_mixed_modules", "matmul2d one FP8 input"),
+    ):
+        if key in data:
+            count = data[key]
+            if type(count) is not int or not 0 <= count <= total:
+                count = None  # parse() reports invalid observations under unknowns
+            rows.append(_comp("gpu", label, count, "modules", src))
+    return {"tool": "metal-nax", "kind": "air-census", "compile": rows, "meta": {},
+            "attribution": [], "headroom": [],
+            "flags": ["Static AIR module counts can overlap; they do not measure GPU execution."]}
+
+
 def _metal_analyze(d, path):
     src = _src(path)
     est = d.get("cost_estimate") or {}
