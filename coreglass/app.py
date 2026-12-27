@@ -273,6 +273,19 @@ class App:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
         if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile", "kernels", "timeline", "flags")):
             raise SystemExit(f"not a parseable xray receipt: {src}")
+        if rep.get("litertlm") and xray.litertlm.is_bundle(p):
+            # Keep only the portable header receipt, not a copy of the model.
+            snapshot = dict(rep["litertlm"][0])
+            snapshot.pop("src")
+            payload = json.dumps(snapshot, indent=1).encode()
+            name = p.name + ".json"
+            dest, n = DATA / "xray" / name, 1
+            while dest.exists() and dest.read_bytes() != payload:
+                n += 1
+                dest = DATA / "xray" / f"{p.name}-{n}.json"
+            if not dest.exists():
+                dest.write_bytes(payload)
+            return {**self.xray_receipts(), "name": dest.name}
         dest, n = DATA / "xray" / p.name, 1
         # The receipts of two runs often have one name. The first one stays, or there is no before to compare with.
         while dest.exists() and p.resolve() != dest.resolve() and p.read_bytes() != dest.read_bytes():

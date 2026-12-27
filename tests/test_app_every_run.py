@@ -36,6 +36,7 @@ import test_hawkeye as thk
 import test_kernel_attest as tka
 import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
+import test_litertlm as tlm
 import test_metal_nax as tmn
 import test_mtp_audit_remote as tmr
 import test_optimizer_facts as tof
@@ -145,6 +146,7 @@ def files(folder):
     for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
+    tlm.write_bundle(folder / "synthetic.litertlm")
     for name, rate in (("run", 10.0), ("again", 12.0)):
         rows, manifest = capture(rate)
         (folder / f"{name}.jsonl").write_text(rows)
@@ -292,6 +294,7 @@ RUNS = (
                        "--green-contains": "1 passed", "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
+    ("xray", {"paths": ["synthetic.litertlm"], "--drafter-tok-s": ["20", "27"], "--ane-resident-bytes": "4096", "--json": True}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
     ("xray", {"paths": ["roofline.json", "nothing.txt"], "--bundle": "bundle.json", **COST, "--json": True}, 0),
     ("xray", {"--diff": ["before.json", "after.json"], "--compare": True, "--ci-gate": "5", "--top": "2", "--out": "diff.md"}, 3),

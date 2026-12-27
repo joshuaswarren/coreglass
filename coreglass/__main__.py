@@ -109,6 +109,10 @@ def _nothing_read(command, skipped):
 
 
 def _xray_cmd(args, parser):
+    metrics = {"drafter_tok_s": args.drafter_tok_s, "ane_resident_bytes": args.ane_resident_bytes}
+    metrics = {key: value for key, value in metrics.items() if value is not None}
+    if metrics and (len(args.paths) != 1 or args.diff or args.validate):
+        parser.error("--drafter-tok-s and --ane-resident-bytes require one .litertlm file")
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
@@ -300,7 +304,8 @@ def _xray_cmd(args, parser):
             if getattr(args, flag, None):
                 parser.error(f"--validate cannot be combined with --{flag}")
         try:
-            doc = json.loads(Path(args.validate).read_text())
+            path = Path(args.validate)
+            doc = None if xray.litertlm.is_bundle(path) else json.loads(path.read_text())
         except (OSError, ValueError) as exc:
             parser.error(f"--validate: {exc}")
         from coreglass import xray_schema
@@ -382,7 +387,7 @@ def _xray_cmd(args, parser):
     else:
         try:
             report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
-                                 refs=args.tco_ref, tco_kw=tco_kw)
+                                 refs=args.tco_ref, tco_kw=tco_kw, litertlm_metrics=metrics)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -1611,7 +1616,11 @@ def build_parser():
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported")
+    x.add_argument("--drafter-tok-s", type=float, nargs=2, metavar=("OFF", "ON"),
+                   help="one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF")
+    x.add_argument("--ane-resident-bytes", type=int, metavar="N",
+                   help="one .litertlm: measured ANE residency in bytes, separate from the Core AI payload estimate")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")
     x.add_argument("--summary", action="store_true",

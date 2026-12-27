@@ -1,0 +1,18 @@
+{
+  "schema": "coreglass/litertlm/v1",
+  "version": "1.9.0",
+  "system_metadata": {"name": "Synthetic Core AI", "context_length": 8192},
+  "header_bytes": 1024,
+  "file_bytes": 147456,
+  "sections": [
+    {"data_type": "LlmMetadataProto", "begin_offset": 16384, "end_offset": 16484},
+    {"data_type": "TFLiteModel", "begin_offset": 32768, "end_offset": 65536, "items": {"model_type": "tf_lite_prefill_decode"}},
+    {"data_type": "TFLiteWeights", "begin_offset": 65536, "end_offset": 73728, "items": {"model_type": "tf_lite_embedder"}},
+    {"data_type": "TFLiteModel", "begin_offset": 81920, "end_offset": 90112, "items": {"model_type": "tf_lite_mtp_drafter"}},
+    {"data_type": "TFLiteModel", "begin_offset": 98304, "end_offset": 99328, "items": {"model_type": "tf_lite_mtp_aux"}},
+    {"data_type": "TFLiteModel", "begin_offset": 114688, "end_offset": 130048, "items": {"model_type": "tf_lite_vision_encoder"}},
+    {"data_type": "TFLiteModel", "begin_offset": 131072, "end_offset": 147456, "items": {"model_type": "tf_lite_vision_adapter", "backend_constraint": "cpu"}}
+  ],
+  "ane_resident_bytes": 45056,
+  "drafter_tok_s": [20, 27]
+}
