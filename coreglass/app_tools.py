@@ -29,7 +29,7 @@ GROUPS = {
                               "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
-    "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
+    "Models and quantization": ("inspect-gguf", "inspect-quant", "quant-pareto", "requant-audit", "train-health", "sharpness", "attn-grad",
                                 "mtp-audit", "tensor-xray"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
                             "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model", "spec-tau",
