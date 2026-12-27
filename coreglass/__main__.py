@@ -12,7 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
+from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover, vk_decode_xray
 
 
 def build(args):
@@ -743,6 +743,96 @@ def _physical_bounds_report(path):
     return physical_bounds.analyze(doc)
 
 
+def _vk_decode_xray_cmd(args, parser):
+    if args.emit and (args.emit.is_dir() or not args.emit.parent.is_dir()):
+        parser.error(f"--emit: {args.emit} is not a file path that can be written")
+    try:
+        report = vk_decode_xray.inspect_inputs(
+            args.inputs,
+            baseline=args.baseline,
+            references=args.reference,
+            gpu=args.gpu,
+            bw_gbs=args.bw_gbs,
+            peak_tflops=args.peak_tflops,
+            tau_us=args.tau_us,
+            model_path=args.model,
+            context=args.context,
+            active_bytes_gb=args.active_bytes_gb,
+            tokens=args.tokens,
+        )
+        out = json.dumps(report, indent=1, allow_nan=False)
+    except (OSError, ValueError, OverflowError, RecursionError, airgap.AirGapBlocked) as exc:
+        parser.error(str(exc))
+    if args.emit:
+        args.emit.write_text(out + "\n", encoding="utf-8")
+    if args.json:
+        print(out)
+    elif args.markdown:
+        print(vk_decode_xray.render_markdown(report))
+    else:
+        print(vk_decode_xray.describe(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+def _vk_decode_xray_parser(sub):
+    vkd = sub.add_parser(
+        "vk-decode-xray",
+        help="automated omarchy-mlx vs SandRunes / TensorFold Vulkan decode bottleneck breakdown and "
+             "Trace-vs-Physical-Bound report; exit 1 on findings",
+    )
+    vkd.add_argument(
+        "inputs", nargs="*", metavar="INPUT",
+        help="a coreglass/vk-decode-xray-input/v1 manifest JSON, or one or more ENGINE=PATH / PATH "
+             "trace files (first is baseline, rest are references)",
+    )
+    vkd.add_argument(
+        "--baseline", metavar="ENGINE=PATH",
+        help="baseline decode trace or benchmark receipt (for example omarchy-mlx=profile.ndjson)",
+    )
+    vkd.add_argument(
+        "--reference", action="append", default=[], metavar="ENGINE=PATH",
+        help="reference decode trace or benchmark receipt to compare against (repeatable, for example "
+             "sandrunes=sandrune-prof.log or tensorfold=vulkan-tf.log)",
+    )
+    vkd.add_argument(
+        "--gpu", metavar="PROFILE",
+        help="hardware calibration profile name (m5-max, m2-max, m1-pro, m1-ultra, rx9070, ...) or JSON path",
+    )
+    vkd.add_argument(
+        "--bw-gbs", type=float, metavar="GB_S",
+        help="override hardware sustained DRAM bandwidth roof in GB/s",
+    )
+    vkd.add_argument(
+        "--peak-tflops", type=float, metavar="TFLOPS",
+        help="override hardware peak compute roof in TFLOP/s",
+    )
+    vkd.add_argument(
+        "--tau-us", type=float, metavar="US",
+        help="per-dispatch Vulkan launch/submission floor in microseconds for launch-tax bounding",
+    )
+    vkd.add_argument(
+        "--model", type=Path, metavar="MODEL",
+        help="GGUF file or safetensors model directory for zero-GPU per-token active byte and FLOP floors",
+    )
+    vkd.add_argument(
+        "--context", type=int, metavar="TOKENS",
+        help="decode context length for KV cache traffic when --model is set (default 8192)",
+    )
+    vkd.add_argument(
+        "--active-bytes-gb", type=float, metavar="GB",
+        help="explicit active bytes read per decoded token in GB when no --model header is supplied",
+    )
+    vkd.add_argument(
+        "--tokens", type=int, metavar="N",
+        help="generated decode token count for normalizing window-level traces to ms/token",
+    )
+    vkd.add_argument(
+        "--markdown", action="store_true",
+        help="print the shareable Markdown breakdown instead of compact terminal text",
+    )
+    vkd.add_argument("--json", action="store_true", help="print the JSON report")
+    vkd.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    vkd.set_defaults(fn=lambda a: _vk_decode_xray_cmd(a, vkd))
 def _vk_bottleneck_parser(sub):
     vb = sub.add_parser("vk-bottleneck", help="Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound "
                                               "automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor "
@@ -2072,6 +2162,7 @@ def build_parser():
     _kernel_roofline_parser(sub)
     _vk_bottleneck_parser(sub)
     _physical_bounds_parser(sub)
+    _vk_decode_xray_parser(sub)
     _mem_cliff_parser(sub)
     _rank_timeline_parser(sub)
     _looped_moe_parser(sub)

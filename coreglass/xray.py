@@ -212,6 +212,7 @@ from coreglass import (
     split_crossover,
     tco,
     token_ab,
+    vk_decode_xray,
     vulkan_stats,
 )
 
@@ -5888,6 +5889,54 @@ def _physical_bounds_report(d, path):
             "flags": r["findings"]}
 
 
+def _vk_decode_xray_report(d, path):
+    """`coreglass vk-decode-xray` input manifest or emitted report (`coreglass/vk-decode-xray/v1`)."""
+    src = _src(path)
+    if d.get("schema") == vk_decode_xray.SCHEMA:
+        r = vk_decode_xray.inspect_manifest(Path(path))
+    else:
+        r = d
+    hw = r.get("hardware") if isinstance(r.get("hardware"), dict) else {}
+    bw_roof = _positive(hw.get("bw_gbs"))
+    rows, headroom, flags = [], [], []
+    for arm in _dicts(r.get("arms")):
+        lbl = str(arm.get("label") or arm.get("engine") or "arm")
+        prov = arm.get("prov") if arm.get("prov") in ("measured", "replay", "demo") else "measured"
+        if (tps := _positive(arm.get("decode_tok_s"))) is not None:
+            rows.append(_att("gpu", f"{lbl} decode throughput", tps, "tok/s", src, prov=prov,
+                             note=f"{arm.get('engine', '')} ({arm.get('format', '')})"))
+        if (wall := _positive(arm.get("wall_ms_per_tok"))) is not None:
+            rows.append(_att("gpu", f"{lbl} wall time", wall, "ms/tok", src, prov=prov))
+        if (gpu := _positive(arm.get("gpu_active_ms_per_tok"))) is not None:
+            rows.append(_att("gpu", f"{lbl} GPU active time", gpu, "ms/tok", src, prov=prov))
+        if (host := _fnum(arm.get("host_overhead_ms_per_tok"))) is not None:
+            rows.append(_att("host", f"{lbl} host/sync overhead", host, "ms/tok", src, prov="modeled",
+                             note="wall minus GPU active per token"))
+        pb = arm.get("physical_bounds") if isinstance(arm.get("physical_bounds"), dict) else {}
+        if (eff_bw := _positive(pb.get("effective_bw_gbs"))) is not None:
+            headroom.append(_head(f"{lbl} DRAM bandwidth", eff_bw, bw_roof, "GB/s", src,
+                                  prov="modeled", note=pb.get("effective_bw_basis")))
+        if (ratio := _positive(pb.get("trace_over_physical_floor"))) is not None:
+            rows.append(_att("gpu", f"{lbl} trace / physical floor", ratio, "x", src, prov="modeled",
+                             note=f"limit={pb.get('dominant_physical_limit') or 'n/a'}"))
+    for cmp in _dicts(r.get("comparisons")):
+        pair = f"{cmp.get('baseline')} vs {cmp.get('reference')}"
+        if (delta := _fnum(cmp.get("wall_delta_ms_per_tok"))) is not None:
+            rows.append(_att("gpu", f"{pair} wall delta", delta, "ms/tok", src, prov="modeled",
+                             note=f"primary driver: {cmp.get('primary_gap_driver') or 'undetermined'}"))
+    for f in _dicts(r.get("findings")):
+        flags.append(f"[{str(f.get('severity') or 'warn').upper()}] {f.get('engine')}: {f.get('code')} — {f.get('detail')}")
+    ev = r.get("evidence") if isinstance(r.get("evidence"), dict) else {}
+    evidence = {k: list(ev[k]) for k in ("observations", "inferences", "unknowns", "limitations")
+                if isinstance(ev.get(k), list) and ev[k]}
+    out = {"tool": "coreglass", "kind": "vk-decode-xray", "attribution": rows,
+           "headroom": headroom, "flags": flags,
+           "meta": {"hardware": hw.get("name"), "arms": len(_dicts(r.get("arms")))}}
+    if evidence:
+        out["evidence"] = evidence
+    return out
+
+
 def _mem_cliff_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = mem_cliff.analyze({**d, "schema": mem_cliff.SCHEMA})
@@ -6393,6 +6442,8 @@ def _detect_json(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
+    if schema in (vk_decode_xray.SCHEMA, vk_decode_xray.REPORT_SCHEMA):
+        return "vk-decode-xray"
     if schema == "coreglass/vk-bottleneck/v1":
         return "vk-bottleneck"
     if schema in (mem_cliff.SCHEMA, mem_cliff.REPORT_SCHEMA):
@@ -6555,6 +6606,7 @@ def _parse(path):
                       "looped-moe": _looped_moe,
                       "optimizer-facts": _optimizer_facts,
                       "physical-bounds": _physical_bounds_report,
+                      "vk-decode-xray": _vk_decode_xray_report,
                       "vk-bottleneck": _vk_bottleneck_report,
                       "mem-cliff": _mem_cliff_report,
                       "rank-timeline": _rank_timeline_report,

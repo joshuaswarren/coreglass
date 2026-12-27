@@ -1717,6 +1717,26 @@ allreduce.1 (4 ranks): window 2755 us = stagger 2405 + wire floor 100 + unattrib
 The dominant piece names the status — `stagger-dominated`, `wire-dominated`, `unattributed`, or `below-bound` (the
 traced window beats the byte floor) — and the last arrival names the straggler. `--svg` draws one row per rank with
 each collective's arrival spread banded across all rows. Exit `1` on findings, `2` on input that cannot be read.
+
+## Why does omarchy-mlx trail or lead SandRunes / TensorFold on Vulkan decode?
+
+`coreglass vk-decode-xray` runs a zero-compile cross-engine Vulkan decode bottleneck breakdown and
+Trace-vs-Physical-Bound audit across `omarchy-mlx` (`MLX_OMARCHY_GPU_PROFILE` NDJSON, `analysis-*.json`,
+`decode_steady.py`), `SandRunes` (`SANDRUNE_PROF=1` / `GGML_VK_PERF_LOGGER=1`, `GGML_VK_PIPELINE_STATS`,
+`sandrune bench` / `llama-bench`), and `TensorFold` (`engines/vulkan_tf` GPU-timestamped microbenches,
+decode summaries, usage JSON, and `vulkan-trace/1`).
+
+```sh
+coreglass vk-decode-xray --baseline omarchy-mlx=mlx-profile.ndjson --reference sandrunes=sandrune-prof.log --reference tensorfold=vulkan-tf.log --gpu m5-max --model model.gguf --context 4096 --markdown --emit report.json
+coreglass xray report.json
+```
+
+It normalizes kernels across all three engines into nine canonical decode stages, separates GPU-active time from
+host/queue/sync bubbles, checks each arm against hardware DRAM/compute/launch physical floors (flagging
+`below-physical-bound`, `timing-integrity-gap`, `shader-spill`, `host-bubble-dominated`, `launch-tax-dominated`,
+`sub-roof-dram-bandwidth`, `non-gemv-tax`, and `workload-mismatch`), and ranks actionable tuning levers. Exit `1`
+on findings, `2` on invalid inputs.
+
 ## Why did the optimizer refuse a transformation?
 
 Capture the decision at the compiler pass, then inspect or compare the captures offline:

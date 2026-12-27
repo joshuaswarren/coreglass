@@ -710,6 +710,27 @@ speculative-decode report stratified by realized acceptance tau: which acceptanc
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `vk-decode-xray`
+
+automated omarchy-mlx vs SandRunes / TensorFold Vulkan decode bottleneck breakdown and Trace-vs-Physical-Bound report; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``inputs` (argument)` | text | `-` | a coreglass/vk-decode-xray-input/v1 manifest JSON, or one or more ENGINE=PATH / PATH trace files (first is baseline, rest are references) |
+| `--baseline` | file | `-` | baseline decode trace or benchmark receipt (for example omarchy-mlx=profile.ndjson) |
+| `--reference` | file | `-` | reference decode trace or benchmark receipt to compare against (repeatable, for example sandrunes=sandrune-prof.log or tensorfold=vulkan-tf.log) |
+| `--gpu` | file | `-` | hardware calibration profile name (m5-max, m2-max, m1-pro, m1-ultra, rx9070, ...) or JSON path |
+| `--bw-gbs` | number | `-` | override hardware sustained DRAM bandwidth roof in GB/s |
+| `--peak-tflops` | number | `-` | override hardware peak compute roof in TFLOP/s |
+| `--tau-us` | number | `-` | per-dispatch Vulkan launch/submission floor in microseconds for launch-tax bounding |
+| `--model` | file | `-` | GGUF file or safetensors model directory for zero-GPU per-token active byte and FLOP floors |
+| `--context` | number | `-` | decode context length for KV cache traffic when --model is set (default 8192) |
+| `--active-bytes-gb` | number | `-` | explicit active bytes read per decoded token in GB when no --model header is supplied |
+| `--tokens` | number | `-` | generated decode token count for normalizing window-level traces to ms/token |
+| `--markdown` | flag | - | print the shareable Markdown breakdown instead of compact terminal text |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ## Kernels
 
 ### `verify-ptx`

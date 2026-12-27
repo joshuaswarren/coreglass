@@ -1,0 +1,82 @@
+{
+  "schema": "coreglass/vk-decode-xray-input/v1",
+  "hardware": {
+    "gpu": "m1-pro",
+    "tau_us": 12.0
+  },
+  "workload": {
+    "model": "Bonsai-27B-Q1_0",
+    "quantization": "Q1_0",
+    "context": 512,
+    "tokens": 64,
+    "active_bytes_gb": 3.79
+  },
+  "arms": [
+    {
+      "engine": "omarchy-mlx",
+      "label": "omarchy-mlx",
+      "role": "baseline",
+      "device": "Apple M1 Pro (G13S C0)",
+      "prov": "replay",
+      "metrics": {
+        "decode_tok_s": 31.5,
+        "wall_ms_per_tok": 31.75,
+        "gpu_active_ms_per_tok": 24.45,
+        "dispatches_per_tok": 240,
+        "submissions_per_tok": 4,
+        "stages_ms_per_tok": {
+          "weight_gemv": 16.5,
+          "attention_sdpa": 3.2,
+          "norm_activation": 2.4,
+          "kv_cache_rope": 1.15,
+          "copy_layout": 0.8,
+          "sampling_head": 0.4
+        }
+      }
+    },
+    {
+      "engine": "sandrunes",
+      "label": "SandRunes",
+      "role": "reference",
+      "device": "Apple M1 Pro (G13S C0)",
+      "prov": "replay",
+      "metrics": {
+        "decode_tok_s": 34.2,
+        "wall_ms_per_tok": 29.24,
+        "gpu_active_ms_per_tok": 24.85,
+        "dispatches_per_tok": 192,
+        "submissions_per_tok": 2,
+        "stages_ms_per_tok": {
+          "weight_gemv": 16.9,
+          "attention_sdpa": 3.0,
+          "norm_activation": 2.55,
+          "kv_cache_rope": 1.1,
+          "copy_layout": 0.9,
+          "sampling_head": 0.4
+        }
+      }
+    },
+    {
+      "engine": "tensorfold",
+      "label": "TensorFold",
+      "role": "reference",
+      "device": "Apple M1 Pro (G13S C0)",
+      "prov": "replay",
+      "metrics": {
+        "decode_tok_s": 33.4,
+        "wall_ms_per_tok": 29.94,
+        "gpu_active_ms_per_tok": 24.6,
+        "dispatches_per_tok": 208,
+        "submissions_per_tok": 2,
+        "stages_ms_per_tok": {
+          "weight_gemv": 16.7,
+          "attention_sdpa": 3.1,
+          "norm_activation": 2.4,
+          "kv_cache_rope": 1.1,
+          "copy_layout": 0.9,
+          "sampling_head": 0.4
+        }
+      }
+    }
+  ]
+}
