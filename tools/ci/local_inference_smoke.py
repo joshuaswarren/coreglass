@@ -9,13 +9,13 @@ import tempfile
 from pathlib import Path
 
 
-def make_target():
+def make_target(home):
     """Build a one-layer model and tokenizer from scratch; no Hub or cached weights."""
     import mlx.core as mx
     from mlx_lm.models.llama import Model, ModelArgs
     from tokenizers import Tokenizer, models, pre_tokenizers
 
-    home = Path.home()
+    home = Path(home)
     model = home / "tiny-llama"
     model.mkdir()
     vocab = {word: i for i, word in enumerate("<unk> Apple Silicon Linux local on GPU models".split())}
@@ -87,7 +87,8 @@ socket.socket().connect_ex(('127.0.0.1', 1))
     print("Network guard control: 2 IP sockets, 1 blocked connection", flush=True)
 
     offline(home, "fixture", [
-        sys.executable, "-c", "from tools.ci.local_inference_smoke import make_target; make_target()",
+        sys.executable, "-c",
+        "import sys; from tools.ci.local_inference_smoke import make_target; make_target(sys.argv[1])", home,
     ])
     output = offline(home, "inference", [
         sys.executable, "-m", "coreglass", "eval", "--host", "smoke",
