@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ def make_target(home):
     from mlx_lm.models.llama import Model, ModelArgs
     from tokenizers import Tokenizer, models, pre_tokenizers
 
+    home = Path(home)
     model = home / "tiny-llama"
     model.mkdir()
     vocab = {word: i for i, word in enumerate("<unk> Apple Silicon Linux local on GPU models".split())}
@@ -44,39 +46,58 @@ def guarded(home, name, command):
     calls = "connect,sendto,sendmsg,sendmmsg"
     trace = home / f"{name}.trace"
     proc = subprocess.run([
-        "strace", "-f", "-qq", "-s", "0", "-e", "signal=none", "-o", str(trace),
-        "-e", f"trace={calls}", "-e", f"inject={calls}:error=ENETUNREACH", *command,
+        "strace", "-f", "--seccomp-bpf", "-q", "-s", "0", "-e", "signal=none", "-o", str(trace),
+        "-e", f"trace=socket,{calls}", "-e", f"inject={calls}:error=ENETUNREACH", *command,
     ], stdout=subprocess.PIPE, text=True, timeout=120)
-    # Local libc lookups can try a Unix-domain nscd socket. This in-process
-    # probe needs no IP sockets at all, not even loopback. Count split calls once.
-    attempts = [line for line in trace.read_text().splitlines()
-                if "sa_family=AF_UNIX" not in line and " resumed>" not in line]
+    log = trace.read_text()
+    if "+++ exited with 0 +++" not in log:
+        proc.check_returncode()
+        raise SystemExit(f"Missing {name} trace completion")
+    # Match syscall starts only, not resumed lines, exit records or Unix nscd lookups.
+    starts = ("socket(AF_INET", *(f"{call}(" for call in calls.split(",")))
+    attempts = [line for line in log.splitlines()
+                if "sa_family=AF_UNIX" not in line and any(start in line for start in starts)]
     return proc, attempts
 
 
+def offline(home, name, command):
+    proc, attempts = guarded(home, name, command)
+    print(f"{name}: outbound_network_count={len(attempts)}", flush=True)
+    if attempts:
+        raise SystemExit("Expected no outbound network activity:\n" + "\n".join(attempts))
+    proc.check_returncode()
+    return proc.stdout
+
+
 def smoke(home):
+    # Verify unshare independently of strace's injected network errors.
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise SystemExit("Network isolation required: expected only loopback (run under unshare --net)")
     os.environ.update(HOME=str(home), COREGLASS_AIR_GAPPED="1")
-    # A child ignores a refused connection and exits successfully. A missing
-    # tracer, broken filter or failure to follow children must not look clean.
-    canary = "import socket; socket.socket().connect_ex(('127.0.0.1', 1))"
+    # The child opens an unconnected IPv6 socket and ignores a failed IPv4 connect.
+    canary = """import socket
+socket.socket(socket.AF_INET6, socket.SOCK_DGRAM).close()
+socket.socket().connect_ex(('127.0.0.1', 1))
+"""
     proc, blocked = guarded(home, "control", ["sh", "-c", '"$@"; exit $?', "sh", sys.executable, "-c", canary])
     proc.check_returncode()
-    if len(blocked) != 1 or "(INJECTED)" not in blocked[0] or "AF_INET" not in blocked[0]:
-        raise SystemExit(f"Network guard did not catch the child connection: {blocked}")
-    print("Network guard control: blocked 1 child connection", flush=True)
+    expected = ("socket(AF_INET6,", "socket(AF_INET,", "(INJECTED)")
+    if len(blocked) != len(expected) or not all(marker in line for marker, line in zip(expected, blocked)):
+        raise SystemExit(f"Network guard missed a child socket or connection: {blocked}")
+    print("Network guard control: 2 IP sockets, 1 blocked connection", flush=True)
 
-    make_target(home)
-    proc, attempts = guarded(home, "inference", [
+    offline(home, "fixture", [
+        sys.executable, "-c",
+        "import sys; from tools.ci.local_inference_smoke import make_target; make_target(sys.argv[1])", home,
+    ])
+    output = offline(home, "inference", [
         sys.executable, "-m", "coreglass", "eval", "--host", "smoke",
         "--prompt-tokens", "18", "--gen-tokens", "4", "--json",
     ])
-    if attempts:
-        raise SystemExit(f"Expected 0 outbound connections; saw {len(attempts)} attempts:\n" + "\n".join(attempts))
-    proc.check_returncode()
-    run, = json.loads(proc.stdout)["host_runs"]
+    run, = json.loads(output)["host_runs"]
     if run["rc"] != 0 or run["tokens"] != 4 or run["result"]["gen_tokens"] != 4:
         raise SystemExit(f"Expected four generated tokens and timestamps: {run}")
-    print("Coreglass local MLX inference: 4 tokens, 0 outbound connections")
+    print("Coreglass local MLX inference: 4 tokens")
 
 
 if __name__ == "__main__":
