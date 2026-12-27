@@ -103,6 +103,7 @@ def files(folder):
         "stages.json": {"unit": "ms", "stages": [{"stage": "moe", "x1": [100.0, 101.0, 99.0], "xn": [140.0, 141.0, 139.0]}]},
         "kernel-roofline.json": json.loads((FIXTURES / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8")),
         "physical.json": json.loads((FIXTURES / "receipts" / "physical-bounds.json").read_text(encoding="utf-8")),
+        "vk-decode.json": json.loads((FIXTURES / "receipts" / "vk-decode-xray.json").read_text(encoding="utf-8")),
         "mem.json": json.loads((FIXTURES / "receipts" / "mem-trace.json").read_text(encoding="utf-8")),
         "ranks.json": json.loads((FIXTURES / "receipts" / "rank-trace.json").read_text(encoding="utf-8")),
         "loops.json": {"baseline": {"name": "dense-base", "execution": "asd", "prefill_s": 0.4,
@@ -142,8 +143,10 @@ def files(folder):
         "vulkan-decode.json": {"workload": "llama decode, one GPU, steady window", "runs": [
             {"engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
              "trace": {"file": "vulkan-decode.jsonl", "submit_blocks": [10, 15]},
-             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200}},
-            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2}]},
+             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200},
+             "prefill": {"tokens": 32768, "seconds": 16, "gpu_busy_seconds": 12}},
+            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2,
+             "prefill": {"tokens": 32768, "seconds": 8, "gpu_busy_seconds": 7}}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -269,6 +272,11 @@ RUNS = (
     ("vk-bottleneck", {"paths": ["hk-anatomy.log"], "--gpu": "m5-max", "--gpu-cores": "40",
                        "--model": "m.gguf", "--context": "1024", "--top": "5", **EMIT}, 1),
     ("physical-bounds", {"path": "physical.json", **EMIT}, 1),
+    ("vk-decode-xray", {"inputs": ["vk-decode.json"], "--gpu": "m1-pro", "--bw-gbs": "168.6",
+                        "--peak-tflops": "5.2", "--tau-us": "12", "--context": "512",
+                        "--active-bytes-gb": "3.79", "--tokens": "64", **EMIT}, 0),
+    ("vk-decode-xray", {"--baseline": "omarchy-mlx=decode-ab.log", "--reference": ["omarchy-mlx=decode-ab.log"],
+                        "--model": "m.gguf", "--markdown": True}, 0),
     ("mem-cliff", {"path": "mem.json", **EMIT}, 1),
     ("rank-timeline", {"path": "ranks.json", "--svg": "timeline.svg", **EMIT}, 1),
     ("cache-place", {"path": "evict.ptx", **EMIT}, 0),
@@ -347,7 +355,7 @@ RUNS = (
     ("xray", {"--attest": "profile.json", "--attest-key": "seed.json", "--attest-kernel": "rmsnorm_kernel", "--out": "out.json"}, 0),
     ("xray", {"--attest-verify": "signed.json"}, 0),
     ("xray", {"--vulkan-stats": ["pipeline-stats-llama.log"], "--workset-bytes": "1000", "--l3-bytes": "2000", "--json": True}, 1),
-    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True}, 0),
+    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True, "--out": "out.json"}, 0),
     ("xray", {"--metal-air-cert": ["missing.air"]}, 2),
     ("xray", {"--stream-float-audit": "model", "--include-configs": True, "--json": True}, 0),
     ("xray", {"--weight-axes": "m.gguf", "--json": True}, 0),

@@ -668,7 +668,7 @@ A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
 
-### Compare Vulkan decode windows without a build
+### Compare Vulkan decode and 32K prefill without a build
 
 ```sh
 gfxrecon-convert --format jsonl --output run.jsonl run.gfxr
@@ -688,10 +688,14 @@ Example manifest (demo data, not a benchmark):
     {
       "engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
       "trace": {"file": "run.jsonl", "submit_blocks": [1200, 1620]},
-      "bandwidth": {"dram_bytes": 400000000000, "peak_gbps": 200}
+      "bandwidth": {"dram_bytes": 400000000000, "peak_gbps": 200},
+      "prefill": {"tokens": 32768, "seconds": 8, "gpu_busy_seconds": 5,
+                  "trace": {"file": "run.jsonl", "submit_blocks": [20, 1199]}}
     },
-    {"engine": "SandRunes", "decode_tokens": 64, "decode_seconds": 2},
-    {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2.5}
+    {"engine": "SandRunes", "decode_tokens": 64, "decode_seconds": 2,
+     "prefill": {"tokens": 32768, "seconds": 4, "gpu_busy_seconds": 3}},
+    {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2.5,
+     "prefill": {"tokens": 32768, "seconds": 5}}
   ]
 }
 ```
@@ -713,6 +717,19 @@ the same scope. Omit `trace` or `bandwidth` when not captured; the report shows
 those columns as missing. Counts and bandwidth identify differences, not how
 much time each difference caused.
 
+For 32K prefill, add a `prefill` object per engine: `tokens` must be exactly
+32,768 prompt tokens, and `seconds` is measured prefill wall time for that one
+prompt, excluding startup, warmup and decode. Match batch, prompt/cache state,
+and the rest of the workload across engines. Optional `trace` and `bandwidth`
+use the same fields as decode but must cover only that prefill window.
+
+Optional `gpu_busy_seconds` is the **union** of device-busy intervals clipped
+to that same prefill window; do not sum overlapping intervals or use TTFT.
+When both runs supply it, the report splits each signed wall-time gap
+(candidate minus baseline) into time covered by those intervals and remaining
+wall time. The remainder is not necessarily host time. Missing prefill stays
+missing; if the first engine lacks prefill evidence no other engine is
+promoted to baseline.
 ## Remote weight inspection
 
 `coreglass tensor-xray` inventories tensors in Hugging Face Safetensors and little-endian GGUF v2/v3 files.
@@ -1717,6 +1734,26 @@ allreduce.1 (4 ranks): window 2755 us = stagger 2405 + wire floor 100 + unattrib
 The dominant piece names the status — `stagger-dominated`, `wire-dominated`, `unattributed`, or `below-bound` (the
 traced window beats the byte floor) — and the last arrival names the straggler. `--svg` draws one row per rank with
 each collective's arrival spread banded across all rows. Exit `1` on findings, `2` on input that cannot be read.
+
+## Why does omarchy-mlx trail or lead SandRunes / TensorFold on Vulkan decode?
+
+`coreglass vk-decode-xray` runs a zero-compile cross-engine Vulkan decode bottleneck breakdown and
+Trace-vs-Physical-Bound audit across `omarchy-mlx` (`MLX_OMARCHY_GPU_PROFILE` NDJSON, `analysis-*.json`,
+`decode_steady.py`), `SandRunes` (`SANDRUNE_PROF=1` / `GGML_VK_PERF_LOGGER=1`, `GGML_VK_PIPELINE_STATS`,
+`sandrune bench` / `llama-bench`), and `TensorFold` (`engines/vulkan_tf` GPU-timestamped microbenches,
+decode summaries, usage JSON, and `vulkan-trace/1`).
+
+```sh
+coreglass vk-decode-xray --baseline omarchy-mlx=mlx-profile.ndjson --reference sandrunes=sandrune-prof.log --reference tensorfold=vulkan-tf.log --gpu m5-max --model model.gguf --context 4096 --markdown --emit report.json
+coreglass xray report.json
+```
+
+It normalizes kernels across all three engines into nine canonical decode stages, separates GPU-active time from
+host/queue/sync bubbles, checks each arm against hardware DRAM/compute/launch physical floors (flagging
+`below-physical-bound`, `timing-integrity-gap`, `shader-spill`, `host-bubble-dominated`, `launch-tax-dominated`,
+`sub-roof-dram-bandwidth`, `non-gemv-tax`, and `workload-mismatch`), and ranks actionable tuning levers. Exit `1`
+on findings, `2` on invalid inputs.
+
 ## Why did the optimizer refuse a transformation?
 
 Capture the decision at the compiler pass, then inspect or compare the captures offline:

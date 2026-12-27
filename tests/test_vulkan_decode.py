@@ -166,7 +166,6 @@ class VulkanDecodeTests(unittest.TestCase):
             self.run_cli("--json")
         self.assertEqual(caught.exception.code, 2)
         self.assertIn("speedup_vs_baseline must be finite", stderr.getvalue())
-
     def test_out_uses_a_new_file_and_mode_rejects_receipt_paths(self):
         self.runs[0].pop("trace")
         output = self.root / "report.json"
@@ -206,3 +205,86 @@ class VulkanDecodeTests(unittest.TestCase):
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
             self.run_cli("--json")
         self.assertIn("trace.submit_blocks must be [first, last]", stderr.getvalue())
+
+    def test_compares_32k_prefill_separately_from_decode(self):
+        baseline, sand, fold = self.runs
+        baseline["trace"]["submit_blocks"] = [15, 15]
+        baseline["prefill"] = {
+            "tokens": 32768, "seconds": 8, "gpu_busy_seconds": 5,
+            "trace": {"file": "decode.jsonl", "submit_blocks": [10, 10]},
+            "bandwidth": {"dram_bytes": 400_000_000_000, "peak_gbps": 200},
+        }
+        sand["prefill"] = {"tokens": 32768, "seconds": 4, "gpu_busy_seconds": 3}
+        fold["prefill"] = {"tokens": 32768, "seconds": 10, "gpu_busy_seconds": 8}
+        self.trace(
+            call(0, "vkBeginCommandBuffer", "VK_SUCCESS", commandBuffer=1),
+            call(1, "vkCmdDispatch", commandBuffer=1),
+            call(2, "vkCmdPipelineBarrier2", commandBuffer=1),
+            call(3, "vkEndCommandBuffer", "VK_SUCCESS", commandBuffer=1),
+            submit(10, [1, 1]),
+            submit(15, [1]),
+        )
+        baseline, sand, fold = json.loads(self.run_cli("--json"))["runs"]
+        self.assertEqual(baseline["dispatches"], 1)
+        prefill = baseline["prefill"]
+        self.assertEqual(prefill["tokens"], 32768)
+        self.assertEqual(prefill["tok_s"], 4096)
+        self.assertEqual(prefill["dispatches_per_token"], 2 / 32768)
+        self.assertEqual(prefill["barriers_per_token"], 2 / 32768)
+        self.assertEqual(prefill["bandwidth_efficiency_pct"], 25)
+        self.assertEqual(prefill["gpu_busy_pct"], 62.5)
+        self.assertEqual(sand["prefill"]["speedup_vs_baseline"], 2)
+        self.assertEqual(sand["prefill"]["gpu_busy_gap_ms_vs_baseline"], -2000)
+        self.assertEqual(sand["prefill"]["remaining_gap_ms_vs_baseline"], -2000)
+        self.assertEqual(fold["prefill"]["gpu_busy_gap_ms_vs_baseline"], 3000)
+        self.assertEqual(fold["prefill"]["remaining_gap_ms_vs_baseline"], -1000)
+        self.assertIn("Vulkan 32K prefill", self.run_cli())
+
+    def test_partial_prefill_evidence_cannot_change_baseline(self):
+        self.runs[0].pop("trace")
+        self.assertNotIn("prefill", json.loads(self.run_cli("--json"))["runs"][0])
+        self.assertNotIn("Vulkan 32K prefill", self.run_cli())
+        self.runs[1]["prefill"] = {"tokens": 32768, "seconds": 4, "gpu_busy_seconds": 0}
+        self.runs[2]["prefill"] = {"tokens": 32768, "seconds": 5}
+        baseline, sand, fold = json.loads(self.run_cli("--json"))["runs"]
+        self.assertIsNone(baseline["prefill"])
+        self.assertIsNone(sand["prefill"]["speedup_vs_baseline"])
+        self.assertEqual(sand["prefill"]["gpu_busy_pct"], 0)
+        self.assertIsNone(sand["prefill"]["gpu_busy_gap_ms_vs_baseline"])
+        self.assertIsNone(fold["prefill"]["gpu_busy_pct"])
+        self.assertIn("omarchy-mlx | not captured", self.run_cli().split("Vulkan 32K prefill")[1])
+
+        self.runs[0]["prefill"] = {"tokens": 32768, "seconds": 4}
+        sand = json.loads(self.run_cli("--json"))["runs"][1]["prefill"]
+        self.assertEqual(sand["speedup_vs_baseline"], 1)
+        self.assertIsNone(sand["remaining_gap_ms_vs_baseline"])
+        self.runs[0]["prefill"]["gpu_busy_seconds"] = 4
+        baseline, sand, fold = json.loads(self.run_cli("--json"))["runs"]
+        self.assertEqual(baseline["prefill"]["gpu_busy_pct"], 100)
+        self.assertEqual(sand["prefill"]["remaining_gap_ms_vs_baseline"], 4000)
+        self.assertIsNone(fold["prefill"]["remaining_gap_ms_vs_baseline"])
+
+    def test_rejects_invalid_prefill_receipts(self):
+        self.runs[0].pop("trace")
+        for override, expected in (
+            ({"tokens": 32000}, "32768"),
+            ({"tokens": 32768.0}, "prefill.tokens"),
+            ({"seconds": 0}, "prefill.seconds"),
+            ({"gpu_busy_seconds": 4.01}, "prefill.gpu_busy_seconds"),
+            ({"gpu_busy_seconds": -1}, "prefill.gpu_busy_seconds"),
+            ({"gpu_busy_seconds": True}, "prefill.gpu_busy_seconds"),
+            ({"gpu_busy_seconds": float("nan")}, "prefill.gpu_busy_seconds"),
+        ):
+            with self.subTest(override=override):
+                self.runs[0]["prefill"] = {"tokens": 32768, "seconds": 4, **override}
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                    self.run_cli("--json")
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("omarchy-mlx: prefill", stderr.getvalue())
+                self.assertIn(expected, stderr.getvalue())
+        self.runs[0]["prefill"] = {"tokens": 32768, "seconds": 4, "trace": {}}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self.run_cli("--json")
+        self.assertIn("omarchy-mlx: prefill: trace.file", stderr.getvalue())

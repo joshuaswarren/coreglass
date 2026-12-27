@@ -201,7 +201,7 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--attest-key` | text | `-` | with --attest: 32-byte Ed25519 seed as hex, or JSON seed_hex |
 | `--attest-kernel` | text | `-` | with --attest: sign one named kernel instead of the whole profile |
 | `--attest-verify` | file | `-` | check a kernel-attest/v1 document; exit 1 if the signature or canonical digest does not match |
-| `--vulkan-decode` | file | `-` | compare decode windows from Vulkan JSONL traces and measured totals (no build); --out must be a new file |
+| `--vulkan-decode` | file | `-` | compare decode and optional 32K prefill from Vulkan JSONL traces and measured totals (no build); --out must be a new file |
 | `--vulkan-stats` | file | `-` | parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B and Wave32/Wave64, validation severity counts, plus a working-set L3/Infinity-Cache hot-set aliasing flag; coreglass/vulkan-stats/v1 JSON with --json; exit 1 on findings |
 | `--workset-bytes` | number | `-` | with --vulkan-stats: resident bytes of the benchmark working set (the L3 hot-set flag arms when this fits inside --l3-bytes) |
 | `--l3-bytes` | number | `100663296` | with --vulkan-stats: GPU L3/Infinity Cache size for the hot-set flag (default 100663296) |
@@ -724,6 +724,27 @@ speculative-decode report stratified by realized acceptance tau: which acceptanc
 | ``path` (argument)` | file | `-` | a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/draft_ms/verify_ms, plus plain_tokens/plain_ms of the no-draft baseline |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
+
+### `vk-decode-xray`
+
+automated omarchy-mlx vs SandRunes / TensorFold Vulkan decode bottleneck breakdown and Trace-vs-Physical-Bound report; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``inputs` (argument)` | text | `-` | a coreglass/vk-decode-xray-input/v1 manifest JSON, or one or more ENGINE=PATH / PATH trace files (first is baseline, rest are references) |
+| `--baseline` | file | `-` | baseline decode trace or benchmark receipt (for example omarchy-mlx=profile.ndjson) |
+| `--reference` | file | `-` | reference decode trace or benchmark receipt to compare against (repeatable, for example sandrunes=sandrune-prof.log or tensorfold=vulkan-tf.log) |
+| `--gpu` | file | `-` | hardware calibration profile name (m5-max, m2-max, m1-pro, m1-ultra, rx9070, ...) or JSON path |
+| `--bw-gbs` | number | `-` | override hardware sustained DRAM bandwidth roof in GB/s |
+| `--peak-tflops` | number | `-` | override hardware peak compute roof in TFLOP/s |
+| `--tau-us` | number | `-` | per-dispatch Vulkan launch/submission floor in microseconds for launch-tax bounding |
+| `--model` | file | `-` | GGUF file or safetensors model directory for zero-GPU per-token active byte and FLOP floors |
+| `--context` | number | `-` | decode context length for KV cache traffic when --model is set (default 8192) |
+| `--active-bytes-gb` | number | `-` | explicit active bytes read per decoded token in GB when no --model header is supplied |
+| `--tokens` | number | `-` | generated decode token count for normalizing window-level traces to ms/token |
+| `--markdown` | flag | - | print the shareable Markdown breakdown instead of compact terminal text |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
 ## Kernels
 
