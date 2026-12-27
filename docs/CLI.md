@@ -165,6 +165,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``paths` (argument)` | file | `-` | receipt file(s); unrecognized ones are reported |
+| `--mlx-markers` | file | `-` | join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers |
+| `--mlx-memory` | file | `-` | add sampled system headroom from omarchy-mlx qualify_backend_context.py |
 | `--json` | flag | - | print the report dict instead of markdown (implied by --summary) |
 | `--summary` | flag | - | print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the report; pair with --top |
 | `--term` | flag | - | print the terminal tables and kernel timeline even into a pipe; a terminal gets them by default, a pipe or -o gets the full markdown |
@@ -176,6 +178,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--compare` | flag | - | with --diff: print the diff as a markdown table instead of JSON |
 | `--ci-gate` | number | `-` | with --diff: exit 3 when the worst 'regression' row grew more than PCT percent of its before value (CI/RSI-1 gate). Evaluated over all matched deltas before --top truncation; 'new'/'removed' rows are listed in the diff but out of gate scope (no baseline for a percent) |
 | `--counter-gate` | number | `-` | with --diff: exit 3 when a kernel counter got worse by more than PCT percent of its before value (PCT points for a counter that is a percentage), or when no kernel could be compared. Judges registers, spills, scratch, occupancy and estimated cycles from Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters |
+| `--bounds-gate` | number | `-` | Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or exceeds MULT times its physical floor, or when no physical-bound check was evaluated |
+| `--facts` | file | `-` | attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report (Workbook #389) |
 | `--out` | text | `-` | write the report to a file instead of stdout (markdown, or JSON with --summary/--diff) |
 | `--device` | text | `-` | stamp each measured tok/s attribution row with modeled tokens-per-dollar and effective cluster-cost multipliers: a TCO device key (apple_m5, rx_9070, ...) or a hardware-profile name/stem ('Apple M5', rx7600, GB10, ...). When omitted, a receipt's own device metadata resolves the profile if it matches. With --diff: tokens per dollar next to tok/s on both sides; give it twice (BEFORE, then AFTER) when the sides ran on different devices |
 | `--tco-ref` | choice | `-` | TCO reference device (repeatable; default H100 + GB300); one of `apple_m1`, `apple_m1_max`, `apple_m1_ultra`, `apple_m2`, `apple_m2_max`, `apple_m2_pro`, `apple_m2_ultra`, `apple_m3_ultra`, `apple_m4_max`, `apple_m4_pro`, `apple_m5`, `apple_m5_max`, `apple_m5_pro`, `apple_m5_ultra`, `arc_b60`, `gb10`, `gb300_nvl72`, `h100_sxm`, `rtx_5060_ti`, `rx_7600`, `rx_9070` |
@@ -859,8 +863,9 @@ explain optimizer refusals by kernel, pass and site, and compare compiler captur
 
 | option | kind | default | what it does |
 |---|---|---|---|
-| `--facts` | file | `-` | read a Coreglass optimizer facts capture |
+| `--facts` | file | `-` | read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture |
 | `--baseline` | file | `-` | compare against a capture from the same producer |
+| `--include-runtime` | flag | - | for native FTLC facts.json captures: include runtime standard-library functions |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 

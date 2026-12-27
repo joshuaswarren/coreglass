@@ -47,6 +47,7 @@ import test_verify_ptx as tvp
 import test_vulkan_decode as tvd
 from test_app_xray_cost import KEY
 from test_export_receipts import trace
+from test_xray import mlx_profile, ndjson
 
 from coreglass import __main__ as cli
 from coreglass import app as appmod
@@ -110,6 +111,7 @@ def files(folder):
                                      "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
                        "prompt_tokens": 512},
         "facts.json": tof.CAPTURE, "before-facts.json": tof.EMPTY,
+        "ftlc-facts.json": json.loads((FIXTURES / "receipts" / "ftlc-facts.json").read_text(encoding="utf-8")),
         "kernel.json": WINS, "decode.json": trt.series(45.0, -1.0, 0.05), "digests.json": DIGESTS,
         "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
         "spc.json": {"metric": "ms", "values": [10.0, 10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.05, 9.95, 14.0]},
@@ -150,6 +152,10 @@ def files(folder):
         (folder / name).write_bytes((FIXTURES / "receipts" / name).read_bytes())
     for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
+    (folder / "gpu.jsonl").write_text(mlx_profile())
+    (folder / "markers.jsonl").write_text(ndjson({"t": 1_001_000_000, "p": "prefill_start"}))
+    (folder / "memory.json").write_text(json.dumps(
+        {"tokens": 32768, "mem_available_kb_baseline": 2048, "pair_peak_footprint_kb": 1024}))
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
     # A GFXReconstruct JSONL export: the recordings that the decode submits run, with prefill and a
     # later submit outside the window [10, 15] of the manifest.
@@ -265,6 +271,7 @@ RUNS = (
     # looped-moe
     ("looped-moe", {"path": "loops.json", **EMIT}, 0),
     ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json", **EMIT}, 0),
+    ("optimizer-facts", {"--facts": "ftlc-facts.json", "--include-runtime": True, **EMIT}, 0),
     ("bench-receipt", {"path": "bench.json", "--json": True}, 0),
     ("budget-cdf", {"path": "budget.json", "--budget": ["100"], **EMIT}, 1),
     ("mas-fault", {"path": "mas.json", "--miss": "0.2", **EMIT}, 1),
@@ -319,8 +326,11 @@ RUNS = (
                        "--green-contains": "1 passed", "--red-exit-code": "1", "--timeout": "10", **EMIT}, 2),
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
+    ("xray", {"paths": ["gpu.jsonl"], "--mlx-markers": "markers.jsonl", "--mlx-memory": "memory.json"}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
     ("xray", {"paths": ["roofline.json", "nothing.txt"], "--bundle": "bundle.json", **COST, "--json": True}, 0),
+    ("xray", {"paths": ["roofline.json"], "--facts": ["ftlc-facts.json"], "--bounds-gate": "5", "--json": True}, 0),
+    ("xray", {"paths": ["physical.json"], "--bounds-gate": "5", "--json": True}, 3),
     ("xray", {"--diff": ["before.json", "after.json"], "--compare": True, "--ci-gate": "5", "--top": "2", "--out": "diff.md"}, 3),
     ("xray", {"--diff": ["agx.log", "agx.log"], "--counter-gate": "5"}, 0),
     ("xray", {"--validate": "cuda-profile.json"}, 0),

@@ -178,7 +178,7 @@ import re
 import statistics
 import sys
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from operator import itemgetter
 from pathlib import Path
 
@@ -830,7 +830,197 @@ def _tick_flags(out, records, raw_period, period, ends, host_wall):
     return flags
 
 
-def _mlx_gpu_profile(records, bad, path):
+_MLX_PHASE_MARKS = ("prefill_start", "prefill_done", "decode_start", "decode_done")
+
+
+def _mlx_phase_bounds(path):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    times = [r.get("t") for r in records]
+    if bad or any(type(t) is not int or not _finite(t) or t < 0 for t in times) or times != sorted(times):
+        raise ValueError("MLX markers must be JSONL with ordered monotonic nanosecond timestamps")
+    boundaries = [(r.get("p"), r["t"]) for r in records if r.get("p") in _MLX_PHASE_MARKS]
+    names = tuple(p for p, _ in boundaries)
+    if not names or names != _MLX_PHASE_MARKS[:len(names)]:
+        raise ValueError("MLX markers must describe one run beginning at prefill_start")
+    marks = dict(boundaries)
+    windows = {p: (marks[f"{p}_start"], marks.get(f"{p}_done"))
+               for p in ("prefill", "decode") if f"{p}_start" in marks}
+    return windows, [r["t"] for r in records if r.get("p") == "tok"]
+
+
+def _mlx_phase_at(windows, t):
+    if _finite(t):
+        for phase, (start, end) in windows.items():
+            if start <= t and (end is None or t < end):
+                return phase
+    return None
+
+
+def _mlx_phase_costs(windows, records, timed, spans):
+    host, kernels = defaultdict(Counter), defaultdict(Counter)
+    submits = {}
+    for r in records:
+        kind = r.get("k")
+        if kind not in _MLX_HOST:
+            continue
+        phase = _mlx_phase_at(windows, r.get("t"))
+        if kind == "s" and type(r.get("s")) is int:
+            submits[r["s"]] = phase
+        key, label = _MLX_HOST[kind]
+        if phase and _finite(r.get(key)) and r[key] >= 0:
+            host[phase][label] += r[key]
+    for r, (_, name, _, ns) in zip(timed, spans):
+        if _finite(ns) and ns >= 0:
+            kernels[submits.get(r.get("s"))][name] += ns
+    return host, kernels
+
+
+def _mlx_phase_cost_rows(phase, host, kernels, src):
+    rows = [_att("cpu", f"{phase}: {label}", ns / 1e6, "ms", src) for label, ns in host.items()]
+    total = kernels.total()
+    rows.extend(_att("gpu", f"{phase}: {name}", ns / 1e6, "ms", src,
+                     share=_share01(ns / total) if total else None, note="share of phase's recorded GPU time")
+                for name, ns in kernels.most_common(5))
+    return rows
+
+
+def _mlx_phase_rows(out, records, timed, spans, src, markers):
+    windows, tokens = _mlx_phase_bounds(markers)
+    host, kernels = _mlx_phase_costs(windows, records, timed, spans)
+    rows, flags = out["attribution"], out["flags"]
+    if kernels.pop(None, None):
+        flags.append("GPU work without a submit in a named phase is not attributed to prefill or decode")
+    if not host and not kernels:
+        flags.append("no trace work matched the markers; check that they came from the same run")
+    flags.append("phases use host submit times, not GPU-clock alignment; pipelined decode may start during prefill")
+
+    for phase, (start, end) in windows.items():
+        if end is None:
+            flags.append(f"{phase} did not close: only observed work is shown; cause unknown")
+        else:
+            label = "time to first token" if phase == "prefill" else "marker window"
+            rows.append(_att("host", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
+        rows.extend(_mlx_phase_cost_rows(phase, host[phase], kernels[phase], src))
+    decode = [t for t in tokens if _mlx_phase_at(windows, t) == "decode"]
+    if decode and (elapsed := decode[-1] - decode[0]) > 0:
+        rows.append(_att("host", "decode: emitted token rate",
+                         (len(decode) - 1) * 1e9 / elapsed, "tok/s", str(markers)))
+
+
+def _mlx_memory_rows(out, path):
+    # qualify_backend_context.py stores the baseline minus the sampled low-water mark.
+    receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict):
+        raise ValueError("MLX memory input must be an omarchy-mlx context qualification receipt")  # noqa: TRY004 - the CLI reports ValueError as bad input
+    context, baseline, footprint = (receipt.get(k) for k in
+                                    ("tokens", "mem_available_kb_baseline", "pair_peak_footprint_kb"))
+    if not all(type(x) is int and _finite(x) for x in (context, baseline, footprint)) \
+            or context <= 0 or baseline < 0 or footprint > baseline:
+        raise ValueError("MLX memory receipt needs tokens, baseline MemAvailable and sampled peak footprint")
+    label = f"{context}-token cap"
+    rows = out["attribution"]
+    for name, kb in (("baseline system MemAvailable", baseline),
+                     ("sampled system MemAvailable minimum", baseline - footprint)):
+        rows.append(_att("mem", f"{label}: {name}", kb / 1024, "MiB", str(path)))
+    steps = receipt.get("steps")
+    near = steps.get("needle_near_cap") if isinstance(steps, dict) else None
+    if isinstance(near, dict) and type(near.get("http")) is int and 100 <= near["http"] <= 599:
+        rows.append(_att("mem", f"{label}: near-cap request HTTP status", near["http"], "status", str(path)))
+    out["flags"].append("memory receipt is not phase-aligned; sampled system MemAvailable is not a Vulkan heap budget or proof of OOM")
+
+
+def ingest_mlx_phases(path, markers, memory=None, **report_options):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    if not _is_mlx_gpu_profile(records) or sum(r.get("k") == "meta" for r in records) != 1:
+        raise ValueError("MLX phase analysis needs one raw omarchy-mlx GPU profile run")
+    out = _mlx_gpu_profile(records, bad, path, markers=markers)
+    if memory is None:
+        out["flags"].append("memory pressure unknown: no context qualification receipt supplied")
+    else:
+        _mlx_memory_rows(out, memory)
+    return build_report([out], [], **report_options)
+
+
+def _is_mlx_wave(row):
+    return {"phase", "target", "clients", "initial_memory", "samples", "results"} <= row.keys()
+
+
+def _mlx_wave_decode(results):
+    first, last, tokens = [], [], []
+    for row in results:
+        a, b = row.get("first"), row.get("last")
+        usage = row.get("usage")
+        n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if not (all(map(_finite, (a, b, n))) and 0 <= a <= b and type(n) is int and n > 0):
+            return None
+        first.append(a)
+        last.append(b)
+        tokens.append(n - 1)
+    span = max(last) - min(first)
+    return sum(tokens) / span if span and any(tokens) else None
+
+
+def _mlx_wave_memory(wave, label, src):
+    initial = wave.get("initial_memory")
+    metrics = (
+        ("initial system MemAvailable", initial.get("MemAvailable") if isinstance(initial, dict) else None),
+        ("sampled system MemAvailable minimum", wave.get("min_available")),
+        ("sampled system SwapFree minimum", wave.get("min_swap_free")),
+        ("sampled cgroup memory peak", wave.get("peak_cgroup")),
+    )
+    return [_att("mem", f"{label}: {name}", value / 1024**3, "GiB", src)
+            for name, value in metrics if _finite(value) and value >= 0]
+
+
+def _mlx_wave_timing(results, label, src, rows, flags):
+    failures = sum("error" in r for r in results)
+    rows.append(_att("host", f"{label}: failed requests", failures, "requests", src))
+    if failures:
+        generation_failed = sum(r.get("error") == "generation_failed" for r in results)
+        flags.append(f"{label}: {failures}/{len(results)} requests failed "
+                     f"({generation_failed} generation_failed); wave TTFT and decode not reported")
+        return
+    ttft = [r.get("ttft") for r in results]
+    if all(_finite(t) and t >= 0 for t in ttft):
+        rows.append(_att("host", f"{label}: median TTFT", statistics.median(ttft) * 1000, "ms", src))
+    if (rate := _mlx_wave_decode(results)) is not None:
+        rows.append(_att("host", f"{label}: aggregate decode", rate, "tok/s", src,
+                         note="excludes each first token; earliest first to latest last token across the wave"))
+
+
+def _valid_mlx_wave(target, clients, results):
+    return (type(target) is type(clients) is int and min(target, clients) > 0
+            and isinstance(results, list) and len(results) == clients
+            and all(isinstance(r, dict) for r in results))
+
+
+def _mlx_waves(records, bad, path):
+    """Stock Vulkan serving handoff: one bench.py row per concurrent wave."""
+    src = _src(path)
+    out = _spans_record("omarchy-mlx", "serving-waves", src, [])
+    rows, flags = out["attribution"], out["flags"]
+    for wave in records:
+        if wave.get("phase") != "timing":
+            continue
+        target, clients, results = (wave.get(k) for k in ("target", "clients", "results"))
+        if not _valid_mlx_wave(target, clients, results):
+            flags.append("unreadable MLX timing wave skipped")
+            continue
+        context = f"{target // 1024}K" if target % 1024 == 0 else str(target)
+        label = f"{context}/{clients}"
+        rows.extend(_mlx_wave_memory(wave, label, src))
+        _mlx_wave_timing(results, label, src, rows, flags)
+    flags.append("memory samples bracket the wave, not its phases; system and cgroup pressure are not proof of Vulkan OOM")
+    if bad:
+        flags.append(f"{bad} unreadable lines skipped")
+    return out
+
+
+def _is_mlx_gpu_profile(records):
+    return records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0])
+
+
+def _mlx_gpu_profile(records, bad, path, *, markers=None):
     """omarchy-mlx GPU profiler stream (overlay/mlx/backend/omarchy/gpu_profiler.h). GPU ticks times
     meta.period_ns are nanoseconds; host costs are host-clock nanoseconds."""
     src = _src(path)
@@ -893,6 +1083,8 @@ def _mlx_gpu_profile(records, bad, path):
         out["flags"].append("no end record: the process did not exit cleanly, the trace may be cut short")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if markers is not None:
+        _mlx_phase_rows(out, records, timed, spans, src, markers)
     return out
 
 
@@ -2347,6 +2539,9 @@ def _cuda_llmprobe(d, path):
            "meta": {"status": d.get("status"), "mode": d.get("mode"),
                     "primary_metric": d.get("primary_metric"),
                     "blocks": d.get("blocks")}}
+    for key in ("model", "context", "device", "chip"):
+        if d.get(key) is not None:
+            out["meta"][key] = d[key]
     if not d.get("ok"):
         errs = "; ".join(str(e) for e in (d.get("errors") or []))
         out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
@@ -5374,24 +5569,48 @@ def _looped_moe(d, path):
 
 def _optimizer_facts(d, path):
     report = optimizer_facts.analyze(d)
+    src, prov = _src(path), report["prov"]
+    counts = {}
+    for row in report["refusals"]:
+        counts[row["pass"]] = counts.get(row["pass"], 0) + 1
+    note = ", ".join(f"{k}×{v}" for k, v in sorted(counts.items())) or None
     label = f"{report['producer']} optimizer refusals"
-    rows = [_att("host", label, len(report["refusals"]), "refusals", _src(path), prov=report["prov"])]
-    return {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
-            "attribution": rows, "headroom": [],
-            "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+    rows = [_att("host", label, len(report["refusals"]), "refusals", src, prov=prov, note=note)]
+    compiled = []
+    if ftlc := report.get("ftlc"):
+        opt_note = f"FTLC -O{ftlc['opt']} ({ftlc['functions_analyzed']} user function(s))"
+        for metric_label, value, unit in (
+            ("inlined calls", ftlc["inlined_calls"], "calls"),
+            ("call refusals", ftlc["refused_calls"], "calls"),
+            ("vectorized loops", ftlc["vectorized_loops"], "loops"),
+            ("loop refusals", ftlc["refused_loops"], "loops"),
+            ("effect barriers", ftlc["effect_barriers"], "barriers"),
+            ("spill slots", ftlc["total_spill_slots"], "slots"),
+            ("code size", ftlc["total_code_bytes"], "B"),
+        ):
+            compiled.append({**_comp("compiler", metric_label, value, unit, src, note=opt_note), "prov": prov})
+    out = {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+           "attribution": rows, "headroom": [],
+           "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+    if compiled:
+        out["compile"] = compiled
+    return out
 
 
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
     src = _src(path)
-    rows = []
+    rows, roofs = [], []
     for item in r["collectives"]:
         rows.append(_att("host", f"{item['name']} trace / byte floor", item["trace_over_floor"], "x", src,
                          prov="modeled", note=item["note"]))
     for item in r["rooflines"]:
         rows.append(_att("gpu", f"{item['name']} arithmetic intensity", item["intensity_flops_per_byte"], "FLOP/B", src,
                          prov="modeled", note=f"{item['regime']}; device ridge {item['ridge_flops_per_byte']:.6g} FLOP/B"))
+        if "observed_us" in item:
+            roofs.append(_head(f"{item['name']} · {item['regime']} roof", item["achieved_pct"], 100.0, "% roof", src,
+                               prov="modeled", note=f"{item['observed_us']:.6g} us vs {item['physical_floor_us']:.6g} us floor; {item['status']}"))
     for item in r["swizzles"]:
         rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
                          note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
@@ -5404,7 +5623,7 @@ def _physical_bounds_report(d, path):
                           prov="modeled", note=note),
                      _att("host", f"{item['name']} wall RPS CV", item["wall_rps_cv_pct"], "%", src,
                           prov="modeled", note=note)))
-    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": [],
+    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": roofs,
             "flags": r["findings"]}
 
 
@@ -5858,7 +6077,7 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
-    if schema == optimizer_facts.SCHEMA:
+    if schema == optimizer_facts.SCHEMA or optimizer_facts.is_ftlc_facts(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
@@ -5972,6 +6191,8 @@ def _parse(path):
             d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
+        if isinstance(d, dict) and _is_mlx_wave(d):
+            return _mlx_waves([d], 0, path)
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
@@ -6031,8 +6252,10 @@ def _parse(path):
             records, bad = _jsonl(text)
             if any(_is_optbench_row(r) for r in records[:50]):
                 return _optbench_eval(records, bad, path)
-            if records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0]):
+            if _is_mlx_gpu_profile(records):
                 return _mlx_gpu_profile(records, bad, path)
+            if any(_is_mlx_wave(r) for r in records[:50]):
+                return _mlx_waves(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
             if records and all(attunekv.HANDOFF_KEYS <= r.keys() for r in records):
@@ -6104,6 +6327,21 @@ def _part_name(value):
     return value if isinstance(value, str) else None
 
 
+def _workload_meta(meta):
+    """Canonical model/context/device identity for a decode-roofline join; malformed pieces stay absent."""
+    workload = {}
+    model = meta.get("model")
+    if isinstance(model, str) and model.strip():
+        workload["model"] = model.strip()
+    context = meta.get("context")
+    if _finite(context) and context > 0:
+        workload["context"] = context
+    device = _part_name(meta.get("device")) or _part_name(meta.get("chip"))
+    if isinstance(device, str) and device.strip():
+        workload["device"] = device.strip()
+    return workload
+
+
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
     receipt carries), or None when nothing in it resolves to a known part.
@@ -6118,7 +6356,7 @@ def _record_device(rec):
     return None
 
 
-def ingest(paths, device=None, refs=None, tco_kw=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -6133,10 +6371,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None):
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
-    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw)
+    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 
-def build_report(records, skipped, device=None, refs=None, tco_kw=None):
+def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_gap=None):
     resolved_device = None
     if device is not None:
         resolved_device = tco.device_for_profile(device)
@@ -6149,6 +6387,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled, waterfall, devices, kernels = [], [], [], [], [], []
     tco_rows = []
+    workloads = {}
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
         meta = rec.get("meta") or {}
@@ -6186,6 +6425,12 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
+        joins_decode = (tool_kind == "coreglass:model-roofline"
+                        or any(map(physical_bounds.is_measured_decode_row, rec["attribution"])))
+        workload = _workload_meta(meta) if joins_decode else {}
+        if workload:
+            for src in srcs:
+                workloads.setdefault(src, workload)
     # de-dup flags preserving order
     seen, flags_u = set(), []
     for f in flags:
@@ -6218,6 +6463,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if workloads:
+        report["workloads"] = workloads
     if waterfall:
         report["waterfall"] = waterfall
     if kernels:
@@ -6229,6 +6476,15 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         if resolved_device is not None and not tco_rows:
             report["flags"].append(
                 "--device given but no measured tok/s attribution rows: tco block is empty")
+    gap = physical_bounds.TRACE_GAP if bounds_gap is None else bounds_gap
+    bg = physical_bounds.gate_report(report, gap_threshold=gap)
+    if bg["checks_evaluated"] > 0:
+        report["bounds_gate"] = bg
+        for anomaly in bg["anomalies"]:
+            line = f"[bounds-gate] {anomaly['kind']}: {anomaly['label']} — {anomaly['detail']}"
+            if line not in seen:
+                seen.add(line)
+                report["flags"].append(line)
     return report
 
 
@@ -6283,6 +6539,8 @@ def summarize(report, top=10):
                "caveats": report["flags"], "skipped": report["skipped"]}
     if isinstance(report.get("tco"), dict):
         summary["tco"] = report["tco"]
+    if isinstance(report.get("bounds_gate"), dict):
+        summary["bounds_gate"] = report["bounds_gate"]
     return summary
 
 
@@ -6951,6 +7209,16 @@ def markdown(report, title="xray"):
     if report["flags"]:
         lines.append("## Compiler pressure / caveats")
         lines += [f"- {f}" for f in report["flags"]]
+        lines.append("")
+    bg = report.get("bounds_gate")
+    if isinstance(bg, dict) and bg.get("anomalies"):
+        lines.append("## Physical-bounds anomaly gate")
+        lines.append("| kind | ratio | label | detail | src |")
+        lines.append("|---|---|---|---|---|")
+        for a in bg["anomalies"]:
+            ratio = f"{a['ratio']:.4g}x" if isinstance(a.get("ratio"), (int, float)) else "–"
+            lines.append(f"| {_cell(a['kind'])} | {ratio} | {_cell(a['label'])} | "
+                         f"{_cell(a['detail'])} | `{a['src']}` |")
         lines.append("")
     if report["headroom"]:
         lines.append("## Roofline headroom (largest factor first)")

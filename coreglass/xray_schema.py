@@ -39,7 +39,7 @@ to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
 
 import math
 
-from coreglass import kernel_counters, tco, xray
+from coreglass import kernel_counters, physical_bounds, tco, xray
 
 SCHEMA = "coreglass/xray-schema/v1"
 
@@ -389,8 +389,71 @@ def report_findings(report, *, path="$"):
                      f"missing evidence key(s): {', '.join(missing)}")
         _evidence(findings, evidence, f"{path}.evidence")
     _tco_block(findings, report, path)
+    _workloads_block(findings, report, path)
+    _bounds_gate_block(findings, report, path)
     _cross_checks(findings, report)
     return findings
+
+
+def _workloads_block(findings, report, path):
+    workloads = _optional(findings, report, "workloads", path,
+                          lambda v, p: _field(findings, {"workloads": v}, "workloads", path, kinds=_OBJECT))
+    if not isinstance(workloads, dict):
+        return
+    raw_sources = report.get("sources")
+    sources = {src for src in raw_sources if isinstance(src, str)} if isinstance(raw_sources, list) else set()
+    for src, workload in workloads.items():
+        where = f"{path}.workloads[{src!r}]"
+        if not _is_str(src, nonempty=True):
+            _finding(findings, where, f"expected a non-empty source path key, got {src!r}")
+        elif isinstance(raw_sources, list) and src not in sources:
+            _finding(findings, where, f"workload source {src!r} is not listed in sources")
+        if not isinstance(workload, dict):
+            _finding(findings, where, f"expected a workload object, got {type(workload).__name__}")
+            continue
+        for key in workload:
+            if key not in ("model", "context", "device"):
+                _finding(findings, f"{where}.{key}", f"unknown workload key {key!r}", WARNING)
+        for key in ("model", "device"):
+            if key in workload and not _is_str(workload[key], nonempty=True):
+                _finding(findings, f"{where}.{key}", f"expected a non-empty string, got {workload[key]!r}")
+        context = workload.get("context")
+        if context is not None and (not _is_num(context) or context <= 0):
+            _finding(findings, f"{where}.context", f"expected a positive finite number, got {context!r}")
+
+
+def _bounds_gate_block(findings, report, path):
+    block = report.get("bounds_gate")
+    if block is None:
+        return
+    where = f"{path}.bounds_gate"
+    if not isinstance(block, dict):
+        _finding(findings, where, f"expected a bounds_gate object, got {type(block).__name__}")
+        return
+    schema = _field(findings, block, "schema", where, kinds=_STR)
+    if isinstance(schema, str) and schema != physical_bounds.BOUNDS_GATE_SCHEMA:
+        _finding(findings, f"{where}.schema",
+                 f"schema {schema!r} is not {physical_bounds.BOUNDS_GATE_SCHEMA!r}")
+    if block.get("prov") != "modeled":
+        _finding(findings, f"{where}.prov", f"prov {block.get('prov')!r} is not 'modeled'")
+    if type(block.get("ok")) is not bool:
+        _finding(findings, f"{where}.ok", f"expected a boolean, got {block.get('ok')!r}")
+    gap = _field(findings, block, "gap_threshold", where, kinds=_NUMBER)
+    if gap is not None and gap <= 1.0:
+        _finding(findings, f"{where}.gap_threshold", f"gap_threshold {gap!r} must be > 1")
+    checked = _field(findings, block, "checks_evaluated", where, kinds=_INT)
+    if checked is not None and checked < 0:
+        _finding(findings, f"{where}.checks_evaluated", f"checks_evaluated {checked!r} must be >= 0")
+    anomalies = _field(findings, block, "anomalies", where, kinds=_LIST)
+    for i, item in enumerate(anomalies or []):
+        apath = f"{where}.anomalies[{i}]"
+        if not isinstance(item, dict):
+            _finding(findings, apath, f"expected an anomaly object, got {type(item).__name__}")
+            continue
+        for key in ("kind", "severity", "label", "src", "detail"):
+            _field(findings, item, key, apath, kinds=_STR)
+        for key in ("ratio", "threshold"):
+            _field(findings, item, key, apath, kinds=_NUMBER, required=False)
 
 
 def _tco_block(findings, report, path):

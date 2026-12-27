@@ -1,0 +1,58 @@
+{
+  "ftlc_facts": 1,
+  "opt": 3,
+  "prov": "demo",
+  "functions": [
+    {
+      "name": "decode_qkv_f32",
+      "shown": "decode_qkv_f32",
+      "at": "kernels/qkv.c:18",
+      "runtime": false,
+      "ir_before": 140,
+      "ir_after": 92,
+      "code_bytes": 384,
+      "frame_bytes": 64,
+      "spill_slots": 2,
+      "inlined": [
+        {"callee": "clamp_f32", "at": "kernels/qkv.c:24"}
+      ],
+      "calls": [
+        {"callee": "rope_apply", "at": "kernels/qkv.c:31", "why": "callee too large (76 > 60 IR instructions)"},
+        {"callee": "", "at": "kernels/qkv.c:35", "why": "indirect call"}
+      ],
+      "loops": [
+        {"vectorized": true, "how": "avx2-f32x8", "at": "kernels/qkv.c:21"},
+        {
+          "vectorized": false,
+          "why": "a floating-point value carried across iterations (lanes would reorder its rounding)",
+          "at": "kernels/qkv.c:40",
+          "refused": [
+            {"by": "float lanes", "why": "loop-carried fp sum", "op": "fadd", "at": "kernels/qkv.c:43"}
+          ]
+        }
+      ],
+      "may_throw": null,
+      "allocates": {"callee": "scratch_alloc", "at": "kernels/qkv.c:49"},
+      "syscall": null
+    },
+    {
+      "name": "__ftlc_memcpy",
+      "shown": "__ftlc_memcpy",
+      "at": "runtime/mem.c:10",
+      "runtime": true,
+      "ir_before": 40,
+      "ir_after": 28,
+      "code_bytes": 112,
+      "frame_bytes": 0,
+      "spill_slots": 0,
+      "inlined": [],
+      "calls": [],
+      "loops": [
+        {"vectorized": false, "why": "not a counted loop (no counter compared with a bound set before the loop)", "at": "runtime/mem.c:14"}
+      ],
+      "may_throw": null,
+      "allocates": null,
+      "syscall": null
+    }
+  ]
+}
