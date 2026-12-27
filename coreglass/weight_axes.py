@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import math
 import re
-import struct
 from pathlib import Path
 
 from . import float_audit, model_stats
@@ -120,10 +119,84 @@ _IQ3_XXS = 18   # ggml id: (block elems, block bytes) = (256, 98)
 _IQ4_XS = 23    # (256, 136)
 _LINT_TYPES = {_IQ3_XXS: "IQ3_XXS", _IQ4_XS: "IQ4_XS"}
 _MAX_LISTED = 8
+_LINT_CHUNK_BYTES = 8 << 20
+
+# IEEE-754 binary16 little-endian super-scale `d` byte classification:
+# high byte in 0x01..0x7B is always finite and positive regardless of low byte.
+_HEALTHY_HI = bytes(range(1, 0x7C))
+_HI_CODE = bytes(
+    1 if (b & 0x7C) == 0x7C else   # inf / nan
+    4 if b == 0x00 else            # +0 or +subnormal
+    8 if b == 0x80 else            # -0 or -subnormal
+    2 if b >= 0x80 else            # finite negative normal or hi-subnormal
+    0
+    for b in range(256)
+)
+_LO_NZ = bytes([0] + [0x10] * 255)
+_D_CLASS = bytes(
+    1 if b in (0x04, 0x08) else         # zero_d (+0.0 or -0.0)
+    2 if b in (0x02, 0x12, 0x18) else   # negative_d (< 0)
+    3 if b in (0x01, 0x11) else         # nonfinite_d (inf / nan)
+    0                                   # healthy (finite > 0)
+    for b in range(256)
+)
+_D_KINDS = ((1, "zero_d"), (2, "negative_d"), (3, "nonfinite_d"))
+
+# ggml iq4_xs: 8 sub-blocks, per-sub 6-bit scale
+# ls_j = ((scales_l[j >> 1] >> (4 * (j & 1))) & 0xF)
+#        | (((scales_h >> (2 * j)) & 3) << 4);
+# effective multiplier is (ls - 32), so all 8 sub-blocks decode to ls == 32
+# (0b10_0000) iff scales_h == 0xAAAA (LE: b"\xaa\xaa") and scales_l == 0.
+_IQ4_XS_ZERO_SUB = b"\xaa\xaa\x00\x00\x00\x00"
+
+_FINDING_KINDS = ("zero_d", "negative_d", "nonfinite_d", "zero_sub_scales")
+_FINDING_DETAIL = {
+    "zero_d": "f16 super-scale is zero: "
+              "the 256-element block decodes to all-zero weights",
+    "negative_d": "negative f16 super-scale",
+    "nonfinite_d": "f16 super-scale is inf/nan",
+    "zero_sub_scales": "every per-32 sub-block scale decodes to the "
+                       "zero multiplier (ls==32) under a non-zero super-scale",
+}
 
 
-def _f16(b, off):
-    return struct.unpack_from("<e", b, off)[0]
+def _scan_chunk(buf, stride, is_iq4_xs, block_offset, counts, listed):
+    """Accumulate bad-block counts and first `_MAX_LISTED` indices for one chunk."""
+    hi = buf[1::stride]
+    if hi.translate(None, _HEALTHY_HI):
+        lo = buf[0::stride]
+        cls = (
+            int.from_bytes(hi.translate(_HI_CODE), "little")
+            | int.from_bytes(lo.translate(_LO_NZ), "little")
+        ).to_bytes(len(hi), "little").translate(_D_CLASS)
+        for code, kind in _D_KINDS:
+            c = cls.count(code)
+            if c:
+                counts[kind] += c
+                dst = listed[kind]
+                if len(dst) < _MAX_LISTED:
+                    pos = 0
+                    while len(dst) < _MAX_LISTED:
+                        pos = cls.find(code, pos)
+                        if pos < 0:
+                            break
+                        dst.append(block_offset + pos)
+                        pos += 1
+    if is_iq4_xs:
+        s0 = buf[2::stride]
+        blk = 0
+        while True:
+            blk = s0.find(0xAA, blk)
+            if blk < 0:
+                break
+            base = blk * stride
+            if (buf[base + 2 : base + 8] == _IQ4_XS_ZERO_SUB
+                    and (buf[base] or (buf[base + 1] & 0x7F))):
+                counts["zero_sub_scales"] += 1
+                dst = listed["zero_sub_scales"]
+                if len(dst) < _MAX_LISTED:
+                    dst.append(block_offset + blk)
+            blk += 1
 
 
 def superblock_lint(path):
@@ -131,73 +204,61 @@ def superblock_lint(path):
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != ".gguf":
         raise ValueError(f"--superblock-lint needs a GGUF file: {p}")
-    parts = [(file, model_stats.gguf_header(file)) for file in model_stats.gguf_files(p, model_stats.gguf_header(p)["metadata"])]
+    first = model_stats.gguf_header(p)
+    parts = [(file, first if file.name == p.name else model_stats.gguf_header(file))
+             for file in model_stats.gguf_files(p, first["metadata"])]
     findings, tensors = [], []
-    for file, data_start, t in [(file, header["data_start"], t) for file, header in parts for t in header["tensors"]]:
+    for file, header in parts:
+        lint_tensors = [t for t in header["tensors"] if t["type"] in _LINT_TYPES]
+        if not lint_tensors:
+            continue
+        data_start = header["data_start"]
         with file.open("rb") as fh:
-            blk = _LINT_TYPES.get(t["type"])
-            if blk is None:
-                continue
-            spec = model_stats.GGML_TYPES[t["type"]]
-            elems = math.prod(t["dims"]) if t["dims"] else 1
-            nblocks = elems // spec[1]
-            nbytes = nblocks * spec[2]
-            fh.seek(data_start + t["offset"])
-            buf = fh.read(nbytes)
-            if len(buf) != nbytes:
-                raise ValueError(f"{t['name']}: short read "
-                                 f"({len(buf)} of {nbytes} B)")
-            bad = {"zero_d": [], "negative_d": [], "nonfinite_d": [],
-                   "zero_sub_scales": []}
-            for i in range(nblocks):
-                base = i * spec[2]
-                d = _f16(buf, base)
-                if not math.isfinite(d):
-                    bad["nonfinite_d"].append(i)
-                elif d == 0:
-                    bad["zero_d"].append(i)
-                elif d < 0:
-                    bad["negative_d"].append(i)
-                if t["type"] == _IQ4_XS and d != 0:
-                    (scales_h,) = struct.unpack_from("<H", buf, base + 2)
-                    scales_l = buf[base + 4:base + 8]
-                    # ggml iq4_xs: 8 sub-blocks, per-sub 6-bit scale
-                    # ls_j = (scales_l[j/2] >> 4*(j%2)) & 0xF
-                    #        | (((scales_h >> 2*j) & 3) << 4) — scales_h
-                    # is 8x2 bits, one pair per sub-block; the effective
-                    # multiplier is (ls - 32), so a zeroed sub-block is
-                    # ls == 32, not zero bits.
-                    ls = [((scales_l[j >> 1] >> (4 * (j & 1))) & 0xF)
-                          | (((scales_h >> (2 * j)) & 3) << 4)
-                          for j in range(8)]
-                    if all(v == 32 for v in ls):
-                        bad["zero_sub_scales"].append(i)
-            entry = {"name": t["name"], "type": blk, "blocks": nblocks}
-            listed = {k: v[:_MAX_LISTED] for k, v in bad.items() if v}
-            entry["counts"] = {k: len(v) for k, v in bad.items() if v}
-            entry["listed_blocks"] = listed
-            tensors.append(entry)
-            for kind, blocks in bad.items():
-                if not blocks:
-                    continue
-                findings.append({"kind": f"superblock-{kind.replace('_', '-')}",
-                                 "tensor": t["name"], "type": blk,
-                                 "blocks": len(blocks),
-                                 "block_indices": blocks[:_MAX_LISTED],
-                                 "detail": {
-                                     "zero_d": "f16 super-scale is zero: "
-                                               "the 256-element block "
-                                               "decodes to all-zero weights",
-                                     "negative_d": "negative f16 super-scale",
-                                     "nonfinite_d": "f16 super-scale is "
-                                                    "inf/nan",
-                                     "zero_sub_scales": "every per-32 "
-                                                        "sub-block scale "
-                                                        "decodes to the "
-                                                        "zero multiplier "
-                                                        "(ls==32) under a "
-                                                        "non-zero super-scale",
-                                 }[kind]})
+            for t in lint_tensors:
+                tid = t["type"]
+                blk = _LINT_TYPES[tid]
+                block_elems, stride = model_stats.GGML_TYPES[tid][1:]
+                elems = math.prod(t["dims"]) if t["dims"] else 1
+                nblocks = elems // block_elems
+                nbytes = nblocks * stride
+                fh.seek(data_start + t["offset"])
+                counts = {k: 0 for k in _FINDING_KINDS}
+                listed = {k: [] for k in _FINDING_KINDS}
+                chunk_bytes = max(1, _LINT_CHUNK_BYTES // stride) * stride
+                is_iq4_xs = tid == _IQ4_XS
+                read_total = 0
+                block_offset = 0
+                while read_total < nbytes:
+                    want = min(chunk_bytes, nbytes - read_total)
+                    buf = fh.read(want)
+                    if len(buf) != want:
+                        raise ValueError(
+                            f"{t['name']}: short read "
+                            f"({read_total + len(buf)} of {nbytes} B)")
+                    _scan_chunk(buf, stride, is_iq4_xs, block_offset,
+                                counts, listed)
+                    read_total += want
+                    block_offset += want // stride
+                entry = {
+                    "name": t["name"],
+                    "type": blk,
+                    "blocks": nblocks,
+                    "counts": {k: counts[k] for k in _FINDING_KINDS if counts[k]},
+                    "listed_blocks": {k: listed[k] for k in _FINDING_KINDS if counts[k]},
+                }
+                tensors.append(entry)
+                for kind in _FINDING_KINDS:
+                    count = counts[kind]
+                    if not count:
+                        continue
+                    findings.append({
+                        "kind": f"superblock-{kind.replace('_', '-')}",
+                        "tensor": t["name"],
+                        "type": blk,
+                        "blocks": count,
+                        "block_indices": list(listed[kind]),
+                        "detail": _FINDING_DETAIL[kind],
+                    })
     return {"schema": LINT_SCHEMA, "file": str(path),
             "linted_tensors": len(tensors), "tensors": tensors,
             "ok": not findings, "findings": findings}

@@ -309,5 +309,88 @@ class Report(unittest.TestCase):
         self.assertFalse(self.rows(report, "prefill matmul") + self.rows(report, "decode") + self.rows(report, "no measured"))
 
 
+class FastPathEdgeCases(unittest.TestCase):
+    """Edge cases exercising the cached shape-solver, buffer-id limit index, and inverted untimed matcher."""
+
+    def test_limits_multiple_offsets_on_one_buffer_id(self):
+        """Two distinct weight matrices packed at different offsets of the same buffer id keep separate limits."""
+        # 2048 x 1040 has allocator rounding slack up to K=2112, while decode input (4096 B) pins K <= 2048.
+        a = matmul(63, 2048, 1040, weights=1, spare=1 << 22)
+        b = matmul(63, 2048, 1040, weights=1, spare=1 << 22)
+        a.binds[1] = [99, 0, a.binds[1][2]]
+        b.binds[1] = [99, 1 << 24, b.binds[1][2]]
+        dec_a = one_row(2048, 1040, "QmmVecQ4ResNormBF16")
+        dec_a.binds[1] = [99, 0, dec_a.binds[1][2]]
+        rows, left = matmul_rate.prefill([a, b, dec_a])
+        self.assertFalse(left)
+        self.assertEqual(len(rows), 2, rows)
+        exact_flop = 2 * 63 * 2048 * 1040
+        flops = sorted(r["flop"] for r in rows)
+        self.assertEqual(flops[0][1], exact_flop)
+        self.assertGreater(flops[1][1], exact_flop)
+
+    def test_limits_extended_binding_tuple_length(self):
+        """Bindings with more than three elements fall back cleanly without dropping limits."""
+        call = matmul(63, 2048, 1040, weights=5, spare=1 << 22)
+        call.binds[1] = [51, 0, call.binds[1][2], 7]
+        dec = one_row(2048, 1040, "QmmVecQ4ResNormBF16")
+        dec.binds[1] = [51, 0, dec.binds[1][2], 7]
+        rows, left = matmul_rate.prefill([call, dec])
+        self.assertFalse(left)
+        exact_flop = 2 * 63 * 2048 * 1040
+        self.assertEqual(rows[0]["flop"][1], exact_flop)
+
+    def test_multi_layer_shared_shape_cache_respects_per_matrix_limits(self):
+        """Identical shapes across layers do not share cached fits when decode limits differ."""
+        layer0 = matmul(63, 2048, 1040, weights=10, spare=1 << 22)
+        layer1 = matmul(63, 2048, 1040, weights=11, spare=1 << 22)
+        dec0 = one_row(2048, 1040, "QmmVecQ4ResNormBF16")
+        dec0.binds[1] = layer0.binds[1]
+        rows, left = matmul_rate.prefill([layer0, layer1, dec0])
+        self.assertFalse(left)
+        self.assertEqual(len(rows), 2, rows)
+        exact_flop = 2 * 63 * 2048 * 1040
+        flops = sorted(r["flop"] for r in rows)
+        self.assertEqual(flops[0][1], exact_flop)
+        self.assertGreater(flops[1][1], exact_flop)
+
+    def test_untimed_preserves_timed_bucket_order_with_repeated_and_interleaved_work_keys(self):
+        """Untimed dispatches with repeated and interleaved work keys collect matching timed ns once in exact order."""
+        w1 = one_row(2048, 4096, "QmmVecQ4ResNormBF16", ns=0, gap=100)
+        w2 = one_row(2048, 6144, "QmmVecQ4ResNormBF16", ns=0, gap=200)
+        other = one_row(2048, 2048, "QmmVecQ4WordSubgroupBF16R2S32W2", ns=555)
+        dispatches = [
+            w2._replace(ns=21, gap_ns=None),
+            w1._replace(ns=11, gap_ns=None),
+            other,
+            w1,
+            w2,
+            w1._replace(ns=12, gap_ns=None),
+            w1,  # repeated work key after w2: must not duplicate w1's timed calls
+            w2._replace(ns=22, gap_ns=None),
+        ]
+        (row,) = matmul_rate.untimed(dispatches)
+        self.assertEqual(row["calls"], 3)
+        self.assertEqual(row["gaps"], [100, 200, 100])
+        self.assertEqual(row["timed"], [11, 12, 21, 22])
+
+    def test_untimed_empty_when_all_dispatches_are_timed(self):
+        self.assertEqual(matmul_rate.untimed([one_row(2048, 4096, ns=100), matmul(63, 2560, 4096, ns=500)]), [])
+
+    def test_decode_float_order_short_binds_and_nan_timings(self):
+        """Decode keeps exact float summation order across distinct output sizes and leaves short binds out."""
+        a = one_row(2048, 4096, "QmmVecQ4ResNormBF16", ns=float(2**53))
+        b = one_row(2048, 4096, "QmmVecQ4ResNormBF16", ns=1.0, second=16384)
+        short = a._replace(binds=a.binds[:4], ns=50.0)
+        (row,), left = matmul_rate.decode([a, b, b, short])
+        self.assertEqual(row["calls"], 3)
+        self.assertEqual(row["ns"], float(2**53))
+        self.assertEqual(left, {"QmmVecQ4ResNormBF16": 50.0})
+
+        nan_d = one_row(2048, 4096, "QmmVecQ4ResNormBF16", ns=float("nan"), gap=77)
+        (u_row,) = matmul_rate.untimed([nan_d, one_row(2048, 4096, "QmmVecQ4ResNormBF16", ns=42)])
+        self.assertEqual((u_row["calls"], u_row["gaps"], u_row["timed"]), (1, [77], [42]))
+
+
 if __name__ == "__main__":
     unittest.main()

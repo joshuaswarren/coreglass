@@ -167,6 +167,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | ``paths` (argument)` | file | `-` | receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported |
 | `--drafter-tok-s` | number | `-` | one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF |
 | `--ane-resident-bytes` | number | `-` | one .litertlm: measured ANE residency in bytes, separate from the Core AI payload estimate |
+| `--mlx-markers` | file | `-` | join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers |
+| `--mlx-memory` | file | `-` | add sampled system headroom from omarchy-mlx qualify_backend_context.py |
 | `--json` | flag | - | print the report dict instead of markdown (implied by --summary) |
 | `--summary` | flag | - | print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the report; pair with --top |
 | `--term` | flag | - | print the terminal tables and kernel timeline even into a pipe; a terminal gets them by default, a pipe or -o gets the full markdown |
@@ -178,6 +180,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--compare` | flag | - | with --diff: print the diff as a markdown table instead of JSON |
 | `--ci-gate` | number | `-` | with --diff: exit 3 when the worst 'regression' row grew more than PCT percent of its before value (CI/RSI-1 gate). Evaluated over all matched deltas before --top truncation; 'new'/'removed' rows are listed in the diff but out of gate scope (no baseline for a percent) |
 | `--counter-gate` | number | `-` | with --diff: exit 3 when a kernel counter got worse by more than PCT percent of its before value (PCT points for a counter that is a percentage), or when no kernel could be compared. Judges registers, spills, scratch, occupancy and estimated cycles from Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters |
+| `--bounds-gate` | number | `-` | Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or exceeds MULT times its physical floor, or when no physical-bound check was evaluated |
+| `--facts` | file | `-` | attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report (Workbook #389) |
 | `--out` | text | `-` | write the report to a file instead of stdout (markdown, or JSON with --summary/--diff) |
 | `--device` | text | `-` | stamp each measured tok/s attribution row with modeled tokens-per-dollar and effective cluster-cost multipliers: a TCO device key (apple_m5, rx_9070, ...) or a hardware-profile name/stem ('Apple M5', rx7600, GB10, ...). When omitted, a receipt's own device metadata resolves the profile if it matches. With --diff: tokens per dollar next to tok/s on both sides; give it twice (BEFORE, then AFTER) when the sides ran on different devices |
 | `--tco-ref` | choice | `-` | TCO reference device (repeatable; default H100 + GB300); one of `apple_m1`, `apple_m1_max`, `apple_m1_ultra`, `apple_m2`, `apple_m2_max`, `apple_m2_pro`, `apple_m2_ultra`, `apple_m3_ultra`, `apple_m4_max`, `apple_m4_pro`, `apple_m5`, `apple_m5_max`, `apple_m5_pro`, `apple_m5_ultra`, `arc_b60`, `gb10`, `gb300_nvl72`, `h100_sxm`, `rtx_5060_ti`, `rx_7600`, `rx_9070` |
@@ -197,6 +201,7 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--attest-key` | text | `-` | with --attest: 32-byte Ed25519 seed as hex, or JSON seed_hex |
 | `--attest-kernel` | text | `-` | with --attest: sign one named kernel instead of the whole profile |
 | `--attest-verify` | file | `-` | check a kernel-attest/v1 document; exit 1 if the signature or canonical digest does not match |
+| `--vulkan-decode` | file | `-` | compare decode windows from Vulkan JSONL traces and measured totals (no build); --out must be a new file |
 | `--vulkan-stats` | file | `-` | parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B and Wave32/Wave64, validation severity counts, plus a working-set L3/Infinity-Cache hot-set aliasing flag; coreglass/vulkan-stats/v1 JSON with --json; exit 1 on findings |
 | `--workset-bytes` | number | `-` | with --vulkan-stats: resident bytes of the benchmark working set (the L3 hot-set flag arms when this fits inside --l3-bytes) |
 | `--l3-bytes` | number | `100663296` | with --vulkan-stats: GPU L3/Infinity Cache size for the hot-set flag (default 100663296) |
@@ -246,6 +251,21 @@ check collective trace attribution, device roofline, TP swizzle padding, and GPU
 |---|---|---|---|
 | ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile or coreglass/rank-trace/v1 per-rank trace |
 | `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
+### `vk-bottleneck`
+
+Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor Vulkan tuning); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``paths` (argument)` | file | `-` | Vulkan/Honeykrisp trace or compiler-stat file(s): MLX_OMARCHY_GPU_PROFILE NDJSON, GGML_VK_PERF_LOGGER, GGML_VK_PIPELINE_STATS, Fossilize CSV, AGX_MESA_DEBUG=shaderdb, RADV_DEBUG=shaderstats, INTEL_DEBUG=cs, HK_FRAME_ANATOMY, or vulkan-trace/1 |
+| `--gpu` | file | `-` | calibrated GPU key (e.g. m5-max, m1-ultra, rx9070, b60) or Proofline .json file; auto-detected from receipt device metadata when omitted |
+| `--gpu-cores` | number | `-` | override GPU core / compute-unit count for grid-starvation analysis |
+| `--model` | file | `-` | optional GGUF file, safetensors dir, or GLM-5 config.json for zero-GPU model roofline ceilings |
+| `--context` | number | `8192` | with --model: context length for KV/prefill roofline ceilings (default 8192) |
+| `--top` | number | `10` | maximum rows per ranked bottleneck/kernel/shader table (default 10) |
+| `--json` | flag | - | print the JSON report (coreglass/vk-bottleneck/v1) |
 | `--emit` | file | `-` | also write the JSON report for coreglass xray |
 
 ### `mem-cliff`
@@ -860,8 +880,9 @@ explain optimizer refusals by kernel, pass and site, and compare compiler captur
 
 | option | kind | default | what it does |
 |---|---|---|---|
-| `--facts` | file | `-` | read a Coreglass optimizer facts capture |
+| `--facts` | file | `-` | read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture |
 | `--baseline` | file | `-` | compare against a capture from the same producer |
+| `--include-runtime` | flag | - | for native FTLC facts.json captures: include runtime standard-library functions |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 

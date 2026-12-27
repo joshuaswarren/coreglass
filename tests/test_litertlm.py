@@ -152,6 +152,12 @@ class LiteRTLM(unittest.TestCase):
                 cli.main(["xray", str(self.path), "--drafter-tok-s", bad, "20"])
             self.assertEqual(err.exception.code, 2)
 
+    def test_other_ingest_modes_cannot_drop_bundle_metrics(self):
+        for mode in ("--mlx-markers", "--vulkan-decode"):
+            with self.subTest(mode=mode), redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                cli.main(["xray", str(self.path), "--ane-resident-bytes", "4096", mode, "other.json"])
+            self.assertIn("require one .litertlm file", err.getvalue())
+
     def test_app_import_keeps_only_the_snapshot(self):
         with mock.patch.object(app, "DATA", self.root / "app"), mock.patch.object(app, "PREFS", self.root / "prefs"):
             ui = app.App()
