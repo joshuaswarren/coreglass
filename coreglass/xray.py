@@ -2539,6 +2539,9 @@ def _cuda_llmprobe(d, path):
            "meta": {"status": d.get("status"), "mode": d.get("mode"),
                     "primary_metric": d.get("primary_metric"),
                     "blocks": d.get("blocks")}}
+    for key in ("model", "context", "device", "chip"):
+        if d.get(key) is not None:
+            out["meta"][key] = d[key]
     if not d.get("ok"):
         errs = "; ".join(str(e) for e in (d.get("errors") or []))
         out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
@@ -5566,24 +5569,48 @@ def _looped_moe(d, path):
 
 def _optimizer_facts(d, path):
     report = optimizer_facts.analyze(d)
+    src, prov = _src(path), report["prov"]
+    counts = {}
+    for row in report["refusals"]:
+        counts[row["pass"]] = counts.get(row["pass"], 0) + 1
+    note = ", ".join(f"{k}×{v}" for k, v in sorted(counts.items())) or None
     label = f"{report['producer']} optimizer refusals"
-    rows = [_att("host", label, len(report["refusals"]), "refusals", _src(path), prov=report["prov"])]
-    return {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
-            "attribution": rows, "headroom": [],
-            "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+    rows = [_att("host", label, len(report["refusals"]), "refusals", src, prov=prov, note=note)]
+    compiled = []
+    if ftlc := report.get("ftlc"):
+        opt_note = f"FTLC -O{ftlc['opt']} ({ftlc['functions_analyzed']} user function(s))"
+        for metric_label, value, unit in (
+            ("inlined calls", ftlc["inlined_calls"], "calls"),
+            ("call refusals", ftlc["refused_calls"], "calls"),
+            ("vectorized loops", ftlc["vectorized_loops"], "loops"),
+            ("loop refusals", ftlc["refused_loops"], "loops"),
+            ("effect barriers", ftlc["effect_barriers"], "barriers"),
+            ("spill slots", ftlc["total_spill_slots"], "slots"),
+            ("code size", ftlc["total_code_bytes"], "B"),
+        ):
+            compiled.append({**_comp("compiler", metric_label, value, unit, src, note=opt_note), "prov": prov})
+    out = {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+           "attribution": rows, "headroom": [],
+           "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+    if compiled:
+        out["compile"] = compiled
+    return out
 
 
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
     r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
     src = _src(path)
-    rows = []
+    rows, roofs = [], []
     for item in r["collectives"]:
         rows.append(_att("host", f"{item['name']} trace / byte floor", item["trace_over_floor"], "x", src,
                          prov="modeled", note=item["note"]))
     for item in r["rooflines"]:
         rows.append(_att("gpu", f"{item['name']} arithmetic intensity", item["intensity_flops_per_byte"], "FLOP/B", src,
                          prov="modeled", note=f"{item['regime']}; device ridge {item['ridge_flops_per_byte']:.6g} FLOP/B"))
+        if "observed_us" in item:
+            roofs.append(_head(f"{item['name']} · {item['regime']} roof", item["achieved_pct"], 100.0, "% roof", src,
+                               prov="modeled", note=f"{item['observed_us']:.6g} us vs {item['physical_floor_us']:.6g} us floor; {item['status']}"))
     for item in r["swizzles"]:
         rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
                          note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
@@ -5596,7 +5623,7 @@ def _physical_bounds_report(d, path):
                           prov="modeled", note=note),
                      _att("host", f"{item['name']} wall RPS CV", item["wall_rps_cv_pct"], "%", src,
                           prov="modeled", note=note)))
-    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": [],
+    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": roofs,
             "flags": r["findings"]}
 
 
@@ -6050,7 +6077,7 @@ def _detect_json(d):
         return "splitk-trace"
     if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
-    if schema == optimizer_facts.SCHEMA:
+    if schema == optimizer_facts.SCHEMA or optimizer_facts.is_ftlc_facts(d):
         return "optimizer-facts"
     if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
         return "physical-bounds"
@@ -6300,6 +6327,21 @@ def _part_name(value):
     return value if isinstance(value, str) else None
 
 
+def _workload_meta(meta):
+    """Canonical model/context/device identity for a decode-roofline join; malformed pieces stay absent."""
+    workload = {}
+    model = meta.get("model")
+    if isinstance(model, str) and model.strip():
+        workload["model"] = model.strip()
+    context = meta.get("context")
+    if _finite(context) and context > 0:
+        workload["context"] = context
+    device = _part_name(meta.get("device")) or _part_name(meta.get("chip"))
+    if isinstance(device, str) and device.strip():
+        workload["device"] = device.strip()
+    return workload
+
+
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
     receipt carries), or None when nothing in it resolves to a known part.
@@ -6314,7 +6356,7 @@ def _record_device(rec):
     return None
 
 
-def ingest(paths, device=None, refs=None, tco_kw=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -6329,10 +6371,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None):
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
-    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw)
+    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 
-def build_report(records, skipped, device=None, refs=None, tco_kw=None):
+def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_gap=None):
     resolved_device = None
     if device is not None:
         resolved_device = tco.device_for_profile(device)
@@ -6345,6 +6387,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled, waterfall, devices, kernels = [], [], [], [], [], []
     tco_rows = []
+    workloads = {}
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
         meta = rec.get("meta") or {}
@@ -6382,6 +6425,12 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
+        joins_decode = (tool_kind == "coreglass:model-roofline"
+                        or any(map(physical_bounds.is_measured_decode_row, rec["attribution"])))
+        workload = _workload_meta(meta) if joins_decode else {}
+        if workload:
+            for src in srcs:
+                workloads.setdefault(src, workload)
     # de-dup flags preserving order
     seen, flags_u = set(), []
     for f in flags:
@@ -6414,6 +6463,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if workloads:
+        report["workloads"] = workloads
     if waterfall:
         report["waterfall"] = waterfall
     if kernels:
@@ -6425,6 +6476,15 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         if resolved_device is not None and not tco_rows:
             report["flags"].append(
                 "--device given but no measured tok/s attribution rows: tco block is empty")
+    gap = physical_bounds.TRACE_GAP if bounds_gap is None else bounds_gap
+    bg = physical_bounds.gate_report(report, gap_threshold=gap)
+    if bg["checks_evaluated"] > 0:
+        report["bounds_gate"] = bg
+        for anomaly in bg["anomalies"]:
+            line = f"[bounds-gate] {anomaly['kind']}: {anomaly['label']} — {anomaly['detail']}"
+            if line not in seen:
+                seen.add(line)
+                report["flags"].append(line)
     return report
 
 
@@ -6479,6 +6539,8 @@ def summarize(report, top=10):
                "caveats": report["flags"], "skipped": report["skipped"]}
     if isinstance(report.get("tco"), dict):
         summary["tco"] = report["tco"]
+    if isinstance(report.get("bounds_gate"), dict):
+        summary["bounds_gate"] = report["bounds_gate"]
     return summary
 
 
@@ -7147,6 +7209,16 @@ def markdown(report, title="xray"):
     if report["flags"]:
         lines.append("## Compiler pressure / caveats")
         lines += [f"- {f}" for f in report["flags"]]
+        lines.append("")
+    bg = report.get("bounds_gate")
+    if isinstance(bg, dict) and bg.get("anomalies"):
+        lines.append("## Physical-bounds anomaly gate")
+        lines.append("| kind | ratio | label | detail | src |")
+        lines.append("|---|---|---|---|---|")
+        for a in bg["anomalies"]:
+            ratio = f"{a['ratio']:.4g}x" if isinstance(a.get("ratio"), (int, float)) else "–"
+            lines.append(f"| {_cell(a['kind'])} | {ratio} | {_cell(a['label'])} | "
+                         f"{_cell(a['detail'])} | `{a['src']}` |")
         lines.append("")
     if report["headroom"]:
         lines.append("## Roofline headroom (largest factor first)")

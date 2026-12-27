@@ -113,6 +113,8 @@ def _xray_cmd(args, parser):
         parser.error("--mlx-memory requires --mlx-markers")
     if args.mlx_markers and (len(args.paths) != 1 or args.diff):
         parser.error("--mlx-markers requires one raw omarchy-mlx GPU profile")
+    if args.mlx_markers and args.facts:
+        parser.error("--facts cannot be combined with --mlx-markers")
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
@@ -297,9 +299,9 @@ def _xray_cmd(args, parser):
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
     if args.validate is not None:
-        if args.diff or args.paths:
+        if args.diff or args.paths or args.facts or args.bounds_gate is not None:
             parser.error("--validate takes one saved report or receipt JSON, not receipt "
-                         "paths or --diff")
+                         "paths, --facts, --bounds-gate or --diff")
         for flag in ("bundle", "summary"):
             if getattr(args, flag, None):
                 parser.error(f"--validate cannot be combined with --{flag}")
@@ -326,10 +328,11 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if not xray_schema.has_errors(findings) else 1)
-    if args.diff and args.paths:
-        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
-    if not args.diff and not args.paths:
-        parser.error("receipt paths or --diff BEFORE AFTER required "
+    if args.diff and (args.paths or args.facts):
+        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths or --facts")
+    ingest_paths = [*args.paths, *(str(p) for p in (args.facts or []))]
+    if not args.diff and not ingest_paths:
+        parser.error("receipt paths, --facts, or --diff BEFORE AFTER required "
                      "(`coreglass doctor` lists what this machine can capture)")
     if args.compare and not args.diff:
         parser.error("--compare only applies to --diff")
@@ -337,6 +340,8 @@ def _xray_cmd(args, parser):
         parser.error("--ci-gate only applies to --diff")
     if args.counter_gate is not None and not args.diff:
         parser.error("--counter-gate only applies to --diff")
+    if args.bounds_gate is not None and args.diff:
+        parser.error("--bounds-gate applies to a report, not --diff")
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
@@ -385,11 +390,12 @@ def _xray_cmd(args, parser):
             raise SystemExit(3)
     else:
         try:
-            options = dict(device=args.device[0] if args.device else None, refs=args.tco_ref, tco_kw=tco_kw)
+            options = dict(device=args.device[0] if args.device else None, refs=args.tco_ref,
+                           tco_kw=tco_kw, bounds_gap=args.bounds_gate)
             if args.mlx_markers:
                 report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
             else:
-                report = xray.ingest(args.paths, **options)
+                report = xray.ingest(ingest_paths, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -415,8 +421,13 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
-    if report is not None and len(report["skipped"]) == len(args.paths):
+    if report is not None and len(report["skipped"]) == len(ingest_paths):
         _nothing_read("xray", [f"{s['src']}: {s['error']}" for s in report["skipped"]])
+    if report is not None and args.bounds_gate is not None:
+        gate = report.get("bounds_gate") or physical_bounds.gate_report(report, gap_threshold=args.bounds_gate)
+        if why := physical_bounds.bounds_gate_failure(gate):
+            sys.stderr.write(why + "\n")
+            raise SystemExit(3)
 
 
 def _preflight_cmd(args):
@@ -770,13 +781,16 @@ def _optimizer_facts_parser(sub):
     facts = sub.add_parser("optimizer-facts", help="explain optimizer refusals by kernel, pass and site, and compare "
                                                   "compiler captures (Workbook #389)")
     facts.add_argument("--facts", required=True, type=Path, metavar="FACTS.json",
-                       help="read a Coreglass optimizer facts capture")
+                       help="read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture")
     facts.add_argument("--baseline", type=Path, metavar="BEFORE.json",
                        help="compare against a capture from the same producer")
+    facts.add_argument("--include-runtime", action="store_true",
+                       help="for native FTLC facts.json captures: include runtime standard-library functions")
     facts.add_argument("--json", action="store_true", help="print the JSON receipt")
     facts.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     facts.set_defaults(fn=lambda a: _emit_report(
-        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline), optimizer_facts.describe))
+        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline, include_runtime=a.include_runtime),
+        optimizer_facts.describe))
 
 
 def _budget_parser(sub):
@@ -1469,6 +1483,13 @@ def _non_negative_float(text):
     return value
 
 
+def _bounds_gap_float(text):
+    value = _parsed(float, text)
+    if not math.isfinite(value) or value <= 1.0:
+        raise argparse.ArgumentTypeError("must be a finite multiplier > 1")
+    return value
+
+
 def duration(text):
     """Seconds from '600', '45m', or '3h'."""
     scale = {"s": 1, "m": 60, "h": 3600}.get(text[-1:].lower())
@@ -1660,6 +1681,13 @@ def build_parser():
                         "before value (PCT points for a counter that is a percentage), or when no kernel could "
                         "be compared. Judges registers, spills, scratch, occupancy and estimated cycles from "
                         "Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters")
+    x.add_argument("--bounds-gate", type=_bounds_gap_float, metavar="MULT", default=None,
+                   help="Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its "
+                        "physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or "
+                        "exceeds MULT times its physical floor, or when no physical-bound check was evaluated")
+    x.add_argument("--facts", type=Path, action="append", metavar="FACTS.json",
+                   help="attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report "
+                        "(Workbook #389)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--device", metavar="NAME", action="append",

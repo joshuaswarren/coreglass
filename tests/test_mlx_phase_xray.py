@@ -49,13 +49,15 @@ class MlxStockWaveTests(unittest.TestCase):
 
 
 class MlxPhaseXrayTests(unittest.TestCase):
-    def run_xray(self, markers, memory=None, *, status=0, second_submit=True):
+    def run_xray(self, markers, memory=None, *, status=0, second_submit=True, facts=False):
         with TemporaryDirectory() as tmp:
             trace, sidecar, receipt = (Path(tmp) / name for name in ('gpu.jsonl', 'markers.jsonl', 'memory.json'))
             tail = ({'k': 's', 's': 2, 'dur': 200_000, 't': 1_015_000_000},) if second_submit else ()
             trace.write_text(mlx_profile(tail=(*tail, MLX_END)))
             sidecar.write_text(ndjson(*({'t': ts, 'p': phase} for ts, phase in markers)))
             args = ['xray', str(trace), '--mlx-markers', str(sidecar), '--json']
+            if facts:
+                args.extend(['--facts', str(sidecar)])
             if memory is not None:
                 receipt.write_text(json.dumps(memory))
                 args.extend(['--mlx-memory', str(receipt)])
@@ -111,3 +113,7 @@ class MlxPhaseXrayTests(unittest.TestCase):
     def test_out_of_order_markers_rejected(self):
         err = self.run_xray([(1_005_000_000, 'prefill_start'), (1_001_000_000, 'prefill_done')], status=2)
         self.assertIn('monotonic', err)
+
+    def test_facts_are_refused_instead_of_dropped(self):
+        err = self.run_xray([(1_001_000_000, 'prefill_start')], status=2, facts=True)
+        self.assertIn('--facts cannot be combined with --mlx-markers', err)
