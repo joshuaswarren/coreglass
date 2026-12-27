@@ -44,6 +44,7 @@ import test_race_timing_tools as trt
 import test_tco_diff as ttd
 import test_train_health as tth
 import test_verify_ptx as tvp
+import test_vulkan_decode as tvd
 from test_app_xray_cost import KEY
 from test_export_receipts import trace
 
@@ -135,6 +136,11 @@ def files(folder):
                                           "handoff": {"to": "coder", "context": {"spec": "s"}}},
                                          {"agent": "coder", "output": "code"}],
                                "final": {"agent": "coder", "output": "answer", "ok": False}}},
+        "vulkan-decode.json": {"workload": "llama decode, one GPU, steady window", "runs": [
+            {"engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
+             "trace": {"file": "vulkan-decode.jsonl", "submit_blocks": [10, 15]},
+             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200}},
+            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -145,6 +151,27 @@ def files(folder):
     for name in ("cuda-profile.json", "cuda-ptxas.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
     (folder / "sweep.json").write_bytes((FIXTURES / "fused-pass" / "fusespec-fig3.json").read_bytes())
+    # A GFXReconstruct JSONL export: the recordings that the decode submits run, with prefill and a
+    # later submit outside the window [10, 15] of the manifest.
+    blocks = (
+        {"header": {"vulkan-version": "1.3.280"}},
+        tvd.call(0, "vkBeginCommandBuffer", "VK_SUCCESS", commandBuffer="0x2a"),
+        tvd.call(1, "vkCmdDispatch", commandBuffer=42),
+        tvd.call(2, "vkCmdPipelineBarrier", commandBuffer=42),
+        tvd.call(3, "vkCmdDispatch", commandBuffer=42),
+        tvd.call(4, "vkCmdPipelineBarrier2", commandBuffer=42),
+        tvd.call(5, "vkEndCommandBuffer", "VK_SUCCESS", commandBuffer=42),
+        tvd.call(6, "vkBeginCommandBuffer", "VK_SUCCESS", commandBuffer=7),
+        tvd.call(7, "vkCmdDispatchIndirect", commandBuffer=7),
+        tvd.call(8, "vkEndCommandBuffer", "VK_SUCCESS", commandBuffer=7),
+        tvd.submit(9, [7]),  # prefill, before the decode window
+        tvd.submit(10, [42, 7]),
+        tvd.submit(11, [42, 7]),
+        tvd.call(15, "vkQueueSubmit2KHR", "VK_SUCCESS", submitCount=1,
+                 pSubmits=[{"commandBufferInfoCount": 1, "pCommandBufferInfos": [{"commandBuffer": 42}]}]),
+        tvd.submit(20, [999]),  # after the decode window
+    )
+    (folder / "vulkan-decode.jsonl").write_text("\n".join(map(json.dumps, blocks)) + "\n", encoding="utf-8")
     for name, rate in (("run", 10.0), ("again", 12.0)):
         rows, manifest = capture(rate)
         (folder / f"{name}.jsonl").write_text(rows)
@@ -305,6 +332,7 @@ RUNS = (
     ("xray", {"--attest": "profile.json", "--attest-key": "seed.json", "--attest-kernel": "rmsnorm_kernel", "--out": "out.json"}, 0),
     ("xray", {"--attest-verify": "signed.json"}, 0),
     ("xray", {"--vulkan-stats": ["pipeline-stats-llama.log"], "--workset-bytes": "1000", "--l3-bytes": "2000", "--json": True}, 1),
+    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True}, 0),
     ("xray", {"--metal-air-cert": ["missing.air"]}, 2),
     ("xray", {"--stream-float-audit": "model", "--include-configs": True, "--json": True}, 0),
     ("xray", {"--weight-axes": "m.gguf", "--json": True}, 0),
