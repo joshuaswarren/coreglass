@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, quant_pareto, requant_audit, stage_repeat
 from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
 
 
@@ -944,6 +944,37 @@ def _memory_parser(sub):
     mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     mp.set_defaults(fn=lambda a: _emit_report(
         a, mp, lambda: memory_pareto.inspect(a.path, a.candidate, a.max_leaks), memory_pareto.describe))
+
+
+def _quant_parser(sub):
+    """`quant-pareto`: mixed-precision quantization against BF16, paired by question."""
+    qp = sub.add_parser("quant-pareto", help="compare mixed precision with BF16 on RAM, tok/s, pass@1, Best@3 and "
+                                             "Worst@3; show the frontier and layer sensitivity (exit 1 on findings)",
+                        description="Use the same questions and three binary attempts per variant. Give related questions "
+                                    "a common cluster name. A question without one forms its own cluster. The 95% CIs "
+                                    "are pointwise, not a simultaneous guarantee across the sweep. Optional ablations "
+                                    "must change exactly one layer.",
+                        formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Example:\n" + quant_pareto.EXAMPLE)
+    qp.add_argument("path", type=Path, metavar="EVAL.json",
+                    help="JSON with baseline, variants (layer precisions), questions (attempts and resources by variant) "
+                         "and optional ablations. Use per-question ram_gib and tok_s for paired intervals; a cost given "
+                         "once per variant contributes only to point estimates.")
+    qp.add_argument("--draws", type=_positive_int, default=quant_pareto.DRAWS, metavar="N",
+                    help="clustered bootstrap draws shared by every variant and metric (minimum 100, default %(default)s)")
+    qp.add_argument("--seed", type=_non_negative_int, default=quant_pareto.SEED, metavar="N",
+                    help="seed of the draws, so two runs give the same CI (default %(default)s)")
+    qp.add_argument("--margin-score", type=float, default=quant_pareto.MARGIN_SCORE, metavar="F",
+                    help="practical margin for the pass deltas, as a share from 0 to 1: a CI wholly inside it is an "
+                         "equivalence, a CI that crosses it is inconclusive (default %(default)s)")
+    qp.add_argument("--margin-ram", type=float, default=quant_pareto.MARGIN_RAM, metavar="GIB",
+                    help="practical margin for RAM in GiB (default %(default)s)")
+    qp.add_argument("--margin-toks", type=float, default=quant_pareto.MARGIN_TOKS, metavar="N",
+                    help="practical margin for tok/s (default %(default)s)")
+    qp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    qp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    qp.set_defaults(fn=lambda a: _emit_report(a, qp, lambda: quant_pareto.inspect(
+        a.path, draws=a.draws, seed=a.seed, margin_score=a.margin_score, margin_ram=a.margin_ram,
+        margin_toks=a.margin_toks), quant_pareto.describe))
 
 
 def _agent_parsers(sub):
@@ -2068,6 +2099,7 @@ def build_parser():
     _budget_parser(sub)
     _compression_parsers(sub)
     _memory_parser(sub)
+    _quant_parser(sub)
     _agent_parsers(sub)
     _causal_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):

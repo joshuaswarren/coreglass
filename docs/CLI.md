@@ -483,6 +483,21 @@ header-only quant inspector (<2s, Workbook #171c): crushed <Q8_0 bookends, IQ4_X
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `quant-pareto`
+
+compare mixed precision with BF16 on RAM, tok/s, pass@1, Best@3 and Worst@3; show the frontier and layer sensitivity (exit 1 on findings)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | JSON with baseline, variants (layer precisions), questions (attempts and resources by variant) and optional ablations. Use per-question ram_gib and tok_s for paired intervals; a cost given once per variant contributes only to point estimates. |
+| `--draws` | number | `2000` | clustered bootstrap draws shared by every variant and metric (minimum 100, default 2000) |
+| `--seed` | number | `1` | seed of the draws, so two runs give the same CI (default 1) |
+| `--margin-score` | number | `0.02` | practical margin for the pass deltas, as a share from 0 to 1: a CI wholly inside it is an equivalence, a CI that crosses it is inconclusive (default 0.02) |
+| `--margin-ram` | number | `0.5` | practical margin for RAM in GiB (default 0.5) |
+| `--margin-toks` | number | `2.0` | practical margin for tok/s (default 2.0) |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ### `requant-audit`
 
 were quantized codes written twice with no record of it? Codes on a coarse lattice, empty codes, and sealed units that changed between checkpoints (Workbook #332); exit 1 on findings
