@@ -143,8 +143,10 @@ def files(folder):
         "vulkan-decode.json": {"workload": "llama decode, one GPU, steady window", "runs": [
             {"engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
              "trace": {"file": "vulkan-decode.jsonl", "submit_blocks": [10, 15]},
-             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200}},
-            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2}]},
+             "bandwidth": {"dram_bytes": 320000000000, "peak_gbps": 200},
+             "prefill": {"tokens": 32768, "seconds": 16, "gpu_busy_seconds": 12}},
+            {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2,
+             "prefill": {"tokens": 32768, "seconds": 8, "gpu_busy_seconds": 7}}]},
     }
     for name, doc in docs.items():
         (folder / name).write_text(json.dumps(doc))
@@ -353,7 +355,7 @@ RUNS = (
     ("xray", {"--attest": "profile.json", "--attest-key": "seed.json", "--attest-kernel": "rmsnorm_kernel", "--out": "out.json"}, 0),
     ("xray", {"--attest-verify": "signed.json"}, 0),
     ("xray", {"--vulkan-stats": ["pipeline-stats-llama.log"], "--workset-bytes": "1000", "--l3-bytes": "2000", "--json": True}, 1),
-    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True}, 0),
+    ("xray", {"--vulkan-decode": "vulkan-decode.json", "--json": True, "--out": "out.json"}, 0),
     ("xray", {"--metal-air-cert": ["missing.air"]}, 2),
     ("xray", {"--stream-float-audit": "model", "--include-configs": True, "--json": True}, 0),
     ("xray", {"--weight-axes": "m.gguf", "--json": True}, 0),
