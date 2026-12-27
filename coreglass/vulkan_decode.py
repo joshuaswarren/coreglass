@@ -37,6 +37,16 @@ def _positive(value, field):
     return value
 
 
+def _finite_quotient(numerator, denominator, field, scale=1.0):
+    try:
+        value = numerator / denominator * scale
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be finite") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{field} must be finite")
+    return value
+
+
 def _array(obj, data, count):
     size = _int(obj.get(count), count)
     values = obj.get(data)
@@ -156,8 +166,8 @@ def _bandwidth(raw, seconds):
         return None, None
     counters = _object(raw, "bandwidth")
     peak = _positive(counters.get("peak_gbps"), "peak_gbps")
-    gbps = (_int(counters.get("dram_bytes"), "dram_bytes") / 1e9) / seconds
-    return gbps, gbps / peak * 100
+    gbps = _finite_quotient(_int(counters.get("dram_bytes"), "dram_bytes"), seconds, "dram_gbps", 1e-9)
+    return gbps, _finite_quotient(gbps, peak, "bandwidth_efficiency_pct", 100)
 
 
 def _window_metrics(window, root, tokens, seconds):
@@ -166,8 +176,10 @@ def _window_metrics(window, root, tokens, seconds):
     gbps, efficiency = _bandwidth(window.get("bandwidth"), seconds)
     return {
         "dispatches": dispatches, "barriers": barriers,
-        "dispatches_per_token": None if dispatches is None else dispatches / tokens,
-        "barriers_per_token": None if barriers is None else barriers / tokens,
+        "dispatches_per_token": None if dispatches is None else _finite_quotient(
+            dispatches, tokens, "dispatches_per_token"),
+        "barriers_per_token": None if barriers is None else _finite_quotient(
+            barriers, tokens, "barriers_per_token"),
         "dram_gbps": gbps, "bandwidth_efficiency_pct": efficiency,
         "trace": trace, "bandwidth": window.get("bandwidth"),
     }
@@ -187,8 +199,10 @@ def _prefill_profile(raw, root):
     except (ValueError, OSError, OverflowError) as exc:
         raise ValueError(f"prefill: {exc}") from exc
     return {
-        "tokens": tokens, "seconds": seconds, "tok_s": tokens / seconds,
-        "gpu_busy_seconds": busy, "gpu_busy_pct": None if busy is None else busy / seconds * 100,
+        "tokens": tokens, "seconds": seconds,
+        "tok_s": _finite_quotient(tokens, seconds, "prefill.tok_s"),
+        "gpu_busy_seconds": busy, "gpu_busy_pct": None if busy is None else _finite_quotient(
+            busy, seconds, "prefill.gpu_busy_pct", 100),
         **metrics,
     }
 
@@ -201,7 +215,8 @@ def _profile(run, root):
         seconds = _positive(run.get("decode_seconds"), "decode_seconds")
         row = {
             "engine": engine, "prov": "modeled", "decode_tokens": tokens, "decode_seconds": seconds,
-            "decode_tok_s": tokens / seconds, "decode_ms_per_token": seconds / tokens * 1000,
+            "decode_tok_s": _finite_quotient(tokens, seconds, "decode_tok_s"),
+            "decode_ms_per_token": _finite_quotient(seconds, tokens, "decode_ms_per_token", 1000),
             **_window_metrics(run, root, tokens, seconds),
         }
         if run.get("prefill") is not None:
@@ -212,7 +227,8 @@ def _profile(run, root):
 
 
 def _prefill_gaps(prefill, baseline):
-    prefill["speedup_vs_baseline"] = None if baseline is None else baseline["seconds"] / prefill["seconds"]
+    prefill["speedup_vs_baseline"] = None if baseline is None else _finite_quotient(
+        baseline["seconds"], prefill["seconds"], "prefill.speedup_vs_baseline")
     prefill["gpu_busy_gap_ms_vs_baseline"] = prefill["remaining_gap_ms_vs_baseline"] = None
     busy = prefill["gpu_busy_seconds"]
     base_busy = None if baseline is None else baseline["gpu_busy_seconds"]
@@ -233,7 +249,8 @@ def compare(path):
         raise ValueError("engine labels must be unique")
     baseline = rows[0]
     for row in rows:
-        row["speedup_vs_baseline"] = row["decode_tok_s"] / baseline["decode_tok_s"]
+        row["speedup_vs_baseline"] = _finite_quotient(
+            row["decode_tok_s"], baseline["decode_tok_s"], "speedup_vs_baseline")
     note = _NOT_CAUSAL
     if any("prefill" in row for row in rows):
         for row in rows:

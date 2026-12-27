@@ -12,7 +12,7 @@ from pathlib import Path
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
-from . import mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
+from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
 
 
 def build(args):
@@ -129,8 +129,18 @@ def _vulkan_decode_cmd(args, parser):
 
 
 def _xray_cmd(args, parser):
+    metrics = {"drafter_tok_s": args.drafter_tok_s, "ane_resident_bytes": args.ane_resident_bytes}
+    metrics = {key: value for key, value in metrics.items() if value is not None}
+    if metrics and (len(args.paths) != 1 or args.diff or args.validate or args.mlx_markers or args.vulkan_decode):
+        parser.error("--drafter-tok-s and --ane-resident-bytes require one .litertlm file")
     if args.vulkan_decode:
         return _vulkan_decode_cmd(args, parser)
+    if args.mlx_memory and not args.mlx_markers:
+        parser.error("--mlx-memory requires --mlx-markers")
+    if args.mlx_markers and (len(args.paths) != 1 or args.diff):
+        parser.error("--mlx-markers requires one raw omarchy-mlx GPU profile")
+    if args.mlx_markers and args.facts:
+        parser.error("--facts cannot be combined with --mlx-markers")
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
@@ -315,14 +325,15 @@ def _xray_cmd(args, parser):
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
     if args.validate is not None:
-        if args.diff or args.paths:
+        if args.diff or args.paths or args.facts or args.bounds_gate is not None:
             parser.error("--validate takes one saved report or receipt JSON, not receipt "
-                         "paths or --diff")
+                         "paths, --facts, --bounds-gate or --diff")
         for flag in ("bundle", "summary"):
             if getattr(args, flag, None):
                 parser.error(f"--validate cannot be combined with --{flag}")
         try:
-            doc = json.loads(Path(args.validate).read_text())
+            path = Path(args.validate)
+            doc = None if xray.litertlm.is_bundle(path) else json.loads(path.read_text())
         except (OSError, ValueError) as exc:
             parser.error(f"--validate: {exc}")
         from coreglass import xray_schema
@@ -344,10 +355,11 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if not xray_schema.has_errors(findings) else 1)
-    if args.diff and args.paths:
-        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
-    if not args.diff and not args.paths:
-        parser.error("receipt paths or --diff BEFORE AFTER required "
+    if args.diff and (args.paths or args.facts):
+        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths or --facts")
+    ingest_paths = [*args.paths, *(str(p) for p in (args.facts or []))]
+    if not args.diff and not ingest_paths:
+        parser.error("receipt paths, --facts, or --diff BEFORE AFTER required "
                      "(`coreglass doctor` lists what this machine can capture)")
     if args.compare and not args.diff:
         parser.error("--compare only applies to --diff")
@@ -355,6 +367,8 @@ def _xray_cmd(args, parser):
         parser.error("--ci-gate only applies to --diff")
     if args.counter_gate is not None and not args.diff:
         parser.error("--counter-gate only applies to --diff")
+    if args.bounds_gate is not None and args.diff:
+        parser.error("--bounds-gate applies to a report, not --diff")
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
@@ -403,8 +417,12 @@ def _xray_cmd(args, parser):
             raise SystemExit(3)
     else:
         try:
-            report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
-                                 refs=args.tco_ref, tco_kw=tco_kw)
+            options = dict(device=args.device[0] if args.device else None, refs=args.tco_ref,
+                           tco_kw=tco_kw, bounds_gap=args.bounds_gate)
+            if args.mlx_markers:
+                report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
+            else:
+                report = xray.ingest(ingest_paths, litertlm_metrics=metrics, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -430,8 +448,13 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
-    if report is not None and len(report["skipped"]) == len(args.paths):
+    if report is not None and len(report["skipped"]) == len(ingest_paths):
         _nothing_read("xray", [f"{s['src']}: {s['error']}" for s in report["skipped"]])
+    if report is not None and args.bounds_gate is not None:
+        gate = report.get("bounds_gate") or physical_bounds.gate_report(report, gap_threshold=args.bounds_gate)
+        if why := physical_bounds.bounds_gate_failure(gate):
+            sys.stderr.write(why + "\n")
+            raise SystemExit(3)
 
 
 def _preflight_cmd(args):
@@ -720,6 +743,34 @@ def _physical_bounds_report(path):
     return physical_bounds.analyze(doc)
 
 
+def _vk_bottleneck_parser(sub):
+    vb = sub.add_parser("vk-bottleneck", help="Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound "
+                                              "automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor "
+                                              "Vulkan tuning); exit 1 on findings")
+    vb.add_argument("paths", nargs="+", type=Path, metavar="RECEIPT",
+                    help="Vulkan/Honeykrisp trace or compiler-stat file(s): MLX_OMARCHY_GPU_PROFILE NDJSON, "
+                         "GGML_VK_PERF_LOGGER, GGML_VK_PIPELINE_STATS, Fossilize CSV, AGX_MESA_DEBUG=shaderdb, "
+                         "RADV_DEBUG=shaderstats, INTEL_DEBUG=cs, HK_FRAME_ANATOMY, or vulkan-trace/1")
+    vb.add_argument("--gpu", "--profile", metavar="PROFILE",
+                    help="calibrated GPU key (e.g. m5-max, m1-ultra, rx9070, b60) or Proofline .json file; "
+                         "auto-detected from receipt device metadata when omitted")
+    vb.add_argument("--gpu-cores", type=_positive_int, metavar="N",
+                    help="override GPU core / compute-unit count for grid-starvation analysis")
+    vb.add_argument("--model", type=Path, metavar="MODEL",
+                    help="optional GGUF file, safetensors dir, or GLM-5 config.json for zero-GPU model roofline ceilings")
+    vb.add_argument("--context", type=_positive_int, default=roofline.DEFAULT_CONTEXT, metavar="TOKENS",
+                    help=f"with --model: context length for KV/prefill roofline ceilings (default {roofline.DEFAULT_CONTEXT})")
+    vb.add_argument("--top", type=_positive_int, default=10, metavar="N",
+                    help="maximum rows per ranked bottleneck/kernel/shader table (default %(default)s)")
+    vb.add_argument("--json", action="store_true", help="print the JSON report (coreglass/vk-bottleneck/v1)")
+    vb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    vb.set_defaults(fn=lambda a: _emit_report(
+        a, vb,
+        lambda: honeykrisp_bottleneck.inspect(a.paths, gpu=a.gpu, gpu_cores=a.gpu_cores,
+                                              model=a.model, context=a.context, top=a.top),
+        honeykrisp_bottleneck.describe))
+
+
 def _physical_bounds_parser(sub):
     pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
                                               "and GPU vs wall-clock repeat jitter; exit 1 on findings")
@@ -785,13 +836,16 @@ def _optimizer_facts_parser(sub):
     facts = sub.add_parser("optimizer-facts", help="explain optimizer refusals by kernel, pass and site, and compare "
                                                   "compiler captures (Workbook #389)")
     facts.add_argument("--facts", required=True, type=Path, metavar="FACTS.json",
-                       help="read a Coreglass optimizer facts capture")
+                       help="read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture")
     facts.add_argument("--baseline", type=Path, metavar="BEFORE.json",
                        help="compare against a capture from the same producer")
+    facts.add_argument("--include-runtime", action="store_true",
+                       help="for native FTLC facts.json captures: include runtime standard-library functions")
     facts.add_argument("--json", action="store_true", help="print the JSON receipt")
     facts.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     facts.set_defaults(fn=lambda a: _emit_report(
-        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline), optimizer_facts.describe))
+        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline, include_runtime=a.include_runtime),
+        optimizer_facts.describe))
 
 
 def _budget_parser(sub):
@@ -1484,6 +1538,13 @@ def _non_negative_float(text):
     return value
 
 
+def _bounds_gap_float(text):
+    value = _parsed(float, text)
+    if not math.isfinite(value) or value <= 1.0:
+        raise argparse.ArgumentTypeError("must be a finite multiplier > 1")
+    return value
+
+
 def duration(text):
     """Seconds from '600', '45m', or '3h'."""
     scale = {"s": 1, "m": 60, "h": 3600}.get(text[-1:].lower())
@@ -1633,7 +1694,15 @@ def build_parser():
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported")
+    x.add_argument("--drafter-tok-s", type=float, nargs=2, metavar=("OFF", "ON"),
+                   help="one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF")
+    x.add_argument("--ane-resident-bytes", type=int, metavar="N",
+                   help="one .litertlm: measured ANE residency in bytes, separate from the Core AI payload estimate")
+    x.add_argument("--mlx-markers", metavar="JSONL",
+                   help="join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers")
+    x.add_argument("--mlx-memory", metavar="JSON",
+                   help="add sampled system headroom from omarchy-mlx qualify_backend_context.py")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")
     x.add_argument("--summary", action="store_true",
@@ -1671,6 +1740,13 @@ def build_parser():
                         "before value (PCT points for a counter that is a percentage), or when no kernel could "
                         "be compared. Judges registers, spills, scratch, occupancy and estimated cycles from "
                         "Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters")
+    x.add_argument("--bounds-gate", type=_bounds_gap_float, metavar="MULT", default=None,
+                   help="Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its "
+                        "physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or "
+                        "exceeds MULT times its physical floor, or when no physical-bound check was evaluated")
+    x.add_argument("--facts", type=Path, action="append", metavar="FACTS.json",
+                   help="attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report "
+                        "(Workbook #389)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--device", metavar="NAME", action="append",
@@ -1992,6 +2068,7 @@ def build_parser():
 
     _race_parsers(sub)
     _kernel_roofline_parser(sub)
+    _vk_bottleneck_parser(sub)
     _physical_bounds_parser(sub)
     _mem_cliff_parser(sub)
     _rank_timeline_parser(sub)

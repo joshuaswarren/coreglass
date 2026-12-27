@@ -46,6 +46,13 @@ class StreamingBuckets(unittest.TestCase):
 
 
 class StreamingRtf(unittest.TestCase):
+    def test_out_of_order_stamps_use_the_same_whole_stream_and_bucket_order(self):
+        stamps = (10.5, 7.5, 10.0, 7.0)
+        out = streaming.rtf_summary(stamps, 6, bucket_s=3, t0=4)
+        self.assertEqual(out["rtf_overall"], 7.0)
+        self.assertEqual([(r["tokens"], r["rtf"]) for r in out["bucket_rows"]],
+                         [(0, None), (2, 3.0), (2, 3.0)])
+
     def test_rtf_is_gap_times_rate(self):
         # One token every 0.5 s at a real-time rate of 10 tok/s: rtf = 0.5 * 10 = 5.
         out = streaming.rtf_summary([10.0 + 0.5 * i for i in range(6)], 10.0)

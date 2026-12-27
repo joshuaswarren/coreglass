@@ -12,14 +12,42 @@ permissions:
   contents: read
 
 jobs:
-  pytest:
+  local-inference:
+    name: Local inference (zero outbound connections)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install CPU inference and tracing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+          python3 -m venv .venv
+          .venv/bin/pip install -q 'mlx[cpu]==0.32.5' 'mlx-lm==0.32.2' 'transformers==5.27.1'
+      - name: Verify the network guard and run local MLX inference
+        # Disconnect the process tree, dropping privileges before running project code.
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$PWD/.venv/bin/python" -m tools.ci.local_inference_smoke
+
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Compare Hawkeye sources with the original unverified examples.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: spec v1 bundle (kernel, numerics, ANE safety)
+        run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+      - name: Verify kernel numerics and submitted spec evidence
+        run: python3 -m tools.ci.check_spec_evidence
       - name: project venv with test deps
         run: |
           python3 -m venv .venv

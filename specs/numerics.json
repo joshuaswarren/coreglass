@@ -20,7 +20,8 @@
       "prov": "policy",
       "source": "coreglass/gate.py, check 2 (accuracy); tolerance_ulp when the case gives none",
       "dtypes": ["f32", "f16", "bf16"],
-      "max_ulp": 1
+      "max_ulp": 1,
+      "code": {"coreglass.gate:DEFAULT_TOLERANCE_ULP": "@max_ulp"}
     },
     {
       "id": "NUM-ULP-BATCH",
@@ -29,7 +30,8 @@
       "prov": "policy",
       "source": "coreglass/gate.py, check 5 (batch); tolerance_ulp when the case gives none",
       "dtypes": ["f32", "f16", "bf16"],
-      "max_ulp": 1
+      "max_ulp": 1,
+      "code": {"coreglass.gate:DEFAULT_TOLERANCE_ULP": "@max_ulp"}
     },
     {
       "id": "NUM-KL-TOP-K",

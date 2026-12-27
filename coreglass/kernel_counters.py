@@ -32,6 +32,12 @@ COUNTERS = {
     "cycles": ("Estimated cycles", "cycles", 1),
     "latency": ("Estimated latency", "cycles", 1),
     "inverse_throughput": ("Estimated inverse throughput", "cycles", 1),
+    "wait_carriers": ("Wait carriers", "ops", 1),
+    "cf_drains": ("Control-flow drains", "ops", 1),
+    "loop_cf_drains": ("Loop control-flow drains", "ops", 1),
+    "staging_copies": ("Staging copies", "ops", 1),
+    "loop_immediates": ("Loop immediates", "ops", 1),
+    "loop_uniform_copies": ("Loop uniform copies", "ops", 1),
     "scalar_registers": ("Scalar registers", "registers", 0),
     "instructions": ("Instructions", "instrs", 0),
     "code_bytes": ("Code size", "B", 0),
@@ -82,6 +88,12 @@ def shader(row, src):
                         spill_ops=total(f.get("spills"), f.get("fills")))
     if isa == "agx":
         counters["max_threads"] = f.get("threads")
+        for src_key, dst_key in (("carriers", "wait_carriers"), ("cf_drains", "cf_drains"),
+                                 ("loop_cf_drains", "loop_cf_drains"), ("staging_copies", "staging_copies"),
+                                 ("loop_immediates", "loop_immediates"),
+                                 ("loop_uniform_copies", "loop_uniform_copies")):
+            if f.get(src_key) is not None:
+                counters[dst_key] = f[src_key]
     elif isa == "intel":  # the thread count follows from the register mode
         counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
     elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
