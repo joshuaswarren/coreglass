@@ -272,6 +272,46 @@ def _pos_float(value):
     return None
 
 
+def _identity_text(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return " ".join(value.split())
+
+
+def _identity_context(value):
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def _workload_identity(row):
+    if not isinstance(row, dict):
+        row = {}
+    return {
+        "model": _identity_text(row.get("model")),
+        "context": _identity_context(row.get("context")),
+        "device": _identity_text(row.get("device")),
+    }
+
+
+def _same_workload(floor_row, measured_row):
+    floor = _workload_identity(floor_row)
+    measured = _workload_identity(measured_row)
+    return all(floor[key] is not None and floor[key] == measured[key] for key in ("model", "context", "device"))
+
+
+def is_measured_decode_row(row):
+    """A measured decode-throughput attribution row that can join a model roofline."""
+    return (row.get("unit") == "tok/s" and row.get("prov") == "measured"
+            and "decode" in str(row.get("label") or "").lower() and _pos_float(row.get("value")) is not None)
+
+
 def _is_physical_headroom(row):
     tool_kind = row.get("tool_kind") or row.get("tool") or ""
     if tool_kind in _BOUNDS_HEADROOM_TOOLS:
@@ -294,6 +334,7 @@ def gate_report(report, *, gap_threshold=TRACE_GAP):
     anomalies = []
     seen = set()
     checks = 0
+    workloads = report.get("workloads") if isinstance(report.get("workloads"), dict) else {}
 
     def record(kind, label, src, detail, *, ratio=None, threshold=None):
         key = (kind, label, src)
@@ -331,11 +372,11 @@ def gate_report(report, *, gap_threshold=TRACE_GAP):
                            f"Observed collective span is {val:.4g}x the byte floor (>= {gap:g}x); check rank stagger, host stalls, and protocol latency before blaming the link.",
                            ratio=val, threshold=gap)
             elif unit == "x" and label.endswith(" K padding"):
-                checks += 1
+                # Advisory only: padding is not a physical bound, so it must not satisfy fail-closed gating.
                 if "excess-padding" in note:
                     record("excess-padding", label, src, note, ratio=val)
             elif unit == "%" and label.endswith(" wall RPS CV"):
-                checks += 1
+                # Advisory only: jitter explains a gap but establishes no floor or ceiling itself.
                 if "GPU compute repeats within the stability limit" in note:
                     record("wall-only-jitter", label, src, note)
         elif tk == "coreglass:rank-timeline":
@@ -350,7 +391,7 @@ def gate_report(report, *, gap_threshold=TRACE_GAP):
                            f"Collective window is {val:.4g}x the byte floor (>= {gap:g}x); {note}.",
                            ratio=val, threshold=gap)
             elif unit == "us" and label.endswith(" arrival spread"):
-                checks += 1
+                # The companion window/byte-floor row is the evaluated bound; this row only carries its diagnosis.
                 for kind in ("below-bound", "stagger-dominated", "unattributed"):
                     if note.startswith(f"{kind};"):
                         record(kind, label, src, note)
@@ -363,9 +404,9 @@ def gate_report(report, *, gap_threshold=TRACE_GAP):
                            f"Achieved DRAM bandwidth is {val:.4g}x the peak roof (> 1x); check counter scope or calibration.",
                            ratio=val, threshold=1.0)
         elif tk == "coreglass:model-roofline" and label == "decode latency floor" and unit == "ms" and val is not None:
-            decode_floors.append((src, val, note))
-        elif unit == "tok/s" and row.get("prov") == "measured" and "decode" in label.lower() and val is not None:
-            measured_decode.append((src, label, val))
+            decode_floors.append((src, val, note, workloads.get(src) or {}))
+        elif is_measured_decode_row(row):
+            measured_decode.append((src, label, val, workloads.get(src) or {}))
 
     for row in report.get("headroom") or ():
         if not isinstance(row, dict) or not _is_physical_headroom(row):
@@ -389,9 +430,11 @@ def gate_report(report, *, gap_threshold=TRACE_GAP):
                    f"Observed {value:.4g} {unit} is {ratio:.4g}x slower than physical ceiling {ceiling:.4g} {unit} (>= {gap:g}x); inspect host stalls, launch gaps, and compiler refusals before blaming hardware bandwidth or compute.",
                    ratio=ratio, threshold=gap)
 
-    for floor_src, floor_ms, _ in decode_floors:
+    for floor_src, floor_ms, _, floor_workload in decode_floors:
         ceiling_tok_s = 1000.0 / floor_ms
-        for meas_src, meas_label, tok_s in measured_decode:
+        for meas_src, meas_label, tok_s, measured_workload in measured_decode:
+            if not _same_workload(floor_workload, measured_workload):
+                continue
             checks += 1
             ratio = ceiling_tok_s / tok_s
             joined_label = f"{meas_label} vs {floor_src} decode floor"

@@ -2333,6 +2333,9 @@ def _cuda_llmprobe(d, path):
            "meta": {"status": d.get("status"), "mode": d.get("mode"),
                     "primary_metric": d.get("primary_metric"),
                     "blocks": d.get("blocks")}}
+    for key in ("model", "context", "device", "chip"):
+        if d.get(key) is not None:
+            out["meta"][key] = d[key]
     if not d.get("ok"):
         errs = "; ".join(str(e) for e in (d.get("errors") or []))
         out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
@@ -6114,6 +6117,21 @@ def _part_name(value):
     return value if isinstance(value, str) else None
 
 
+def _workload_meta(meta):
+    """Canonical model/context/device identity for a decode-roofline join; malformed pieces stay absent."""
+    workload = {}
+    model = meta.get("model")
+    if isinstance(model, str) and model.strip():
+        workload["model"] = model.strip()
+    context = meta.get("context")
+    if _finite(context) and context > 0:
+        workload["context"] = context
+    device = _part_name(meta.get("device")) or _part_name(meta.get("chip"))
+    if isinstance(device, str) and device.strip():
+        workload["device"] = device.strip()
+    return workload
+
+
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
     receipt carries), or None when nothing in it resolves to a known part.
@@ -6159,6 +6177,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled, waterfall, devices, kernels = [], [], [], [], [], []
     tco_rows = []
+    workloads = {}
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
         meta = rec.get("meta") or {}
@@ -6196,6 +6215,12 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
+        joins_decode = (tool_kind == "coreglass:model-roofline"
+                        or any(map(physical_bounds.is_measured_decode_row, rec["attribution"])))
+        workload = _workload_meta(meta) if joins_decode else {}
+        if workload:
+            for src in srcs:
+                workloads.setdefault(src, workload)
     # de-dup flags preserving order
     seen, flags_u = set(), []
     for f in flags:
@@ -6228,6 +6253,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if workloads:
+        report["workloads"] = workloads
     if waterfall:
         report["waterfall"] = waterfall
     if kernels:

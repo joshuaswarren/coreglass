@@ -92,6 +92,24 @@ class CleanBaseline(unittest.TestCase):
         self.assertIn("gap_threshold", messages(bad))
         self.assertIn("prov", messages(bad))
 
+    def test_workloads_block_validates_decode_join_identity(self):
+        good = clean_report()
+        good["workloads"] = {"receipt.json": {"model": "demo-7b", "context": 1, "device": "Test GPU"}}
+        self.assertEqual(errors(good), [], xray_schema.text(errors(good)))
+        bad = copy.deepcopy(good)
+        bad["workloads"]["receipt.json"].update({"context": 0, "device": "", "arm": "baseline"})
+        self.assertIn("positive finite number", messages(bad))
+        self.assertIn("non-empty string", messages(bad))
+        self.assertIn("unknown workload key", messages(bad))
+        bad["workloads"][1] = bad["workloads"].pop("receipt.json")
+        self.assertIn("source path key", messages(bad))
+        empty_source = copy.deepcopy(good)
+        empty_source["workloads"] = {"": {"model": "demo-7b", "context": 1, "device": "Test GPU"}}
+        self.assertIn("source path key", messages(empty_source))
+        missing_source = copy.deepcopy(good)
+        missing_source["sources"] = []
+        self.assertIn("not listed in sources", messages(missing_source))
+
     def test_the_committed_fixture_report_has_no_errors(self):
         """The repo's own fixture corpus must satisfy the contract it advertises."""
         report = xray.ingest([str(p) for p in FIXTURES])

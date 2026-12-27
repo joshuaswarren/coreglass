@@ -328,16 +328,18 @@ class TimedRooflineAndBoundsGate(unittest.TestCase):
         model_roof = {
             "schema": "coreglass/model-roofline/v1",
             "prov": "modeled",
-            "context": 8192,
+            "context": 1,
             "model": {"model": "demo-7b"},
             "profile": {"name": "Apple M5 Max", "F": 65e12, "BW": 560e9},
             "decode": {"flops": 14e9, "bytes": 4.48e9},   # floor = 8 ms -> 125 tok/s ceiling
             "prefill": {"flops": 14e12, "bytes": 4.48e9},
         }
+        probe_identity = {"model": "demo-7b", "context": 1, "device": "Apple M5 Max"}
         # Measured decode at 12.5 / 15.0 tok/s -> 10x / 8.33x slower than 125 tok/s physical floor -> trace-exceeds-bound!
         llmprobe_slow = {
             "schema": "cuda-xray-llmprobe/1",
             "ok": True,
+            **probe_identity,
             "per_block_metrics": {
                 "decode_tok_s": {"baseline": [12.5, 12.5], "candidate": [15.0, 15.0]},
             },
@@ -346,6 +348,7 @@ class TimedRooflineAndBoundsGate(unittest.TestCase):
         llmprobe_impossible = {
             "schema": "cuda-xray-llmprobe/1",
             "ok": True,
+            **probe_identity,
             "per_block_metrics": {
                 "decode_tok_s": {"baseline": [250.0, 250.0]},
             },
@@ -368,10 +371,126 @@ class TimedRooflineAndBoundsGate(unittest.TestCase):
             self.assertFalse(rep_imp["bounds_gate"]["ok"])
             self.assertEqual(rep_imp["bounds_gate"]["anomalies"][0]["kind"], "below-bound")
 
+    def test_xray_cross_receipt_decode_join_skips_mismatched_or_unidentified_workloads(self):
+        model_roof = {
+            "schema": "coreglass/model-roofline/v1",
+            "prov": "modeled",
+            "context": 8192,
+            "model": {"model": "demo-7b"},
+            "profile": {"name": "Apple M5 Max", "F": 65e12, "BW": 560e9},
+            "decode": {"flops": 14e9, "bytes": 4.48e9},
+            "prefill": {"flops": 14e12, "bytes": 4.48e9},
+        }
+        base_probe = {
+            "schema": "cuda-xray-llmprobe/1",
+            "ok": True,
+            "model": "demo-7b",
+            "context": 8192,
+            "device": "Apple M5 Max",
+            "per_block_metrics": {"decode_tok_s": {"baseline": [250.0, 250.0]}},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p_roof = Path(tmp) / "model-roof.json"
+            p_roof.write_text(json.dumps(model_roof), encoding="utf-8")
+            for name, probe in (
+                ("other-model", {**base_probe, "model": "other-7b"}),
+                ("other-context", {**base_probe, "context": 4096}),
+                ("other-device", {**base_probe, "device": "NVIDIA GeForce RTX 3090"}),
+                ("zero-context", {**base_probe, "context": 0}),
+                ("text-context", {**base_probe, "context": "8192"}),
+                ("unidentified", {k: v for k, v in base_probe.items() if k not in ("model", "device")}),
+            ):
+                with self.subTest(name):
+                    p_probe = Path(tmp) / f"{name}.json"
+                    p_probe.write_text(json.dumps(probe), encoding="utf-8")
+                    rep = xray.ingest([p_roof, p_probe])
+                    self.assertNotIn("bounds_gate", rep)
+                    self.assertEqual(xray_schema.report_findings(rep), [])
+
+    def test_bounds_gate_padding_and_jitter_are_advisory_not_evaluated_bounds(self):
+        gate = pb.gate_report({"attribution": [
+            {"tool_kind": "coreglass:physical-bounds", "label": "synthetic K padding", "value": 2.0,
+             "unit": "x", "src": "bounds.json", "note": "excess-padding"},
+            {"tool_kind": "coreglass:physical-bounds", "label": "synthetic wall RPS CV", "value": 24.0,
+             "unit": "%", "src": "bounds.json", "note": "GPU compute repeats within the stability limit"},
+        ]})
+        self.assertEqual(gate["checks_evaluated"], 0)
+        failure = pb.bounds_gate_failure(gate)
+        self.assertIsNotNone(failure)
+        self.assertIn("no physical-bound checks", failure)
+
+    def test_decode_join_rejects_invalid_context_identity(self):
+        def join(floor_context, measured_context):
+            return pb.gate_report({
+                "workloads": {
+                    "floor.json": {"model": "demo-7b", "context": floor_context, "device": "Test GPU"},
+                    "probe.json": {"model": "demo-7b", "context": measured_context, "device": "Test GPU"},
+                },
+                "attribution": [
+                    {"tool_kind": "coreglass:model-roofline", "label": "decode latency floor", "value": 8,
+                     "unit": "ms", "src": "floor.json"},
+                    {"label": "baseline decode_tok_s", "value": 12.5, "unit": "tok/s",
+                     "prov": "measured", "src": "probe.json"},
+                ],
+            })
+
+        self.assertEqual(join(1, 1)["checks_evaluated"], 1)
+        for bad in (0, -1, float("nan"), float("inf")):
+            with self.subTest(context=bad):
+                self.assertEqual(join(bad, bad)["checks_evaluated"], 0)
+
+    def test_decode_join_skips_malformed_workload_metadata(self):
+        for bad in ("bad", 42, []):
+            with self.subTest(workloads=bad):
+                gate = pb.gate_report({
+                    "workloads": {"floor.json": bad, "probe.json": bad},
+                    "attribution": [
+                        {"tool_kind": "coreglass:model-roofline", "label": "decode latency floor", "value": 8,
+                         "unit": "ms", "src": "floor.json"},
+                        {"label": "baseline decode_tok_s", "value": 12.5, "unit": "tok/s",
+                         "prov": "measured", "src": "probe.json"},
+                    ],
+                })
+                self.assertEqual(gate["checks_evaluated"], 0)
+
+    def test_decode_join_requires_a_measured_decode_throughput_row(self):
+        def join(row):
+            return pb.gate_report({
+                "workloads": {
+                    "floor.json": {"model": "demo-7b", "context": 8192, "device": "Test GPU"},
+                    "probe.json": {"model": "demo-7b", "context": 8192, "device": "Test GPU"},
+                },
+                "attribution": [
+                    {"tool_kind": "coreglass:model-roofline", "label": "decode latency floor", "value": 8,
+                     "unit": "ms", "src": "floor.json"},
+                    row,
+                ],
+            })
+
+        measured = {"label": "baseline decode_tok_s", "value": 12.5, "unit": "tok/s",
+                    "prov": "measured", "src": "probe.json"}
+        self.assertEqual(join(measured)["checks_evaluated"], 1)
+        for change in ({"unit": "x"}, {"prov": "modeled"}, {"label": "baseline throughput"},
+                       {"value": 0}, {"value": -1}, {"value": None}):
+            with self.subTest(change=change):
+                self.assertEqual(join({**measured, **change})["checks_evaluated"], 0)
+
     def test_xray_cli_bounds_gate_exit_codes_and_fail_closed_on_empty_bounds(self):
         ftlc_fixture = SAMPLE.with_name("ftlc-facts.json")
         roof_fixture = SAMPLE.with_name("roofline.json")
         parser = cli.build_parser()
+
+        def run_cli(argv):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(cli, "build_parser", return_value=parser), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    cli.main(argv)
+                    code = 0
+                except SystemExit as end:
+                    code = end.code or 0
+            return code, stderr.getvalue()
+
         for argv, expected_code, err_sub in (
             (["xray", str(roof_fixture), "--bounds-gate", "5", "--json"], 0, ""),
             (["xray", str(roof_fixture), "--bounds-gate", "3", "--json"], 3, "trace-exceeds-bound"),
@@ -379,14 +498,14 @@ class TimedRooflineAndBoundsGate(unittest.TestCase):
             (["xray", f"--facts={ftlc_fixture}", "--bounds-gate", "5", "--json"], 3, "no physical-bound checks"),
         ):
             with self.subTest(argv=argv):
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with mock.patch.object(cli, "build_parser", return_value=parser), \
-                        contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                    try:
-                        cli.main(argv)
-                        code = 0
-                    except SystemExit as end:
-                        code = end.code or 0
-                self.assertEqual(code, expected_code, stderr.getvalue())
+                code, err = run_cli(argv)
+                self.assertEqual(code, expected_code, err)
                 if err_sub:
-                    self.assertIn(err_sub, stderr.getvalue())
+                    self.assertIn(err_sub, err)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            swizzle_only = Path(tmp) / "swizzle-only.json"
+            swizzle_only.write_text(json.dumps(profile(swizzles=[swizzle()])), encoding="utf-8")
+            code, err = run_cli(["xray", str(swizzle_only), "--bounds-gate", "5", "--json"])
+            self.assertEqual(code, 3, err)
+            self.assertIn("no physical-bound checks", err)

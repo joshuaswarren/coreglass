@@ -532,7 +532,10 @@ are not copied into a collective's window. The same `repeat_jitter` array can ac
   across physical-bounds, rank-timeline, mem-cliff, roofline, kernel-roofline, DRAM-floor launch rates,
   and cross-receipt model-roofline vs measured decode throughput joins, emitting `bounds_gate`
   (`coreglass/bounds-gate/v1`) whenever at least one physical bound is checked. A bandwidth comparison
-  against an empirical reference (such as EXL3 read rate) is not a physical bound by itself.
+  against an empirical reference (such as EXL3 read rate) is not a physical bound by itself. Decode
+  floor/throughput pairs join only when both sides carry the same model, context, and device metadata;
+  unidentifiable or mismatched pairs are skipped rather than compared. The aggregate report carries that
+  identity in `workloads`, keyed by receipt source path, so a saved report can be gated again.
   `--bounds-gate MULT` exits `3` when any anomaly fires or when no physical-bound check could be evaluated.
 - **Swizzle:** Give `global_k`, `tp`, and `block_k` for an equally **K-sharded** kernel. Divide K by TP *before*
   rounding up to `BLOCK_K`; efficiency is useful local K divided by padded local K. The report shows both the local

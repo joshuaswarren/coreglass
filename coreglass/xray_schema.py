@@ -389,9 +389,37 @@ def report_findings(report, *, path="$"):
                      f"missing evidence key(s): {', '.join(missing)}")
         _evidence(findings, evidence, f"{path}.evidence")
     _tco_block(findings, report, path)
+    _workloads_block(findings, report, path)
     _bounds_gate_block(findings, report, path)
     _cross_checks(findings, report)
     return findings
+
+
+def _workloads_block(findings, report, path):
+    workloads = _optional(findings, report, "workloads", path,
+                          lambda v, p: _field(findings, {"workloads": v}, "workloads", path, kinds=_OBJECT))
+    if not isinstance(workloads, dict):
+        return
+    raw_sources = report.get("sources")
+    sources = {src for src in raw_sources if isinstance(src, str)} if isinstance(raw_sources, list) else set()
+    for src, workload in workloads.items():
+        where = f"{path}.workloads[{src!r}]"
+        if not _is_str(src, nonempty=True):
+            _finding(findings, where, f"expected a non-empty source path key, got {src!r}")
+        elif isinstance(raw_sources, list) and src not in sources:
+            _finding(findings, where, f"workload source {src!r} is not listed in sources")
+        if not isinstance(workload, dict):
+            _finding(findings, where, f"expected a workload object, got {type(workload).__name__}")
+            continue
+        for key in workload:
+            if key not in ("model", "context", "device"):
+                _finding(findings, f"{where}.{key}", f"unknown workload key {key!r}", WARNING)
+        for key in ("model", "device"):
+            if key in workload and not _is_str(workload[key], nonempty=True):
+                _finding(findings, f"{where}.{key}", f"expected a non-empty string, got {workload[key]!r}")
+        context = workload.get("context")
+        if context is not None and (not _is_num(context) or context <= 0):
+            _finding(findings, f"{where}.context", f"expected a positive finite number, got {context!r}")
 
 
 def _bounds_gate_block(findings, report, path):
