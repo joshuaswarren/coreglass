@@ -265,6 +265,32 @@ def kernel_row(findings, row, path):
         _field(findings, row, key, path, kinds=_STR)
     for key in ("tool_kind", "ident"):  # --diff pairs the kernels of two reports by these
         _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
+    occ = _field(findings, row, "occupancy", path, kinds=_OBJECT, required=False)
+    if occ is not None:
+        where = f"{path}.occupancy"
+        _prov(findings, occ, where)
+        _field(findings, occ, "basis", where, kinds=_STR)
+        for key in ("pct", "lane_fill_pct"):
+            _share(findings, occ, key, where, high=100)
+    memory = _field(findings, row, "shared_memory", path, kinds=_OBJECT, required=False)
+    if memory is not None:
+        where = f"{path}.shared_memory"
+        _prov(findings, memory, where)
+        _field(findings, memory, "space", where, kinds=_STR)
+        size = _field(findings, memory, "bytes", where, kinds=_INT)
+        if size is not None and size < 0:
+            _finding(findings, f"{where}.bytes", "expected a nonnegative byte count")
+        limit = _field(findings, memory, "limit_bytes", where, kinds=_INT, required=False)
+        if limit is not None and limit <= 0:
+            _finding(findings, f"{where}.limit_bytes", "expected a positive byte limit")
+        pct = _field(findings, memory, "pct_of_limit", where, kinds=_NUMBER, required=False)
+        if pct is not None and (limit is None or limit <= 0 or size is None or not 0 <= size < 2**64
+                                or pct != round(100 * size / limit, 1)):
+            _finding(findings, f"{where}.pct_of_limit", "expected memory use as a percentage of the limit")
+    warnings = _field(findings, row, "warnings", path, kinds=_LIST, required=False)
+    for i, warning in enumerate(warnings or []):
+        if not _is_str(warning, nonempty=True):
+            _finding(findings, f"{path}.warnings[{i}]", "expected a warning code")
     counters = _field(findings, row, "counters", path, kinds=_OBJECT)
     for key, value in (counters if isinstance(counters, dict) else {}).items():
         if key not in kernel_counters.COUNTERS:
