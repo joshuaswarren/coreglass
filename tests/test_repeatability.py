@@ -277,6 +277,61 @@ class RaceAudit(unittest.TestCase):
             rep.race_audit([])
 
 
+class AbabStop(unittest.TestCase):
+    def test_decided_series_stops_below_the_full_budget(self):
+        strong = doc(*[[[100.0 + i, 108.0 + i] for i in range(8)] for _ in range(4)])
+        r = rep.abab_stop(strong)
+        self.assertTrue(r["stop"])
+        self.assertEqual(r["pairs_per_load"], rep.MIN_PAIRS)
+        self.assertEqual((r["runs_full_budget"], r["runs_stopped"]), (128, 40))
+        self.assertEqual(r["runs_saved_pct"], 69)
+        self.assertEqual([row["verdict"] for row in r["loads"]], ["b-better"] * 4)
+        self.assertEqual(r["findings"], [])
+
+    def test_a_load_without_a_clear_verdict_keeps_running(self):
+        noisy = doc([[100.0 + n, 100.3 + n] for n in (0.3, -0.2, 0.1, -0.1, 0.2, 0.4, -0.3, 0.15)])
+        r = rep.abab_stop(noisy)
+        self.assertFalse(r["stop"])
+        self.assertEqual([f["kind"] for f in r["findings"]], ["load-not-decided"])
+        self.assertEqual(r["loads"][0]["verdict"], "noise")
+
+    def test_a_b_worse_load_never_stops(self):
+        r = rep.abab_stop(doc([[100.0, 92.0 - i] for i in range(8)]))
+        self.assertFalse(r["stop"])
+        self.assertEqual(r["loads"][0]["verdict"], "b-worse")
+        self.assertIn("load-not-decided", {f["kind"] for f in r["findings"]})
+
+    def test_zero_noise_cannot_size_itself(self):
+        r = rep.abab_stop(doc([[100.0, 103.5]] * 8))
+        self.assertFalse(r["stop"])
+        self.assertEqual([f["kind"] for f in r["findings"]], ["power-unmeasurable"])
+
+    def test_an_effect_over_the_budget_is_a_finding_not_a_stop(self):
+        rng = random.Random(33)
+        pairs = [[100.0 + rng.uniform(-1.0, 1.0), 101.5 + rng.uniform(-1.0, 1.0)] for _ in range(8)]
+        r = rep.abab_stop(doc(pairs), max_pairs=5)
+        self.assertFalse(r["stop"])
+        self.assertEqual([f["kind"] for f in r["findings"]], ["effect-too-small"])
+        self.assertEqual(r["loads"][0]["pairs_needed"], 6)
+
+    def test_a_series_that_fits_the_budget_stops_at_it(self):
+        rng = random.Random(33)
+        pairs = [[100.0 + rng.uniform(-1.0, 1.0), 101.5 + rng.uniform(-1.0, 1.0)] for _ in range(8)]
+        r = rep.abab_stop(doc(pairs), max_pairs=6)
+        self.assertTrue(r["stop"])
+        self.assertEqual(r["pairs_per_load"], 6)
+        self.assertEqual(r["runs_saved_pct"], 0)  # honest: the budget itself was the binding size
+
+    def test_the_budget_never_drops_below_min_pairs(self):
+        with self.assertRaisesRegex(ValueError, "MIN_PAIRS"):
+            rep.abab_stop(doc(pairs(8, 0) * 4), max_pairs=4)
+
+    def test_bad_input_refuses_like_abab(self):
+        with self.assertRaisesRegex(ValueError, "better"):
+            rep.abab_stop({"loads": doc(pairs(8, 0))["loads"]})
+        with self.assertRaisesRegex(ValueError, "5 or more pairs"):
+            rep.abab_stop(doc([[100.0, 108.0]] * 4))  # 4 pairs, under MIN_PAIRS
+
 class NegativeControl(unittest.TestCase):
     def test_every_control_is_caught(self):
         for tool in ("spc", "abab", "race-audit"):
@@ -327,6 +382,18 @@ class Cli(unittest.TestCase):
         self.assertEqual(run_cli("race-audit", str(receipt), "--threshold", "0.9")[0], 1)
         code, out = run_cli("abab", "--samples", str(receipt), "--json")
         self.assertEqual((code, json.loads(out)["prov"]), (0, "replay"))
+
+    def test_abab_stop_exit_codes(self):
+        rng = random.Random(33)
+        good = self.write("good.json", doc(*[[[100.0 + rng.uniform(-1.0, 1.0),
+                                               101.5 + rng.uniform(-1.0, 1.0)] for _ in range(8)]
+                                             for _ in range(4)]))
+        self.assertEqual(run_cli("abab-stop", good)[0], 0)
+        noisy = self.write("noisy.json", doc([[100.0 + n, 100.3 + n]
+                                              for n in (0.3, -0.2, 0.1, -0.1, 0.2, 0.4, -0.3, 0.15)]))
+        self.assertEqual(run_cli("abab-stop", noisy)[0], 1)
+        self.assertEqual(run_cli("abab-stop", self.write("bad.json", {"values": [1.0]}))[0], 2)
+        self.assertEqual(run_cli("abab-stop", good, "--max-pairs", "4")[0], 2)
 
     def test_usage_errors_exit_2(self):
         for argv in (["spc"], ["race-audit"], ["abab"], ["abab", "--a", "true", "--b", "true"],

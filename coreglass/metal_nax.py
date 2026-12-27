@@ -52,12 +52,12 @@ COOP_MARKER = b"metal20execution_simdgroups"  # metal::execution_simdgroups<N>
 
 # kernel families that name the NAX path in their mangled symbol
 KERNEL_FAMILIES = [
-    ("gemm_splitk_nax", rb"gemm_splitk_nax"),
-    ("segmented_mm_nax", rb"segmented_mm_nax"),
-    ("qmm_t_nax_tgp", rb"qmm_t_nax_tgp_impl"),
-    ("steel_NAXTile", rb"NAXTile"),
-    ("steel_BaseNAXFrag", rb"BaseNAXFrag"),
-    ("generic_nax_suffix", rb"_nax"),
+    ("gemm_splitk_nax", b"gemm_splitk_nax"),
+    ("segmented_mm_nax", b"segmented_mm_nax"),
+    ("qmm_t_nax_tgp", b"qmm_t_nax_tgp_impl"),
+    ("steel_NAXTile", b"NAXTile"),
+    ("steel_BaseNAXFrag", b"BaseNAXFrag"),
+    ("generic_nax_suffix", b"_nax"),
 ]
 
 _HEADER_MIN = 0x60
@@ -68,10 +68,14 @@ _HEADER_MIN = 0x60
 # This reads all 3,310 run symbols that MPPTensorOpsMatMul2dImpl.h names in Xcode's macOS SDK.
 # No separator follows the last type in a metallib's string table.
 _OPERAND = rb"(?:(?:dv|tg|th)_)?(fp8e4m3|fp8e5m2|fp4e2m1|b16|f16|f32|ui8|ui4|ui2|i32|i8|i4|i2)"
-_RUN = re.compile(rb"__tensorops_impl_matmul2d_op_run_(cooperative_)?(?:single_thread_)?"
-                  + _OPERAND + rb"_" + _OPERAND + rb"_" + _OPERAND)
+# Each symbol rule pairs a literal prefix with the grammar that follows it.
+_RUN = (b"__tensorops_impl_matmul2d_op_run_",
+        re.compile(rb"(cooperative_)?(?:single_thread_)?"
+                   + _OPERAND + rb"_" + _OPERAND + rb"_" + _OPERAND))
 # matmul2d_descriptor{M, N, K, ...} as a mangled template argument
-_DESCRIPTOR = re.compile(rb"matmul2d_descriptorELi(\d+)ELi(\d+)ELi(\d+)E")
+_DESCRIPTOR = (b"matmul2d_descriptorELi", re.compile(rb"(\d+)ELi(\d+)ELi(\d+)E"))
+_MATRIX = (b"air.simdgroup_matrix_8x8_", re.compile(rb"[a-z_]+\.(v\d+[a-z0-9]+\.?)+"))
+_TARGET = (b"air64_v", re.compile(rb"\d+-apple-macosx\d+\.\d+\.\d+"))
 
 INT8_RUN = "i8 x i8 -> i32"
 SMALL_BATCH_ROWS = 8
@@ -99,6 +103,19 @@ def _module_offsets(data: bytes) -> list[int]:
     return offs
 
 
+def _symbols(data, start, end, rule):
+    """Skip opaque bitcode with a bounded literal search before parsing a symbol."""
+    prefix, tail = rule
+    pos = start
+    while (pos := data.find(prefix, pos, end)) != -1:
+        match = tail.match(data, pos + len(prefix), end)
+        if match is None:
+            pos += 1
+            continue
+        yield pos, match
+        pos = match.end()
+
+
 def scan(path) -> dict:
     data = Path(path).read_bytes()
     if len(data) < _HEADER_MIN or data[:4] != MAGIC:
@@ -107,7 +124,6 @@ def scan(path) -> dict:
     registry_id, file_size, tag_off = struct.unpack_from("<QQQ", data, 0x08)
 
     offs = _module_offsets(data)
-    bounds = offs + [len(data)]
 
     op_hist = {}
     families = {}
@@ -117,38 +133,38 @@ def scan(path) -> dict:
     int8_mods = 0
     nax_mods = 0
     coop_mods = 0
-    for i, o in enumerate(offs):
-        seg = data[o:bounds[i + 1]]
+    for start, end in zip(offs, offs[1:] + [len(data)]):
         hit = False
         for needle, op_class, _unit, _note in NAX_OPS:
-            n = seg.count(needle)
-            if n:
+            if data.find(needle, start, end) != -1:
                 op_hist[op_class] = op_hist.get(op_class, 0) + 1
                 hit = True
-        module_runs = {(f"{a.decode()} x {b.decode()} -> {c.decode()}", bool(coop))
-                       for coop, a, b, c in _RUN.findall(seg)}
+        module_runs = set()
+        for _, match in _symbols(data, start, end, _RUN):
+            coop, a, b, c = match.groups()
+            module_runs.add((f"{a.decode()} x {b.decode()} -> {c.decode()}", bool(coop)))
         for sig in {sig for sig, _ in module_runs}:
             row = runs.setdefault(sig, {"modules": 0, "cooperative": 0, "direct": 0})
             row["modules"] += 1
             row["cooperative"] += (sig, True) in module_runs
             row["direct"] += (sig, False) in module_runs
         int8_mods += any(sig == INT8_RUN for sig, _ in module_runs)
-        for shape in {tuple(map(int, m)) for m in _DESCRIPTOR.findall(seg)}:
+        for shape in {tuple(map(int, match.groups())) for _, match in _symbols(data, start, end, _DESCRIPTOR)}:
             shapes[shape] = shapes.get(shape, 0) + 1
         if hit:
             nax_mods += 1
-            coop_mods += seg.count(COOP_MARKER) > 0
-        for fam, pat in KERNEL_FAMILIES:
-            n = len(re.findall(pat, seg))
+            coop_mods += data.find(COOP_MARKER, start, end) != -1
+        for fam, needle in KERNEL_FAMILIES:
+            n = data.count(needle, start, end)
             if n:
                 families[fam] = families.get(fam, 0) + n
-        for m in re.finditer(rb"air\.simdgroup_matrix_8x8_[a-z_]+\.(v\d+[a-z0-9]+\.?)+", seg):
-            sig = m.group(0).decode("latin1")
+        for pos, match in _symbols(data, start, end, _MATRIX):
+            sig = data[pos:match.end()].decode("latin1")
             matrix_sig[sig] = matrix_sig.get(sig, 0) + 1
 
     small = [list(shape) for shape in sorted(shapes) if 0 < min(shape[:2]) <= SMALL_BATCH_ROWS]
-    air_targets = sorted({m.group(0).decode() for m in
-                          re.finditer(rb"air64_v\d+-apple-macosx\d+\.\d+\.\d+", data)})
+    air_targets = sorted({data[pos:match.end()].decode()
+                          for pos, match in _symbols(data, 0, len(data), _TARGET)})
 
     return {
         "schema": SCHEMA,

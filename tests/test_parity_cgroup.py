@@ -85,6 +85,29 @@ class LogprobParity(unittest.TestCase):
                             {"records": [{"logp": -0.5}]})
             self.assertEqual(len(parity.load_logprob_records(wrapped)), 1)
 
+    def test_a_logprob_past_the_float_range_is_a_finding_not_a_crash(self):
+        # a whole JSON number too large for a float, like "1e400" as an integer literal
+        for logp, sign in ((10 ** 400, math.inf), (-(10 ** 400), -math.inf)):
+            r = parity.logprob_parity([{"step": 0, "logp": logp}, -1.0], [-1.0, -1.0])
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["n_over"], 1)
+            self.assertEqual(r["worst"][0]["gen"], sign)
+            self.assertTrue(any("not finite" in f for f in r["findings"]))
+
+    def test_a_step_that_is_not_a_whole_number_refuses(self):
+        for bad in ({"step": 2.5, "logp": -1.0}, {"step": 1e400, "logp": -1.0},
+                    {"step": float("nan"), "logp": -1.0}, {"step": True, "logp": -1.0},
+                    {"step": None, "logp": -1.0}, {"step": [1], "logp": -1.0}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parity.logprob_parity([bad], [-1.0])
+
+    def test_a_logprob_that_is_not_a_number_refuses(self):
+        with self.assertRaises(TypeError):
+            parity.logprob_parity([{"logp": True}], [-1.0])
+        with self.assertRaises(KeyError):
+            parity.logprob_parity([True], [-1.0])
+
 
 class CgroupTwoRung(unittest.TestCase):
     def _cg(self, tmp, current="1048576", peak="2097152", max_="max"):

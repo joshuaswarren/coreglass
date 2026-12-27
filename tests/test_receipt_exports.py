@@ -23,20 +23,26 @@ import test_kv_cert_probe as tkc
 import test_kvqsa_probe as tkq
 import test_metal_nax as tmn
 import test_mtp_audit as tma
+import test_optimizer_facts as tof
 import test_prefix_cache_probe as tpc
 import test_race_timing_tools as trt
 import test_repeatability as tre
 import test_tco_diff as ttd
 import test_train_health as tth
 from test_model_stats import make_gguf
-from test_receipt_endings import ODD, changed, no_constant, places
+from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
+from test_tensor_xray import mock_safetensors_range, safetensors
 
 from coreglass import __main__ as cli
-from coreglass import ane_binary_point, app_tools, fused_pass, requant_audit
+from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, physical_bounds, requant_audit
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
+PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+KERNEL_ROOFLINE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
+RANKS = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
 FILES = {
+    "kernel-roofline.json": KERNEL_ROOFLINE,
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),
     "crushed.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 2), ("output.weight", (64, 8), 10)]),
     "mtp.gguf": tma.gguf(tma.GgufTest.BLOCKS, {"glm4moe.nextn_predict_layers": 1}),
@@ -55,11 +61,57 @@ FILES = {
     "alone.json": trt.DivergeTest.KERNEL,
     "decode.json": trt.series(45.0, 0.0, 0.05),
     "stages.json": trt.StageRepeatTest.doc(moe=([100.0, 101.0, 99.0], [140.0, 141.0, 139.0])),
+    "physical-clean.json": {"schema": physical_bounds.SCHEMA,
+                            "swizzles": [{"global_k": 1024, "tp": 4, "block_k": 256}]},
+    "physical-gap.json": PHYSICAL,
+    "physical-jitter.json": {key: PHYSICAL[key] for key in ("schema", "repeat_jitter")},
+    "mem.json": {"schema": mc.SCHEMA, "peak_bytes_per_s": 800_000_000_000, "cache": "L2",
+                 "rows": [{"name": "fit", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 100_000,
+                           "working_bytes": 1_000_000},
+                          {"name": "spill", "duration_us": 100.0, "demand_bytes": 1_000_000, "dram_bytes": 950_000,
+                           "working_bytes": 64_000_000}]},
+    "rank-clean.json": {"schema": "coreglass/rank-trace/v1", "link_bytes_per_s": 15e9,
+                        "ranks": [{"rank": 0, "spans": [{"kind": "compute", "start_us": 0, "end_us": 100},
+                                                       {"kind": "collective", "name": "ar", "payload_bytes": 1000000,
+                                                        "start_us": 100, "end_us": 205}]},
+                                  {"rank": 1, "spans": [{"kind": "compute", "start_us": 0, "end_us": 102},
+                                                        {"kind": "collective", "name": "ar", "payload_bytes": 1000000,
+                                                         "start_us": 102, "end_us": 205}]}]},
+    "rank-gap.json": RANKS,
     "prefix.json": tpc.telemetry(exactness=[{"check": "delta-vs-uncached", "scope": "layer-3", "max_abs_diff": 0.0004}]),
     "cert.json": tkc.telemetry(tkc.LAYER27),
     "kvqsa.json": tkq.telemetry(model=tkq.MODEL, swa_full=True),
     "train.json": {"run": tth.RUN},
+    # a looped-moe receipt that passes every gate (regimes match, NLL non-increasing)
+    "loops.json": {"baseline": {"name": "dense-base", "execution": "asd", "prefill_s": 0.4,
+                                "decode_s_per_token": 0.01, "loop_count": 1},
+                   "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
+                                 "decode_s_per_token": 0.006, "loop_count": 4,
+                                 "nll_by_loop": {"1": 3.0, "2": 2.5, "3": 2.4, "4": 2.4}},
+                   "prompt_tokens": 512},
+    # the regime guard fires: the SRP baseline against an ASD candidate is
+    # baseline inflation, so the receipt has findings and the exit is 1
+    "loops-mismatch.json": {"baseline": {"name": "dense-base", "execution": "srp", "prefill_s": 0.4,
+                                         "decode_s_per_token": 0.01, "loop_count": 1},
+                            "candidate": {"name": "looped", "execution": "asd", "prefill_s": 0.4,
+                                          "decode_s_per_token": 0.006, "loop_count": 2,
+                                          "nll_by_loop": {"1": 3.0, "2": 2.5}},
+                            "prompt_tokens": 512},
     "race.json": RACE,
+    "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
+    "mas.json": RECEIPTS["mas-fault"],
+    "facts.json": tof.CAPTURE,
+    "before-facts.json": tof.EMPTY,
+    "crossover.json": {"ane": {"schema": "coreglass/model-roofline/v1",
+                               "profile": {"name": "Apple ANE (neural)", "F": 9e12, "BW": 60e9},
+                               "prefill": {"flops": 1638400000000.0, "bytes": 1200000000.0},
+                               "decode": {"flops": 200000000.0, "bytes": 8000000.0}},
+                       "gpu": {"schema": "coreglass/model-roofline/v1",
+                               "profile": {"name": "Apple M5 Max GPU", "F": 65e12, "BW": 560e9},
+                               "prefill": {"flops": 1638400000000.0, "bytes": 1200000000.0},
+                               "decode": {"flops": 200000000.0, "bytes": 1200000.0}},
+                       "measured": {"prefill_ms": {"Apple M5 Max GPU": 120.0, "Apple ANE (neural)": 340.0},
+                                    "decode_ms": {"Apple M5 Max GPU": 22.0, "Apple ANE (neural)": 9.0}}},
     "series.json": tre.STEADY * 2,
     "sweep.json": tfu.sweep([4.0, 4.1, 6.0], [2.0, 2.5, 2.6]),
     "forge.json": tfp.M2_MAX,
@@ -68,9 +120,14 @@ FILES = {
     "other.json": [1.0, 3.0],
     "attempts.json": tbc.doc(tbc.rows("s", "t1", [10, 20], [5, 6]), tbc.rows("s", "t2", [10, None], [5, 6])),
     "digests.json": {"reference": ["a", "a"], "jitter": ["a"] * 30, "control_reference": "a", "control": ["a"] * 29 + ["b"]},
+    "vk-clean.log": (b"-- gemv_fast: CS shader: 440 instrs, 265 alu, 265 fscib, 84 ic, 3060 code size, "
+                     b"91 gprs, 66 uniforms, 0 scratch, 1024 threads, 1 loops, 0:0 spills:fills, 34 preamble inst\n"),
+    "vk-spill.log": (b"-- gemv_spill: CS shader: 1991 instrs, 1810 alu, 1810 fscib, 905 ic, 15216 code size, "
+                     b"224 gprs, 96 uniforms, 1024 scratch, 448 threads, 3 loops, 8:10 spills:fills, 88 preamble inst\n"),
 }
 # (command, what is typed into its form, exit code). The options that no other test uses are here too.
 RUNS = (
+    ("tensor-xray", {"repo": "example/model", "file": "model.safetensors"}, 0),
     ("inspect-quant", {"path": "clean.gguf"}, 0),
     ("inspect-quant", {"path": "crushed.gguf"}, 1),
     ("dead-scan", {"path": "dead.safetensors", "--near-rms": "0.001", "--near-fail-pct": "10"}, 1),
@@ -87,15 +144,31 @@ RUNS = (
     ("cache-place", {"path": "search.json"}, 1),
     ("race-diverge", {"isolated": "alone.json", "decode": "decode.json", "--share": "0.1"}, 1),
     ("stage-repeat", {"path": "stages.json"}, 0),
+    ("kernel-roofline", {"path": "kernel-roofline.json"}, 0),
+    ("physical-bounds", {"path": "physical-clean.json"}, 0),
+    ("physical-bounds", {"path": "physical-gap.json"}, 1),
+    ("physical-bounds", {"path": "physical-jitter.json"}, 1),
+    ("mem-cliff", {"path": "mem.json"}, 1),
+    ("rank-timeline", {"path": "rank-clean.json"}, 0),
+    ("rank-timeline", {"path": "rank-gap.json"}, 1),
+    ("looped-moe", {"path": "loops.json"}, 0),
+    ("looped-moe", {"path": "loops-mismatch.json"}, 1),
+    ("optimizer-facts", {"--facts": "facts.json"}, 0),
+    ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json"}, 0),
+    ("split-crossover", {"path": "crossover.json"}, 0),
     ("prefix-cache-probe", {"path": "prefix.json"}, 0),
     # causal-verify needs a real git repository, so in the sandbox it
     # refuses at once with the standard usage exit.
     ("causal-verify", {"base": "HEAD", "--cmd": "true", "--red-contains": "r", "--green-contains": "g"}, 2),
     ("kv-cert-probe", {"path": "cert.json"}, 1),
     ("kvqsa-probe", {"path": "kvqsa.json"}, 1),
+    ("vk-bottleneck", {"paths": ["vk-clean.log"]}, 0),
+    ("vk-bottleneck", {"paths": ["vk-spill.log"]}, 1),
     ("train-health", {"path": "train.json"}, 0),
     ("spc", {"path": "series.json", "--baseline": "8"}, 0),
     ("abab", {"--samples": "race.json"}, 0),
+    ("abab-stop", {"path": "loads.json", "--max-pairs": "8"}, 0),
+    ("mas-fault", {"path": "mas.json"}, 0),
     ("race-audit", {"paths": ["race.json"], "--flip-budget": "0.5"}, 0),
     ("abba-stats", {"--trials": "9", "--sigma": "1", "--advantage": "9", "--alpha": "0.1"}, 0),
     ("budget-cdf", {"path": "attempts.json"}, 0),
@@ -126,7 +199,12 @@ class Forms(unittest.TestCase):
     def run_form(self, command, values):
         """(exit code, standard output, standard error) of what the app runs for this form."""
         out, err, code = io.StringIO(), io.StringIO(), 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            if command == "tensor-xray":
+                stack.enter_context(mock.patch("coreglass.airgap.open",
+                                               side_effect=mock_safetensors_range(safetensors([1, 2, 3, 4])[0])))
             try:
                 cli.main(app_tools.argv(self.parser, command, values))
             except SystemExit as stop:
@@ -158,6 +236,18 @@ class Exports(Forms):
                     os.unlink("out.json")
                     self.assertEqual(self.run_form(command, {**values, writer: "out.json"})[:2], (code, text))
                     self.assertEqual(Path("out.json").read_text().strip(), printed.strip())
+
+    def test_looped_moe_refuses_to_export_nll_that_omits_the_timed_count(self):
+        receipt = FILES["loops.json"]
+        candidate = {**receipt["candidate"], "nll_by_loop": {"1": 3.0, "2": 2.5}}
+        Path("loops-prefix.json").write_text(json.dumps({**receipt, "candidate": candidate}))
+        code, out, why = self.run_form(
+            "looped-moe", {"path": "loops-prefix.json", "--json": True,
+                           "--emit": "uncertified-loops.json"})
+        self.assertEqual(code, 2, why)
+        self.assertEqual(out, "")
+        self.assertIn("candidate nll_by_loop: expected loop counts 1..4 to match loop_count, got 1..2", why)
+        self.assertFalse(Path("uncertified-loops.json").exists())
 
     def test_a_file_that_cannot_be_written_is_the_reason_and_exit_2(self):
         for command, values, code in RUNS:

@@ -41,6 +41,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Interleaved A/B benchmark on the same load | `coreglass abab --a CMD --b CMD --load NAME --emit abab.json` (on a shared machine, hold `gpu_lock` around the whole command) |
 | Does a kernel or config win hold across loads? | `coreglass race-audit abab.json [...]` (exit 1 unless B stably wins on 4+ loads) |
 | Do AGX shaders spill, and how many registers do they use? (no GPU) | `coreglass agx-stats compile.log --expect N` (stderr with `AGX_MESA_DEBUG=shaderdb`; exit 1 on findings) |
+| Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound bottleneck report | `coreglass vk-bottleneck TRACE [STATS ...] --gpu m5-max` (`--model`, `--gpu-cores`, `--emit`; exit 1 on findings) |
 | Latency of exchanges between Macs, up to 64 KiB and above | `coreglass comm-trace LINK=rank0.log [...]` (AGX Mesh stderr or `coreglass/comm-trace/v1` JSON) |
 | Spread and tampering audit of a benchmark average | `coreglass bench-receipt receipt.json` (exit 1 on findings) |
 | Does the attention backward pass hold a full score matrix, and does a batch slice get the gradient its copy gets? | `coreglass attn-grad receipt.json` (`--tol X` allows X times the copy's largest gradient; exit 1 on findings, also when the lengths are too short to tell or no view starts past 0) |
@@ -59,6 +60,9 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Attempts solved within a token budget, and does the task subset change who leads? | `coreglass budget-cdf attempts.json` (`--budget TOKENS`; exit 1 on findings) |
 | Does a compressed model's mean score hide a loss on hard reasoning? | `coreglass hard-strata scores.json` (`--floor F`; exit 1 on findings) |
 | Is a memory system worth its tokens, and do the questions need the memory at all? | `coreglass memory-pareto eval.json` (`--candidate SYSTEM`, `--max-leaks N`; exit 1 on findings) |
+| Was a multi-agent run's failure the agent's, the protocol's, or their fit's? | `coreglass mas-fault trace.json` (`--miss F`; exit 1 on findings) |
+| Is a kernel bandwidth-bound or cache-rescued, and where does the working set fall off the L2/SLC? | `coreglass mem-cliff profile.json` (exit 1 on findings) |
+| Is a slow collective rank stagger, the link's byte floor, or something else? | `coreglass rank-timeline trace.json` (`--svg` draws the timeline; exit 1 on findings) |
 | Did an export drop the MTP head? (headers only) | `coreglass mtp-audit <model-dir or file.gguf> --parent <original>` (exit 1 on findings) |
 | Is the MTP head of a local GGUF the published one? (Range requests, 1 s) | `coreglass mtp-audit file.gguf --url <https address of the .gguf>` (`--expect HEX` pins a fingerprint; exit 1 on findings, 2 when the server is too slow) |
 | Does a llama-server command draft with the MTP head, and from the GPU? | `coreglass mtp-audit file.gguf --server-cmd 'llama-server ...'` (not run; flags a missing `--spec-type draft-mtp` and `--cpu-moe`/`--n-cpu-moe`/`--n-cpu-ffn` over the head block) |

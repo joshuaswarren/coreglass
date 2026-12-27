@@ -39,6 +39,7 @@ import json
 import math
 import statistics
 import struct
+import threading
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
@@ -69,6 +70,33 @@ def _roundf(x):
 # What Q8_0 makes of 32 values of the IQ4 table: the largest one used goes to 127, under either sign of the scale.
 IQ4_IN_Q8_0 = tuple(frozenset(sign * _roundf(v * 127 / abs(top)) for v in IQ4_TABLE if abs(v) <= abs(top))
                     for top in IQ4_TABLE for sign in (1, -1))
+_IQ4_IN_Q8_0_MASKS = tuple(functools.reduce(int.__or__, (1 << (c + 128) for c in s), 0) for s in IQ4_IN_Q8_0)
+# Keep only maximal masks, sorted largest-first, plus their union for a 1-op reject.
+_IQ4_IN_Q8_0_MAXIMAL = tuple(sorted(
+    (m for m in set(_IQ4_IN_Q8_0_MASKS)
+     if not any(m != other and (m & other) == m for other in _IQ4_IN_Q8_0_MASKS)),
+    key=int.bit_count,
+    reverse=True,
+))
+_IQ4_IN_Q8_0_UNION = functools.reduce(int.__or__, _IQ4_IN_Q8_0_MAXIMAL, 0)
+_S8_BIT = tuple(1 << (b ^ 0x80) for b in range(256))
+_NIB_PAIR_BIT = tuple((1 << (b & 15)) | (1 << (16 + (b >> 4))) for b in range(256))
+_BYTE_POS = tuple(tuple(i for i in range(8) if (b >> i) & 1) for b in range(256))
+_BYTE_POS_HI = tuple(tuple(i + 8 for i in range(8) if (b >> i) & 1) for b in range(256))
+_INT_TYPE_SET = {int}
+_LGAMMA_FACT = [math.lgamma(k + 1) for k in range(256)]
+_LGAMMA_LOCK = threading.Lock()
+_BULK_READ_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _ensure_lgamma(limit):
+    if limit >= len(_LGAMMA_FACT):
+        # Extend under a lock and re-read the length inside it: two callers
+        # that both pass the outer check must not append overlapping ranges.
+        with _LGAMMA_LOCK:
+            _LGAMMA_FACT.extend(
+                math.lgamma(k + 1) for k in range(len(_LGAMMA_FACT), limit + 1))
+    return _LGAMMA_FACT
 
 
 def _nibbles(raw):
@@ -110,7 +138,10 @@ GGUF_CODES = {8: (8, _q8_0_codes, None), 12: (4, _q4_k_codes, None), 20: (4, _iq
 
 
 def _log_comb(n, k):
-    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+    lg = _LGAMMA_FACT
+    if n >= len(lg):
+        lg = _ensure_lgamma(n)
+    return lg[n] - lg[k] - lg[n - k]
 
 
 @functools.cache
@@ -125,6 +156,177 @@ def _spread(points, inner, gap):
     return ways[-1][inner + 1]
 
 
+@functools.lru_cache(maxsize=16384)
+def _lattice_plain_mask_coarse(mask):
+    n = mask.bit_count()
+    m = mask
+    lsb = m & -m
+    first = lsb.bit_length() - 1
+    prev = first
+    m ^= lsb
+    gaps = []
+    append = gaps.append
+    min_gap = 1 << 30
+    max_gap = 0
+    while m:
+        lsb = m & -m
+        pos = lsb.bit_length() - 1
+        g = pos - prev
+        append(g)
+        if g < min_gap:
+            min_gap = g
+        if g > max_gap:
+            max_gap = g
+        prev = pos
+        m ^= lsb
+    span = prev - first
+    gap = min_gap
+    inner = n - 2
+    lg = _LGAMMA_FACT
+    n1 = span - 1
+    if n1 >= len(lg):
+        lg = _ensure_lgamma(n1)
+    n2 = span - (n - 1) * (gap - 1) - 1
+    score = (lg[n1] - lg[inner] - lg[n1 - inner]) - (lg[n2] - lg[inner] - lg[n2 - inner])
+    limit = 2 * gap
+    if max_gap < limit:
+        single_cnt = n - 1
+        single_sum = span
+    else:
+        single_sum = 0
+        single_cnt = 0
+        for g in gaps:
+            if g < limit:
+                single_sum += g
+                single_cnt += 1
+    return score, gap, 1 + round(span * single_cnt / single_sum), n
+
+
+def _lattice_plain_mask(mask):
+    n = mask.bit_count()
+    if n < 3:
+        if n < 2:
+            return 0.0, None, None, n
+        return 0.0, mask.bit_length() - (mask & -mask).bit_length(), None, 2
+    if mask & (mask >> 1):
+        return 0.0, 1, None, n
+    return _lattice_plain_mask_coarse(mask)
+
+
+@functools.lru_cache(maxsize=65536)
+def _lattice_4bit_plain(mask):
+    return _lattice_plain_mask_coarse(mask)
+
+
+@functools.lru_cache(maxsize=65536)
+def _lattice_table_mask(mask, table):
+    idxs = _BYTE_POS[mask & 0xFF] + _BYTE_POS_HI[mask >> 8]
+    n = len(idxs)
+    if n < 2:
+        return 0.0, None, None, n
+    points = table[idxs[0]:idxs[-1] + 1]
+    used = [table[c] for c in idxs]
+    gaps = [b - a for a, b in pairwise(used)]
+    gap = min(gaps)
+    if n < 3 or gap < 2:
+        return 0.0, gap, None, n
+    span = used[-1] - used[0]
+    inner = n - 2
+    if len(points) - 2 == inner:
+        score = 0.0
+    else:
+        score = _log_comb(len(points) - 2, inner) - math.log(_spread(points, inner, gap))
+    limit = 2 * gap
+    single_sum = 0
+    single_cnt = 0
+    for g in gaps:
+        if g < limit:
+            single_sum += g
+            single_cnt += 1
+    return score, gap, 1 + round(span * single_cnt / single_sum), n
+
+
+def _decode_q8_0_masks(raw, offsets):
+    s8 = _S8_BIT
+    full_out, half_out = [], []
+    f_app, h_app = full_out.append, half_out.append
+    for off in offsets:
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[off + 2:off + 18]
+        m0 = (s8[b0] | s8[b1] | s8[b2] | s8[b3] | s8[b4] | s8[b5] | s8[b6] | s8[b7] |
+              s8[b8] | s8[b9] | s8[b10] | s8[b11] | s8[b12] | s8[b13] | s8[b14] | s8[b15])
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[off + 18:off + 34]
+        m1 = (s8[b0] | s8[b1] | s8[b2] | s8[b3] | s8[b4] | s8[b5] | s8[b6] | s8[b7] |
+              s8[b8] | s8[b9] | s8[b10] | s8[b11] | s8[b12] | s8[b13] | s8[b14] | s8[b15])
+        f_app(m0 | m1)
+        h_app(m0)
+        h_app(m1)
+    return full_out, half_out
+
+
+def _decode_q4_k_masks(raw, offsets):
+    npb = _NIB_PAIR_BIT
+    full_out, half_out = [], []
+    f_app, h_app = full_out.append, half_out.append
+    for off in offsets:
+        for rel in (16, 48, 80, 112):
+            at = off + rel
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[at:at + 16]
+            p0 = (npb[b0] | npb[b1] | npb[b2] | npb[b3] | npb[b4] | npb[b5] | npb[b6] | npb[b7] |
+                  npb[b8] | npb[b9] | npb[b10] | npb[b11] | npb[b12] | npb[b13] | npb[b14] | npb[b15])
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[at + 16:at + 32]
+            p1 = (npb[b0] | npb[b1] | npb[b2] | npb[b3] | npb[b4] | npb[b5] | npb[b6] | npb[b7] |
+                  npb[b8] | npb[b9] | npb[b10] | npb[b11] | npb[b12] | npb[b13] | npb[b14] | npb[b15])
+            lo0, hi0 = p0 & 0xFFFF, p0 >> 16
+            lo1, hi1 = p1 & 0xFFFF, p1 >> 16
+            f_app(lo0 | lo1)
+            f_app(hi0 | hi1)
+            h_app(lo0)
+            h_app(lo1)
+            h_app(hi0)
+            h_app(hi1)
+    return full_out, half_out
+
+
+def _decode_iq4_xs_masks(raw, offsets):
+    npb = _NIB_PAIR_BIT
+    full_out, half_out = [], []
+    f_app, h_app = full_out.append, half_out.append
+    for off in offsets:
+        for rel in (8, 24, 40, 56, 72, 88, 104, 120):
+            at = off + rel
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[at:at + 16]
+            p = (npb[b0] | npb[b1] | npb[b2] | npb[b3] | npb[b4] | npb[b5] | npb[b6] | npb[b7] |
+                 npb[b8] | npb[b9] | npb[b10] | npb[b11] | npb[b12] | npb[b13] | npb[b14] | npb[b15])
+            m0, m1 = p & 0xFFFF, p >> 16
+            f_app(m0 | m1)
+            h_app(m0)
+            h_app(m1)
+    return full_out, half_out
+
+
+def _decode_iq4_nl_masks(raw, offsets):
+    npb = _NIB_PAIR_BIT
+    full_out, half_out = [], []
+    f_app, h_app = full_out.append, half_out.append
+    for off in offsets:
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = raw[off + 2:off + 18]
+        p = (npb[b0] | npb[b1] | npb[b2] | npb[b3] | npb[b4] | npb[b5] | npb[b6] | npb[b7] |
+             npb[b8] | npb[b9] | npb[b10] | npb[b11] | npb[b12] | npb[b13] | npb[b14] | npb[b15])
+        m0, m1 = p & 0xFFFF, p >> 16
+        f_app(m0 | m1)
+        h_app(m0)
+        h_app(m1)
+    return full_out, half_out
+
+
+_GGUF_MASK_DECODERS = {
+    8: (_q8_0_codes, _decode_q8_0_masks),
+    12: (_q4_k_codes, _decode_q4_k_masks),
+    20: (_iq4_nl_codes, _decode_iq4_nl_masks),
+    23: (_iq4_xs_codes, _decode_iq4_xs_masks),
+}
+
+
 def lattice(codes, table=None):
     """(-ln p, smallest gap, lattice points, codes used) of one group. p is 1 below three used codes or at gap 1.
 
@@ -133,28 +335,90 @@ def lattice(codes, table=None):
     `table` holds the value of each code where the values are not evenly spaced. The gaps are then between values,
     and the chance is counted over the table values between the two outermost used ones.
     """
-    used = sorted(set(codes))
-    points = tuple(table[used[0]:used[-1] + 1]) if table else None
-    used = [table[c] for c in used] if table else used
-    gaps = [b - a for a, b in pairwise(used)]
-    if len(used) < 3 or min(gaps) < 2:
-        return 0.0, min(gaps, default=None), None, len(used)
-    span, gap, inner = used[-1] - used[0], min(gaps), len(used) - 2
+    used_set = set(codes)
+    n = len(used_set)
+    if n < 3:
+        if n < 2:
+            return 0.0, None, None, n
+        a, b = sorted(used_set)
+        return 0.0, (table[b] - table[a]) if table else (b - a), None, 2
+    used = sorted(used_set)
     if table:
+        points = tuple(table[used[0]:used[-1] + 1])
+        used = [table[c] for c in used]
+        gaps = [b - a for a, b in pairwise(used)]
+        gap = min(gaps)
+        if gap < 2:
+            return 0.0, gap, None, n
+        span = used[-1] - used[0]
+        inner = n - 2
         score = _log_comb(len(points) - 2, inner) - math.log(_spread(points, inner, gap))
     else:
-        score = _log_comb(span - 1, inner) - _log_comb(span - (len(used) - 1) * (gap - 1) - 1, inner)
-    single = [g for g in gaps if g < 2 * gap]
-    return score, gap, 1 + round(span * len(single) / sum(single)), len(used)
+        span = used[-1] - used[0]
+        if span == n - 1:
+            return 0.0, 1, None, n
+        prev = used[0]
+        gaps = []
+        gap = span
+        for u in used[1:]:
+            g = u - prev
+            if g < 2:
+                return 0.0, g, None, n
+            gaps.append(g)
+            if g < gap:
+                gap = g
+            prev = u
+        inner = n - 2
+        score = _log_comb(span - 1, inner) - _log_comb(span - (n - 1) * (gap - 1) - 1, inner)
+    limit = 2 * gap
+    single_sum = 0
+    single_cnt = 0
+    for g in gaps:
+        if g < limit:
+            single_sum += g
+            single_cnt += 1
+    return score, gap, 1 + round(span * single_cnt / single_sum), n
 
 
 def log_fisher(total, groups):
     """ln of the chance that `groups` independent p-values give sum(-ln p) of `total` or more (Fisher's method)."""
     if total <= 0 or not groups:
         return 0.0
-    terms = [k * math.log(total) - math.lgamma(k + 1) for k in range(groups)]
-    top = max(terms)
-    return min(0.0, -total + top + math.log(math.fsum(math.exp(t - top) for t in terms)))
+    log_total = math.log(total)
+    lg = _LGAMMA_FACT
+    if groups > len(lg):
+        lg = _ensure_lgamma(groups)
+    # k * log_total - lgamma(k + 1) is concave in k with maximum near k = int(total).
+    peak = groups - 1 if total >= groups - 1 else int(total)
+    top = peak * log_total - lg[peak]
+    if peak > 0:
+        left = (peak - 1) * log_total - lg[peak - 1]
+        if left > top:
+            peak -= 1
+            top = left
+    if peak + 1 < groups:
+        right = (peak + 1) * log_total - lg[peak + 1]
+        if right > top:
+            peak += 1
+            top = right
+    # Terms below top - 746 underflow exp() to 0.0 and leave math.fsum() unchanged.
+    cutoff = top - 746.0
+    exp_terms = [1.0]
+    k = peak - 1
+    while k >= 0:
+        t = k * log_total - lg[k]
+        if t < cutoff:
+            break
+        exp_terms.append(math.exp(t - top))
+        k -= 1
+    k = peak + 1
+    while k < groups:
+        t = k * log_total - lg[k]
+        if t < cutoff:
+            break
+        exp_terms.append(math.exp(t - top))
+        k += 1
+    return min(0.0, -total + top + math.log(math.fsum(exp_terms)))
 
 
 def _n(count, noun):
@@ -174,6 +438,20 @@ def _chance(log10_p):
     return f"1e{exponent + 1}" if mantissa == "10" else f"{mantissa}e{exponent}"
 
 
+def _lattice_summary(n_groups, scores, coarse_gaps, coarse_points, max_used, alpha):
+    ln_p = log_fisher(math.fsum(scores), n_groups)
+    return {
+        "groups": n_groups,
+        "coarse_groups": len(coarse_gaps),
+        "codes_used_max": max_used,
+        "log10_p": _log10(ln_p),
+        "caught": ln_p <= math.log(alpha),
+        "source": None,
+        "source_bits": math.ceil(math.log2(statistics.median_high(coarse_points))) if coarse_points else None,
+        "gap": statistics.median_high(coarse_gaps) if coarse_gaps else None,
+    }
+
+
 def _lattice_report(groups, alpha, table=None, known=()):
     """Lattice evidence over the groups of one tensor.
 
@@ -181,16 +459,77 @@ def _lattice_report(groups, alpha, table=None, known=()):
     leaves). A table is the source when KNOWN_SHARE of the coarse groups fit one of its sets.
     """
     rows = [lattice(g, table) for g in groups]
-    coarse = [(gap, points) for score, gap, points, _used in rows if score > 0]
-    ln_p = log_fisher(math.fsum(r[0] for r in rows), len(rows))
-    report = {"groups": len(rows), "coarse_groups": len(coarse), "codes_used_max": max(r[3] for r in rows),
-              "log10_p": _log10(ln_p), "caught": ln_p <= math.log(alpha), "source": None,
-              "source_bits": statistics.median_high(math.ceil(math.log2(p)) for _, p in coarse) if coarse else None,
-              "gap": statistics.median_high(g for g, _ in coarse) if coarse else None}
+    scores = [r[0] for r in rows if r[0]]
+    coarse_gaps = [gap for score, gap, _points, _used in rows if score > 0]
+    coarse_points = [points for score, _gap, points, _used in rows if score > 0]
+    report = _lattice_summary(len(rows), scores, coarse_gaps, coarse_points, max(r[3] for r in rows), alpha)
     for name, bits, sets in known if report["caught"] else ():
         used = [frozenset(g) for g, row in zip(groups, rows, strict=True) if row[0] > 0]
         if sum(any(u <= s for s in sets) for u in used) >= KNOWN_SHARE * len(used):
             report.update(source=name, source_bits=bits)
+    return report
+
+
+def _lattice_report_masks(masks, alpha, table=None, bits=8, known_masks=()):
+    scores = []
+    coarse_gaps = []
+    coarse_points = []
+    coarse_masks = []
+    s_app = scores.append
+    g_app = coarse_gaps.append
+    p_app = coarse_points.append
+    m_app = coarse_masks.append
+    max_used = 0
+    if table is None:
+        eval_mask = _lattice_4bit_plain if bits == 4 else _lattice_plain_mask_coarse
+        for m in masks:
+            n = m.bit_count()
+            if n > max_used:
+                max_used = n
+            if n >= 3 and not (m & (m >> 1)):
+                score, gap, points, _ = eval_mask(m)
+                if score:
+                    s_app(score)
+                if score > 0:
+                    g_app(gap)
+                    p_app(points)
+                    m_app(m)
+    else:
+        for m in masks:
+            n = m.bit_count()
+            if n > max_used:
+                max_used = n
+            # A contiguous run of set bits (all table entries between endpoints used) always has score == +0.0.
+            if n >= 3 and ((m + (m & -m)) & m):
+                score, gap, points, _ = _lattice_table_mask(m, table)
+                if score:
+                    s_app(score)
+                if score > 0:
+                    g_app(gap)
+                    p_app(points)
+                    m_app(m)
+    report = _lattice_summary(len(masks), scores, coarse_gaps, coarse_points, max_used, alpha)
+    if report["caught"] and known_masks:
+        threshold = KNOWN_SHARE * len(coarse_masks)
+        for name, src_bits, union_sm, set_masks in known_masks:
+            cache = {}
+            matched = 0
+            for m in coarse_masks:
+                ok = cache.get(m)
+                if ok is None:
+                    if (m & union_sm) != m:
+                        ok = False
+                    else:
+                        ok = False
+                        for sm in set_masks:
+                            if (m & sm) == m:
+                                ok = True
+                                break
+                    cache[m] = ok
+                if ok:
+                    matched += 1
+            if matched >= threshold:
+                report.update(source=name, source_bits=src_bits)
     return report
 
 
@@ -201,16 +540,51 @@ def _chernoff(count, mean):
 
 def _comb(hist, need, zero):
     """(codes that could be tested, empty codes, uneven codes) inside the used range of one histogram."""
+    if len(hist) < 2:
+        return 0, [], []
+    if need <= 0:
+        tested, holes, odd = 0, [], []
+        for code in range(min(hist) + 1, max(hist)):
+            here, low, high = hist.get(code, 0), *sorted((hist.get(code - 1, 0), hist.get(code + 1, 0)))
+            tested += low >= need
+            if not here:
+                holes += [code] * (low >= need)
+            elif (here * UNEVEN_RATIO <= low and _chernoff(here, low) >= need) or (
+                    code != zero and here >= UNEVEN_RATIO * high > 0 and _chernoff(here, high) >= need):
+                odd.append(code)
+        return tested, holes, odd if len(odd) >= UNEVEN_NEEDED else []
+    max_c = max(hist.values())
+    if max_c < need and (max_c < UNEVEN_RATIO or _chernoff(max_c, 1) < need):
+        return 0, [], []
+    lo, hi = min(hist), max(hist)
+    if hi - lo <= 1:
+        return 0, [], []
     tested, holes, odd = 0, [], []
-    for code in range(min(hist) + 1, max(hist)):
-        here, low, high = hist.get(code, 0), *sorted((hist.get(code - 1, 0), hist.get(code + 1, 0)))
-        tested += low >= need
-        if not here:
-            holes += [code] * (low >= need)
-        elif (here * UNEVEN_RATIO <= low and _chernoff(here, low) >= need) or (
-                code != zero and here >= UNEVEN_RATIO * high > 0 and _chernoff(here, high) >= need):
-            odd.append(code)
-    return tested, holes, odd if len(odd) >= UNEVEN_NEEDED else []
+    hget = hist.get
+    ratio = UNEVEN_RATIO
+    for code, here in hist.items():
+        if here >= need and not hget(code + 1, 0) and hget(code + 2, 0) >= need:
+            tested += 1
+            holes.append(code + 1)
+        if here > 0 and lo < code < hi:
+            a = hget(code - 1, 0)
+            b = hget(code + 1, 0)
+            if a <= b:
+                low, high = a, b
+            else:
+                low, high = b, a
+            if low >= need:
+                tested += 1
+            if (here * ratio <= low and _chernoff(here, low) >= need) or (
+                    code != zero and here >= ratio * high > 0 and _chernoff(here, high) >= need):
+                odd.append(code)
+    if holes:
+        holes.sort()
+    if len(odd) >= UNEVEN_NEEDED:
+        odd.sort()
+    else:
+        odd = []
+    return tested, holes, odd
 
 
 def _comb_report(groups, alpha, zero):
@@ -220,7 +594,9 @@ def _comb_report(groups, alpha, zero):
     both, further than chance allows; UNEVEN_NEEDED in one histogram, because an honest one has a mode.
     """
     hists = [Counter(g) for g in groups]
-    pooled = sum(hists, Counter())
+    pooled = Counter()
+    for g in groups:
+        pooled.update(g)
     inside = sum(max(0, max(h) - min(h) - 1) for h in (*hists, pooled))
     if not inside:
         return {"codes_tested": 0, "need": None, "empty": 0, "uneven": 0, "period": None}
@@ -241,19 +617,22 @@ def _codes(row, where):
     groups = row["groups"]
     if not isinstance(groups, list) or not groups or not all(isinstance(g, list) and g for g in groups):
         raise ValueError(f"{where}.groups: expected a non-empty list of non-empty lists of codes")
-    if any(type(c) is not int for g in groups for c in g):
-        raise ValueError(f"{where}.groups: codes are whole numbers")
-    low, high = min(min(g) for g in groups), max(max(g) for g in groups)
+    low = high = None
+    for g in groups:
+        if set(map(type, g)) != _INT_TYPE_SET:
+            raise ValueError(f"{where}.groups: codes are whole numbers")
+        g_low, g_high = min(g), max(g)
+        if low is None or g_low < low:
+            low = g_low
+        if high is None or g_high > high:
+            high = g_high
     if high - low >= 1 << bits:
         raise ValueError(f"{where}.groups: codes run from {low} to {high}, more than {bits} bits hold")
     return groups
 
 
-def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=True, table=None, known=()):
-    """One tensor's report and its findings. `groups` are the quantization groups, each a list of codes."""
-    lat = _lattice_report(groups, alpha, table, known)
-    cmb = _comb_report(groups, alpha, zero) if comb else None
-    report = {"name": name, "bits": bits, "elements": sum(len(g) for g in groups), "declared": declared,
+def _build_audit_result(name, bits, elements, lat, cmb, declared, table):
+    report = {"name": name, "bits": bits, "elements": elements, "declared": declared,
               "lattice": lat, "comb": cmb}
     found = {}
     if lat["caught"]:
@@ -274,6 +653,13 @@ def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=
     return report, [{"kind": kind, "tensor": name, "declared": declared is not None,
                      "detail": f"{name}: {detail}" + (f" (declared: {declared})" if declared else "")}
                     for kind, detail in found.items()]
+
+
+def audit_codes(name, bits, groups, *, alpha=ALPHA, zero=0, declared=None, comb=True, table=None, known=()):
+    """One tensor's report and its findings. `groups` are the quantization groups, each a list of codes."""
+    lat = _lattice_report(groups, alpha, table, known)
+    cmb = _comb_report(groups, alpha, zero) if comb else None
+    return _build_audit_result(name, bits, sum(len(g) for g in groups), lat, cmb, declared, table)
 
 
 def _units(point, where):
@@ -444,34 +830,75 @@ def audit_gguf(path, *, blocks=GGUF_BLOCKS, alpha=ALPHA, resident_bytes=None, be
         raise ValueError("blocks: expected a whole number above 0")
     parts = _gguf(path)
     tensors, findings, skipped = [], [], Counter()
-    for header, t in [(header, t) for header in parts for t in header["tensors"]]:
+    known_q8 = (("IQ4", 4, _IQ4_IN_Q8_0_UNION, _IQ4_IN_Q8_0_MAXIMAL),)
+    for header in parts:
+        data_start = header["data_start"]
         with open(header["path"], "rb") as fh:
-            kind = gguf_audit.type_name(t["type"])
-            bits, read, table = GGUF_CODES.get(t["type"], (None, None, None))
-            block, size = gguf_audit.TYPES[t["type"]][1:] if read else (1, 0)
-            count = math.prod(t["ne"]) // block
-            if not read or not count:
-                skipped[kind] += 1
-                continue
-            groups, take = [], min(-(-blocks * GROUP // block), count)
-            for k in range(take):
-                fh.seek(header["data_start"] + t["offset"] + (k * count // take) * size)
-                raw = fh.read(size)
-                if len(raw) != size:
-                    raise ValueError(f"{header['path']}: {t['name']} ends before its data does")
-                groups += read(raw)
-            best = None
-            for part in (GROUP, GROUP // 2):
-                pieces = [g[i:i + part] for g in groups for i in range(0, GROUP, part)]
-                report, found = audit_codes(t["name"], bits, pieces, alpha=alpha / 2, comb=False, table=table,
-                                            known=(("IQ4", 4, IQ4_IN_Q8_0),) if bits == 8 else ())
-                report["group_size"] = part
-                if best is None or report["lattice"]["log10_p"] < best[0]["lattice"]["log10_p"]:
-                    best = report, found
-            report, found = best
-            report.update(type=kind, blocks=len(groups), blocks_total=count * block // GROUP)
-            tensors.append(report)
-            findings += found
+            for t in header["tensors"]:
+                kind = gguf_audit.type_name(t["type"])
+                bits, read, table = GGUF_CODES.get(t["type"], (None, None, None))
+                block, size = gguf_audit.TYPES[t["type"]][1:] if read else (1, 0)
+                count = math.prod(t["ne"]) // block
+                if not read or not count:
+                    skipped[kind] += 1
+                    continue
+                take = min(-(-blocks * GROUP // block), count)
+                base_off = data_start + t["offset"]
+                span = ((take - 1) * count // take + 1) * size
+                mask_pair = _GGUF_MASK_DECODERS.get(t["type"])
+                mask_decode = mask_pair[1] if mask_pair is not None and mask_pair[0] is read else None
+                if mask_decode is not None:
+                    if span <= 2 * take * size and span <= _BULK_READ_MAX_BYTES:
+                        fh.seek(base_off)
+                        raw_all = fh.read(span)
+                        if len(raw_all) != span:
+                            raise ValueError(f"{header['path']}: {t['name']} ends before its data does")
+                        offsets = range(0, span, size) if take == count else (
+                            (k * count // take) * size for k in range(take)
+                        )
+                        full_masks, half_masks = mask_decode(raw_all, offsets)
+                    else:
+                        chunks = bytearray(take * size)
+                        mv = memoryview(chunks)
+                        for k in range(take):
+                            fh.seek(base_off + (k * count // take) * size)
+                            raw = fh.read(size)
+                            if len(raw) != size:
+                                raise ValueError(f"{header['path']}: {t['name']} ends before its data does")
+                            mv[k * size:(k + 1) * size] = raw
+                        full_masks, half_masks = mask_decode(chunks, range(0, take * size, size))
+                    elements = len(full_masks) * GROUP
+                    known_masks = known_q8 if bits == 8 else ()
+                    best = None
+                    for part, masks in ((GROUP, full_masks), (GROUP // 2, half_masks)):
+                        lat = _lattice_report_masks(masks, alpha / 2, table=table, bits=bits,
+                                                    known_masks=known_masks)
+                        report, found = _build_audit_result(t["name"], bits, elements, lat, None, None, table)
+                        report["group_size"] = part
+                        if best is None or report["lattice"]["log10_p"] < best[0]["lattice"]["log10_p"]:
+                            best = report, found
+                    n_blocks = len(full_masks)
+                else:
+                    groups = []
+                    for k in range(take):
+                        fh.seek(base_off + (k * count // take) * size)
+                        raw = fh.read(size)
+                        if len(raw) != size:
+                            raise ValueError(f"{header['path']}: {t['name']} ends before its data does")
+                        groups += read(raw)
+                    best = None
+                    for part in (GROUP, GROUP // 2):
+                        pieces = [g[i:i + part] for g in groups for i in range(0, GROUP, part)]
+                        report, found = audit_codes(t["name"], bits, pieces, alpha=alpha / 2, comb=False, table=table,
+                                                    known=(("IQ4", 4, IQ4_IN_Q8_0),) if bits == 8 else ())
+                        report["group_size"] = part
+                        if best is None or report["lattice"]["log10_p"] < best[0]["lattice"]["log10_p"]:
+                            best = report, found
+                    n_blocks = len(groups)
+                report, found = best
+                report.update(type=kind, blocks=n_blocks, blocks_total=count * block // GROUP)
+                tensors.append(report)
+                findings += found
     resident = None
     if resident_bytes is not None:
         resident, found = _resident({**parts[0], "tensors": [t for header in parts for t in header["tensors"]]}, resident_bytes)
@@ -537,7 +964,12 @@ def _label(root, name):
 
 
 def _number(value):
-    return value if type(value) in (int, float) and math.isfinite(value) else None
+    # a JSON integer too large for a float raises OverflowError from math.isfinite, not False: a label that
+    # says 10**400 bits is not a number, and must leave the audit unlabelled instead of crashing it
+    try:
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def _exl3(root, index):

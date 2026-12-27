@@ -237,6 +237,46 @@ or mark captures with `space` and press `c`.
 writes `bundles/local/lab.json` by default (`-o -` for stdout). `coreglass build` then merges it with the reference.
 [docs/DESIGN.md](docs/DESIGN.md) lists the receipt formats.
 
+## Profile a kernel against compute, DRAM, and occupancy limits
+
+```sh
+coreglass kernel-roofline dispatches.json --emit kernel-report.json
+coreglass xray kernel-report.json
+```
+
+Use one `coreglass/kernel-roofline/v1` capture per device, backend (`cuda`, `vulkan`, or `metal`), and
+compute precision/pipeline. `calibration` supplies sustained `peak_gflops` and off-chip `dram_gbps`, with
+`prov` and `source` for the calibration. Report `work_flops` for the exact timed workload (count an FMA as
+two FLOPs if the compute calibration does). Give each dispatch a unique `name` and a `workload` ID. If
+`baseline` names a dispatch, speedup is reported only for candidates with matching workload IDs and FLOPs.
+
+- **CUDA:** set `ncu_csv` to a single-launch `ncu --page details --csv` export next to the capture, with the
+  launch duration, both DRAM byte directions (or the total), and the available occupancy and stall metrics.
+  Warp stall ratios remain **warp cycles per issue-active cycle**; they are not a fraction of launch time.
+- **Vulkan:** normalize GPU timestamp query time and vendor performance counters for the same dispatch or
+  isolated replay to `gpu_us`, `dram_bytes`, and the available occupancy/issue fields. Counter names from
+  `VK_KHR_performance_query` are vendor-specific; a timestamp-only Vulkan trace or pipeline executable
+  statistics do not furnish achieved occupancy or DRAM traffic.
+- **Metal:** normalize an isolated dispatch in the same way. `isolated_metal_json` also accepts a gpudebug
+  capture whose timing and counters cover only that one kernel workload. It preserves the sampled-core
+  scope, occupancy manager target, register pressure influence, temp/uniform registers and hardware
+  limiter-minus-utilization points. A frame with other GPU work is not a kernel capture. gpudebug exports
+  without dispatch DRAM bytes cannot place a point on the combined roof; use normalized input with traffic
+  from the same measured scope for a complete point.
+
+See [the normalized Vulkan example](tests/fixtures/receipts/kernel-roofline.json) for the receipt shape.
+Give residency limits a common unit within a dispatch (blocks/SM, workgroups/CU or threadgroups/core, for
+example) and give a set of stall counters one common denominator. A low **reported** register limit names
+a tuning opportunity, not a throughput prediction; ties and other recorded limits remain visible.
+The compute/DRAM floor uses work and off-chip traffic against the calibrated peaks. Compare the floor with
+measured GPU duration without scaling either by occupancy. Missing traffic leaves the combined roof
+unmeasured; explicitly measured zero traffic is valid.
+
+The [public RTX 5070 GEMM captures](tests/fixtures/ncu-rtx5070-NOTICE.txt) illustrate why: the register-blocked
+kernel ran **3.23× as fast by profiled GPU duration** with about **45% fewer DRAM bytes**, despite achieved
+occupancy falling from 66.61% to 62.70%. Those are launch observations, not model-serving speedup or causal
+attribution.
+
 ## X-ray receipts
 
 `coreglass xray <receipt> [<receipt> ...]` is the fleet's one-stop profiler summary. Point it at the JSON/text
@@ -254,6 +294,90 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
+
+**MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
+decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
+For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
+and decode work. Serving memory samples are not phase-aligned or proof of a Vulkan OOM.
+
+```sh
+coreglass xray stock-timing.jsonl --json
+coreglass xray gpu.jsonl --mlx-markers markers.jsonl --json
+```
+
+**Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
+counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
+
+```sh
+metrics=gpu__time_duration.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed
+metrics=$metrics,launch__registers_per_thread,sm__warps_active.avg.pct_of_peak_sustained_active,sm__maximum_warps_per_active_cycle_pct
+metrics=$metrics,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio
+ncu --csv --page details --metrics "$metrics" -- ./benchmark > ncu.csv
+coreglass xray ncu.csv
+```
+
+SM and DRAM throughput stay separate. Add the `launch__occupancy_limit_{registers,shared_mem,warps,blocks,barriers}`
+metrics supported by the GPU to see the lowest reported cap on resident blocks. Warp-state rows show warp cycles
+spent in a state per issue-active cycle, not percentages. Use them alongside scheduler issue utilization: long scoreboard
+waits can point to exposed memory latency, but are not proof that device memory bandwidth is saturated. Each
+launch is shown separately; these replayed counters are not whole-application timings.
+
+**Apple and Radeon shader A/B.** `coreglass shader-profile capture.json --emit report.json` joins each
+native disassembly to its own GPU counter capture. Use the same GPU and equivalent work on both sides:
+
+```json
+{
+  "arch": "gfx1201",
+  "baseline": {"kernel": "gemv(float*)", "dispatch": 3, "symbol": "_Z4gemvPf",
+               "disassembly": "before.asm", "counters": "before_counter_collection.csv"},
+  "candidate": {"kernel": "gemv(float*)", "dispatch": 3, "symbol": "_Z4gemvPf",
+                "disassembly": "after.asm", "counters": "after_counter_collection.csv"}
+}
+```
+
+- **Radeon `gfx1201`:** keep addresses from `llvm-objdump -d --mcpu=gfx1201 KERNEL.co`. Use `rocprofv3`
+  with `--output-format csv` and `--pmc` to capture supported metrics such as `OccupancyPercent`,
+  `VALUBusy`, `MemUnitBusy`, `FETCH_SIZE`, and `SQ_WAIT_CNT_ANY_sum`. Check availability and the
+  pass combination with `rocprofv3-avail`. Supply the exact `Kernel_Name` and `Dispatch_Id` from
+  one `counter_collection.csv` per arm. An agent ID only identifies a GPU within that capture;
+  verify the same physical GPU was used. Counters from separate passes are not stitched together.
+  For compiler-confirmed spills, add `metadata` pointing to the matching single-kernel AMDHSA
+  metadata block from `llvm-readelf --notes` (include `.name` and the spill counts).
+- **Metal `g14` through `g18`** (suffixes such as `g18g` are accepted): use one shader's address-bearing
+  AGX disassembly and a matching single-shader Metal GPU Debugger JSON export with `shader` and
+  `counters` sections. The report separates the limiter and utilization of the same ALU pipe
+  from memory-request stalls and register-pressure influences. NAX and aggregate instruction
+  limits are reported separately; the selected ALU pipe need not be the overall bottleneck.
+  Frame GPU time is not kernel time.
+- **Live collection:** add `"collector": ["./collect.sh", "{out}"]` to a trusted manifest and pass
+  `--live`. Coreglass invokes that argv in the manifest directory, with a fresh output directory
+  substituted for `{out}` and a 120-second timeout. The wrapper runs your profiler(s) and writes
+  the named artifacts into `{out}`; a plain manifest read never executes it. No GPU or vendor
+  tools are needed when comparing saved captures.
+
+Static wait and private-memory PCs are not dynamic cycle counts or proof of spills. On Radeon, SQ wait
+counters are summed across SQs; `FETCH_SIZE` reports [off-chip read traffic in KiB](https://github.com/ROCm/rocm-systems/blob/0c7532ef0dd96d4b489f38c6c51aba4b411e5fc5/projects/rocprofiler-sdk/skills/rocprofv3/references/counter-collection.md#what-the-counters-mean).
+A reported zero stays visible but does not produce a read rate on gfx1201. On Apple, memory-request stall influence
+is not a bandwidth measurement. Neither target uses HBM. An increase in confirmed spills or
+a measured occupancy drop of at least 10 points alongside increased register allocation exits `1`: check
+launch geometry and shared memory before attributing the drop to registers alone. Open the emitted report
+with `coreglass xray report.json` or the X-Ray app.
+For `sm_80`, `sm_121`, or another GPU supported by the installed Nsight Compute, collect `SourceCounters`
+and export the instruction view from the saved capture:
+
+```sh
+ncu --import capture.ncu-rep --page source --print-source sass --csv > source.csv
+coreglass xray ncu.csv source.csv
+```
+
+X-Ray shows the sum over exported PCs and the top five SASS PCs **per counter and source table**.
+All-cycle warp samples and samples from cycles with no issue overlap; do not add them or interpret
+them as cycles or wall time. The sampled PC may be a waiter rather than the instruction that created
+the dependency. PTX/source lines and virtual registers are not hardware PC or bank assignments.
+The Nsight Details view keeps shared-memory load/store conflicts separate; the Source view keeps
+excess shared wavefronts and supported LDSM/STSM/LDGSTS conflict counters separate. It reports register-file
+bank conflicts only when the producer exports an explicit `register_file_bank_conflicts` count, not from
+L1TEX traffic, spills or register numbering.
 
 `--device NAME` puts modeled throughput-per-dollar multipliers next to every measured `tok/s` attribution row
 (`coreglass/tco/v1`): the raw rate stays `prov: measured`, and the row gains a `tco` object with tokens-per-dollar
@@ -323,7 +447,8 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
-| llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
+| llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp (including AGX3 wait carriers, control-flow drains, loop CF drains, staging copies, and loop copies) and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
+| coreglass | `vk-bottleneck` report (`coreglass/vk-bottleneck/v1`, `coreglass vk-bottleneck --emit`) | Honeykrisp / Vulkan Trace-vs-Physical-Bound bottleneck report correlating GPU traces (`MLX_OMARCHY_GPU_PROFILE`, `GGML_VK_PERF_LOGGER`, `HK_FRAME_ANATOMY`) and AGX2/AGX3 shader/pipeline stats against a hardware roof (`m5-max`, etc.): DRAM bandwidth and compute/NAX saturation, GPU busy/host gaps, workgroup grid starvation, and AGX GPR occupancy cliffs |
 | omarchy-mlx | census `analysis-*.json` | per-kernel GPU-time shares, GPU busy fraction, host+submit share per token |
 | omarchy-mlx | GPU profile stream (`MLX_OMARCHY_GPU_PROFILE=<path>`, NDJSON) | one GPU span per Vulkan dispatch: time per kernel, GPU busy share of the trace, host cost of begin / submit / join. FLOP/s of the prefill matmuls by shape and weight GB/s of the one-row decode matmuls, each as a range where the buffer sizes leave the shape open. Dispatches whose start and end tick are equal, with the evidence for the time they took: recent Honeykrisp profiles have this for the first dispatch of every submission, so the GPU looks idle while it works. For the EXL3 GEMV: GB/s of trellis per call, with a chain of K-slabs as one read, and the workgroups for each compute unit. For the fused sandwich RMSNorm: time per boundary. The share of GPU time in dispatches with fewer workgroups than the GPU has compute units (RX 9070, RX 9070 XT, Arc Pro B60, RTX 5060 Ti) |
 | omarchy-mlx | `scripts/exl3_kslab_ab_bench.py --out`, `scripts/rms_norm_sandwich_ab_bench.py --out` | K-slabs against a single pass, judged by the noise of the control shapes, and whether the single pass loses read rate above the slab limit at all; the fused norm against the separate ops. Medians come from the samples |
@@ -369,6 +494,11 @@ coreglass xray --diff before.xml after.xml --compare   # what limits it now, and
 ```
 
 `gpudebug` prints one counter at a time, so that JSON is assembled from its per-counter statistics.
+On G18, X-Ray also exposes the difference of matching per-unit limiter and utilization counters as
+points of the unit's peak. Compiler register counts and register-pressure influence are separate from
+bank-conflict events. If the producer supplies `register_file_bank_conflicts` or
+`threadgroup_memory_bank_conflicts` with an explicit count/event unit, the reported average is shown
+in the corresponding domain. Unavailable bank counts are not inferred or substituted with zero.
 
 - A *limiter* counts the time a unit was busy or stalled, a *utilization* only the work it did. The
   difference is the stall. A high Neural Accelerator limiter with a small stall means the matrix units are
@@ -487,6 +617,68 @@ Every row carries `prov` (`measured` for parsed counters, `modeled` for derived 
 A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the profiler counters that prove a
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
+
+### Compare Vulkan decode windows without a build
+
+```sh
+gfxrecon-convert --format jsonl --output run.jsonl run.gfxr
+python3 -m coreglass xray --vulkan-decode decode.json --json
+```
+
+Use an existing GFXReconstruct capture and converter. Coreglass reads the
+[JSONL export](https://github.com/LunarG/gfxreconstruct/blob/dev/tools/convert/README.md)
+with Python alone. Drop `--json` for a table. The first run sets the speedup baseline.
+
+Example manifest (demo data, not a benchmark):
+
+```json
+{
+  "workload": "same device, model, quantization, context, and batch",
+  "runs": [
+    {
+      "engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
+      "trace": {"file": "run.jsonl", "submit_blocks": [1200, 1620]},
+      "bandwidth": {"dram_bytes": 400000000000, "peak_gbps": 200}
+    },
+    {"engine": "SandRunes", "decode_tokens": 64, "decode_seconds": 2},
+    {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2.5}
+  ]
+}
+```
+
+Use steady decode totals, with prompt processing and warmup excluded. Match the
+workload across engines. Trace files are relative to the manifest. Give the
+first and last decode submit block `index` (inclusive), not `sub_index`. Start the
+capture early enough to include every command-buffer recording used by those
+submits. The window must not include unrelated GPU work. Coreglass counts one
+op per submitted dispatch and one barrier per `vkCmdPipelineBarrier[2][KHR]`
+call, including repeated submissions and secondary command buffers. It does not
+count workgroups, barrier descriptors, or GPU stall time.
+
+Supply DRAM bytes read plus written over the measured decode interval and a
+bandwidth ceiling for the same device. Effective GB/s is bytes per wall second
+divided by one billion. Efficiency is effective GB/s divided by the ceiling.
+Values over 100% are not clipped: check that the byte counters and ceiling use
+the same scope. Omit `trace` or `bandwidth` when not captured; the report shows
+those columns as missing. Counts and bandwidth identify differences, not how
+much time each difference caused.
+
+## Remote weight inspection
+
+`coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
+It reads only the header with HTTP byte ranges and refuses a server that returns the whole file. Add `--against REV`
+to compare tensor names, shapes, dtypes, and metadata across revisions; this does not establish weight equality.
+`HF_TOKEN` can authenticate the initial Hugging Face request, and air-gapped mode blocks the command.
+
+```sh
+coreglass tensor-xray OWNER/REPO model.safetensors --revision main --against candidate --json
+```
+
+Install the `tensor-xray` extra (`pip install -e '.[tensor-xray]'` from this checkout) for optional NumPy sampling.
+`--tensor NAME --sample-values N` reads a bounded prefix from that tensor, not the checkpoint. For a diff, the shapes
+must match; `--against-file` and `--against-tensor` can name the matching tensor in another file. Sampling supports
+Safetensors F64/F32/F16/BF16, integer and bool dtypes, and GGUF F64/F32/F16/BF16, integer, Q4_0, Q4_K and Q8_0 tensors.
+It compares stored order without remapping layouts and cannot detect changes beyond the sampled prefix.
 
 ## Eval receipts
 
@@ -1270,6 +1462,9 @@ context  requests  ridge M   shape  cliffs at M  longest tau  fastest  tok/s eac
   kernel is tuned for, so a cliff that comes from those shows only in a measured sweep.
 - The command exits `1` when the sweep has holes or failed cells.
 
+In the app, the **Fused pass** screen has the three commands. It shows the findings first, then the ridge and the cliffs of
+each slice, with the round at each `M` folded below. The **GGUF header** screen has `inspect-gguf`.
+
 ## Solve rate within a token budget
 
 `coreglass budget-cdf attempts.json` compares two models by the share of attempts that each solves within a budget of
@@ -1426,6 +1621,88 @@ frontier. The input is
 - Scores are from 0 to 1. NaN, infinity and a number that is too large for a float end with exit `2`, and so does any
   other input that cannot be read. Findings end with exit `1`.
 - The report has no interval. With few questions a small lead can be noise.
+
+## Was the failure the agent's, the protocol's, or their fit's?
+
+`coreglass mas-fault trace.json` attributes a multi-agent run's failure to a fault layer (Workbook #378). The input
+pairs the task's contract — its agents, the handoffs between them with the context keys each requires, its tool
+contracts, and what the final answer must look like — with the run's trace. Five evidence channels are scored without
+any LLM call: `Y` (the final answer), `Y^m` (each step's own expectation), `K` (each handoff's `d_e^miss`, the share
+of required context keys the last delivery on that edge did not carry), `F` (tool calls), and `J` (judge flags).
+
+```
+$ coreglass mas-fault trace.json
+MAS fault layers, earliest surviving signal first; d_e^miss floor 0.15
+attribution: P (protocol) — K at planner->coder
+  K planner->coder         d_miss 0.500  1/2 keys, 1 delivery(ies)  FAULT
+  K planner->coder  handoff planner->coder carries a d_e^miss of 0.500 (1 of 2 required keys: constraints) *
+  suppressed as already-explained: 1 signal(s)
+fault: handoff planner->coder carries a d_e^miss of 0.500 (1 of 2 required keys: constraints) -> P (protocol)
+```
+
+One fault is counted once: identical signals merge, and a step's own failure that a missing-context handoff already
+explains is suppressed as a symptom. The earliest surviving layer gives the attribution: `K` means `P` (the protocol
+dropped context — a `d_e^miss` of `--miss F` or more, 0.15 by default), an undeclared edge or a malformed call means
+`X` (agent and protocol do not fit), a step's or the final's own failure means `A` (the agent), and a failure or judge
+flag that no channel explains ends in `U` (abstain). Exit `1` on findings, `2` on input that cannot be read.
+
+## Is a slow collective rank stagger, the link, or something else?
+
+`coreglass rank-timeline trace.json` reads a multi-GPU per-rank trace (`coreglass/rank-trace/v1`: `link_bytes_per_s`
+plus per-rank ordered `compute`/`collective`/`host_stall`/`idle` spans) and decomposes every shared collective's
+window into the rank-arrival stagger, the ring all-reduce byte floor, and what neither explains — launch latency,
+protocol cost, and stalls folded into the collective spans.
+
+```
+$ coreglass rank-timeline trace.json --svg timeline.svg
+Rank timeline: synthetic 4-rank all-reduce — 1 finding(s)
+rank 0: compute 200 us, collective 2700 us, host stall 0 us, idle 0 us over [0, 2900] us
+rank 1: compute 290 us, collective 200 us, host stall 2410 us, idle 0 us over [0, 2900] us
+allreduce.1 (4 ranks): window 2755 us = stagger 2405 + wire floor 100 + unattributed 250 us [stagger-dominated]. ...
+  Last arrival: rank 1 at 2500 us (spread 2405 us)
+```
+
+The dominant piece names the status — `stagger-dominated`, `wire-dominated`, `unattributed`, or `below-bound` (the
+traced window beats the byte floor) — and the last arrival names the straggler. `--svg` draws one row per rank with
+each collective's arrival spread banded across all rows. Exit `1` on findings, `2` on input that cannot be read.
+## Why did the optimizer refuse a transformation?
+
+Capture the decision at the compiler pass, then inspect or compare the captures offline:
+
+```sh
+coreglass optimizer-facts --facts=facts.json
+coreglass optimizer-facts --facts=after.json --baseline=before.json --json --emit=diff.json
+coreglass xray diff.json
+coreglass xray --facts=facts.json --bounds-gate 5
+```
+
+Accepts both **Coreglass producer captures** (`coreglass/optimizer-facts/v1`) and native
+[FTLC `--facts=facts.json`](https://github.com/rysana-os/ftlc/blob/master/docs/command-line.md#speed)
+(`{"ftlc_facts": 1, "opt": N, "functions": [...]}`) captures. Native FTLC facts normalize non-inlined
+`calls`, non-vectorized `loops` (with nested pass refusals), effect barriers (`may_throw`, `allocates`,
+`syscall`), and register `spill_slots` into canonical refusal records; stdlib `"runtime": true` functions
+are skipped by default unless `--include-runtime` is set. Record a refusal where a pass makes its decision;
+Coreglass neither reruns the pass nor guesses the reason from the resulting kernel.
+
+```json
+{
+  "schema": "coreglass/optimizer-facts/v1",
+  "producer": "example-gpu-compiler",
+  "prov": "demo",
+  "refusals": [
+    {"kernel": "decode_qkv", "pass": "vectorization", "site": "load-k",
+     "reason": "alignment-unproven", "detail": "16-byte loads require alignment; only 4 bytes proven"}
+  ]
+}
+```
+
+`pass` names the transformation, such as `fusion`, `vectorization`, `swizzle`, or `tiling`. Use a stable
+`site` within each kernel and pass (for example, a named loop or operand), not a changing IR index. Each
+`(kernel, pass, site)` has one refusal per capture; give distinct opportunities distinct sites.
+`reason` is a short machine-readable blocker; `detail` is the compiler's explanation. Record an explicit
+empty `refusals` list when no refusals were captured. Compare the same producer's captures; a changed reason
+or detail at the same site is reported as one change. A missing refusal is **no longer reported**, not proof the
+optimization applied. A valid report exits 0 even when it contains refusals. Invalid input exits 2.
 
 ## Verify that regression tests catch the bug
 

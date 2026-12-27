@@ -120,6 +120,35 @@ class VulkanCompileStats(unittest.TestCase):
         # w71 round 2: the zero-counted row is named in the flags
         self.assertEqual(rec["flags"], ["1 pipeline row(s) with an unreadable compile_ms counted as 0"])
 
+    def test_attribution_cap_preserves_ties_and_counts_all_pipelines(self):
+        rows = [
+            {"stage": "compute", "module": f"shader_{i}", "compile_ms": 2, "cache_hit": i >= 12}
+            for i in range(14)
+        ] + [
+            {"stage": "fragment", "module": "zero", "compile_ms": 0},
+            {"stage": "fragment", "module": "bad_bool", "compile_ms": True},
+            {"stage": "fragment", "module": "bad_range", "compile_ms": 10**400},
+            None,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "vkc.json", {**VULKAN_COMPILE, "pipelines": rows}))
+        self.assertEqual([r["label"] for r in rec["attribution"]],
+                         [f"compute compile shader_{i}" for i in range(12)])
+        self.assertEqual(rec["attribution"][-1]["share"], 0.0714)
+        self.assertEqual([(r["label"], r["value"], r["note"]) for r in rec["compile"]],
+                         [("compute compiles", 14, "28.0 ms total"),
+                          ("fragment compiles", 3, "0.0 ms total")])
+        self.assertEqual((rec["meta"]["pipelines"], rec["meta"]["cache_hits"]), (17, 2))
+        self.assertEqual(rec["flags"], ["2 pipeline row(s) with an unreadable compile_ms counted as 0"])
+
+    def test_zero_durations_do_not_hide_negative_rows(self):
+        rows = [{"stage": "compute", "compile_ms": 0}] * 20
+        rows += [{"stage": "compute", "module": "negative", "compile_ms": -2}]
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = xray.parse(write(tmp, "vkc.json", {**VULKAN_COMPILE, "pipelines": rows}))
+        self.assertEqual([(r["label"], r["value"]) for r in rec["attribution"]],
+                         [("compute compile negative", -2.0)])
+
 
 class UnifiedDispatch(unittest.TestCase):
     def test_vulkan_mixes_with_cpu_xray_and_skips_garbage(self):

@@ -1,0 +1,14 @@
+{
+  "schema": "coreglass/split-crossover/v1",
+  "prov": "modeled",
+  "ane": {
+    "profile": {"name": "example ANE", "F": 1000000000000, "BW": 100000000000},
+    "prefill": {"flops": 4000000000, "bytes": 1000000},
+    "decode": {"flops": 1000000, "bytes": 100000000}
+  },
+  "gpu": {
+    "profile": {"name": "example GPU", "F": 10000000000000, "BW": 10000000000},
+    "prefill": {"flops": 4000000000, "bytes": 1000000},
+    "decode": {"flops": 1000000, "bytes": 100000000}
+  }
+}

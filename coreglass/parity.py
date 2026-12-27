@@ -24,12 +24,25 @@ _STEP_KEYS = ("step", "i", "token", "position")
 _LOGP_KEYS = ("logp", "logprob", "log_p")
 
 
+def _as_float(value) -> float:
+    """One JSON number as a float. A bool is not a number, and a whole
+    number past the float range is not finite — the same verdict a
+    ``1e400`` literal already gets when json parses it."""
+    if isinstance(value, bool):
+        raise TypeError(f"a logprob is a number, got {value!r:.120}")
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value >= 0 else -math.inf
+
+
 def _logp(record) -> float:
-    if isinstance(record, (int, float)):
-        return float(record)
-    for k in _LOGP_KEYS:
-        if k in record:
-            return float(record[k])
+    if isinstance(record, (int, float)) and not isinstance(record, bool):
+        return _as_float(record)
+    if isinstance(record, dict):
+        for k in _LOGP_KEYS:
+            if k in record:
+                return _as_float(record[k])
     raise KeyError(f"no logprob field in record: {record!r:.120}")
 
 
@@ -37,7 +50,13 @@ def _step(record, i: int) -> int:
     if isinstance(record, dict):
         for k in _STEP_KEYS:
             if k in record:
-                return int(record[k])
+                value = record[k]
+                if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+                    raise ValueError(f"{k} is not a whole step number: {value!r:.120}")
+                try:
+                    return int(value)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError(f"{k} is not a whole step number: {value!r:.120}") from None
     return i
 
 

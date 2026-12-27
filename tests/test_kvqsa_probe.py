@@ -223,6 +223,18 @@ class PackedInt4Guard(unittest.TestCase):
             **self.TP, "decode_tps": 41.9, "max_phase_regression": 0.001}))
         self.assertFalse(report["ok"])
 
+    def test_max_regression_of_one_disables_the_floor_and_is_an_error(self):
+        # cur/base are always > 0, so ratio < 1.0 - max_phase_regression can
+        # never fire once the knob reaches 1: the receipt declares "any
+        # slowdown passes". Refuse it instead of certifying a 99.99% drop.
+        with self.assertRaises(kq.ProbeError):
+            kq.probe(telemetry(throughput={
+                **self.TP, "decode_tps": 0.001,
+                "max_phase_regression": 1.0}))
+        report = kq.probe(telemetry(throughput={
+            **self.TP, "decode_tps": 0.001, "max_phase_regression": 0.9999}))
+        self.assertFalse(report["ok"])
+
     def test_single_phase_receipt_checks_only_that_phase(self):
         report = kq.probe(telemetry(throughput={
             "format": "packed-int4", "decode_tps": 41.0,

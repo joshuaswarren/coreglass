@@ -96,6 +96,21 @@ class Block(unittest.TestCase):
         self.assertEqual(self.call("gpu.summary", gpu="nvidia:0", start=0.2, end=0.3)["result"]["samples"], 2)
         self.assertEqual(self.call("gpu.summary", gpu="engine:gpu0")["result"]["readings"]["busy_pct"]["mean"], 25.0)
 
+    def test_a_counter_past_the_float_range_is_not_captured(self):
+        # statistics.fmean raises OverflowError on a whole number past the float range, killing
+        # the block inside a request; the reading is "not captured", like a non-finite one.
+        block = self.load(json.dumps({"t": 0.1, "cpu": [0.5],
+                                      "gpu": {"nvidia:0": {**NVIDIA, "busy_pct": 10 ** 400}},
+                                      "eng": {"gpu0": {"busy": 10 ** 400}}}) + "\n")
+        readings = block.handle({"jsonrpc": "2.0", "id": 1, "method": "gpu.summary",
+                                 "params": {"gpu": "nvidia:0"}})["result"]["readings"]
+        self.assertEqual((readings["busy_pct"]["n"], readings["busy_pct"]["prov"]), (0, None))
+        engine = block.handle({"jsonrpc": "2.0", "id": 2, "method": "gpu.summary",
+                               "params": {"gpu": "engine:gpu0"}})["result"]["readings"]
+        self.assertEqual((engine["busy_pct"]["n"], engine["busy_pct"]["prov"]), (0, None))
+        gpus = block.handle({"jsonrpc": "2.0", "id": 3, "method": "gpu.list"})["result"]["gpus"]
+        self.assertEqual([g["readings"] for g in gpus], [[], []])
+
     def test_private_fields_stay_in_the_capture(self):
         replies = json.dumps([self.call("block.inspect"), self.call("gpu.list"), self.call("gpu.sample", gpu="nvidia:0"),
                               self.call("gpu.summary", gpu="nvidia:0")])

@@ -11,7 +11,9 @@ the gate certifies five cheap checks without touching a GPU:
   2. accuracy    — candidate vs reference outputs within `tolerance_ulp` ULPs
   3. determinism — every captured run of one input is bitwise identical
   4. kl          — top-`top_k` logprob forward KL of candidate vs the BF16
-                   reference, per row, must stay under `kl_max`
+                   reference, plus the KL of the probability that each gives
+                   to all other tokens together, per row, must stay under
+                   `kl_max`
   5. batch       — the c=1 output equals its row inside a c=N batch run
 
 Case file schema "coreglass/gate-case/1" (all sections required unless
@@ -68,6 +70,7 @@ DEFAULT_SMEM_BUDGET = 48 * 1024
 DEFAULT_KL_MAX = 0.01
 DEFAULT_KL_TOP_K = 20
 DTYPES = ("f32", "f16", "bf16")
+_TENSOR_BLOCK = 1024
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +134,34 @@ def _ulp(a, b, dtype):
 
 def _same_bits(a, b, dtype):
     return _bits(a, dtype) == _bits(b, dtype) or (math.isnan(a) and math.isnan(b))
+
+
+def _different_blocks(left, right, dtype):
+    """Skip equal storage in bulk; leave nonidentical blocks to scalar checks."""
+    code = "e" if dtype == "f16" else "f"
+    for start in range(0, len(left), _TENSOR_BLOCK):
+        a, b = left[start:start + _TENSOR_BLOCK], right[start:start + _TENSOR_BLOCK]
+        fmt = f">{len(a)}{code}"
+        # Identical f32 storage is also identical after bf16 truncation.
+        # Nonidentical f32 bits may still truncate to the same bf16 value.
+        try:
+            if struct.pack(fmt, *a) == struct.pack(fmt, *b):
+                continue
+        except OverflowError:
+            # Keep the original scalar evaluation order for out-of-range
+            # storage: a prior mismatch or a category check can take precedence.
+            pass
+        yield start, a, b
+
+
+def _max_ulp(left, right, dtype):
+    max_ulp, argmax = 0, -1
+    for start, a_block, b_block in _different_blocks(left, right, dtype):
+        for i, (a, b) in enumerate(zip(a_block, b_block), start):
+            d = _ulp(a, b, dtype)
+            if d > max_ulp:
+                max_ulp, argmax = d, i
+    return max_ulp, argmax
 
 
 def _rows(t):
@@ -327,11 +358,7 @@ def _ulp_sweep(cand, ref, where, bound):
         raise ValueError(f"{where}: dtype mismatch {cand['dtype']} vs {ref['dtype']}")
     if cand["shape"] != ref["shape"]:
         raise ValueError(f"{where}: shape mismatch {cand['shape']} vs {ref['shape']}")
-    max_ulp, argmax = 0, -1
-    for i, (a, b) in enumerate(zip(cand["data"], ref["data"])):
-        d = _ulp(a, b, cand["dtype"])
-        if d > max_ulp:
-            max_ulp, argmax = d, i
+    max_ulp, argmax = _max_ulp(cand["data"], ref["data"], cand["dtype"])
     ok = max_ulp <= bound
     return {"ok": ok, "max_ulp": max_ulp if max_ulp != math.inf else "inf",
             "argmax": argmax, "elements": len(cand["data"]),
@@ -374,7 +401,8 @@ def determinism_check(case):
             mismatched.append(i)
             continue
         if any(not _same_bits(a, b, base["dtype"])
-               for a, b in zip(base["data"], t["data"])):
+               for _, a_block, b_block in _different_blocks(base["data"], t["data"], base["dtype"])
+               for a, b in zip(a_block, b_block)):
             mismatched.append(i)
     ok = not mismatched
     return {"ok": ok, "runs": len(tensors), "mismatched_runs": mismatched,
@@ -383,24 +411,55 @@ def determinism_check(case):
                        if ok else f"runs {mismatched} differ from run 0")}
 
 
-def _softmax(rows_idx, values):
-    m = max(values[i] for i in rows_idx)
-    exps = [math.exp(values[i] - m) for i in rows_idx]
-    total = sum(exps)
-    return [e / total for e in exps], m + math.log(total)
+def _center_logits(values):
+    peak = max(values)
+    return [v - peak for v in values]
+
+
+def _log_softmax(values):
+    # Adding the peak back to log Z can round away the entire normalization term.
+    shifted = _center_logits(values)
+    log_z = math.log(sum(math.exp(v) for v in shifted))
+    return [v - log_z for v in shifted]
 
 
 def _forward_kl(cand_row, ref_row, top_k):
     """D_KL(p_cand || p_ref) over the top_k reference-logit support."""
     k = min(top_k, len(ref_row))
     idx = sorted(range(len(ref_row)), key=lambda i: ref_row[i], reverse=True)[:k]
-    pc, lse_c = _softmax(idx, cand_row)
-    qr, lse_r = _softmax(idx, ref_row)
+    log_pc = _log_softmax([cand_row[i] for i in idx])
+    log_qr = _log_softmax([ref_row[i] for i in idx])
     kl = 0.0
-    for p, c, r in zip(pc, (cand_row[i] for i in idx), (ref_row[i] for i in idx)):
-        if p == 0.0:
-            continue
-        kl += p * ((c - lse_c) - (r - lse_r))
+    for log_p, log_q in zip(log_pc, log_qr):
+        p = math.exp(log_p)
+        if p != 0.0:
+            kl += p * (log_p - log_q)
+    return kl
+
+
+def _logsumexp(values):
+    m = max(values)
+    return m if m == -math.inf else m + math.log(sum(math.exp(v - m) for v in values))
+
+
+def _outside_kl(cand_row, ref_row, top_k):
+    """Forward KL of how each side splits its probability between the top_k reference tokens and all others.
+
+    _forward_kl scales both sides to 1 inside the top_k, so on its own it is 0 for a candidate that agrees there and
+    puts nearly everything on another token. How the rest is spread among the other tokens counts in neither."""
+    idx = sorted(range(len(ref_row)), key=lambda i: ref_row[i], reverse=True)
+    if top_k >= len(idx):
+        return 0.0
+    # Each partition and its full-row normalizer must use the same shifted logits.
+    cand_row, ref_row = _center_logits(cand_row), _center_logits(ref_row)
+    total_c, total_r = _logsumexp(cand_row), _logsumexp(ref_row)
+    kl = 0.0
+    for part in (idx[:top_k], idx[top_k:]):
+        log_p = _logsumexp([cand_row[i] for i in part]) - total_c
+        log_q = _logsumexp([ref_row[i] for i in part]) - total_r
+        p = math.exp(log_p)
+        if p != 0.0:
+            kl += p * (log_p - log_q)
     return kl
 
 
@@ -424,8 +483,9 @@ def kl_check(case):
     for c_row, r_row in zip(cr, rr):
         if len(c_row) != len(r_row):
             return {"ok": False, "detail": "kl: ragged rows"}
-        kls.append(_forward_kl(c_row, r_row, k))
-    max_kl = max(kls) if kls else math.inf
+        kls.append(_forward_kl(c_row, r_row, k) + _outside_kl(c_row, r_row, k))
+    # max() keeps a NaN only when it comes first
+    max_kl = math.nan if any(map(math.isnan, kls)) else max(kls, default=math.inf)
     mean_kl = sum(kls) / len(kls) if kls else math.inf
     ok = max_kl <= bound
     return {"ok": ok, "check": "kl", "top_k": k, "rows": len(kls),
@@ -465,11 +525,7 @@ def batch_check(case):
     offset = row_i * inner
     cand_row = batched["data"][offset:offset + inner]
     bound = case.get("tolerance_ulp", 1)
-    max_ulp, argmax = 0, -1
-    for i, (a, b) in enumerate(zip(single["data"], cand_row)):
-        d = _ulp(a, b, single["dtype"])
-        if d > max_ulp:
-            max_ulp, argmax = d, i
+    max_ulp, argmax = _max_ulp(single["data"], cand_row, single["dtype"])
     ok = max_ulp <= bound
     return {"ok": ok, "check": "batch", "row": row_i, "batch_size": batched["shape"][0],
             "max_ulp": max_ulp if max_ulp != math.inf else "inf", "argmax": argmax,

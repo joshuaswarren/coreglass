@@ -32,6 +32,7 @@ Report schema: ``coreglass/dead-scan/v1``.  Exit 1 on findings.
 
 from __future__ import annotations
 
+import array
 import math
 import struct
 from pathlib import Path
@@ -50,6 +51,16 @@ RULE_NEAR_ZERO = "near-zero-plateau"
 
 # dtype -> bytes per element for scannable plain-float dtypes
 _FLOAT_BYTES = {"BF16": 2, "F16": 2, "F32": 4}
+
+# Elements decoded from the start of a row before anything else is tried. An
+# ordinary weight row is settled inside this probe; see _scan_prefix.
+_PROBE_ELEMS = 16
+# Elements decoded per step for a row the probe did not settle.
+_STEP_ELEMS = 4096
+# Rows narrower than this have no prefix worth stopping at: the per-row
+# bookkeeping costs more than decoding the whole chunk at once (measured
+# crossover between 4 and 8 columns, tools/bench_dead_scan.py).
+_PREFIX_MIN_COLS = 8
 
 
 class ScanError(AuditError):
@@ -73,10 +84,12 @@ def _float(value: Any, name: str, *, minimum: float = 0.0,
 def _decode(buf: bytes, dtype: str) -> list[float]:
     """Decode a byte chunk to floats (row RMS needs values, not bits)."""
     if dtype == "BF16":
-        words = struct.unpack(f"<{len(buf) // 2}H", buf)
-        return struct.unpack(f"<{len(words)}f",
-                             b"".join(struct.pack("<I", w << 16)
-                                     for w in words))
+        # A BF16 word widened to 32 bits is exactly the F32 with the same
+        # bits, so the shift runs on a C array instead of one struct.pack
+        # call per element. The bytes out are the same, element for element.
+        words = array.array("H", buf)
+        widened = array.array("I", [w << 16 for w in words])
+        return struct.unpack(f"<{len(widened)}f", widened.tobytes())
     if dtype == "F16":
         return list(struct.unpack(f"<{len(buf) // 2}e", buf))
     return list(struct.unpack(f"<{len(buf) // 4}f", buf))
@@ -85,6 +98,13 @@ def _decode(buf: bytes, dtype: str) -> list[float]:
 def _scan_tensor(f, begin: int, end: int, dtype: str, rows: int,
                  cols: int, near_rms: float) -> dict[str, Any]:
     """Stream one 2-D tensor -> per-row dead / near-zero counts."""
+    scan = _scan_full if cols < _PREFIX_MIN_COLS else _scan_prefix
+    return scan(f, begin, end, dtype, rows, cols, near_rms)
+
+
+def _scan_full(f, begin: int, end: int, dtype: str, rows: int,
+               cols: int, near_rms: float) -> dict[str, Any]:
+    """Decode every element of every row. The reference for _scan_prefix."""
     f.seek(begin)
     left = end - begin
     out = {"rows": rows, "cols": cols,
@@ -127,6 +147,86 @@ def _scan_tensor(f, begin: int, end: int, dtype: str, rows: int,
                 cur_sum_sq = 0.0
                 cur_elems = 0
     if cur_elems:
+        raise ScanError("truncated tensor data (row left open)")
+    if out["rows_done"] != rows:
+        raise ScanError(f"expected {rows} rows, scanned {out['rows_done']}")
+    return out
+
+
+def _scan_prefix(f, begin: int, end: int, dtype: str, rows: int,
+                 cols: int, near_rms: float) -> dict[str, Any]:
+    """Same counts as _scan_full, decoding only as much of a row as decides it.
+
+    A row is dead when every element is +0.0 or -0.0, and near-zero when
+    ``sqrt(sum_sq / cols) < near_rms``. The sum of squares is accumulated
+    left to right and never decreases, and division and sqrt are monotone,
+    so once a prefix holds a nonzero element and already reaches ``near_rms``
+    the row is neither, whatever follows. Such a row is "live" and the rest
+    of it is read but not decoded. A row that stays undecided is decoded to
+    its end with the same arithmetic in the same order, so every count
+    equals a full decode of every element. A NaN keeps the sum NaN, which
+    reaches no threshold: the row is decoded to its end and counted as
+    neither, as before.
+    """
+    f.seek(begin)
+    left = end - begin
+    width = _FLOAT_BYTES[dtype]
+    code = "I" if width == 4 else "H"
+    neg_zero = 0x80000000 if width == 4 else 0x8000
+    row_bytes = cols * width
+    probe, step = _PROBE_ELEMS * width, _STEP_ELEMS * width
+    out = {"rows": rows, "cols": cols,
+           "dead_rows": 0, "dead_pos_rows": 0, "dead_neg_rows": 0,
+           "near_zero_rows": 0, "rows_done": 0}
+    done = 0            # bytes of the current row already passed
+    sum_sq = 0.0
+    live = False        # settled: neither dead nor near-zero
+    all_zero = True     # every element so far is +0.0 or -0.0
+    neg_seen = False    # ... and at least one of them is -0.0
+    while left > 0:
+        n = min(left, CHUNK_BYTES)
+        buf = f.read(n)
+        if len(buf) != n:
+            raise ScanError("short read inside tensor data")
+        left -= n
+        pos = 0
+        while pos < n:
+            take = min(row_bytes - done, n - pos)
+            at, stop = pos, pos + take
+            size = probe if done == 0 else step
+            while at < stop and not live:
+                upto = min(at + size, stop)
+                # A window of zero bytes is all +0.0: it adds 0.0 to the sum
+                # and leaves both zero flags alone, so it is skipped undecoded.
+                if size == step and buf.count(0, at, upto) == upto - at:
+                    at = upto
+                    continue
+                piece = buf[at:upto]
+                at = upto
+                size = step
+                for v in _decode(piece, dtype):
+                    sum_sq += v * v
+                if all_zero:
+                    for b in struct.unpack(f"<{len(piece) // width}{code}", piece):
+                        if b == neg_zero:
+                            neg_seen = True
+                        elif b:
+                            all_zero = False
+                            break
+                live = not all_zero and math.sqrt(sum_sq / cols) >= near_rms
+            pos = stop
+            done += take
+            if done == row_bytes:
+                out["rows_done"] += 1
+                if live:
+                    pass
+                elif all_zero:
+                    out["dead_rows"] += 1
+                    out["dead_neg_rows" if neg_seen else "dead_pos_rows"] += 1
+                elif math.sqrt(sum_sq / cols) < near_rms:
+                    out["near_zero_rows"] += 1
+                done, sum_sq, live, all_zero, neg_seen = 0, 0.0, False, True, False
+    if done:
         raise ScanError("truncated tensor data (row left open)")
     if out["rows_done"] != rows:
         raise ScanError(f"expected {rows} rows, scanned {out['rows_done']}")

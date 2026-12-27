@@ -4,6 +4,43 @@
 
 ### Added
 
+- `mem-cliff` estimates each profiled kernel's DRAM saturation against the
+  peak roof and its L2/SLC hit rate from demand-side vs DRAM-side traffic,
+  and sweeps the rows' working-set sizes for the footprint where the hit
+  rate collapses — the cache cliff, plus the effective cache capacity the
+  last hitting footprint names. Statuses (`above-roof`, `saturated`,
+  `cache-rescued`, `memory-light`) say which wall each kernel ran into;
+  `--emit` feeds `coreglass xray` as the `mem-cliff` kind.
+- `abab-stop` (and `abab-stop/v1`): did this ABAB series already decide, at the fewest
+  pairs? Most of a repeat-run benchmark's cost is runs no gate ever needs, so the
+  stopper joins `abab`'s per-load verdicts with a prospective pair count — the observed
+  effect and noise, sized for 0.8 power under the same normal approximation the CI
+  already leans on. It stops only when every load says `b-better` in both comparisons
+  *and* fits the `--max-pairs` budget (never below `MIN_PAIRS`, so a stopped series
+  stays a full `race-audit`/`race-diverge` input); anything else names why it keeps
+  running (`load-not-decided`, `power-unmeasurable`, `effect-too-small`) and exits 1,
+  and the receipt carries the exact pair count the next iteration should run — on the
+  worked 4-load example, 40 runs instead of 128 (69% less benchmark for the same
+  verdict the gates would have reached).
+- The app has a **Fused pass** screen for `fused-pass report`, `model` and `run`,
+  and a **GGUF header** screen for `inspect-gguf` (#17041). Both reports were
+  shown in the generic tables. Each view now starts with the findings; the
+  fused-pass view then gives the ridge, the shape and the cliffs of each slice
+  and says when the longest tau is not the fastest, as the command does.
+- `rank-timeline` decomposes a multi-GPU per-rank trace into compute,
+  collective, host-stall, and idle totals, then splits every shared
+  collective's window into rank-arrival stagger, the link's byte floor, and
+  unattributed time, naming the straggler rank. `--svg` exports the timeline
+  with the arrival spread banded across all ranks.
+- `mas-fault` attributes a multi-agent run's failure to a fault layer
+  (Workbook #378). It scores the five evidence channels of a trace against
+  the task's own contract — `Y` the final answer, `Y^m` each step's output,
+  `K` each handoff's missing-context share `d_e^miss` (a floor of `--miss`,
+  0.15 by default, makes an edge a protocol fault), `F` each tool call, and
+  `J` the judge flags — with no LLM call. Identical signals merge, a signal
+  an earlier missing-context handoff already explains is suppressed as a
+  symptom, and the earliest surviving layer names the attribution:
+  `P` protocol, `X` agent-protocol compatibility, `A` agent, `U` abstain.
 - Air-gapped mode: `COREGLASS_AIR_GAPPED=1` (or true/yes/on) refuses Coreglass's outbound HTTP
   calls before any bytes move. The Hugging Face forensics audit, the range-health and mtp-audit
   remote probes and an export from a remote app URL fail fast with `airgap.AirGapBlocked`, and the
@@ -12,6 +49,18 @@
   opener uses no proxy, because a proxy is an outbound hop. Loopback addresses (127.0.0.0/8, ::1,
   the name localhost) are the machine talking to itself and stay allowed, so the dashboard's own
   state check and a locally served engine keep working.
+- `specs/ane-hardware.json`, a fourth pack in the spec pack: the ANE hardware
+  address facts per chip pinned exactly (40 invariants) — the engine-node
+  unit address each omarchy-ane device-tree overlay creates (incl. the Ultra
+  die-1 nodes), the ADT `engine` and `ane` register-window bases from the
+  SoC JSON receipts, and the engine base a data-only overlay carries in
+  `ane-reg`, and the first `reg` entry base of each overlay node. Every invariant is `prov: documented` with the omarchy-ane
+  commit and file it was frozen from. joshuaswarren/omarchy-ane gates its
+  `packaging/dt/**` and `data/ane-soc/**` changes on this pack in CI
+  (`coreglass check-specs evidence.json --specs …` against the evidence its
+  tools/coreglass_hw_claims.py extracts), so an address cannot drift in
+  either repo silently. The shipped-pack counts in `tests/test_spec_pack.py`
+  grow 24 → 64 and every new invariant has its hold/violation case.
 - `memory-pareto` checks an evaluation of agent memory systems (Workbook
   #357). A question that gets credit with an empty memory tests the answer
   model and not the memory: it is left out of the QA, and more of them than
@@ -295,6 +344,17 @@
 
 ### Fixed
 
+- The `kl` check of `coreglass gate` counts probability that moves between the
+  reference's top-k tokens and the others. It compared the two sides inside the
+  top-k only, each scaled to 1, so a kernel that put nearly everything on a
+  token outside the reference's top 20 passed with a KL of 0. A NaN logit now
+  fails the check in any row and at any token. It failed only in the first row,
+  and only inside the top-k. A case where nothing moves has the same KL as before.
+- A power or temperature sensor that refuses a read is left out of the sample.
+  The sampler wrote 0 W or 0 °C, which pulled down the phase power, the energy
+  per token and the idle power that `ledger` checks before it counts a rep.
+  amdgpu refuses these reads while the card is suspended. Captures recorded
+  before this keep their zeros.
 - The degeneration gate of an `llmprobe` receipt judges each arm on its own text
   and names the arm in its flag. The completions of both arms were pooled and the
   empty ones dropped, so a candidate that wrote nothing got `degeneration_ok`

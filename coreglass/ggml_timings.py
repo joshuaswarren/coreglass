@@ -21,12 +21,13 @@ Standard library only; no llama.cpp code.
 
 import re
 from collections import namedtuple
+from functools import lru_cache
 
 from .gguf_audit import TYPES
 
-_NUMBER = r"(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"
-_ROW = re.compile(rf"^(\S.*?): (\d+) x {_NUMBER} us = {_NUMBER} us(?: \({_NUMBER} GFLOPS/s\))?$")
-_TOTAL = re.compile(rf"^Total time: {_NUMBER} us\.$")
+_DECIMAL = r"\d+(?:\.\d+)?(?:e[+-]?\d+)?"
+_ROW_TAIL = re.compile(rf"(\d+) x {_DECIMAL} us = ({_DECIMAL}) us(?: \(({_DECIMAL}) GFLOPS/s\))?")
+_TOTAL = re.compile(rf"^Total time: ({_DECIMAL}) us\.$")
 _DEVICE = re.compile(r"^ggml_vulkan: \d+ = (.+?) \([^()]*\) \| uma: ", re.MULTILINE)
 _NEXT_OP = re.compile(r", (?=[A-Z][A-Z0-9_]+(?:[ (,]|$))")  # the shapes in a name have commas too
 _MATMUL = re.compile(r"(?:^| )MUL_MAT(_ID)?(?:_VEC)? (\S+) m=(\d+) n=(\d+) k=(\d+)(?: n_expert=\d+)?(?: batch=(\d+))?$")
@@ -40,17 +41,31 @@ Matmul = namedtuple("Matmul", "type inputs outputs rows matrices batch")
 
 def parse(text):
     """{"reports": [([Op], printed total in us or None)], "devices": [name]}, or None without a report."""
+    if "Vulkan Timings:" not in text and "ggml_vulkan:" not in text:
+        return None
     reports = []
     ops = None  # the open report
+
+    @lru_cache(maxsize=2048)
+    def op_name(raw):
+        # Decode's successive graphs repeat long shape descriptors. Keep the
+        # shared names within this capture, not in a process-global cache.
+        return " ".join(raw.split())
+
     for line in text.splitlines():
         line = line.strip()
         if line == "Vulkan Timings:":
             ops = []
             reports.append([ops, None])
-        elif ops is not None and (total := _TOTAL.match(line)):
-            reports[-1][1], ops = float(total[1]), None
-        elif ops is not None and (row := _ROW.match(line)) and int(row[2]):
-            ops.append(Op(" ".join(row[1].split()), int(row[2]), float(row[4]), float(row[5]) if row[5] else None))
+        elif ops is not None:
+            if line.startswith("Total time:") and (total := _TOTAL.match(line)):
+                reports[-1][1], ops = float(total[1]), None
+                continue
+            # Only the numeric tail is a grammar; the descriptor can itself
+            # contain colons. The tail cannot, so take the rightmost delimiter.
+            name, _, tail = line.rpartition(": ")
+            if name and (row := _ROW_TAIL.fullmatch(tail)) and (calls := int(row[1])):
+                ops.append(Op(op_name(name), calls, float(row[2]), float(row[3]) if row[3] else None))
     reports = [(ops, total) for ops, total in reports if ops]
     return {"reports": reports, "devices": sorted(set(_DEVICE.findall(text)))} if reports else None
 

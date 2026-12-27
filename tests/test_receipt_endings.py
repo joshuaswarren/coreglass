@@ -22,6 +22,7 @@ import test_batch_parity as tbp
 import test_gui_forms as forms
 import test_gui_parity as gui
 import test_hard_strata as ths
+import test_mas_fault as tmf
 import test_memory_pareto as tmpar
 import test_requant_audit as tra
 
@@ -39,6 +40,11 @@ RECEIPTS = {
     "ane-binary-point": tab.receipt(*tab.means(), use=6, matmul=MATMUL, max_error=0.5),
     "hard-strata": ths.doc(("easy", 90, 88, {"samples": 50, "chance": 10}), ("hard", 50, 49, {"samples": 50})),
     "memory-pareto": tmpar.doc((0, 1, 1), (0, 1, 0.5), systems=(("full", 1000), ("compact", 400)), candidate="full"),
+    "mas-fault": tmf.doc(steps=[{"agent": "planner", "output": "plan",
+                                 "handoff": {"to": "coder", "context": {"spec": "x", "constraints": "y"}}},
+                                {"agent": "coder", "output": "code"}],
+                         edges=[{"from": "planner", "to": "coder", "requires": ["spec", "constraints"]}],
+                         final={"agent": "coder", "output": "the answer", "ok": True}),
 }
 # What a field may hold by mistake. json writes the last three as NaN and Infinity, and reads them again.
 ODD = (None, True, -1, 0, 2 ** 63, 10 ** 400, 5e-324, 1.7e308, -1.7e308, "", [], {}, float("nan"), float("inf"), float("-inf"))

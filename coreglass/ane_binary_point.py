@@ -49,7 +49,7 @@ _UNIT = 48  # a product of two fp16 numbers is a whole number of 2^-48
 def _fp16(value):
     try:
         return struct.unpack("<e", struct.pack("<e", value))[0]
-    except OverflowError:
+    except (OverflowError, struct.error):
         return math.copysign(math.inf, value)
 
 

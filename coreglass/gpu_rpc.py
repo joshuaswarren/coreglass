@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import sys
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 CONTRACT = "coreglass/gpu-block/v1"
@@ -74,6 +76,13 @@ def _finite(value):
     return isinstance(value, int) and not isinstance(value, bool) or isinstance(value, float) and math.isfinite(value)
 
 
+def _reading(value):
+    """A number a float can hold. Whole numbers pass _finite at any size, but statistics.fmean raises
+    OverflowError on one past the float range — inside a request that kills the block — so a counter
+    that big is not captured, the same way a non-finite one is."""
+    return _finite(value) and (not isinstance(value, int) or abs(value) <= sys.float_info.max)
+
+
 def _check_args(schema, params):
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object with named arguments")
@@ -95,44 +104,106 @@ def _gpus(sample):
     """id -> (driver, name, readings) for the GPUs of one sample."""
     out = {}
     for gpu, g in (sample.get("gpu") or {}).items():
-        out[gpu] = g.get("driver") or "", g.get("name") or gpu, {k: g[k] for k in UNITS if _finite(g.get(k))}
+        out[gpu] = g.get("driver") or "", g.get("name") or gpu, {k: g[k] for k in UNITS if _reading(g.get(k))}
     for engine, g in (sample.get("eng") or {}).items():
         if engine.startswith("gpu"):  # the driver's own busy counter; `ane` engines are not GPUs
-            readings = {"jobs_s": g.get("jobs_s"), "busy_pct": 100 * g["busy"] if _finite(g.get("busy")) else None}
-            out[f"engine:{engine}"] = "agx_stats", engine, {k: v for k, v in readings.items() if _finite(v)}
+            readings = {"jobs_s": g.get("jobs_s"), "busy_pct": 100 * g["busy"] if _reading(g.get("busy")) else None}
+            out[f"engine:{engine}"] = "agx_stats", engine, {k: v for k, v in readings.items() if _reading(v)}
     return out
 
 
 class GpuBlock:
+    """The block over one capture.
+
+    Two load costs dominated the old init on campaign captures (a 24 h farm run writes
+    ~864k sample lines, tens of MB):
+
+    * it held the whole capture text plus a `splitlines(keepends=True)` list.
+      This init reads one line at a time and parses every nonblank line before
+      selecting sample rows. Corrupt complete lines still fail with their
+      one-based line number; an undecodable tail without a newline can still
+      be a live writer's incomplete line;
+
+    * it folded every gpu's `(times, readings)` timeline even though a session usually
+      queries one or two gpus of the six the farm reports. The fold is now per gpu and
+      on first use (`_of`/`_at` name `_gpu`), so opening a block and listing gpus pays
+      none of it, and a session on one gpu folds exactly one timeline.
+
+    `self.samples` stays fully decoded as before. `tools/bench_gpu_rpc_load.py`
+    compares timed runs and checks that their replies match the eager baseline.
+    """
+
     def __init__(self, capture):
         self.samples, self.gpus = [], {}
-        lines = Path(capture).read_text(encoding="utf-8").splitlines(keepends=True)
-        for number, line in enumerate(lines, 1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError as error:
-                if not line.endswith("\n"):
-                    break  # a running capture is still writing its last line
-                raise ValueError(f"{capture}:{number}: not a JSON line ({error})") from error
-            if not isinstance(row, dict) or "cpu" not in row or not _finite(row.get("t")):
-                continue  # meta, marks and token times
-            gpus = _gpus(row)
-            self.samples.append((row["t"], {gpu: readings for gpu, (_, _, readings) in gpus.items()}))
-            for gpu, (driver, name, readings) in gpus.items():
-                known = self.gpus.setdefault(gpu, {"id": gpu, "driver": driver, "name": name, "readings": set()})
-                known["readings"] |= set(readings)
+        self.series = {}     # gpu -> (times, readings, ordered), folded on first use of that gpu
+        self._pending = {}   # gpu -> ([times], [readings]) feeding that fold
+        loads = json.loads
+        pending = self._pending
+        with Path(capture).open(encoding="utf-8") as stream:
+            for number, line in enumerate(stream, 1):
+                if line.isspace():
+                    continue
+                try:
+                    row = loads(line)
+                except ValueError as error:
+                    if not line.endswith("\n"):
+                        break  # a running capture is still writing its last line
+                    raise ValueError(f"{capture}:{number}: not a JSON line ({error})") from error
+                if not isinstance(row, dict) or "cpu" not in row or not _finite(row.get("t")):
+                    continue  # meta, marks and token times
+                t = row["t"]
+                sample = {}
+                for gpu, (driver, name, readings) in _gpus(row).items():
+                    known = self.gpus.get(gpu)
+                    if known is None:
+                        self.gpus[gpu] = {"id": gpu, "driver": driver, "name": name, "readings": set(readings)}
+                        pending[gpu] = ([], [])
+                    else:
+                        known["readings"].update(readings)
+                    times, reads = pending[gpu]
+                    times.append(t)
+                    reads.append(readings)
+                    sample[gpu] = readings
+                self.samples.append((t, sample))
         if not self.samples:
             raise ValueError(f"{capture}: no samples; expected a capture from coreglass run or live")
+
+    def _gpu(self, gpu):
+        """(times, readings, ordered) for one gpu: the fold runs on the first query that
+        names it, not at load. A capture is append-ordered by t; a file stitched out of
+        order answers the same questions by scanning its rows, identical to the pre-index
+        path."""
+        s = self.series.get(gpu)
+        if s is None:
+            times, reads = self._pending[gpu]
+            s = self.series[gpu] = (times, reads, all(b >= a for a, b in zip(times, times[1:])))
+        return s
 
     def _of(self, gpu, start=-math.inf, end=math.inf):
         if gpu not in self.gpus:
             raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
-        rows = [(t, gpus[gpu]) for t, gpus in self.samples if start <= t <= end and gpu in gpus]
+        times, reads, ordered = self._gpu(gpu)
+        if ordered:
+            lo, hi = bisect_left(times, start), bisect_right(times, end)
+            if hi <= lo:
+                raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
+            return list(zip(times[lo:hi], reads[lo:hi]))
+        rows = [(t, r) for t, r in zip(times, reads) if start <= t <= end]
         if not rows:
             raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
         return rows
+
+    def _at(self, gpu, t):
+        """gpu.sample's answer: the last (t, readings) at or before ``t``."""
+        if gpu not in self.gpus:
+            raise RpcError(INVALID_PARAMS, f"gpu: no {gpu!r} in this capture; gpu.list names the ones it has")
+        times, reads, ordered = self._gpu(gpu)
+        if ordered:
+            i = bisect_right(times, t) - 1
+            if i < 0:
+                raise RpcError(INVALID_PARAMS, f"{gpu} has no sample in that time range")
+            return times[i], reads[i]
+        return self._of(gpu, end=t)[-1]  # file order names the last arrival, not the largest t
 
     def _call(self, method, args):
         if method == "block.inspect":
@@ -142,7 +213,7 @@ class GpuBlock:
             return {"gpus": [{**g, "readings": [k for k in UNITS if k in g["readings"]]} for g in self.gpus.values()]}
         gpu = args["gpu"]
         if method == "gpu.sample":
-            t, readings = self._of(gpu, end=args.get("t", math.inf))[-1]
+            t, readings = self._at(gpu, args.get("t", math.inf))
             return {"gpu": gpu, "t": t, "readings": {
                 k: {"value": readings[k], "unit": unit, "prov": "measured"} if k in readings else
                 {"value": None, "unit": unit, "prov": None, "note": "not captured"} for k, unit in UNITS.items()}}

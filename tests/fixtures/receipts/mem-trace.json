@@ -1,0 +1,12 @@
+{
+ "schema": "coreglass/mem-trace/v1",
+ "peak_bytes_per_s": 800000000000,
+ "cache": "SLC",
+ "rows": [
+  {"name": "ws-4mb", "duration_us": 200.0, "demand_bytes": 67108864, "dram_bytes": 8388608, "working_bytes": 4194304},
+  {"name": "ws-16mb", "duration_us": 400.0, "demand_bytes": 134217728, "dram_bytes": 41943040, "working_bytes": 16777216},
+  {"name": "ws-64mb", "duration_us": 900.0, "demand_bytes": 268435456, "dram_bytes": 230686720, "working_bytes": 67108864},
+  {"name": "ws-256mb", "duration_us": 1600.0, "demand_bytes": 1073741824, "dram_bytes": 1020054732, "working_bytes": 268435456},
+  {"name": "stream-4gb", "duration_us": 6000.0, "demand_bytes": 4294967296, "dram_bytes": 4402341478, "working_bytes": 4294967296}
+ ]
+}

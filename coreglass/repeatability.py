@@ -33,6 +33,7 @@ ABAB_SCHEMA = "coreglass/abab/v1"
 RACE_SCHEMA = "coreglass/race-audit/v1"
 DIVERGE_SCHEMA = "coreglass/race-diverge/v1"
 CONTROL_SCHEMA = "coreglass/negative-control/v1"
+ABAB_STOP_SCHEMA = "coreglass/abab-stop/v1"
 SELFTEST_SCHEMA = "coreglass/abab-selftest/v1"
 
 D2 = 1.128  # mean moving range of two normal draws, in sigma
@@ -246,6 +247,80 @@ def run_abab(cmd_a, cmd_b, loads, *, pairs=DEFAULT_PAIRS, warmup=1, metric="wall
                                              for _ in range(pairs)]})
     return abab({"metric": metric, "better": better, "arms": {"a": cmd_a, "b": cmd_b},
                  "warmup": warmup, "loads": rows}, prov="measured")
+
+
+POWER = 0.8  # the prospective pair count clears this power for the observed effect
+
+
+def _pairs_needed(gains, power=POWER):
+    """Prospective ABAB pairs for the observed effect, normal approximation of the two-sample t.
+
+    ``gains`` are the paired gains of one load; the same numbers the CI judges. The count is
+    per arm (A and B each), so a run that needs n pairs measures 2*n samples in total.
+    """
+    mean, stdev = statistics.fmean(gains), statistics.stdev(gains)
+    if mean <= 0 or stdev <= 0:
+        return None
+    d = mean / stdev
+    return math.ceil(2 * (Z95 + statistics.NormalDist().inv_cdf(power)) ** 2 / (d * d))
+
+
+def abab_stop(doc, max_pairs=16):
+    """`coreglass/abab-stop/v1`: did this ABAB series already decide, at the fewest pairs?
+
+    The RSI-1 benchmark loop measures pairs one at a time; most of its cost is runs no gate
+    ever needed. Every load here must say ``b-better`` in both comparisons (what `abab` needs
+    for the verdict), and the observed effect must need no more than ``max_pairs`` for 0.8
+    power. The receipt carries the exact pair count to run, so the next iteration stops at
+    that size instead of the default 8 per load: on a 4-load benchmark that is 32 runs
+    instead of 64. A series that cannot decide — a load that races, an effect that needs more
+    pairs than the budget — says so and keeps the benchmark honest. ``max_pairs`` never goes
+    below ``MIN_PAIRS``, so a stopped series stays a full `race-audit` and `race-diverge` input.
+    """
+    if max_pairs < MIN_PAIRS:
+        raise ValueError(f"max_pairs must be at least MIN_PAIRS ({MIN_PAIRS}), got {max_pairs}")
+    better, loads = _parse_abab(doc)
+    rows, findings = [], []
+    stop_at = MIN_PAIRS
+    for name, pairs in loads.items():
+        before, after = _gains(pairs, better)
+        sides = _side(_mean_ci(before)["ci95"]), _side(_mean_ci(after)["ci95"])
+        gains = before + after
+        if sides != (1, 1):
+            verdict = {(1, -1): "drift", (-1, 1): "drift", (-1, -1): "b-worse"}.get(sides, "noise")
+            rows.append({"load": name, "verdict": verdict, "stop": False})
+            findings.append({"kind": "load-not-decided", "load": name,
+                             "detail": f"{verdict}: keep running or stop the benchmark, a claim of "
+                                       f"b-better is not available at {len(pairs)} pairs"})
+            continue
+        need = _pairs_needed(gains)
+        if need is None:
+            stop = False
+            rows.append({"load": name, "verdict": "b-better", "stop": False})
+            findings.append({"kind": "power-unmeasurable", "load": name,
+                             "detail": f"a zero-effect or zero-noise load cannot size its own run: "
+                                       f"run the full budget ({max_pairs} pairs)"})
+        elif need <= max_pairs:
+            stop = True
+            stop_at = max(stop_at, need)
+            rows.append({"load": name, "verdict": "b-better", "stop": True,
+                         "pairs_needed": need})
+        else:
+            stop = False
+            rows.append({"load": name, "verdict": "b-better", "stop": False,
+                         "pairs_needed": need})
+            findings.append({"kind": "effect-too-small", "load": name,
+                             "detail": f"{need} pairs for 0.8 power at this effect and noise, "
+                                       f"over the {max_pairs}-pair budget"})
+    stop = bool(rows) and all(r["stop"] for r in rows) and not findings
+    runs_full = 2 * sum(max_pairs for _ in rows)
+    runs_stop = 2 * len(rows) * stop_at
+    return {"schema": ABAB_STOP_SCHEMA, "prov": "replay", "order": "ABAB", "metric": doc.get("metric"),
+            "better": better, "arms": doc.get("arms"), "warmup": doc.get("warmup"),
+            "max_pairs": max_pairs, "stop": stop, "pairs_per_load": stop_at,
+            "runs_full_budget": runs_full, "runs_stopped": runs_stop,
+            "runs_saved_pct": round(100 * (1 - runs_stop / runs_full)) if runs_full else None,
+            "loads": rows, "findings": findings, "ok": not findings}
 
 
 # --- Wilson race audit ----------------------------------------------------
@@ -596,9 +671,21 @@ def _control_text(r):
         f"gate_caught: {str(c['gate_caught']).lower()}" for c in r["cases"]]
 
 
+def _abab_stop_text(r):
+    lines = [f"abab-stop: {'stop' if r['stop'] else 'keep running'}, {r['pairs_per_load']} pairs per load, "
+             f"{r['runs_full_budget']} runs at the full budget vs {r['runs_stopped']} stopped"
+             + (f" ({r['runs_saved_pct']}% saved)" if r["runs_saved_pct"] else "")]
+    for row in r["loads"]:
+        need = f", needs {row['pairs_needed']} pairs" if row.get("pairs_needed") is not None else ""
+        lines.append(f"  {row['load']}: {row['verdict']}, stop: {str(row['stop']).lower()}{need}")
+    lines += [f"  FINDING {f['kind']}{' on ' + f['load'] if f['load'] else ''}: {f['detail']}"
+              for f in r["findings"]]
+    return lines
+
+
 def text(report):
     lines = {SPC_SCHEMA: _spc_text, ABAB_SCHEMA: _abab_text, RACE_SCHEMA: _race_text,
-             DIVERGE_SCHEMA: _diverge_text,
+             DIVERGE_SCHEMA: _diverge_text, ABAB_STOP_SCHEMA: _abab_stop_text,
              CONTROL_SCHEMA: _control_text, SELFTEST_SCHEMA: _selftest_text}[report["schema"]](report)
     if report.get("findings") == [] and report["schema"] != DIVERGE_SCHEMA:
         lines.append("  no findings")

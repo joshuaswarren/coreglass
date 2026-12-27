@@ -1292,3 +1292,136 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberPastTheFloatRange(unittest.TestCase):
+    def test_a_whole_number_past_the_float_range_is_not_a_number(self):
+        self.assertIsNone(ra._number(10 ** 400))
+        self.assertIsNone(ra._number(-10 ** 400))
+
+    def test_a_finite_number_is_kept(self):
+        self.assertEqual(ra._number(4), 4)
+        self.assertEqual(ra._number(3.5), 3.5)
+
+    def test_a_bool_and_a_non_number_are_not_numbers(self):
+        for value in (True, "4", None, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.assertIsNone(ra._number(value))
+
+    def test_a_label_past_the_float_range_leaves_the_audit_unlabelled(self):
+        with TemporaryDirectory() as tmp:
+            root = exl3_model(Path(tmp), exl3_layers(4), bits=4.0, head_bits=6)
+            doc = json.loads((root / "quantization_config.json").read_text())
+            doc["bits"] = 10 ** 400
+            doc["head_bits"] = 10 ** 400
+            doc["tensor_storage"]["model.layers.0.self_attn.q_proj"]["bits_per_weight"] = 10 ** 400
+            (root / "quantization_config.json").write_text(json.dumps(doc))
+            report = ra.inspect(root)
+            self.assertEqual(report["findings"], [])
+            self.assertTrue(report["ok"])
+            self.assertIsNone(report["exl3"]["bits_label"])
+            self.assertIsNone(report["exl3"]["head_bits_label"])
+
+
+class FastPathParity(unittest.TestCase):
+    @staticmethod
+    def _ref_log_fisher(total, groups):
+        if total <= 0 or not groups:
+            return 0.0
+        terms = [k * math.log(total) - math.lgamma(k + 1) for k in range(groups)]
+        top = max(terms)
+        return min(0.0, -total + top + math.log(math.fsum(math.exp(t - top) for t in terms)))
+
+    @staticmethod
+    def _ref_comb(hist, need, zero):
+        tested, holes, odd = 0, [], []
+        for code in range(min(hist) + 1, max(hist)):
+            here, low, high = hist.get(code, 0), *sorted((hist.get(code - 1, 0), hist.get(code + 1, 0)))
+            tested += low >= need
+            if not here:
+                holes += [code] * (low >= need)
+            elif (here * ra.UNEVEN_RATIO <= low and ra._chernoff(here, low) >= need) or (
+                    code != zero and here >= ra.UNEVEN_RATIO * high > 0 and ra._chernoff(here, high) >= need):
+                odd.append(code)
+        return tested, holes, odd if len(odd) >= ra.UNEVEN_NEEDED else []
+
+    def test_log_fisher_matches_full_sum_across_regimes(self):
+        cases = [
+            (0.0, 0), (0.0, 64), (1e-9, 2048), (0.5, 2048), (1.0, 2048),
+            (5.0, 1024), (5.0, 2048), (64.0, 64), (63.999999, 64), (64.000001, 64),
+            (500.0, 2048), (2047.0, 2048), (2048.0, 2048), (1e5, 2048), (12.345, 3),
+        ]
+        for total, groups in cases:
+            with self.subTest(total=total, groups=groups):
+                self.assertEqual(ra.log_fisher(total, groups), self._ref_log_fisher(total, groups))
+
+    def test_comb_matches_dense_scan_on_spikes_holes_and_boundaries(self):
+        from collections import Counter
+
+        # Key edge case: max count (12) < need (15), yet _chernoff(12, 1) = 18.82 >= 15.
+        spike_below_need = Counter({-10: 1, -9: 12, -8: 1, 0: 12, 1: 1, 2: 12, 3: 1, 5: 12, 6: 1, 4: 1})
+        # Unsorted insertion order with multiple holes and uneven peaks/dips.
+        mixed = Counter({20: 40, 18: 40, 10: 40, 12: 40, 11: 0, 0: 60, -1: 5, 1: 5,
+                         -5: 40, -6: 5, -4: 40, 5: 40, 4: 1, 6: 1, 8: 40, 7: 1, 9: 1})
+        # Remove zero entry for standard Counter behavior, and also keep one with sparse gaps.
+        del mixed[11]
+        hists = [
+            Counter({0: 1}),
+            Counter({0: 50, 1: 50}),
+            Counter({0: 50, 2: 50}),
+            Counter({-128: 3, 127: 3, 0: 4}),
+            spike_below_need,
+            mixed,
+        ]
+        for hist in hists:
+            for need in (0.0, 10.0, 15.0, 25.0):
+                for zero in (0, 2, -9):
+                    with self.subTest(keys=len(hist), need=need, zero=zero):
+                        self.assertEqual(ra._comb(hist, need, zero), self._ref_comb(hist, need, zero))
+
+    def test_lattice_handles_negative_int8_extremes_and_duplicate_table_values(self):
+        # Negative int8 extremes and gap-1 vs coarse-gap cases.
+        self.assertEqual(ra.lattice([-128, 0, 127])[1], 127)
+        self.assertEqual(ra.lattice([-128, -127, 127]), (0.0, 1, None, 3))
+        self.assertEqual(ra.lattice([-128, 127]), (0.0, 255, None, 2))
+        # Custom table where a gap of 0 appears AFTER a gap of 1: min(gaps) must be 0, not 1.
+        dup_table = (0, 1, 1, 10)
+        self.assertEqual(ra.lattice([0, 1, 2, 3], table=dup_table), (0.0, 0, None, 4))
+
+    def test_codes_refuses_bool_and_int_subclass(self):
+        class IntSub(int):
+            pass
+
+        for bad in ([[1, True]], [[1, False]], [[1, IntSub(2)]]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "codes are whole numbers"):
+                ra.check(receipt({"id": "t", "bits": 8, "groups": bad}))
+
+    def test_gguf_dense_sparse_and_truncated_reads(self):
+        rng = random.Random(77)
+        # Dense tensor: 20 blocks (<= blocks=64 -> contiguous read); sparse tensor: 400 blocks (> 2 * take).
+        dense_q8 = q8_0([requantize(draw(rng, "gauss", 32), 4) for _ in range(20)])
+        sparse_q8 = q8_0([quantize(draw(rng, "gauss", 32), 8)[0] for _ in range(400)])
+        sparse_iq4 = b"".join(bytes(2) + bytes(rng.getrandbits(8) for _ in range(16)) for _ in range(400))
+        with TemporaryDirectory() as tmp:
+            full = write_gguf(Path(tmp) / "m.gguf", [
+                ("dense_q8", [20 * 32], Q8_0, dense_q8),
+                ("sparse_q8", [400 * 32], Q8_0, sparse_q8),
+                ("sparse_iq4", [400 * 32], IQ4_NL, sparse_iq4),
+            ])
+            rep = ra.audit_gguf(full, blocks=64)
+            self.assertEqual([t["name"] for t in rep["tensors"]], ["dense_q8", "sparse_q8", "sparse_iq4"])
+            self.assertEqual([f["tensor"] for f in rep["findings"]], ["dense_q8"])
+            # Truncate past the last sampled block (k=63 -> block 393 of 400): stays readable.
+            cut_tail = Path(tmp) / "cut_tail.gguf"
+            cut_tail.write_bytes(full.read_bytes()[:-20])
+            self.assertEqual(ra.audit_gguf(cut_tail, blocks=64), rep | {"source": str(cut_tail)})
+            # Truncate inside the last sampled block of the sparse tensor (must raise the exact error).
+            cut_sparse = Path(tmp) / "cut_sparse.gguf"
+            cut_sparse.write_bytes(full.read_bytes()[:-200])
+            with self.assertRaisesRegex(ValueError, "ends before its data does"):
+                ra.audit_gguf(cut_sparse, blocks=64)
+            # Truncate a single dense tensor (past the 24-byte GGUF alignment padding).
+            dense_only = write_gguf(Path(tmp) / "d.gguf", [("dense_q8", [20 * 32], Q8_0, dense_q8)])
+            dense_only.write_bytes(dense_only.read_bytes()[:-40])
+            with self.assertRaisesRegex(ValueError, "ends before its data does"):
+                ra.audit_gguf(dense_only, blocks=64)

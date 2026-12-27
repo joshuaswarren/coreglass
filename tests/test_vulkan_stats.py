@@ -7,7 +7,6 @@ from unittest.mock import patch
 from coreglass import __main__ as cli
 from coreglass import vulkan_stats as vs
 
-
 SHADERSTATS_CLEAN = """
 ******************** Compiler Statistics ********************
 Shader Stats for vs_main
@@ -76,6 +75,35 @@ class ParseShaderStats(unittest.TestCase):
         self.assertEqual([s["stage"] for s in shaders],
                          ["vs_main", "fs_bad", "cs_tail"])
         self.assertEqual(shaders[1]["spilled_vgprs"], 8)
+
+    def test_mixed_log_preserves_header_priority_and_block_boundaries(self):
+        text = (
+            "Shader: pending\r\n"
+            "Wave64 before a ſHaDeR Stage = Compute.Main\u2028"
+            "  VGPRS = 0x40  \n"
+            "  Wave64: 12\n"      # A recognized resource row, not a bare mode pin.
+            "vendor: Wave32 enabled\n"
+            "CS SIMD16 shader: 44 instrs, 1:2 spills:fills, 128 grf registers\n"
+            "CS SIMD8 shader: entry_without_counters\n"  # Empty Xe row falls back to RADV header.
+            "SGPRS: 96\n"
+            "\t  \n"
+            "Wave64 outside any block\n"
+            "LDS: 1024\n"
+        )
+        radv, xe, fallback, anonymous = vs.parse_shaderstats(text)
+        self.assertEqual(radv, {"stage": "Compute.Main", "vgprs": 64, "wave": 32})
+        self.assertEqual((xe["stage"], xe["isa"], xe["spilled"]), ("CS SIMD16", "intel", 3))
+        self.assertEqual(fallback, {"stage": "entry_without_counters", "sgprs": 96})
+        self.assertEqual(anonymous, {"stage": None, "lds": 1024})
+
+    def test_repeated_rows_keep_independent_output(self):
+        radv = "Shader: cs\nVGPRS: 24\nWaveSize: 32\n\n"
+        xe = "CS SIMD16 shader: 44 instrs, 128 grf registers\n"
+        a, b, c, d = vs.parse_shaderstats((radv + xe) * 2)
+        self.assertEqual(a, c)
+        self.assertIsNot(a, c)
+        self.assertEqual(b, d)
+        self.assertIsNot(b["fields"], d["fields"])
 
     def test_spill_scratch_detected(self):
         shaders = vs.parse_shaderstats(SHADERSTATS_SPILL)
@@ -282,10 +310,9 @@ class Audit(unittest.TestCase):
         p = Path(d) / "log.txt"
         p.write_text(SHADERSTATS_CLEAN)
         out = []
-        with patch("builtins.print", out.append):
-            with self.assertRaises(SystemExit) as ctx:
-                cli.main(["xray", "--vulkan-stats", str(p),
-                          "--workset-bytes", str(32 << 20), "--json"])
+        with patch("builtins.print", out.append), self.assertRaises(SystemExit) as ctx:
+            cli.main(["xray", "--vulkan-stats", str(p),
+                      "--workset-bytes", str(32 << 20), "--json"])
         self.assertEqual(ctx.exception.code, 1)
         report = json.loads(out[0])
         self.assertEqual(report["hot_set"]["finding"]["kind"], "hot-set-aliasing")

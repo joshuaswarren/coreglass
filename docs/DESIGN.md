@@ -139,7 +139,7 @@ Python 3 and no install. The sampler is read-only and needs no root. It prints o
 | `meta` (line 1) | `/proc/device-tree/model`, cpufreq policies, hwmon, `/proc/interrupts` | host, clusters (E/P0/P1 by max clock; several clusters at the lowest clock are E0/E1), rails, IRQ names |
 | `cpu[i]` | `/proc/stat` | busy fraction of core `i` over the tick |
 | `khz{cluster}` | `scaling_cur_freq` | cluster clock |
-| `w{rail}`, `c{sensor}` | hwmon `power*_input`, `temp*_input` | SMC power rails (W), temperatures (°C) |
+| `w{rail}`, `c{sensor}` | hwmon `power*_input`, `temp*_input` | SMC power rails (W), temperatures (°C); a sensor that refuses the read is absent from the sample |
 | `irq{name}` | `/proc/interrupts` | events/s on the GPU firmware mailbox (`<gpu base + 0x8000>.mbox-recv`) and any ANE line |
 | `psi`, `mem_gb` | `/proc/pressure/*`, `/proc/meminfo` | pressure and free memory |
 | `sys` | `/proc/stat`, `/proc/vmstat`, `/proc/diskstats` | context switches/s, run queue, blocked tasks, major faults/s, swap pages/s, disk read/write MB/s |
@@ -498,6 +498,107 @@ rows. The three target parsers (`cuda-xray analyze`, `metal-xray analyze`, `cpu-
 it by `tests/test_xray_counters.py`, which also pins the counters each producer emits and this parser had been
 dropping — the SASS census and the occupancy cliff (cuda-xray), the loop/CFG shape and per-iteration byte
 volumes (metal-xray), the latency ladder and the `static_score` provenance of a source scan (cpu-xray).
+
+## Trace versus physical bounds (`coreglass physical-bounds`)
+
+`coreglass physical-bounds PROFILE.json --emit report.json` checks a normalized `coreglass/physical-bounds/v1`
+profile offline. At least one row is required across the `collectives`, `rooflines`, `swizzles`, and `repeat_jitter`
+arrays. Any array may be omitted. Each row can have a `name`. See the
+[synthetic profile](../tests/fixtures/receipts/physical-bounds.json) for a complete example.
+
+You can also give `physical-bounds` a `coreglass/rank-trace/v1` trace directly. For each collective shared by at
+least two traced ranks, it uses the window from first arrival to last completion, the measured arrival spread,
+and the trace's byte counts and rate. Capture all participants with a common clock. Rank-level host stall totals
+are not copied into a collective's window. The same `repeat_jitter` array can accompany the trace.
+
+- **Collectives:** Supply `ranks` (at least two), the `observed_us` duration of one collective, and the one-way
+  `link_bytes_per_s` ceiling available to the rank on the modeled path (not the sum of send and receive rates).
+  For ring all-reduce, `payload_bytes` is the full input tensor on one rank, expressed in the wire representation;
+  reduce-scatter plus all-gather sends `2 × (ranks − 1) / ranks × payload_bytes` per rank. For another algorithm or
+  a known TX byte count on the limiting rank, give `wire_bytes_per_rank` instead. The byte floor is TX bytes divided
+  by the matching rate. It excludes startup, synchronization, protocol latency, and contention. Below the floor,
+  check the inputs and trace scope. At **5× or above**, check attribution before blaming communication: a long span
+  does not separate real link time from rank stagger or host stall. If available, report `rank_arrival_spread_us`
+  (synchronized rank timestamps) and `host_stall_us` within the same observed window. Neither is inferred from the
+  gap, and the two may overlap; the check never adds or subtracts them.
+- **Roofline:** Give `flops` and total read plus write `hbm_bytes` for the same workload window, and device ceilings
+  `peak_flops_per_s` (same precision and FLOP-counting convention) and `hbm_bytes_per_s`. FLOP/B below the device
+  ridge (`peak_flops_per_s / hbm_bytes_per_s`) indicates an HBM-bound model; above it indicates compute-bound.
+  At the ridge the ceilings meet. Use HBM traffic, not tensor capacity or bytes served by caches. A modeled regime
+  is not evidence of achieved utilization. When optional `observed_us` is also given, the check computes the
+  physical roofline floor (`max(flops / peak_flops_per_s, hbm_bytes / hbm_bytes_per_s)`) and flags
+  `below-bound` (`< 1×`) or `check-attribution` (`>= trace_gap_threshold`, default `5×`).
+- **X-Ray automatic anomaly gate (`--bounds-gate`):** `coreglass xray` evaluates `physical_bounds.gate_report`
+  across physical-bounds, rank-timeline, mem-cliff, roofline, kernel-roofline, DRAM-floor launch rates,
+  and cross-receipt model-roofline vs measured decode throughput joins, emitting `bounds_gate`
+  (`coreglass/bounds-gate/v1`) whenever at least one physical bound is checked. A bandwidth comparison
+  against an empirical reference (such as EXL3 read rate) is not a physical bound by itself. Decode
+  floor/throughput pairs join only when both sides carry the same model, context, and device metadata;
+  unidentifiable or mismatched pairs are skipped rather than compared. The aggregate report carries that
+  identity in `workloads`, keyed by receipt source path, so a saved report can be gated again.
+  `--bounds-gate MULT` exits `3` when any anomaly fires or when no physical-bound check could be evaluated.
+- **Swizzle:** Give `global_k`, `tp`, and `block_k` for an equally **K-sharded** kernel. Divide K by TP *before*
+  rounding up to `BLOCK_K`; efficiency is useful local K divided by padded local K. The report shows both the local
+  padding and the same tile's TP=1 efficiency. A 1536-wide K at TP=16 with `BLOCK_K=256` uses 96 of 256 lanes
+  (37.5%, vs 100% at TP=1). The guard flags efficiency below `min_swizzle_efficiency` (top-level fraction,
+  default `0.8`). It does not model uneven K shards, N sharding, or how effectively a kernel skips padded work.
+
+- **Repeat jitter:** For each cohort give at least three `repeats` of the same workload and load, each containing the
+  device-timed `gpu_compute_us` (the same GPU work per repeat, excluding host gaps) and end-to-end `wall_rps` from
+  that same repeat. Compare the two sample coefficients of variation (`100 × sample standard deviation / mean`),
+  not pooled GPU and wall timings. The check flags `wall-only-jitter` when GPU compute CV is at most **0.7%** but
+  wall RPS CV is at least **5%**. The synthetic receipt exercises a **0.7% vs 24%** split. If both vary, it does
+  not label the jitter wall-only. Optional measured `host_stall_us` on individual repeats is reported separately
+  with coverage; the split alone does not prove a host stall or explain a particular one.
+
+Exit codes are 0 for no findings, 1 for a trace, padding, or wall-only jitter finding, and 2 for an unreadable or
+invalid profile.
+`--json` prints the modeled report. Both the input and emitted JSON can be opened with `coreglass xray`.
+
+## Memory saturation and cache cliffs (`coreglass mem-cliff`)
+
+`coreglass mem-cliff PROFILE.json --emit report.json` checks a normalized `coreglass/mem-trace/v1`
+profile offline: a device `peak_bytes_per_s` DRAM roof, a `cache` label (`L2`, `SLC`, ...), and one row per
+profiled kernel. Each row gives `duration_us`, the `demand_bytes` the kernel asked the cache hierarchy for
+(the L2/SLC demand-side traffic a Metal, CUDA, or Vulkan profiler reports), and the `dram_bytes` that actually
+reached DRAM for the same window. A measured `hit_rate` (0..1) may be given instead of the estimate. See the
+[synthetic profile](../tests/fixtures/receipts/mem-trace.json) for a complete example.
+
+- **Saturation:** `achieved_bytes_per_s = dram_bytes / duration` against the peak roof. At **85% or above**
+  the row is `saturated` — the bound is bandwidth, and only less DRAM traffic helps. Above the roof the row is
+  `above-roof`, which names a counter-scope or calibration problem, not a speedup.
+- **Hit rate:** `1 - dram_bytes / demand_bytes` is the share the cache served; DRAM traffic above demand
+  (write allocate, dirty evictions, another engine in the window) floors the estimate at zero. A row the cache
+  rescues (`hit_rate` ≥ 0.5) below the roof is `cache-rescued`; a row under the roof the cache does not serve is
+  `memory-light` — its bound is elsewhere.
+- **The cliff:** rows carrying `working_bytes` are swept in size order. The first footprint whose hit rate
+  collapses (a ≥ 0.25 absolute fall, or below 0.2 after a footprint that held ≥ 0.5) is `cache_cliff_at`, and the
+  largest footprint that still hit is the effective cache capacity estimate — the tile size an RSI lane works
+  against. A sweep that never hit has no cliff: the working set never fit.
+
+Statuses and the cliff are findings; exit codes are 0 for no findings, 1 on a finding, and 2 for an unreadable
+or invalid profile. Both the input and emitted JSON open with `coreglass xray`.
+## Per-rank timelines and rank stagger (`coreglass rank-timeline`)
+
+`coreglass rank-timeline TRACE.json --emit report.json --svg timeline.svg` reads a `coreglass/rank-trace/v1`
+per-rank trace: `link_bytes_per_s` plus `ranks`, each carrying its ordered, non-overlapping `spans` of
+`compute`, `collective`, `host_stall`, and `idle` (spans carry `start_us`/`end_us`; a collective span also names
+its collective and carries `payload_bytes` or `wire_bytes_per_rank`, the same two byte keys as
+`physical-bounds`). Every rank that joins a named collective must carry the same byte count on a distinct rank.
+
+Each shared collective is decomposed at rank resolution: per-rank arrival times, the arrival spread (last minus
+first arrival, the rank stagger), the ring all-reduce byte floor over the member count, the window end to end,
+and what remains — launch latency, protocol cost, and stalls folded into the collective spans. The dominant piece
+names the status: `stagger-dominated` (the late arrival alone covers the wire floor), `wire-dominated`,
+`unattributed` (neither stagger nor the floor covers it), or `below-bound` (the traced window beats the floor,
+which contradicts the trace scope or the byte count). The last arrival names the straggler rank. Per-rank totals
+split compute, collective, host stall, and idle. See the
+[synthetic trace](../tests/fixtures/receipts/rank-trace.json) for a complete example.
+
+`--svg` writes the timeline: one row per rank, spans colored by class, and every collective's arrival spread
+banded across all rows so the straggler reads at a glance. Exit codes are 0 for no findings, 1 for a
+below-bound, stagger-dominated, or unattributed collective, and 2 for an unreadable or inconsistent trace.
+`--json` prints the report; both the input and emitted JSON can be opened with `coreglass xray`.
 
 ## Eval receipts (`coreglass eval`)
 

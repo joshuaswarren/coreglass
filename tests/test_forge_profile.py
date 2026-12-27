@@ -99,6 +99,16 @@ class DecodeTable(unittest.TestCase):
     def test_thermal_captured(self):
         self.assertEqual(forge_profile.decode_table(M2_MAX)[0]["thermal"], "nominal")
 
+    def test_a_non_finite_decode_rate_is_corrupt_not_a_rate(self):
+        # json.loads accepts bare NaN/Infinity (and dumps writes them), so a
+        # corrupt run ships them — decode_table must refuse by name, not pass
+        # a nan/inf rate on to a "nanx"/"infx" speedup.
+        for bad in (float("nan"), float("inf"), -float("inf"), "fast", True):
+            data = json.loads(json.dumps(M2_MAX))
+            data["decode"][0]["decode_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.decode_table(data)
+
 
 class PrefillScaling(unittest.TestCase):
     def test_buckets_in_order_and_best_warm(self):
@@ -112,6 +122,21 @@ class PrefillScaling(unittest.TestCase):
     def test_scaling_ratio_4k_to_64k(self):
         by = {r["prompt_size"]: r for r in forge_profile.prefill_scaling(M5_MAX)}
         self.assertLess(by["64K"]["prefill_tok_s"], by["4K"]["prefill_tok_s"])
+
+    def test_an_infinite_prefill_rate_cannot_win_best(self):
+        # inf tok/s beats every finite row in the "best" comparison and would
+        # report an "infx" speedup — refuse the corrupt receipt instead.
+        data = json.loads(json.dumps(M2_MAX))
+        data["prefill"][0]["prefill_tok_s"] = float("inf")
+        with self.assertRaises(forge_profile.ProfileError):
+            forge_profile.prefill_scaling(data)
+
+    def test_a_non_finite_prefill_rate_is_corrupt_not_a_rate(self):
+        for bad in (float("nan"), -float("inf"), "slow"):
+            data = json.loads(json.dumps(M2_MAX))
+            data["prefill"][0]["prefill_tok_s"] = bad
+            with self.subTest(bad=bad), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.prefill_scaling(data)
 
 
 class MtpStages(unittest.TestCase):
@@ -152,6 +177,68 @@ class Compare(unittest.TestCase):
         report = forge_profile.compare(M2_MAX, M5_MAX)
         row = report["decode"][0]
         self.assertAlmostEqual(row["speedup"], 254.72 / 130.5, places=2)
+
+    def test_decode_pairs_each_variant_independently_in_reordered_sweeps(self):
+        def decode(kv_fmt, mtp, rate, tag="RUN2_WARM"):
+            return {"case": "c11", "kv_fmt": kv_fmt, "mtp": mtp, "decode_tok_s": rate, "tag": tag}
+
+        baseline = dict(M2_MAX, decode=[
+            decode("fp16", 0, 999, "RUN1_COLD"),
+            decode("fp16", 5, 300),
+            decode("int8", 0, 200),
+            decode("fp16", 0, 100),
+        ])
+        candidate = dict(M5_MAX, decode=[
+            decode("fp16", 0, 150),
+            decode("int8", 0, 220),
+            decode("fp16", 5, 600),
+        ])
+        report = forge_profile.compare(baseline, candidate)
+        rates = {(r["case"], r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
+                 for r in report["decode"]}
+        self.assertEqual(len(report["decode"]), 3)
+        self.assertEqual(rates, {
+            ("c11", "fp16", 0): (100, 150, 1.5),
+            ("c11", "fp16", 5): (300, 600, 2.0),
+            ("c11", "int8", 0): (200, 220, 1.1),
+        })
+        md = forge_profile.render_markdown(report)
+        self.assertIn("| KV format | MTP depth |", md)
+        self.assertIn("| c11 | 100.00 | 150.00 | 1.50x | ? | ? | fp16 | 0 |", md)
+        self.assertIn("| c11 | 300.00 | 600.00 | 2.00x | ? | ? | fp16 | 5 |", md)
+
+    def test_a_non_finite_rate_in_either_profile_refuses_the_compare(self):
+        for side in ("a", "b"):
+            data = json.loads(json.dumps(M2_MAX if side == "a" else M5_MAX))
+            data["decode"][0]["decode_tok_s"] = float("nan")
+            a, b = (data, M5_MAX) if side == "a" else (M2_MAX, data)
+            with self.subTest(side=side), self.assertRaises(forge_profile.ProfileError):
+                forge_profile.compare(a, b)
+        for section, key in (("decode", "decode_tok_s"), ("prefill", "prefill_tok_s")):
+            with self.subTest(key=key):
+                data = json.loads(json.dumps(M2_MAX))
+                data[section][0][key] = 10 ** 400
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile.compare(data, M5_MAX)
+
+    def test_decode_different_or_missing_settings_stay_unpaired(self):
+        a_row = {"case": "c11", "kv_fmt": "fp16", "mtp": 0, "decode_tok_s": 100}
+        for kv_fmt, mtp in (("int8", 0), ("fp16", 5), ("fp16", None)):
+            with self.subTest(kv_fmt=kv_fmt, mtp=mtp):
+                b_row = dict(a_row, kv_fmt=kv_fmt, mtp=mtp, decode_tok_s=400)
+                report = forge_profile.compare(dict(M2_MAX, decode=[a_row]), dict(M5_MAX, decode=[b_row]))
+                rates = {(r["kv_fmt"], r["mtp"]): (r["a_tok_s"], r["b_tok_s"], r["speedup"])
+                         for r in report["decode"]}
+                self.assertEqual(rates, {("fp16", 0): (100, None, None), (kv_fmt, mtp): (None, 400, None)})
+
+    def test_a_whole_number_past_the_float_range_is_corrupt_not_a_rate(self):
+        # w71: math.isfinite(10**400) raises OverflowError, which escaped as a
+        # traceback instead of the named refusal.
+        for key in ("decode_tok_s", "prefill_tok_s"):
+            with self.subTest(key=key):
+                with self.assertRaises(forge_profile.ProfileError):
+                    forge_profile._finite_tok_s({key: 10 ** 400}, key)
+        self.assertIsNone(forge_profile._finite_tok_s({"x": None}, "x"))
 
     def test_thermal_verdicts_pair(self):
         report = forge_profile.compare(M2_MAX, M5_MAX)
@@ -205,6 +292,7 @@ class Cli(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual((code, report["thermal"]), (0, {"a": "drift", "b": "stable"}))
         self.assertEqual([r["prompt_size"] for r in report["prefill"]], ["4K", "16K", "64K"])
+        self.assertEqual([(row["kv_fmt"], row["mtp"]) for row in report["decode"]], [("fp16", 5)])
 
     def test_one_profile_prints_the_summary(self):
         code, out, _ = self.run_cli(self.baseline)

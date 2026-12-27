@@ -199,6 +199,35 @@ class MixedThreads(Case):
     def test_two_devices_in_one_log(self):
         self.assertEqual(self.names(block("a", AMD) + block("a", INTEL) + block("b", AMD)), ["a", "a", "b"])
 
+    def test_equal_supersets_keep_the_first_set_iteration_tie(self):
+        common = {"SGPRs": 8, "VGPRs": 16}
+        extras = ("Counter X", "Counter Y")
+        whole = {frozenset((*common, extra)) for extra in extras}
+        winner, = next(iter(whole)) - common.keys()
+        anchors = "".join(block(extra, {**common, extra: 1}) for extra in extras)
+        for extra in extras:
+            with self.subTest(extra=extra):
+                partial = "".join(stat(n, v) * 2 for n, v in common.items())
+                text = (anchors + head("b") + partial + head("c") + stat(extra, 1) * 2
+                        + block("last", {**common, winner: 2}))
+                clean, mixed = (["last"], []) if extra == winner else ([], ["last"])
+                self.check(text, [*extras, *clean], ["b", "c", *mixed])
+                self.assertEqual(pipeline_stats.parse(text)["unmapped"], list(extras))
+
+    def test_exact_prefixes_and_splitlines(self):
+        text = (head(" p: q ").rstrip("\n") + "\t\u2028"
+                + " ggml_vulkan: pipeline stats for ignored:\r\n"
+                + "ggml_vulkan:    VGPRs: 9\n"
+                + "ggml_vulkan:   SGPRs: 8\u00a0\r"
+                + "ggml_vulkan:   VGPRs: 16\t\n")
+        report = pipeline_stats.parse(text)
+        self.assertEqual(report, {
+            "source": "llama.cpp", "rows": [{
+                "stage": " p: q ", "isa": "amd", "fields": {"sgprs": 8, "vgprs": 16}, "raw": " p: q ",
+            }], "flags": [], "unmapped": [],
+        })
+        self.assertIsNone(pipeline_stats.parse("unrelated\u2028" + text))
+
 
 class Fossilize(Case):
     def test_rows_are_named_by_executable_and_pipeline(self):

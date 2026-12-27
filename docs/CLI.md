@@ -165,6 +165,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | option | kind | default | what it does |
 |---|---|---|---|
 | ``paths` (argument)` | file | `-` | receipt file(s); unrecognized ones are reported |
+| `--mlx-markers` | file | `-` | join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers |
+| `--mlx-memory` | file | `-` | add sampled system headroom from omarchy-mlx qualify_backend_context.py |
 | `--json` | flag | - | print the report dict instead of markdown (implied by --summary) |
 | `--summary` | flag | - | print the ranked bottleneck summary (coreglass/xray-summary/v1 JSON) instead of the report; pair with --top |
 | `--term` | flag | - | print the terminal tables and kernel timeline even into a pipe; a terminal gets them by default, a pipe or -o gets the full markdown |
@@ -176,6 +178,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--compare` | flag | - | with --diff: print the diff as a markdown table instead of JSON |
 | `--ci-gate` | number | `-` | with --diff: exit 3 when the worst 'regression' row grew more than PCT percent of its before value (CI/RSI-1 gate). Evaluated over all matched deltas before --top truncation; 'new'/'removed' rows are listed in the diff but out of gate scope (no baseline for a percent) |
 | `--counter-gate` | number | `-` | with --diff: exit 3 when a kernel counter got worse by more than PCT percent of its before value (PCT points for a counter that is a percentage), or when no kernel could be compared. Judges registers, spills, scratch, occupancy and estimated cycles from Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters |
+| `--bounds-gate` | number | `-` | Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or exceeds MULT times its physical floor, or when no physical-bound check was evaluated |
+| `--facts` | file | `-` | attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report (Workbook #389) |
 | `--out` | text | `-` | write the report to a file instead of stdout (markdown, or JSON with --summary/--diff) |
 | `--device` | text | `-` | stamp each measured tok/s attribution row with modeled tokens-per-dollar and effective cluster-cost multipliers: a TCO device key (apple_m5, rx_9070, ...) or a hardware-profile name/stem ('Apple M5', rx7600, GB10, ...). When omitted, a receipt's own device metadata resolves the profile if it matches. With --diff: tokens per dollar next to tok/s on both sides; give it twice (BEFORE, then AFTER) when the sides ran on different devices |
 | `--tco-ref` | choice | `-` | TCO reference device (repeatable; default H100 + GB300); one of `apple_m1`, `apple_m1_max`, `apple_m1_ultra`, `apple_m2`, `apple_m2_max`, `apple_m2_pro`, `apple_m2_ultra`, `apple_m3_ultra`, `apple_m4_max`, `apple_m4_pro`, `apple_m5`, `apple_m5_max`, `apple_m5_pro`, `apple_m5_ultra`, `arc_b60`, `gb10`, `gb300_nvl72`, `h100_sxm`, `rtx_5060_ti`, `rx_7600`, `rx_9070` |
@@ -195,6 +199,7 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--attest-key` | text | `-` | with --attest: 32-byte Ed25519 seed as hex, or JSON seed_hex |
 | `--attest-kernel` | text | `-` | with --attest: sign one named kernel instead of the whole profile |
 | `--attest-verify` | file | `-` | check a kernel-attest/v1 document; exit 1 if the signature or canonical digest does not match |
+| `--vulkan-decode` | file | `-` | compare decode windows from Vulkan JSONL traces and measured totals (no build); --out must be a new file |
 | `--vulkan-stats` | file | `-` | parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B and Wave32/Wave64, validation severity counts, plus a working-set L3/Infinity-Cache hot-set aliasing flag; coreglass/vulkan-stats/v1 JSON with --json; exit 1 on findings |
 | `--workset-bytes` | number | `-` | with --vulkan-stats: resident bytes of the benchmark working set (the L3 hot-set flag arms when this fits inside --l3-bytes) |
 | `--l3-bytes` | number | `100663296` | with --vulkan-stats: GPU L3/Infinity Cache size for the hot-set flag (default 100663296) |
@@ -225,6 +230,62 @@ model a GPU throughput ceiling and latency floor without a GPU
 | `--context` | number | `-` | prompt length for the prefill bound and KV table (default 8192) |
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
+
+### `split-crossover`
+
+which engine each phase of a split run favors, joined from two roofline receipts: does the narrow-vs-wide crossover reach at this shape (Workbook #5 / combination 11); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/split-crossover/v1 receipt: {ane: roofline receipt, gpu: roofline receipt, measured: {prefill_ms: {engine: ms}, decode_ms: {engine: ms}, _split_ms: ms}} |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
+### `physical-bounds`
+
+check collective trace attribution, device roofline, TP swizzle padding, and GPU vs wall-clock repeat jitter; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/physical-bounds/v1 profile or coreglass/rank-trace/v1 per-rank trace |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
+### `vk-bottleneck`
+
+Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor Vulkan tuning); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``paths` (argument)` | file | `-` | Vulkan/Honeykrisp trace or compiler-stat file(s): MLX_OMARCHY_GPU_PROFILE NDJSON, GGML_VK_PERF_LOGGER, GGML_VK_PIPELINE_STATS, Fossilize CSV, AGX_MESA_DEBUG=shaderdb, RADV_DEBUG=shaderstats, INTEL_DEBUG=cs, HK_FRAME_ANATOMY, or vulkan-trace/1 |
+| `--gpu` | file | `-` | calibrated GPU key (e.g. m5-max, m1-ultra, rx9070, b60) or Proofline .json file; auto-detected from receipt device metadata when omitted |
+| `--gpu-cores` | number | `-` | override GPU core / compute-unit count for grid-starvation analysis |
+| `--model` | file | `-` | optional GGUF file, safetensors dir, or GLM-5 config.json for zero-GPU model roofline ceilings |
+| `--context` | number | `8192` | with --model: context length for KV/prefill roofline ceilings (default 8192) |
+| `--top` | number | `10` | maximum rows per ranked bottleneck/kernel/shader table (default 10) |
+| `--json` | flag | - | print the JSON report (coreglass/vk-bottleneck/v1) |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
+### `mem-cliff`
+
+per-kernel DRAM saturation vs the peak roof, estimated L2/SLC hit rates, and the working-set cliff; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/mem-trace/v1 profile |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
+### `rank-timeline`
+
+per-rank compute/collective/host-stall timeline of a multi-GPU trace: rank-stagger vs byte-floor decomposition, JSON and SVG export; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/rank-trace/v1 per-rank trace |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+| `--svg` | file | `-` | write the per-rank timeline as SVG |
 
 ### `agx-stats`
 
@@ -379,6 +440,27 @@ is a memory system worth its tokens? Leaves out the questions that get credit wi
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `mas-fault`
+
+did a multi-agent run fail inside one agent, in the protocol, or at their fit? Scores the five evidence channels of a trace against the task's own contract (final answer, step outputs, handoff context, tool calls, judge flags), suppresses signals an earlier fault already explains, and attributes A/P/X/U (Workbook #378); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"task": {"agents", "handoffs"?, "tools"?, "final"?}, "trace": {"steps", "final"?}} |
+| `--miss` | number | `-` | share of a handoff's required context keys that may be missing before the edge is a protocol fault (default 0.15) |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
+### `looped-moe`
+
+looped-MoE candidate vs baseline: the graph-baseline guard, prefill amortization, and loop-count NLL monotonicity; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name", "execution", "prefill_s", "decode_s_per_token", "loop_count", "nll_by_loop" (candidate)} |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Models and quantization
 
 ### `inspect-gguf`
@@ -462,6 +544,24 @@ did an export drop the multi-token-prediction (MTP) head, is the head of a GGUF 
 | `--server-cmd` | text | `-` | a llama-server command line, in quotes, to check against the head of a .gguf file, also behind env, sudo, numactl or docker run -e. It is not run. Findings: no --spec-type draft-mtp for a file that has a head, and --cpu-moe, --n-cpu-moe, --n-cpu-ffn or -ot that keep the head's tensors on the CPU |
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
+
+### `tensor-xray`
+
+inspect Hugging Face weight headers and compare small tensor prefixes
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``repo` (argument)` | text | `-` | Hugging Face model repository |
+| ``file` (argument)` | file | `-` | repo-relative .safetensors or .gguf file (one shard) |
+| `--revision` | text | `main` | source revision (default: main); pin a commit for repeatability |
+| `--against` | text | `-` | compare with this revision |
+| `--against-repo` | text | `-` | with --against, use a different repo |
+| `--against-file` | file | `-` | with --against, use a different file |
+| `--tensor` | text | `-` | sample this tensor's prefix; omit for header-only inspection |
+| `--against-tensor` | text | `-` | with --against, align the sample to this same-shape tensor |
+| `--sample-values` | number | `4096` | maximum values in the prefix, rounded down to whole quantization blocks (default: 4096) |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report |
 
 ## KV cache and decode
 
@@ -646,6 +746,16 @@ pre-bench kernel verifier (Workbook #142): LOCAL:0 zero spill + SMEM ceiling, <=
 | `--json` | flag | - | print the receipt as JSON |
 | `--emit` | file | `-` | write a JSON receipt for coreglass xray |
 
+### `kernel-roofline`
+
+profile GPU dispatches against calibrated compute and DRAM roofs, with occupancy, register residency and stalls
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/kernel-roofline/v1 capture |
+| `--json` | flag | - | print the JSON report |
+| `--emit` | file | `-` | also write the JSON report for coreglass xray |
+
 ### `dead-scan`
 
 dead-row scan over local safetensors weights: bit-exact +0.0/-0.0 dead rows and near-zero RMS plateau per 2-D tensor; quant dtypes reported not-measurable, never 0%%; exit 1 on findings
@@ -762,6 +872,29 @@ arch-aware register-pressure lint of a compiler log (AGX_MESA_DEBUG=shaderdb, IN
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `optimizer-facts`
+
+explain optimizer refusals by kernel, pass and site, and compare compiler captures (Workbook #389)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| `--facts` | file | `-` | read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture |
+| `--baseline` | file | `-` | compare against a capture from the same producer |
+| `--include-runtime` | flag | - | for native FTLC facts.json captures: include runtime standard-library functions |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
+### `shader-profile`
+
+Compare native shader disassembly and live counters on Apple G14-G18 or AMD gfx1201
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | JSON manifest naming the baseline and candidate disassembly and native counter captures |
+| `--live` | flag | - | Run the manifest collector once to produce fresh artifacts in a temporary directory |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ## Repeat runs and statistics
 
 ### `abab`
@@ -782,6 +915,17 @@ run two commands A B A B ... on the same load and summarize the paired gains as 
 | `--samples` | file | `-` | summarize recorded ABAB pairs instead of running commands |
 | `--selftest` | flag | - | planted-error selftest (Workbook #355): write regressions into an honest seeded run and check that abab and race-audit still catch each one; exit 1 on a miss |
 | `--negative-control` | flag | - | run the built-in known-bad and honest inputs; exit 1 if one is misjudged |
+| `--emit` | file | `-` | also write the JSON receipt |
+| `--json` | flag | - | print the JSON receipt |
+
+### `abab-stop`
+
+did this ABAB series already decide at the fewest pairs? Per-load verdicts (as abab) and the prospective pair count for 0.8 power; stop only when every load is b-better inside its budget; exit 1 when the benchmark must keep running or cannot decide (RSI-1: most of a benchmark's cost is runs no gate needs)
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | recorded pairs, {"better": "higher"\|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]} |
+| `--max-pairs` | number | `16` | largest pair count the power check may call for (default 16, minimum 5) |
 | `--emit` | file | `-` | also write the JSON receipt |
 | `--json` | flag | - | print the JSON receipt |
 

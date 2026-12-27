@@ -127,6 +127,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
   roofline             schema "coreglass/roofline/v1": modeled latency floor and optional measured headroom
   model roofline       schema "coreglass/model-roofline/v1" (`roofline --model --emit`): modeled decode
                        and prefill floors of one model on one device
+  split crossover      schema "coreglass/split-crossover/v1" (`split-crossover --emit`): which engine
+                       each phase of a split run favors, from two embedded roofline receipts, with
+                       the measured legs as the referee when the run carries them
   locate error         schema "coreglass/locate-error/v1": first divergent checkpoint and tensor element
   attunekv             schema "coreglass/attunekv/v1" (`coreglass attunekv --emit`), or
                        the event itself: positions recomputed, KV bytes kept, output
@@ -167,11 +170,16 @@ are `measured`.
 
 import bisect
 import contextlib
+import hashlib
 import json
 import math
+import os
 import re
 import statistics
-from collections import Counter
+import sys
+import tempfile
+from collections import Counter, defaultdict
+from operator import itemgetter
 from pathlib import Path
 
 from coreglass import (
@@ -182,14 +190,24 @@ from coreglass import (
     ggml_timings,
     guards,
     kernel_counters,
+    kernel_roofline,
     locate_error,
     looped_moe,
     matmul_rate,
+    mem_cliff,
     metal_counters,
+    ncu_counters,
+    ncu_source,
+    optimizer_facts,
+    physical_bounds,
     pipeline_stats,
+    rank_timeline,
     roofline,
+    shader_profile,
+    split_crossover,
     tco,
     token_ab,
+    vulkan_stats,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -361,11 +379,17 @@ def _gpu_waits(name):
 
 def _split_passes(spans):
     """metal-xray's `gpu.pass` encloses the dispatches on its track: keep only the pass time outside them."""
-    ran = {}
+    if not any(name == "gpu.pass" and _finite(start) and _finite(dur) and dur > 0
+               for track, name, start, dur in spans):
+        return spans  # no pass spans at all: nothing to split, keep the same rows
+    passes, ran = set(), {}
     for track, name, start, dur in spans:
-        if name != "gpu.pass" and _finite(dur) and dur > 0 and not _gpu_waits(name):
+        if name == "gpu.pass":
+            if _finite(start) and _finite(dur) and dur > 0:
+                passes.add(track)
+        elif _finite(dur) and dur > 0 and not _gpu_waits(name):
             ran.setdefault(track, []).append((start, start + dur))
-    ran = {track: _merged(intervals) for track, intervals in ran.items()}
+    ran = {track: _merged(ran[track]) for track in passes if track in ran}
     out = []
     for track, name, start, dur in spans:
         free = _outside(start, start + dur, ran.get(track, [])) \
@@ -399,24 +423,27 @@ def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
 WATERFALL_BINS = 40
 
 
-def _waterfall_rows(src, spans, tracks, top):
+def _waterfall_rows(src, tracks):
     """When each track's top names ran: the covered fraction of every bin of the receipt's one shared window."""
     lo, hi = min(t["lo"] for t in tracks.values()), max(t["hi"] for t in tracks.values())
-    step, ran, rows = ((hi - lo) / WATERFALL_BINS if _finite(hi - lo) else 0), {}, []
-    for track, name, start, dur in spans:
-        if _finite(start) and _finite(dur) and dur > 0:
-            ran.setdefault((track, name), []).append((start, start + dur))
+    step, rows = ((hi - lo) / WATERFALL_BINS if _finite(hi - lo) else 0), []
     for track, t in tracks.items():
         kernels = []
-        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+        for name, (ns, count) in t["top_names"]:
             if ns <= 0:
                 continue
-            covered, bins = _merged(ran[track, name]), [0.0] * WATERFALL_BINS
+            covered, bins = _merged(t["name_iv"][name]), [0.0] * WATERFALL_BINS
             for start, end in covered:
                 a, b = ((start - lo) / step if step and _finite(start - lo) else 0,
                         (end - lo) / step if step and _finite(end - lo) else 0)
-                for i in range(int(a), min(WATERFALL_BINS, math.ceil(b))):
-                    bins[i] += min(b, i + 1) - max(a, i)
+                ia, ib = int(a), min(WATERFALL_BINS, math.ceil(b))
+                if ia >= ib:
+                    continue
+                for i in range(ia + 1, ib - 1):
+                    bins[i] += 1.0  # a bin strictly inside the span is fully covered
+                bins[ia] += min(b, ia + 1) - a
+                if ib - 1 > ia:
+                    bins[ib - 1] += min(b, ib) - (ib - 1)
             busy_c = sum(b - a for a, b in covered)
             kernels.append({"track": track, "name": name,
                             "start_ms": round((covered[0][0] - lo) / 1e6, 6) if _finite(covered[0][0] - lo) else None,
@@ -440,23 +467,28 @@ def _spans_record(tool, kind, src, spans, top=12):
         if not _finite(start):
             continue
         dur = max(dur, 0) if _finite(dur) else 0
-        t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "lo": start, "hi": start + dur})
+        t = tracks.setdefault(track, {"durs": [], "iv": [], "names": {}, "name_iv": {},
+                                      "lo": start, "hi": start + dur})
         t["durs"].append(dur)
-        if dur > 0 and not _gpu_waits(name):
-            t["iv"].append((start, start + dur))
+        if dur > 0:
+            t["name_iv"].setdefault(name, []).append((start, start + dur))
+            if not _gpu_waits(name):
+                t["iv"].append((start, start + dur))
         total = t["names"].setdefault(name, [0, 0])
         total[0] += dur
         total[1] += 1
         t["lo"], t["hi"] = min(t["lo"], start), max(t["hi"], start + dur)
+    for t in tracks.values():
+        t["top_names"] = sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]
     if not tracks:
         out["flags"].append("the trace holds no timed spans")
-    elif rows := _waterfall_rows(src, spans, tracks, top):
+    elif rows := _waterfall_rows(src, tracks):
         out["waterfall"] = rows
     for track, t in tracks.items():
         busy, wall, total = _union(t["iv"]), t["hi"] - t["lo"], sum(t["durs"])
         out["timeline"].append(_track_row(track, src, t["durs"], busy, wall))
         comp = _component(track)
-        for name, (ns, count) in sorted(t["names"].items(), key=lambda kv: -kv[1][0])[:top]:
+        for name, (ns, count) in t["top_names"]:
             if ns and _finite(ns):
                 out["attribution"].append(_att(comp, name, round(ns / 1e6, 6), "ms", src,
                                                share=round(ns / total, 4) if _finite(total) else None,
@@ -808,7 +840,197 @@ def _tick_flags(out, records, raw_period, period, ends, host_wall):
     return flags
 
 
-def _mlx_gpu_profile(records, bad, path):
+_MLX_PHASE_MARKS = ("prefill_start", "prefill_done", "decode_start", "decode_done")
+
+
+def _mlx_phase_bounds(path):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    times = [r.get("t") for r in records]
+    if bad or any(type(t) is not int or not _finite(t) or t < 0 for t in times) or times != sorted(times):
+        raise ValueError("MLX markers must be JSONL with ordered monotonic nanosecond timestamps")
+    boundaries = [(r.get("p"), r["t"]) for r in records if r.get("p") in _MLX_PHASE_MARKS]
+    names = tuple(p for p, _ in boundaries)
+    if not names or names != _MLX_PHASE_MARKS[:len(names)]:
+        raise ValueError("MLX markers must describe one run beginning at prefill_start")
+    marks = dict(boundaries)
+    windows = {p: (marks[f"{p}_start"], marks.get(f"{p}_done"))
+               for p in ("prefill", "decode") if f"{p}_start" in marks}
+    return windows, [r["t"] for r in records if r.get("p") == "tok"]
+
+
+def _mlx_phase_at(windows, t):
+    if _finite(t):
+        for phase, (start, end) in windows.items():
+            if start <= t and (end is None or t < end):
+                return phase
+    return None
+
+
+def _mlx_phase_costs(windows, records, timed, spans):
+    host, kernels = defaultdict(Counter), defaultdict(Counter)
+    submits = {}
+    for r in records:
+        kind = r.get("k")
+        if kind not in _MLX_HOST:
+            continue
+        phase = _mlx_phase_at(windows, r.get("t"))
+        if kind == "s" and type(r.get("s")) is int:
+            submits[r["s"]] = phase
+        key, label = _MLX_HOST[kind]
+        if phase and _finite(r.get(key)) and r[key] >= 0:
+            host[phase][label] += r[key]
+    for r, (_, name, _, ns) in zip(timed, spans):
+        if _finite(ns) and ns >= 0:
+            kernels[submits.get(r.get("s"))][name] += ns
+    return host, kernels
+
+
+def _mlx_phase_cost_rows(phase, host, kernels, src):
+    rows = [_att("cpu", f"{phase}: {label}", ns / 1e6, "ms", src) for label, ns in host.items()]
+    total = kernels.total()
+    rows.extend(_att("gpu", f"{phase}: {name}", ns / 1e6, "ms", src,
+                     share=_share01(ns / total) if total else None, note="share of phase's recorded GPU time")
+                for name, ns in kernels.most_common(5))
+    return rows
+
+
+def _mlx_phase_rows(out, records, timed, spans, src, markers):
+    windows, tokens = _mlx_phase_bounds(markers)
+    host, kernels = _mlx_phase_costs(windows, records, timed, spans)
+    rows, flags = out["attribution"], out["flags"]
+    if kernels.pop(None, None):
+        flags.append("GPU work without a submit in a named phase is not attributed to prefill or decode")
+    if not host and not kernels:
+        flags.append("no trace work matched the markers; check that they came from the same run")
+    flags.append("phases use host submit times, not GPU-clock alignment; pipelined decode may start during prefill")
+
+    for phase, (start, end) in windows.items():
+        if end is None:
+            flags.append(f"{phase} did not close: only observed work is shown; cause unknown")
+        else:
+            label = "time to first token" if phase == "prefill" else "marker window"
+            rows.append(_att("host", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
+        rows.extend(_mlx_phase_cost_rows(phase, host[phase], kernels[phase], src))
+    decode = [t for t in tokens if _mlx_phase_at(windows, t) == "decode"]
+    if decode and (elapsed := decode[-1] - decode[0]) > 0:
+        rows.append(_att("host", "decode: emitted token rate",
+                         (len(decode) - 1) * 1e9 / elapsed, "tok/s", str(markers)))
+
+
+def _mlx_memory_rows(out, path):
+    # qualify_backend_context.py stores the baseline minus the sampled low-water mark.
+    receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict):
+        raise ValueError("MLX memory input must be an omarchy-mlx context qualification receipt")  # noqa: TRY004 - the CLI reports ValueError as bad input
+    context, baseline, footprint = (receipt.get(k) for k in
+                                    ("tokens", "mem_available_kb_baseline", "pair_peak_footprint_kb"))
+    if not all(type(x) is int and _finite(x) for x in (context, baseline, footprint)) \
+            or context <= 0 or baseline < 0 or footprint > baseline:
+        raise ValueError("MLX memory receipt needs tokens, baseline MemAvailable and sampled peak footprint")
+    label = f"{context}-token cap"
+    rows = out["attribution"]
+    for name, kb in (("baseline system MemAvailable", baseline),
+                     ("sampled system MemAvailable minimum", baseline - footprint)):
+        rows.append(_att("mem", f"{label}: {name}", kb / 1024, "MiB", str(path)))
+    steps = receipt.get("steps")
+    near = steps.get("needle_near_cap") if isinstance(steps, dict) else None
+    if isinstance(near, dict) and type(near.get("http")) is int and 100 <= near["http"] <= 599:
+        rows.append(_att("mem", f"{label}: near-cap request HTTP status", near["http"], "status", str(path)))
+    out["flags"].append("memory receipt is not phase-aligned; sampled system MemAvailable is not a Vulkan heap budget or proof of OOM")
+
+
+def ingest_mlx_phases(path, markers, memory=None, **report_options):
+    records, bad = _jsonl(Path(path).read_text(encoding="utf-8"))
+    if not _is_mlx_gpu_profile(records) or sum(r.get("k") == "meta" for r in records) != 1:
+        raise ValueError("MLX phase analysis needs one raw omarchy-mlx GPU profile run")
+    out = _mlx_gpu_profile(records, bad, path, markers=markers)
+    if memory is None:
+        out["flags"].append("memory pressure unknown: no context qualification receipt supplied")
+    else:
+        _mlx_memory_rows(out, memory)
+    return build_report([out], [], **report_options)
+
+
+def _is_mlx_wave(row):
+    return {"phase", "target", "clients", "initial_memory", "samples", "results"} <= row.keys()
+
+
+def _mlx_wave_decode(results):
+    first, last, tokens = [], [], []
+    for row in results:
+        a, b = row.get("first"), row.get("last")
+        usage = row.get("usage")
+        n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if not (all(map(_finite, (a, b, n))) and 0 <= a <= b and type(n) is int and n > 0):
+            return None
+        first.append(a)
+        last.append(b)
+        tokens.append(n - 1)
+    span = max(last) - min(first)
+    return sum(tokens) / span if span and any(tokens) else None
+
+
+def _mlx_wave_memory(wave, label, src):
+    initial = wave.get("initial_memory")
+    metrics = (
+        ("initial system MemAvailable", initial.get("MemAvailable") if isinstance(initial, dict) else None),
+        ("sampled system MemAvailable minimum", wave.get("min_available")),
+        ("sampled system SwapFree minimum", wave.get("min_swap_free")),
+        ("sampled cgroup memory peak", wave.get("peak_cgroup")),
+    )
+    return [_att("mem", f"{label}: {name}", value / 1024**3, "GiB", src)
+            for name, value in metrics if _finite(value) and value >= 0]
+
+
+def _mlx_wave_timing(results, label, src, rows, flags):
+    failures = sum("error" in r for r in results)
+    rows.append(_att("host", f"{label}: failed requests", failures, "requests", src))
+    if failures:
+        generation_failed = sum(r.get("error") == "generation_failed" for r in results)
+        flags.append(f"{label}: {failures}/{len(results)} requests failed "
+                     f"({generation_failed} generation_failed); wave TTFT and decode not reported")
+        return
+    ttft = [r.get("ttft") for r in results]
+    if all(_finite(t) and t >= 0 for t in ttft):
+        rows.append(_att("host", f"{label}: median TTFT", statistics.median(ttft) * 1000, "ms", src))
+    if (rate := _mlx_wave_decode(results)) is not None:
+        rows.append(_att("host", f"{label}: aggregate decode", rate, "tok/s", src,
+                         note="excludes each first token; earliest first to latest last token across the wave"))
+
+
+def _valid_mlx_wave(target, clients, results):
+    return (type(target) is type(clients) is int and min(target, clients) > 0
+            and isinstance(results, list) and len(results) == clients
+            and all(isinstance(r, dict) for r in results))
+
+
+def _mlx_waves(records, bad, path):
+    """Stock Vulkan serving handoff: one bench.py row per concurrent wave."""
+    src = _src(path)
+    out = _spans_record("omarchy-mlx", "serving-waves", src, [])
+    rows, flags = out["attribution"], out["flags"]
+    for wave in records:
+        if wave.get("phase") != "timing":
+            continue
+        target, clients, results = (wave.get(k) for k in ("target", "clients", "results"))
+        if not _valid_mlx_wave(target, clients, results):
+            flags.append("unreadable MLX timing wave skipped")
+            continue
+        context = f"{target // 1024}K" if target % 1024 == 0 else str(target)
+        label = f"{context}/{clients}"
+        rows.extend(_mlx_wave_memory(wave, label, src))
+        _mlx_wave_timing(results, label, src, rows, flags)
+    flags.append("memory samples bracket the wave, not its phases; system and cgroup pressure are not proof of Vulkan OOM")
+    if bad:
+        flags.append(f"{bad} unreadable lines skipped")
+    return out
+
+
+def _is_mlx_gpu_profile(records):
+    return records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0])
+
+
+def _mlx_gpu_profile(records, bad, path, *, markers=None):
     """omarchy-mlx GPU profiler stream (overlay/mlx/backend/omarchy/gpu_profiler.h). GPU ticks times
     meta.period_ns are nanoseconds; host costs are host-clock nanoseconds."""
     src = _src(path)
@@ -871,6 +1093,8 @@ def _mlx_gpu_profile(records, bad, path):
         out["flags"].append("no end record: the process did not exit cleanly, the trace may be cut short")
     if bad:
         out["flags"].append(f"{bad} unreadable lines skipped")
+    if markers is not None:
+        _mlx_phase_rows(out, records, timed, spans, src, markers)
     return out
 
 
@@ -1018,27 +1242,35 @@ def _vulkan_compile(d, path):
     src = _src(path)
     out = {"tool": "vulkan", "kind": "compile-stats", "attribution": [], "headroom": [],
            "flags": [], "meta": {}}
-    rows = _dicts(d.get("pipelines"))
+    rows = []
+    hits = bad_ms = 0
+    for p in _dicts(d.get("pipelines")):
+        ms = p.get("compile_ms")
+        if _finite(ms):
+            ms = float(ms)
+        else:
+            ms = 0.0
+            bad_ms += 1
+        hits += bool(p.get("cache_hit"))
+        rows.append((ms, p))
 
-    def compile_ms(p):
-        # a pipeline row whose compile_ms is no number timed nothing
-        return float(p["compile_ms"]) if _finite(p.get("compile_ms")) else 0.0
-
-    total_ms = sum(compile_ms(p) for p in rows)
-    hits = sum(1 for p in rows if p.get("cache_hit"))
+    time_key = itemgetter(0)
+    total_ms = sum(map(time_key, rows))
+    rows.sort(key=time_key, reverse=True)
     per_stage = {}
-    for p in sorted(rows, key=lambda p: -compile_ms(p)):
+    attribution = out["attribution"]
+    for ms, p in rows:
         stage = str(p.get("stage") or "shader")
-        ms = compile_ms(p)
-        per_stage.setdefault(stage, [0.0, 0])
-        per_stage[stage][0] += ms
-        per_stage[stage][1] += 1
-        if ms:
-            out["attribution"].append(_att(
+        stats = per_stage.get(stage)
+        if stats is None:
+            stats = per_stage[stage] = [0.0, 0]
+        stats[0] += ms
+        stats[1] += 1
+        if ms and len(attribution) < 12:
+            attribution.append(_att(
                 "gpu", f"{stage} compile {p.get('module') or ''}".strip(), round(ms, 3), "ms", src,
                 share=round(ms / total_ms, 4) if total_ms else None,
                 note="cache hit" if p.get("cache_hit") else None))
-    out["attribution"] = out["attribution"][:12]
     out["compile"] = [_comp("gpu", f"{stage} compiles", n, "pipelines", src, note=f"{round(ms, 3)} ms total")
                       for stage, (ms, n) in sorted(per_stage.items(), key=lambda kv: -kv[1][0])]
     if rows:
@@ -1046,7 +1278,6 @@ def _vulkan_compile(d, path):
                                      prov="modeled", note="share of pipeline compiles served from the cache"))
     else:
         out["flags"].append("no pipeline rows in the receipt")
-    bad_ms = sum(1 for p in rows if not _finite(p.get("compile_ms")))
     if bad_ms:
         out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
     out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
@@ -1102,7 +1333,7 @@ def _ane_text(text, path):
     out = {"tool": "ane-run", "kind": "exec-time", "attribution": [], "headroom": [], "flags": [], "meta": {},
            "timeline": [], "compile": []}
     runs = []
-    for m in _ANE_EXEC.finditer(text):
+    for m in _ANE_EXEC.finditer(text) if "exec ms over" in text else ():
         label, calls, samples, lo, _p10, _p25, med, _p75, _p90, p99, hi, mean, _pipe = m.groups()
         runs.append({"label": label, "calls": int(calls), "samples": int(samples or calls), "min": float(lo),
                      "median": float(med), "p99": float(p99), "max": float(hi),
@@ -1114,11 +1345,11 @@ def _ane_text(text, path):
         _latency_rows(out, r, src, share=round(share, 4) if _finite(share) else None)
     if len(runs) > 16:
         out["flags"].append(f"{len(runs)} exec summaries in the log; the 16 slowest are shown")
-    for m in _ANE_WALL.finditer(text):
+    for m in _ANE_WALL.finditer(text) if "pipeline wall " in text else ():
         wall, calls, per_call, rate = m.groups()
         out["attribution"].append(_att("ane", "pipeline throughput", float(rate), "calls/s", src,
                                        note=f"{calls} calls in {wall} ms wall, {per_call} ms/call"))
-    for m in _HWXC.finditer(text):
+    for m in _HWXC.finditer(text) if "compiled target=" in text else ():
         target, artifacts, fmt, output = m.groups()
         out["compile"].append(_comp("ane", f"mil-hwxc {target}", int(artifacts), "artifacts", src,
                                     note=f"format {fmt}, output {output}" if fmt else f"output {output}"))
@@ -1140,7 +1371,15 @@ def _ane_raw(values, path):
         return out
     half = len(ms) // 2
     first, second = sum(ms[:half]) / half, sum(ms[half:]) / (len(ms) - half)
-    if first and abs(second - first) / first >= 0.02:
+    # A zero first-half mean is a wedged sampler only when the zeros are a
+    # coherent pattern: a fully dead series, or a clean all-zero half that
+    # flips to an all-nonzero half at the boundary. Zeros mixed with real
+    # samples are genuine near-zero exec times, not a dead sampler.
+    second_half = ms[half:]
+    if first == 0 and (all(v == 0 for v in ms) or all(v > 0 for v in second_half)):
+        out["flags"].append(f"the first {half} exec samples report a 0 ms mean; drift is not measurable "
+                            "and the sampler may be reporting nothing")
+    elif first != 0 and abs(second - first) / first >= 0.02:
         out["flags"].append(f"exec time drifts {100 * (second - first) / first:+.1f}% from the first half of the "
                             f"calls to the second ({first:.3f} to {second:.3f} ms mean)")
     return out
@@ -1153,7 +1392,7 @@ def _ane_call_rows(text):
     """((prompt, step), program, wall ms, exec ms) per CALL row, the rows with no exec time, and every nonblank line."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     calls, missing = [], 0
-    for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines)):
+    for m in filter(None, (_ANE_CALL.match(ln.strip(" \r")) for ln in lines if "\t" in ln)):
         try:
             exec_ms = float(m.group(5))
         except ValueError:  # float(text) only ever raises ValueError: text that
@@ -1173,6 +1412,8 @@ def _ane_calls(text, path):
     prompt, step, program index, host round-trip ms around the CALL, the device exec ms the session reports, and
     (newer runs) the CPU of the decode thread. Host round-trip minus device exec is the per-call send, read and
     session IPC cost: the host-versus-device split of every submit."""
+    if "\t" not in text:
+        return None
     calls, missing, lines = _ane_call_rows(text)
     if not calls or len(calls) + missing < 0.9 * lines:
         return None
@@ -1382,6 +1623,11 @@ def _anec_package(d, path):
 
 # `ptxas -v` / `nvcc -Xptxas=-v` stderr resource blocks (same regexes the
 # cuda-xray analyzer feeds on) and `cuobjdump --dump-sass` Function sections.
+# The old loop ran up to ten regex calls on every line; the loop below gates
+# each line on a cheap substring prefilter against the lowered line ("/*"
+# marks a SASS instruction, the only token kind whose prefix cannot carry a
+# structural token) so a multi-hundred-KLOC dump pays one match + a few `in`
+# probes per instruction instead of a battery of searches.
 _CU_COMPILING = re.compile(r"Compiling entry function\s+'([^']+)'(?:\s+for\s+'([^']+)')?",
                            re.IGNORECASE)
 _CU_PROPS = re.compile(r"Function properties for\s+(\S+)", re.IGNORECASE)
@@ -1399,13 +1645,16 @@ _CU_SASS_ARCH = re.compile(r"\barch\s*=\s*(sm_\S+)", re.IGNORECASE)
 def cuda_resources(text):
     """Key ptxas and SASS data by (name, arch) so one SM never overwrites another's flags."""
     kernels = {}
-    cur = None
-    ptxas_arch = sass_arch = None
-    for number, line in enumerate(text.splitlines(), 1):
+    cur = ptxas_arch = sass_arch = None
+
+    def structural(line, number):
+        """The original check order: arch > compiling > props > function header.
+        True when a structural token matched (counters on that line die)."""
+        nonlocal cur, ptxas_arch, sass_arch
         if a := _CU_SASS_ARCH.search(line):
             sass_arch = a.group(1)
             cur = None  # a new cubin image has not announced its function yet
-            continue
+            return True
         # Compiler and disassembler sections carry their own target. A ptxas
         # properties line (including a device helper) belongs to its active
         # compilation, not the most recent cubin or same-named function.
@@ -1416,29 +1665,35 @@ def cuda_resources(text):
             cur = (m.group(1), ptxas_arch)
         elif m := _CU_SASS_FN.match(line):
             cur = (m.group(1), sass_arch)
-        if m:
-            if cur not in kernels:
-                kernels[cur] = {"line": number, "sass_instrs": 0, "sass_local_ops": 0, "sass_barriers": 0}
-            continue
-        if cur is None:
-            continue
-        k = kernels[cur]
-        m = _CU_REGS.search(line)
-        if m:
+        if not m:
+            return False
+        if cur not in kernels:
+            kernels[cur] = {"line": number, "sass_instrs": 0,
+                            "sass_local_ops": 0, "sass_barriers": 0}
+        return True
+
+    def counters(k, line):
+        if m := _CU_REGS.search(line):
             k["registers"] = max(k.get("registers", 0), int(m.group(1)))
-        m = _CU_BARRIERS.search(line)
-        if m:
+        if m := _CU_BARRIERS.search(line):
             k["barriers"] = max(k.get("barriers", 0), int(m.group(1)))
         for num, key in _CU_BYTES.findall(line):
             key = key.lower().replace(" ", "_")
             k[key] = max(k.get(key, 0), int(num))
         for num in _CU_CMEM.findall(line):
             k["cmem"] = max(k.get("cmem", 0), int(num))
-        m = _CU_CTIME.search(line)
-        if m:
+        if m := _CU_CTIME.search(line):
             k["compile_ms"] = float(m.group(1))
-        m = _CU_SASS_LINE.match(line)
-        if m:
+
+    for number, line in enumerate(text.splitlines(), 1):
+        ll = line.lower()
+        if "/*" in line and (m := _CU_SASS_LINE.match(line)):
+            if "arch" in ll or "compiling" in ll or "function" in ll:
+                if structural(line, number):
+                    continue  # a structural token shares the line: it wins
+            if cur is None:
+                continue
+            k = kernels[cur]
             op = m.group(1)
             k["sass_instrs"] += 1
             if op.startswith("LDL") or op.startswith("STL"):
@@ -1453,11 +1708,31 @@ def cuda_resources(text):
                 # knife anti-fabrication: an op the model does not read is
                 # recorded verbatim under evidence.unknowns, never dropped.
                 k.setdefault("unmodeled_ops", []).append(op)
+            if "used" in ll or "bytes" in ll or "compile" in ll:
+                counters(k, line)
+            continue
+        if "arch" in ll or "compiling" in ll or "function" in ll:
+            if structural(line, number):
+                continue
+        if cur is None:
+            continue
+        if "used" in ll or "bytes" in ll or "compile" in ll:
+            counters(kernels[cur], line)
     return kernels
+
+
+# The union of the literal tokens `cuda_resources` and
+# `cuobjdump_local_zero_gate` can act on, folded: a text carrying none of them
+# claims nothing here.
+_CUDA_TEXT_TOKENS = re.compile(
+    r"/\*|arch|compiling|function|used|bytes|compile|local|fatbin|ptxas"
+    r"|resource|reg|stack|shared|constant|texture|surface|sampler")
 
 
 def _cuda_ptxas_sass_text(text, path):
     """Read ptxas -v resource blocks and cuobjdump --dump-sass sections."""
+    if not _CUDA_TEXT_TOKENS.search(text.lower()):
+        return None
     src = _src(path)
     kernels = cuda_resources(text)
     local_ok, local_reasons = bench_gates.cuobjdump_local_zero_gate(text)
@@ -1711,6 +1986,55 @@ def _cuda_profile(d, path):
     if not stall_rows:
         _stall_rows(out, ncu, "primary kernel", src, used_labels)  # summary-only receipts
     return out
+
+
+def _ncu_csv(text, path):
+    src = _src(path)
+    launches = ncu_counters.parse(text)
+    attribution = [_att("gpu", label, value, unit, src, prov=prov, note=note)
+                   for label, value, unit, prov, note in ncu_counters.rows(launches)]
+    if not attribution:
+        return None
+    return {"tool": "nsight-compute", "kind": "ncu-counters", "attribution": attribution,
+            "headroom": [], "flags": [],
+            "meta": {"launches": len(launches)},
+            "evidence": {"limitations": [("Nsight Compute profiles individual launches; "
+                                          "these counters do not measure application time or overlap.")]}}
+
+
+def _ncu_source_csv(text, path):
+    scopes = ncu_source.parse(text)
+    if not scopes:
+        return None
+    src = _src(path)
+    flags = [f"{scope.name} [source {i}]: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
+             for i, scope in enumerate(scopes, 1) if scope.duplicate_pcs]
+    return {"tool": "nsight-compute", "kind": "ncu-source-counters",
+            "attribution": [_att("gpu", label, value, unit, src, note=note)
+                            for label, value, unit, note in ncu_source.rows(scopes)],
+            "headroom": [], "flags": flags,
+            "evidence": {"limitations": [
+                "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
+                "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",
+            ]}}
+
+
+def _kernel_roofline_report(d, path):
+    report = kernel_roofline.analyze(d)
+    src = _src(path)
+    prov = report["capture"]["prov"]
+    calibration_prov = report["capture"]["calibration"]["prov"]
+    roof_prov = "demo" if "demo" in (prov, calibration_prov) else "replay" if prov == "replay" else "modeled"
+    rows, roofs = [], []
+    for row in report["dispatches"]:
+        name = row["name"]
+        rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
+        if row["roof_gflops"]:
+            roofs.append(_head(f"{name} · {row['ideal_roof']} roof", row["achieved_gflops"], row["roof_gflops"],
+                               "GFLOP/s", src, prov=roof_prov,
+                               note="Compute and off-chip traffic only, not an occupancy scaling estimate"))
+    return {"tool": "coreglass", "kind": "kernel-roofline", "attribution": rows, "headroom": roofs,
+            "flags": [line.strip() for line in kernel_roofline.describe(report).splitlines()]}
 
 
 def _cuda_trace(d, path):
@@ -2232,6 +2556,9 @@ def _cuda_llmprobe(d, path):
            "meta": {"status": d.get("status"), "mode": d.get("mode"),
                     "primary_metric": d.get("primary_metric"),
                     "blocks": d.get("blocks")}}
+    for key in ("model", "context", "device", "chip"):
+        if d.get(key) is not None:
+            out["meta"][key] = d[key]
     if not d.get("ok"):
         errs = "; ".join(str(e) for e in (d.get("errors") or []))
         out["flags"].append(f"llmprobe {d.get('status')}: {errs[:200]}".rstrip(": "))
@@ -3013,6 +3340,27 @@ def _metal_stream_xray(d, path):
     return out
 
 
+def _shader_profile_ab(doc, path):
+    src = _src(path)
+    prov = doc.get("prov", "measured")
+    rows, flags = [], list(doc["findings"])
+    for side in ("baseline", "candidate"):
+        arm = doc[side]
+        scope = f"{side} · {arm['kernel']}"
+        flags.extend(f"{side}: {note}" for note in arm["notes"])
+        for key, (label, unit) in shader_profile.METRICS.items():
+            if key in arm["metrics"]:
+                note = f"{arm['alu_pipe']} pipe" if key.startswith("alu_") and arm["alu_pipe"] else None
+                rows.append(_att("gpu", f"{scope} · {label}", arm["metrics"][key], unit, src, prov=prov, note=note))
+        for kind, label in shader_profile.ISA_LABELS.items():
+            sites = [f"{r['pc']} {r['op']}" for r in arm["isa"]["sites"] if r["kind"] == kind]
+            note = ", ".join(sites[:8]) + ("; more PCs in the shader-profile receipt" if len(sites) > 8 else "")
+            rows.append(_att("gpu", f"{scope} · ISA: {label}", arm["isa"]["counts"][kind], "static instructions",
+                             src, prov=prov, note=note or None))
+    return {"tool": "coreglass", "kind": "shader-profile-ab", "attribution": rows, "headroom": [], "flags": flags,
+            "meta": {"chip": doc["arch"]}}
+
+
 def _metal_counters(found, path):
     """Apple GPU hardware counters (coreglass.metal_counters): one row per counter and scope. The
     values are percent of a unit's peak, not shares of run time, so no row carries a `share`."""
@@ -3026,7 +3374,7 @@ def _metal_counters(found, path):
             stat = scope["counters"].get(key)
             if stat is None:
                 continue
-            notes = []
+            notes = ["gpudebug reported average (not a total)"] if key in metal_counters.BANK_COUNTS else []
             util = values.get(key.replace("_limiter", "_utilization")) if key.endswith("_limiter") else None
             if util is not None:
                 notes.append(f"stalled {max(0.0, stat['value'] - util):.1f} points (limiter - utilization)")
@@ -3034,6 +3382,11 @@ def _metal_counters(found, path):
                 notes.append(f"range {_g(stat['min'], '.4g')} to {_g(stat['max'], '.4g')}")
             row = _att("gpu", prefix + label, round(stat["value"], 3), unit, src, note="; ".join(notes) or None)
             out["attribution"].append({**row, "counter": key, "scope": scope["name"]})
+        for unit, delta in metal_counters.unit_stall_points(values).items():
+            name = metal_counters.COUNTERS[f"{unit}_limiter"][0].removesuffix(" Limiter")
+            row = _att("gpu", prefix + f"{name} stall points", round(delta, 3), "points",
+                       src, prov="modeled", note="Limiter minus utilization, points of this unit's peak")
+            out["attribution"].append({**row, "counter": f"{unit}_stall_points", "scope": scope["name"]})
         if i >= metal_counters.MAX_ENCODERS:
             continue
         nax = values.get(metal_counters.NAX_UTIL)
@@ -3280,12 +3633,33 @@ def _brw_fields(rest):
 
 def parse_shaderdb_text(text, path):
     """Parse `* shader:` statistics lines (Honeykrisp AGX and Intel/brw) and
-    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows."""
+    Mesa RADV `RADV_DEBUG=shaderstats` stat blocks (radv_pipeline.c) into rows.
+
+    A real shaderdb dump is mostly disassembly and source listings, and the
+    parser runs last in the ingest chain so every unclaimed receipt pays the
+    scan. Instead of a Python loop over every line, two `str.find` scans jump
+    the cursor straight to the next line containing "shader" or "SHADER" —
+    the only lines any pattern can consume — so the disassembly body costs
+    two memchr passes, not a strip plus a regex battery per line."""
     rows = []
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        stripped = lines[i].strip()
+    n = len(text)
+    pos = 0
+    while True:
+        a = text.find("shader", pos)
+        b = text.find("SHADER", pos)
+        if a < 0:
+            cand = b
+        elif b < 0:
+            cand = a
+        else:
+            cand = min(a, b)
+        if cand < 0:
+            break
+        ls = text.rfind("\n", 0, cand) + 1
+        le = text.find("\n", cand)
+        if le < 0:
+            le = n
+        stripped = text[ls:le].strip()
         # RADV block: "*** SHADER STATS ***", "Name: value" stat rows, then an
         # asterisk closer. Above the open line sits an optional "<name>:" line
         # and — with RADV_DEBUG=shaders — "key: value" header lines
@@ -3293,9 +3667,12 @@ def parse_shaderdb_text(text, path):
         # through that header so it never swallows the block.
         if _RADV_OPEN.match(stripped):
             name, header = "", {}
-            j = i - 1
-            while j >= 0 and i - j <= 6:
-                prev = lines[j].strip()
+            pe = ls - 1
+            for _ in range(6):
+                if pe <= 0:
+                    break
+                ps = text.rfind("\n", 0, pe) + 1
+                prev = text[ps:pe].strip()
                 nm = _RADV_NAME.match(prev)
                 fm = _RADV_FIELD.match(prev)
                 if nm:
@@ -3304,17 +3681,25 @@ def parse_shaderdb_text(text, path):
                     header[fm.group(1).strip().lower()] = fm.group(2)
                 else:
                     break
-                j -= 1
+                pe = ps - 1
             fields = {}
-            j = i + 1
-            while j < len(lines) and not _RADV_CLOSE.match(lines[j].strip()):
-                fm = _RADV_FIELD.match(lines[j].strip())
+            pos = le + 1
+            closed = False
+            while pos < n:
+                be = text.find("\n", pos)
+                if be < 0:
+                    be = n
+                if _RADV_CLOSE.match(text[pos:be].strip()):
+                    pos = be + 1
+                    closed = True
+                    break
+                fm = _RADV_FIELD.match(text[pos:be].strip())
                 if fm and fm.group(1) in _RADV_KEY:
                     try:
                         fields[_RADV_KEY[fm.group(1)]] = int(fm.group(2).replace(",", ""))
                     except ValueError:
                         pass
-                j += 1
+                pos = be + 1
             if fields:
                 if "valu" in fields or "salu" in fields:
                     fields["alu"] = fields.get("valu", 0) + fields.get("salu", 0)
@@ -3330,9 +3715,12 @@ def parse_shaderdb_text(text, path):
                     if header.get(hk):
                         row[hk] = header[hk]
                 rows.append(row)
-            i = j + 1
+            if not closed:
+                pos = n
             continue
-        i += 1
+        pos = le + 1
+        if "shader:" not in stripped:
+            continue  # both row regexes need the literal "shader:" marker
         named = _SHADER_NAME.match(stripped)
         m = _SHADER_LINE.match(stripped[named.end():] if named else stripped)
         if not m:
@@ -3420,6 +3808,11 @@ def occupancy_xe(r):
     return {"warps": warps, "cap": 8, "pct": round(100.0 * warps / 8, 1)}
 
 
+def occupancy_agx(r):
+    """Theoretical occupancy and GPR cliff for an Apple AGX / Honeykrisp shader."""
+    return vulkan_stats.occupancy_agx(r)
+
+
 def _shader_view(r):
     """One shader's spill and register numbers in its own ISA's terms. RADV counts spilled registers per subgroup
     and keeps SGPRs and VGPRs apart (different register files: never summed); AGX, Intel and NVIDIA count spill and
@@ -3484,7 +3877,8 @@ def _shaderdb(path, rows):
     for r in dedup.values():
         r["view"] = _shader_view(r)
         r["occupancy"] = (occupancy_amd(r) if r["isa"] == "amd"
-                          else occupancy_xe(r) if r["isa"] == "intel" else None)
+                          else occupancy_xe(r) if r["isa"] == "intel"
+                          else occupancy_agx(r) if r["isa"] == "agx" else None)
     kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
@@ -3520,8 +3914,15 @@ def _shaderdb(path, rows):
         if v["spill"]:
             out["flags"].append(f"{label}: {v['spill_note']}, {scratch} B scratch — register pressure spills "
                                 "to memory")
-        elif r["isa"] == "agx" and v["regs"] >= 64:
-            out["flags"].append(f"{label}: {v['regs']} gprs at zero spills — near the AGX occupancy edge")
+        elif r["isa"] == "agx" and r.get("occupancy") and r["occupancy"]["threads"] < vulkan_stats.AGX_MAX_THREADS:
+            occ = r["occupancy"]
+            cliff = (f" — cut {occ['regs_to_cut_next']} gprs to <= {occ['next_step_max_gprs']} for "
+                     f"{occ['next_threads']} threads" if occ.get("regs_to_cut_next") else "")
+            out["flags"].append(f"{label}: {v['regs']} gprs drops AGX residency to "
+                                f"{occ['threads']}/{occ['cap']} threads ({occ['pct']}%){cliff}")
+        if r["isa"] == "agx" and (f.get("loop_cf_drains") or 0) > 0:
+            out["flags"].append(f"{label}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s) — "
+                                "async ops serialize inside a loop")
     if unique:
         # a shader whose driver reports no spill counter is not spill-free, it is unknown
         known = [r for r in dedup.values() if r["view"]["spill_known"]]
@@ -3558,7 +3959,7 @@ def _shaderdb(path, rows):
                                 "low_occupancy_shaders": below})
             out["compile"].append(_comp(
                 "shader", "worst occupancy", worst["occupancy"]["pct"], "%", src,
-                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps'))} of {worst['occupancy']['cap']})"))
+                note=f"{worst['stage']} shader ({worst['occupancy'].get('subgroups_per_simd', worst['occupancy'].get('warps', worst['occupancy'].get('threads')))} of {worst['occupancy']['cap']})"))
             if below:
                 out["headroom"].append(_head(
                     "occupancy below 50%", round(100.0 * below / len(occ_rows), 1),
@@ -3767,6 +4168,8 @@ def _hk_anatomy(text, path):
     Borealis lane's capture). Compute records flag NAX (cooperative-matrix)
     streams and bind each program's instr/gpr/thread/spill counters to the
     dispatch that ran it; render records do the same per stage."""
+    if " s=" not in text and "hk frame anatomy" not in text:
+        return None
     src = _src(path)
     lines = text.splitlines()
     header = next((_HKFA_HEADER.match(ln) for ln in lines[:40]
@@ -3778,13 +4181,15 @@ def _hk_anatomy(text, path):
         if ln.startswith("#"):
             end = _HKFA_END.match(ln) or end
             continue
-        unmodeled.update(_HKFA_UNMODELED.findall(ln))
-        m = _HKFA_SUBMIT.match(ln)
+        if "=" in ln:
+            unmodeled.update(_HKFA_UNMODELED.findall(ln))
+        c0 = ln[:1]
+        m = _HKFA_SUBMIT.match(ln) if c0 == "S" else None
         if m:
             submits.append({"s": int(m[1]), "cmds": int(m[4]), "recs": int(m[5]),
                             "dropped": int(m[6]), "cpu_ns": int(m[7]), "result": int(m[8])})
             continue
-        m = _HKFA_COMPUTE.match(ln)
+        m = _HKFA_COMPUTE.match(ln) if c0 == "C" else None
         if m:
             ts = _HKFA_TSNS.search(ln)
             us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
@@ -3804,7 +4209,7 @@ def _hk_anatomy(text, path):
                             "ts": [int(t) for t in ts[1].split(",")] if ts else [],
                             "progs": _HKFA_PROG.findall(ln)})
             continue
-        m = _HKFA_RENDER.match(ln)
+        m = _HKFA_RENDER.match(ln) if c0 == "R" else None
         if m:
             ts = _HKFA_TSNS.search(ln)
             us = {k: float(v) for k, v in _HKFA_US.findall(ln)}
@@ -3866,6 +4271,7 @@ def _hk_anatomy(text, path):
             for key, val in (("n", n), ("w", w), ("x", x)):
                 if val != "":
                     entry[key] = (entry[key] or 0) + int(val)
+    hk_kernels = []
     for (kind, h), p in sorted(progs.items(), key=lambda kv: -kv[1]["instrs"]):
         nax = ", NAX" if p["matrix"] else ""
         extra = (f", {p['n']} thr x {p['w']} grp, indirect x{p['x']}" if p["n"] is not None
@@ -3876,9 +4282,14 @@ def _hk_anatomy(text, path):
             "gpu", f"{kind} program {h}", p["instrs"], "instrs", src,
             note=f"{p['gprs']} gprs, {p['threads']} threads, {p['spill']} spill-ops, "
                  f"{scratch}, {p['draws']} draws{nax}{extra}"))
+        hk_kernels.extend(kernel_counters.kernel(
+            f"{kind} program {h}", src, ident=h, registers=p["gprs"], max_threads=p["threads"],
+            spill_ops=p["spill"], scratch_bytes=p["scratch"], instructions=p["instrs"]))
         if p["spill"]:
             out["flags"].append(f"{kind} program {h}: {p['spill']} spill-ops, "
                                 f"{scratch} — register pressure spills to memory")
+    if hk_kernels:
+        out["kernels"] = hk_kernels
     matrix_streams = [s for s in streams if s["kind"] == "C" and s["matrix"]]
     if matrix_streams:
         out["flags"].append(
@@ -4120,9 +4531,13 @@ _PPROF_ROW = re.compile(
 def _cpuxray_pprof_text(text, path):
     """cpu-xray `pprof` markdown output: per-function attributed/flat/cumulative
     sample-percent table (discovery evidence, sampled)."""
+    if "|" not in text:
+        return None
     src = _src(path)
     rows = []
     for line in text.splitlines():
+        if "|" not in line:
+            continue
         m = _PPROF_ROW.match(line.strip())
         if not m:
             continue
@@ -4177,7 +4592,7 @@ def _engine_stats(text, path):
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        m = _KV_INT.match(ln)
+        m = _KV_INT.match(ln) if ln[-1].isdigit() else None
         if m:
             counters[m.group(1)] = int(m.group(2))
             kv_lines += 1
@@ -4303,6 +4718,7 @@ _PERF_BAD = r"<not (?:counted|supported)>"
 _PERF_TEXT = re.compile(rf"^\s*({_PERF_BAD}|\d[\d,.]*)\s+(?:(msec)\s+)?(\S+)(.*)$")
 _PERF_CSV = re.compile(rf"^({_PERF_BAD}|\d[\d.]*)([,;|\t])")
 _PERF_ELAPSED = re.compile(r"([\d.]+)(?:\s+\+-\s+[\d.]+)?\s+seconds time elapsed")
+_PERF_CSV_FIRST = re.compile(r"^[\d<]", re.M)
 
 
 def _perf_num(s):
@@ -4339,8 +4755,12 @@ def _perf_text_rows(text):
 
 def _perf_csv_rows(text):
     """perf stat -x<sep>: value, unit, event, [variance% with -r], runtime, pct, ..."""
+    if not _PERF_CSV_FIRST.search(text):
+        return None
     rows, var_seen = [], False
     for line in text.splitlines():
+        if not (line[:1].isdigit() or line.startswith("<")):
+            continue
         m = _PERF_CSV.match(line)
         f = line.split(m.group(2)) if m else []
         if len(f) < 5 or not re.search(r"[A-Za-z]", f[2]):
@@ -4494,15 +4914,16 @@ def _ring_timeline(text, path):
     clock level. Flags rows out of newest-first ring order (a dump taken mid-wrap) and rc != 0
     submissions. Capture one device per dump: a glob that matches two rings concatenates them and
     reads as one wrapped ring."""
-    head = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    lines = text.splitlines()
+    head = next((ln for ln in lines if ln.startswith("#")), "")
     names = f"{head} {Path(path).name}"
     named = "agx_timeline" in names or "ane_timeline" in names
     rows = []
-    for ln in text.splitlines():
+    for ln in lines:
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        m = _RING_ROW.match(ln)
+        m = _RING_ROW.match(ln) if ln[0].isdigit() else None
         if not m or (m[9] and not named):
             return None  # a non-ring line: this file belongs to another parser
         rows.append({"seq": int(m[1]), "submit": int(m[2]), "start": int(m[3]), "end": int(m[4]),
@@ -4571,6 +4992,8 @@ def _onedisp_text(text, path):
     receipt counts refusals by clause and keeps the distinct gate-value signatures, so
     the clause that vetoes real-decode shapes is visible without a debugger. An accepted
     call prints nothing: only refused clauses appear."""
+    if "SDPA-ONEDISP" not in text:
+        return None
     src = _src(path)
     per_reason = {}   # reason -> [count, {(fields minus refuse) signature: n}]
     refused = 0
@@ -5183,6 +5606,197 @@ def _looped_moe(d, path):
             "attribution": attribution, "headroom": [], "flags": flags}
 
 
+def _optimizer_facts(d, path):
+    report = optimizer_facts.analyze(d)
+    src, prov = _src(path), report["prov"]
+    counts = {}
+    for row in report["refusals"]:
+        counts[row["pass"]] = counts.get(row["pass"], 0) + 1
+    note = ", ".join(f"{k}×{v}" for k, v in sorted(counts.items())) or None
+    label = f"{report['producer']} optimizer refusals"
+    rows = [_att("host", label, len(report["refusals"]), "refusals", src, prov=prov, note=note)]
+    compiled = []
+    if ftlc := report.get("ftlc"):
+        opt_note = f"FTLC -O{ftlc['opt']} ({ftlc['functions_analyzed']} user function(s))"
+        for metric_label, value, unit in (
+            ("inlined calls", ftlc["inlined_calls"], "calls"),
+            ("call refusals", ftlc["refused_calls"], "calls"),
+            ("vectorized loops", ftlc["vectorized_loops"], "loops"),
+            ("loop refusals", ftlc["refused_loops"], "loops"),
+            ("effect barriers", ftlc["effect_barriers"], "barriers"),
+            ("spill slots", ftlc["total_spill_slots"], "slots"),
+            ("code size", ftlc["total_code_bytes"], "B"),
+        ):
+            compiled.append({**_comp("compiler", metric_label, value, unit, src, note=opt_note), "prov": prov})
+    out = {"tool": "coreglass", "kind": "optimizer-facts", "meta": {"producer": report["producer"]},
+           "attribution": rows, "headroom": [],
+           "flags": [line.strip() for line in optimizer_facts.describe(report).splitlines()[1:]]}
+    if compiled:
+        out["compile"] = compiled
+    return out
+
+
+def _vk_bottleneck_report(d, path):
+    """Ingest a ``coreglass/vk-bottleneck/v1`` Trace-vs-Physical-Bound report into xray."""
+    src = _src(path)
+    axes = d.get("axes") if isinstance(d.get("axes"), dict) else {}
+    pb = d.get("physical_bounds") if isinstance(d.get("physical_bounds"), dict) else None
+    attribution, headroom, compiled, flags = [], [], [], []
+    meta = {}
+    if pb and isinstance(pb.get("name"), str) and pb["name"].strip():
+        meta["device"] = pb["name"]
+        if isinstance(pb.get("gpu_cores"), int):
+            meta["gpu_cores"] = pb["gpu_cores"]
+
+    dram = axes.get("dram_bandwidth") if isinstance(axes.get("dram_bandwidth"), dict) else {}
+    if _finite(dram.get("achieved_gbs")):
+        peak_bw = dram.get("peak_bw_gbs") if _finite(dram.get("peak_bw_gbs")) else None
+        sat_txt = f"; {dram['saturation_pct']}% of {peak_bw} GB/s roof" if peak_bw and _finite(dram.get("saturation_pct")) else ""
+        attribution.append(_att(
+            "mem", "decode weight-read bandwidth", dram["achieved_gbs"], "GB/s", src, prov="modeled",
+            at_most=dram.get("at_most_gbs") if _finite(dram.get("at_most_gbs")) else None,
+            note=f"{dram.get('status', 'measured')}{sat_txt}"))
+        if peak_bw and peak_bw > 0 and dram["achieved_gbs"] >= 0:
+            headroom.append(_head(
+                "DRAM bandwidth vs physical roof", dram["achieved_gbs"], peak_bw, "GB/s", src, prov="modeled",
+                note=f"ceiling: {meta.get('device', 'calibrated GPU')} physical DRAM roof"))
+
+    comp = axes.get("compute_throughput") if isinstance(axes.get("compute_throughput"), dict) else {}
+    if _finite(comp.get("achieved_tflops")):
+        peak_f = comp.get("peak_tflops") if _finite(comp.get("peak_tflops")) else None
+        sat_txt = f"; {comp['saturation_pct']}% of {peak_f} TFLOP/s roof" if peak_f and _finite(comp.get("saturation_pct")) else ""
+        attribution.append(_att(
+            "gpu", "prefill matmul compute", comp["achieved_tflops"], "TFLOP/s", src, prov="modeled",
+            at_most=comp.get("at_most_tflops") if _finite(comp.get("at_most_tflops")) else None,
+            note=f"{comp.get('status', 'measured')}{sat_txt}"))
+        if peak_f and peak_f > 0 and comp["achieved_tflops"] >= 0:
+            headroom.append(_head(
+                "compute throughput vs physical roof", comp["achieved_tflops"], peak_f, "TFLOP/s", src, prov="modeled",
+                note=f"ceiling: {meta.get('device', 'calibrated GPU')} physical compute roof"))
+    elif _finite(comp.get("nax_stream_share_pct")):
+        headroom.append(_head(
+            "NAX matrix stream share", comp["nax_stream_share_pct"], 100.0, "%", src, prov="measured",
+            note="compute streams executing on the NAX matrix engine"))
+
+    act = axes.get("gpu_activity") if isinstance(axes.get("gpu_activity"), dict) else {}
+    if _finite(act.get("gpu_busy_pct")):
+        headroom.append(_head(
+            "GPU busy in trace window", act["gpu_busy_pct"], 100.0, "%", src, prov="modeled",
+            note=f"{act.get('status', 'measured')}; {act.get('gpu_busy_ms')} / {act.get('wall_ms')} ms"))
+
+    grid = axes.get("grid_parallelism") if isinstance(axes.get("grid_parallelism"), dict) else {}
+    if _finite(grid.get("starved_time_pct")):
+        attribution.append(_att(
+            "gpu", "under-filled grid share", grid["starved_time_pct"], "%", src, prov="modeled",
+            note=f"GPU time running fewer than {grid.get('gpu_cores')} workgroups ({grid.get('status')})"))
+
+    sh = axes.get("shader_compiler") if isinstance(axes.get("shader_compiler"), dict) else {}
+    if isinstance(sh.get("shader_count"), int) and sh["shader_count"] > 0:
+        compiled.append(_comp("gpu", "profiled shaders", sh["shader_count"], "shaders", src))
+        if isinstance(sh.get("spilling_shaders"), int):
+            compiled.append(_comp("gpu", "spilling shaders", sh["spilling_shaders"], "shaders", src))
+        if _finite(sh.get("worst_occupancy_pct")):
+            compiled.append(_comp(
+                "gpu", "worst shader occupancy", sh["worst_occupancy_pct"], "%", src,
+                note=sh.get("worst_occupancy_shader")))
+        agx3 = sh.get("agx3_totals") if isinstance(sh.get("agx3_totals"), dict) else {}
+        for key, label in (("loop_cf_drains", "AGX3 loop CF drains"), ("carriers", "AGX3 wait carriers"),
+                           ("staging_copies", "AGX3 staging copies")):
+            if _finite(agx3.get(key)) and agx3[key] > 0:
+                compiled.append(_comp("gpu", label, agx3[key], "ops", src))
+
+    seen_b = set()
+    for b in _dicts(d.get("bottlenecks")):
+        kind = b.get("kind")
+        if not isinstance(kind, str) or not kind.strip() or kind in seen_b:
+            continue
+        seen_b.add(kind)
+        comp_name = "host" if b.get("axis") == "gpu_activity" else "mem" if b.get("axis") == "dram_bandwidth" else "gpu"
+        val = b["headroom_factor"] if _finite(b.get("headroom_factor")) else 1.0
+        unit = "x" if _finite(b.get("headroom_factor")) else "finding"
+        note = " | ".join(x for x in (b.get("detail"), f"lever: {b['lever']}" if b.get("lever") else None) if x)
+        attribution.append(_att(
+            comp_name, f"bottleneck: {kind}", val, unit, src,
+            prov=b.get("prov") if b.get("prov") in ("measured", "modeled", "replay", "demo") else "modeled",
+            note=note or None))
+
+    for f in _dicts(d.get("findings")):
+        if isinstance(f.get("detail"), str) and f["detail"].strip():
+            flags.append(f"{f.get('kind', 'finding')}: {f['detail']}")
+
+    return {"tool": "coreglass", "kind": "vk-bottleneck", "attribution": attribution, "headroom": headroom,
+            "compile": compiled, "flags": flags, "meta": meta}
+
+
+def _physical_bounds_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = physical_bounds.analyze({**d, "schema": physical_bounds.SCHEMA})
+    src = _src(path)
+    rows, roofs = [], []
+    for item in r["collectives"]:
+        rows.append(_att("host", f"{item['name']} trace / byte floor", item["trace_over_floor"], "x", src,
+                         prov="modeled", note=item["note"]))
+    for item in r["rooflines"]:
+        rows.append(_att("gpu", f"{item['name']} arithmetic intensity", item["intensity_flops_per_byte"], "FLOP/B", src,
+                         prov="modeled", note=f"{item['regime']}; device ridge {item['ridge_flops_per_byte']:.6g} FLOP/B"))
+        if "observed_us" in item:
+            roofs.append(_head(f"{item['name']} · {item['regime']} roof", item["achieved_pct"], 100.0, "% roof", src,
+                               prov="modeled", note=f"{item['observed_us']:.6g} us vs {item['physical_floor_us']:.6g} us floor; {item['status']}"))
+    for item in r["swizzles"]:
+        rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
+                         note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))
+    for item in r["repeat_jitter"]:
+        note = item["note"]
+        if n := item["host_stall_samples"]:
+            note += (f" Host stall measured in {n} of {len(item['repeats'])} repeats: "
+                     f"{item['host_stall_min_us']:.6g} to {item['host_stall_max_us']:.6g} us.")
+        rows.extend((_att("gpu", f"{item['name']} GPU compute CV", item["gpu_compute_cv_pct"], "%", src,
+                          prov="modeled", note=note),
+                     _att("host", f"{item['name']} wall RPS CV", item["wall_rps_cv_pct"], "%", src,
+                          prov="modeled", note=note)))
+    return {"tool": "coreglass", "kind": "physical-bounds", "attribution": rows, "headroom": roofs,
+            "flags": r["findings"]}
+
+
+def _mem_cliff_report(d, path):
+    # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.
+    r = mem_cliff.analyze({**d, "schema": mem_cliff.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["rows"]:
+        note = f"{item['status']}; {r['cache']} hit {item['hit_rate']:.2%} ({item['hit_rate_prov']}). {item['note']}"
+        rows.append(_att("gpu", f"{item['name']} DRAM saturation", item["saturation"], "x", src,
+                         prov="modeled", note=note))
+    if r["cache_capacity_est_bytes"] is not None:
+        rows.append(_att("gpu", "effective cache capacity", r["cache_capacity_est_bytes"], "B", src,
+                         prov="modeled", note="largest swept working set that still hit"))
+    return {"tool": "coreglass", "kind": "mem-cliff", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
+def _rank_timeline_report(d, path):
+    # The emitted report retains the trace. Recompute rather than trust saved splits or findings.
+    r = rank_timeline.analyze({**d, "schema": rank_timeline.SCHEMA})
+    src = _src(path)
+    rows = []
+    for item in r["collectives"]:
+        note = f"{item['status']}; {len(item['members'])} ranks"
+        if item["straggler_rank"] is not None:
+            note += f", last in rank {item['straggler_rank']}"
+        if item["byte_floor_us"] <= 0:
+            note += "; no positive modeled byte floor"
+        rows.append(_att("host", f"{item['name']} arrival spread", item["arrival_spread_us"], "us", src,
+                         prov="measured", note=note))
+        if item["byte_floor_us"] <= 0:
+            continue  # A one-member ring has no inter-rank traffic; the ratio is undefined.
+        rows.append(_att("host", f"{item['name']} window / byte floor",
+                         item["window_us"] / item["byte_floor_us"], "x", src, prov="modeled",
+                         note=f"{item['stagger_us']:.6g} us stagger + {item['unattributed_us']:.6g} us "
+                              f"unattributed"))
+    return {"tool": "coreglass", "kind": "rank-timeline", "attribution": rows, "headroom": [],
+            "flags": r["findings"]}
+
+
 def _roofline_report(d, path):
     # Recompute from the saved inputs. A stale or edited floor must not decide a CI gate.
     r = roofline.from_receipt(d)
@@ -5213,6 +5827,39 @@ def _model_roofline_report(d, path):
     if left := d["model"].get("unmodeled"):
         more = f"; and {len(left) - 1} more" if len(left) > 1 else ""
         out["flags"].append(f"{name}: the ceiling leaves out a part of the model, so it can be too high: {left[0]}{more}")
+    return out
+
+
+def _split_crossover_report(d, path):
+    # The floors again from the side receipts the report embeds, as for a roofline receipt: a
+    # stale or edited floor must not decide a CI gate. A floor stays modeled even when the run
+    # measured a leg, and a measured leg is a row only when the receipt carries one.
+    r = split_crossover.crossover(d["ane"], d["gpu"], measured=d.get("measured"))
+    ane, gpu, src = r["engines"]["ane"], r["engines"]["gpu"], _src(path)
+    out = {"tool": "coreglass", "kind": "split-crossover", "flags": [], "headroom": [], "attribution": [],
+           "meta": {"engines": f"{ane} vs {gpu}", "prov": r["prov"]}}
+    for phase in split_crossover.PHASES:
+        floor = r["floors"].get(phase)
+        if floor:
+            component = "ane" if floor["winner"] == ane else "gpu"
+            out["attribution"].append(_att(component, f"{phase} roofline floor",
+                                           floor["ane_ms"] if component == "ane" else floor["gpu_ms"], "ms",
+                                           src, prov="modeled",
+                                           note=f"{phase} favors {floor['winner']} "
+                                                f"({floor['ratio']:.2f}x the other engine's floor)"))
+    measured = d.get("measured")
+    if isinstance(measured, dict):
+        for phase in split_crossover.PHASES:
+            legs = measured.get(f"{phase}_ms")
+            named = {engine: ms for engine, ms in legs.items()
+                     if isinstance(ms, (int, float)) and not isinstance(ms, bool) and _finite(ms)} \
+                if isinstance(legs, dict) else {}
+            if named:
+                best = min(named, key=named.get)
+                component = "ane" if best == ane else "gpu" if best == gpu else "host"
+                out["attribution"].append(_att(component, f"measured {phase}", named[best], "ms", src,
+                                               note=f"{best} wins the measured {phase}"))
+    out["flags"] = [f"{f['kind']}: {f['detail']}" for f in r["findings"]]
     return out
 
 
@@ -5536,6 +6183,8 @@ def _detect_json(d):
         return "odr-elfmap"
     if schema == "coreglass/spill-cliff/1":
         return "spill-cliff"
+    if schema == shader_profile.SCHEMA:
+        return "shader-profile-ab"
     if schema == "coreglass/cp-kv/1":
         return "cp-kv"
     if schema == "coreglass/bw/1":
@@ -5560,14 +6209,28 @@ def _detect_json(d):
         return "ptx-gate-report"
     if schema == "coreglass/splitk-trace/v1":
         return "splitk-trace"
-    if schema == looped_moe.SCHEMA:
+    if schema == looped_moe.ROUTING_SCHEMA:
         return "looped-moe"
+    if schema == optimizer_facts.SCHEMA or optimizer_facts.is_ftlc_facts(d):
+        return "optimizer-facts"
+    if schema in (physical_bounds.SCHEMA, physical_bounds.REPORT_SCHEMA):
+        return "physical-bounds"
+    if schema == "coreglass/vk-bottleneck/v1":
+        return "vk-bottleneck"
+    if schema in (mem_cliff.SCHEMA, mem_cliff.REPORT_SCHEMA):
+        return "mem-cliff"
+    if schema in (rank_timeline.SCHEMA, rank_timeline.REPORT_SCHEMA):
+        return "rank-timeline"
     if schema == roofline.SCHEMA:
         return "roofline"
     if schema == roofline.MODEL_SCHEMA:
         return "model-roofline"
+    if schema == split_crossover.SCHEMA:
+        return "split-crossover"
     if schema == locate_error.SCHEMA:
         return "locate-error"
+    if schema in (kernel_roofline.SCHEMA, kernel_roofline.REPORT_SCHEMA):
+        return "kernel-roofline"
     if schema == gate.SCHEMA:
         return "gate-report"
     if schema in (attunekv.SCHEMA, attunekv.EVENT_SCHEMA):
@@ -5649,6 +6312,10 @@ def _parse(path):
     text = path.read_text(errors="replace")
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
+        return found
+    if "Address" in text and "Source" in text and (found := _ncu_source_csv(text, path)):
+        return found
     stripped = text.lstrip()
     if stripped.startswith(("{", "[", "#")):
         nonfinite = []  # Python producers write NaN and Infinity; append returns None, so they read as not captured
@@ -5664,6 +6331,8 @@ def _parse(path):
                 d = _scrub_huge(d)
         if isinstance(d, dict) and isinstance(d.get("traceEvents"), list):
             return _chrome_trace(d["traceEvents"], path)
+        if isinstance(d, dict) and _is_mlx_wave(d):
+            return _mlx_waves([d], 0, path)
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
@@ -5684,6 +6353,7 @@ def _parse(path):
                       "cuda-tile-ir": _cuda_tile_ir,
                       "cuda-safe-kernel": _cuda_safe_kernel,
                       "metal-shader-profile": _metal_shader_profile,
+                      "shader-profile-ab": _shader_profile_ab,
                       "metal-stream-xray": _metal_stream_xray,
                       "metal-dispatch-profile": _metal_dispatch_profile,
                       "gpudebug-counters": lambda doc, src: _metal_counters(metal_counters.parse_gpudebug(doc), src),
@@ -5701,9 +6371,16 @@ def _parse(path):
                       "ptx-gate-report": _ptx_gate_report,
                       "splitk-trace": _splitk_trace,
                       "looped-moe": _looped_moe,
+                      "optimizer-facts": _optimizer_facts,
+                      "physical-bounds": _physical_bounds_report,
+                      "vk-bottleneck": _vk_bottleneck_report,
+                      "mem-cliff": _mem_cliff_report,
+                      "rank-timeline": _rank_timeline_report,
                       "roofline": _roofline_report,
                       "model-roofline": _model_roofline_report,
+                      "split-crossover": _split_crossover_report,
                       "locate-error": _locate_report,
+                      "kernel-roofline": _kernel_roofline_report,
                       "gate-report": _gate_report,
                       "attunekv": _attunekv_report}[kind]
                 rec = fn(d, path)
@@ -5716,8 +6393,10 @@ def _parse(path):
             records, bad = _jsonl(text)
             if any(_is_optbench_row(r) for r in records[:50]):
                 return _optbench_eval(records, bad, path)
-            if records and records[0].get("k") == "meta" and ("period_ns" in records[0] or "valid_bits" in records[0]):
+            if _is_mlx_gpu_profile(records):
                 return _mlx_gpu_profile(records, bad, path)
+            if any(_is_mlx_wave(r) for r in records[:50]):
+                return _mlx_waves(records, bad, path)
             if any("lane" in r and "ts_ns" in r and "event" in r for r in records[:50]):
                 return _sushi_timeline(records, bad, path)
             if records and all(attunekv.HANDOFF_KEYS <= r.keys() for r in records):
@@ -5754,9 +6433,11 @@ def _parse(path):
     stats = _engine_stats(text, path)
     if stats:
         return stats
-    lines = text.split()
-    if len(lines) > 1 and all(ln.isdigit() for ln in lines):
-        return _ane_raw([int(ln) for ln in lines], path)
+    probe = text.split(None, 8)
+    if len(probe) > 1 and all(t.isdigit() for t in probe[:8]):
+        lines = text.split()
+        if len(lines) > 1 and all(ln.isdigit() for ln in lines):
+            return _ane_raw([int(ln) for ln in lines], path)
     calls = _ane_calls(text, path)
     if calls:
         return calls
@@ -5787,6 +6468,21 @@ def _part_name(value):
     return value if isinstance(value, str) else None
 
 
+def _workload_meta(meta):
+    """Canonical model/context/device identity for a decode-roofline join; malformed pieces stay absent."""
+    workload = {}
+    model = meta.get("model")
+    if isinstance(model, str) and model.strip():
+        workload["model"] = model.strip()
+    context = meta.get("context")
+    if _finite(context) and context > 0:
+        workload["context"] = context
+    device = _part_name(meta.get("device")) or _part_name(meta.get("chip"))
+    if isinstance(device, str) and device.strip():
+        workload["device"] = device.strip()
+    return workload
+
+
 def _record_device(rec):
     """The TCO device key a record's own metadata names (device/chip fields a
     receipt carries), or None when nothing in it resolves to a known part.
@@ -5801,7 +6497,7 @@ def _record_device(rec):
     return None
 
 
-def ingest(paths, device=None, refs=None, tco_kw=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -5816,10 +6512,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None):
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
-    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw)
+    return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 
-def build_report(records, skipped, device=None, refs=None, tco_kw=None):
+def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_gap=None):
     resolved_device = None
     if device is not None:
         resolved_device = tco.device_for_profile(device)
@@ -5832,6 +6528,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     attribution, headroom, flags, sources = [], [], [], []
     tools, timeline, compiled, waterfall, devices, kernels = [], [], [], [], [], []
     tco_rows = []
+    workloads = {}
     for rec in records:
         tool_kind = f"{rec['tool']}:{rec['kind']}"
         meta = rec.get("meta") or {}
@@ -5869,6 +6566,12 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
         srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
+        joins_decode = (tool_kind == "coreglass:model-roofline"
+                        or any(map(physical_bounds.is_measured_decode_row, rec["attribution"])))
+        workload = _workload_meta(meta) if joins_decode else {}
+        if workload:
+            for src in srcs:
+                workloads.setdefault(src, workload)
     # de-dup flags preserving order
     seen, flags_u = set(), []
     for f in flags:
@@ -5901,6 +6604,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    if workloads:
+        report["workloads"] = workloads
     if waterfall:
         report["waterfall"] = waterfall
     if kernels:
@@ -5912,6 +6617,15 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None):
         if resolved_device is not None and not tco_rows:
             report["flags"].append(
                 "--device given but no measured tok/s attribution rows: tco block is empty")
+    gap = physical_bounds.TRACE_GAP if bounds_gap is None else bounds_gap
+    bg = physical_bounds.gate_report(report, gap_threshold=gap)
+    if bg["checks_evaluated"] > 0:
+        report["bounds_gate"] = bg
+        for anomaly in bg["anomalies"]:
+            line = f"[bounds-gate] {anomaly['kind']}: {anomaly['label']} — {anomaly['detail']}"
+            if line not in seen:
+                seen.add(line)
+                report["flags"].append(line)
     return report
 
 
@@ -5966,15 +6680,67 @@ def summarize(report, top=10):
                "caveats": report["flags"], "skipped": report["skipped"]}
     if isinstance(report.get("tco"), dict):
         summary["tco"] = report["tco"]
+    if isinstance(report.get("bounds_gate"), dict):
+        summary["bounds_gate"] = report["bounds_gate"]
     return summary
 
 
 DIFF_SCHEMA = "coreglass/xray-diff/v1"
 
 
-def load_report(path):
+CACHE_SCHEMA = "coreglass/xray-report-cache/v1"
+CACHE_MAX_ENTRIES = 32  # each entry is a whole parsed report; a small working set is enough
+
+_PARSER_STAMP = None
+
+
+def _parser_stamp():
+    """Fingerprint of the parser's code, folded into the cache key so a code
+    change that alters parsed output never resurrects an old report. The
+    package version stays fixed between commits; the loaded coreglass module
+    sources do not."""
+    global _PARSER_STAMP
+    if _PARSER_STAMP is None:
+        digest = hashlib.blake2b(digest_size=8)
+        for name in sorted(sys.modules):
+            mod = sys.modules.get(name)
+            if mod is None or not name.startswith("coreglass."):
+                continue
+            src_file = getattr(mod, "__file__", None)
+            digest.update(name.encode())
+            digest.update(b"\0")
+            try:
+                digest.update(Path(src_file).read_bytes() if src_file else b"")
+            except OSError:
+                digest.update(b"unreadable")
+            digest.update(b"\0")
+        _PARSER_STAMP = digest.hexdigest()
+    return _PARSER_STAMP
+
+
+def _prune_cache(cache_dir):
+    """Keep the newest CACHE_MAX_ENTRIES; older reports are dead weight
+    (stale parser stamps, edited receipts) and each holds a full report."""
+    try:
+        entries = sorted(cache_dir.glob("*.json"), key=lambda f: f.stat().st_mtime_ns)
+    except OSError:
+        return
+    for stale in entries[:-CACHE_MAX_ENTRIES]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def load_report(path, *, cache_dir=None):
     """One receipt, or a previously written xray-report/v2 JSON, -> a report
-    dict; anything else goes through the normal ingest path."""
+    dict; anything else goes through the normal ingest path.
+
+    `cache_dir` opts into the parse cache: after the saved-report check, a
+    key derived from the input path and bytes identifies the cached report.
+    A hit skips the ingest chain. Cache files are replaced atomically, and
+    unreadable, corrupt or foreign entries fall back to a parse. The cache
+    lives in its own directory, outside the receipt listing."""
     p = Path(path)
     try:
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
@@ -5985,7 +6751,56 @@ def load_report(path):
             raise SystemExit(f"{p}: a saved xray report without its attribution rows "
                              f"(`coreglass xray --validate {p}` checks it)")
         return d
-    return ingest([p])
+    if cache_dir is None:
+        return ingest([p])
+    return _cached_load(p, Path(cache_dir))
+
+
+def _cached_load(p, cache_dir):
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return ingest([p])  # an unreadable receipt takes the normal skipped path
+    # Use the same path spelling the report embeds, not the resolved path.
+    # A filesystem path cannot contain NUL, which separates it from the receipt bytes.
+    digest = hashlib.blake2b(os.fsencode(p) + b"\0", digest_size=16)
+    digest.update(_parser_stamp().encode())
+    digest.update(raw)
+    key = digest.hexdigest()
+    cache_path = cache_dir / f"{key}.json"
+    hit = None
+    try:
+        hit = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        hit = None
+    if isinstance(hit, dict) and hit.get("schema") == CACHE_SCHEMA \
+            and hit.get("receipt_key") == key:
+        report = hit.get("report")
+        if isinstance(report, dict) and report.get("schema") == REPORT_SCHEMA \
+                and isinstance(report.get("attribution"), list):
+            return report
+    report = ingest([p])
+    if report.get("skipped"):
+        return report  # a failed or partial parse is not worth pinning; a later parser may read it
+    payload = {"schema": CACHE_SCHEMA, "receipt_key": key, "report": report}
+    staged = None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False,
+        ) as fh:
+            staged = Path(fh.name)
+            json.dump(payload, fh)
+        os.replace(staged, cache_path)  # a reader sees either nothing or a whole cache file
+        staged = None
+        _prune_cache(cache_dir)
+    except OSError:
+        pass  # a full disk or a read-only dir never breaks the report itself
+    finally:
+        if staged is not None:
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
+    return report
 
 
 @contextlib.contextmanager
@@ -6535,6 +7350,16 @@ def markdown(report, title="xray"):
     if report["flags"]:
         lines.append("## Compiler pressure / caveats")
         lines += [f"- {f}" for f in report["flags"]]
+        lines.append("")
+    bg = report.get("bounds_gate")
+    if isinstance(bg, dict) and bg.get("anomalies"):
+        lines.append("## Physical-bounds anomaly gate")
+        lines.append("| kind | ratio | label | detail | src |")
+        lines.append("|---|---|---|---|---|")
+        for a in bg["anomalies"]:
+            ratio = f"{a['ratio']:.4g}x" if isinstance(a.get("ratio"), (int, float)) else "–"
+            lines.append(f"| {_cell(a['kind'])} | {ratio} | {_cell(a['label'])} | "
+                         f"{_cell(a['detail'])} | `{a['src']}` |")
         lines.append("")
     if report["headroom"]:
         lines.append("## Roofline headroom (largest factor first)")

@@ -1,0 +1,15 @@
+{
+  "schema": "coreglass/optimizer-facts/v1",
+  "producer": "example-gpu-compiler",
+  "prov": "demo",
+  "refusals": [
+    {"kernel": "decode_qkv", "pass": "fusion", "site": "qkv-epilogue",
+     "reason": "shared-intermediate", "detail": "The intermediate has a second consumer"},
+    {"kernel": "decode_qkv", "pass": "vectorization", "site": "load-k",
+     "reason": "alignment-unproven", "detail": "16-byte loads require alignment; only 4 bytes proven"},
+    {"kernel": "attention", "pass": "swizzle", "site": "scores-tile",
+     "reason": "layout-unsupported", "detail": "The shared-memory stride does not match the swizzle pattern"},
+    {"kernel": "attention", "pass": "tiling", "site": "scores-tile",
+     "reason": "shared-memory-budget", "detail": "Tile needs 49152 bytes; available budget is 32768 bytes"}
+  ]
+}

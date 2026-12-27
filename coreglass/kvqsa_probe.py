@@ -278,6 +278,13 @@ def _check_throughput(telemetry: dict[str, Any], findings: list[dict[str, Any]])
         raise ProbeError("throughput.format must be a non-empty string")
     max_reg = _float(raw.get("max_phase_regression", DEFAULT_MAX_PHASE_REGRESSION),
                      "throughput.max_phase_regression", maximum=1.0)
+    if max_reg >= 1.0:
+        # ratio is always > 0 (cur and base are >= 1e-9), so a floor of
+        # 1.0 - max_reg <= 0 can never fire: the receipt declares "any
+        # slowdown passes" and certifies nothing.
+        raise ProbeError(
+            "throughput.max_phase_regression must be < 1: a regression "
+            f"floor of {1.0 - max_reg:g} lets every phase pass unchecked")
     phases: dict[str, Any] = {}
     for phase in ("prefill", "decode"):
         cur = raw.get(f"{phase}_tps")

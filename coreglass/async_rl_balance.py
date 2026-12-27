@@ -69,7 +69,15 @@ def _finite_result(value: float, name: str) -> float:
     return value
 
 
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise BalanceError(f"{name} must be an integer >= 1, got {value!r}")
+    return value
+
+
 def _field(obj: dict[str, Any], key: str, where: str) -> Any:
+    if not isinstance(obj, dict):
+        raise BalanceError(f"{where} must be a JSON object, got {type(obj).__name__}")
     if key not in obj:
         raise BalanceError(f"{where} missing required key {key!r}")
     return obj[key]
@@ -95,9 +103,7 @@ def profile(steps: list[dict[str, Any]], *, rollout_concurrency: float,
     b = _number(batch_groups, "batch_groups")
     q = _number(queue_depth, "queue_depth", allow_zero=True)
     h = _number(hook_overhead, "hook_overhead", allow_zero=True)
-    max_staleness = int(max_staleness)
-    if max_staleness < 1:
-        raise BalanceError("max_staleness must be >= 1")
+    max_staleness = _positive_int(max_staleness, "max_staleness")
 
     per_step: list[dict[str, Any]] = []
     for index, step in enumerate(steps, start=1):

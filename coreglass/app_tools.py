@@ -25,16 +25,18 @@ from . import roofline
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab"),
-    "Receipts and counters": ("xray", "roofline", "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+    "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "vk-bottleneck", "mem-cliff", "rank-timeline",
+                              "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
-    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto"),
+    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "requant-audit", "train-health", "sharpness", "attn-grad",
-                                "mtp-audit"),
+                                "mtp-audit", "tensor-xray"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
                             "parity logprob", "fused-pass report", "fused-pass run", "fused-pass model", "spec-tau"),
-    "Kernels": ("verify-ptx", "locate-error", "gate", "dead-scan", "metal-nax", "ane-binary-point", "msl-lint",
-                "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure"),
-    "Repeat runs and statistics": ("abab", "race-audit", "spc", "abba-stats"),
+    "Kernels": ("verify-ptx", "locate-error", "gate", "kernel-roofline", "dead-scan", "metal-nax", "ane-binary-point", "msl-lint",
+                "race-diverge", "stage-repeat", "cache-place", "jitter-race", "b-sweep", "reg-pressure",
+                "optimizer-facts", "shader-profile"),
+    "Repeat runs and statistics": ("abab", "abab-stop", "race-audit", "spc", "abba-stats"),
     "Ledger": ("ledger run", "ledger mark", "ledger add", "ledger render"),
     "System": ("cgroup", "comm-trace", "check-specs", "causal-verify"),
     "Guards": tuple(f"guard {name}" for name in (
@@ -89,14 +91,21 @@ RECEIPTS = {
     "gpu-counters": ("Metal GPU counters", "xctrace, Xcode or gpudebug export"),
     "gpu-profile": ("omarchy-mlx GPU profile", "MLX_OMARCHY_GPU_PROFILE stream"),
     "iso-claim": ("Same-work claim", "the claim that coreglass guard iso checks, with \"schema\": \"coreglass/iso-claim/v1\""),
+    "kernel-roofline": ("Kernel roofline and occupancy", "coreglass kernel-roofline --emit"),
     "live-receipt": ("CPU live receipt", "cpu-xray live receipt"),
     "llmprobe": ("LLM probe", "cuda-xray llmprobe --out"),
     "locate-error": ("Error location", "coreglass locate-error --json"),
     "looped-moe": ("Looped MoE routing", "looped MoE routing records"),
+    "mem-cliff": ("Memory saturation and cache cliff", "coreglass mem-cliff --emit"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
+    "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
+    "ncu-source-counters": ("Nsight Compute warp and bank hotspots", "ncu --csv --page source --print-source sass"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),
+    "optimizer-facts": ("Optimizer refusals", "coreglass optimizer-facts --emit"),
+    "physical-bounds": ("Trace vs physical bounds", "coreglass physical-bounds --emit"),
+    "rank-timeline": ("Rank timeline", "coreglass rank-timeline --emit"),
     "pick": ("Kernel pick", "cuda-xray pick --out"),
     "pick-cache": ("Kernel pick cache", "cuda-xray pick cache"),
     "pipeline-stats": ("Vulkan pipeline statistics", "GGML_VK_PIPELINE_STATS or fossilize-replay"),
@@ -109,9 +118,12 @@ RECEIPTS = {
                        "the manifest that coreglass guard quant-manifest checks, with \"schema\": \"coreglass/quant-manifest/v1\""),
     "ring-timeline": ("ANE ring timeline", "omarchy-ane ane_timeline"),
     "roofline": ("Roofline", "coreglass roofline --json"),
+    "split-crossover": ("Split crossover", "coreglass split-crossover --json"),
     "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
     "sandwich-norm-bench": ("Sandwich RMSNorm A/B", "omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out"),
+    "serving-waves": ("omarchy-mlx serving waves", "omarchy-mlx stock-timing.jsonl"),
     "shader-profile": ("Metal shader profile", "metal-xray shader"),
+    "shader-profile-ab": ("Shader profile A/B", "coreglass shader-profile --emit"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
@@ -123,6 +135,7 @@ RECEIPTS = {
     "trace-events": ("Chrome trace", "Chrome, Perfetto or Kineto trace JSON"),
     "twincore-parity": ("Two-core parity", "coreglass/twincore-parity receipt"),
     "verify-sync": ("CUDA sync check", "cuda-xray verify-sync"),
+    "vk-bottleneck": ("Honeykrisp / Vulkan bottleneck report", "coreglass vk-bottleneck --emit"),
     "vulkan-timings": ("llama.cpp Vulkan op timings", "GGML_VK_PERF_LOGGER=1"),
     "world-model": ("CUDA world model", "cuda-xray world"),
 }
@@ -211,7 +224,7 @@ def catalog(parser):
 def _fields(command, parser):
     for name, action in options(parser).items():
         spec = field(name, action, _others(parser, action))
-        if command == "roofline" and name == "--gpu":
+        if command in ("roofline", "vk-bottleneck") and name == "--gpu":
             spec["suggestions"] = roofline.profiles()  # a calibration file is also a valid value
         yield spec
 

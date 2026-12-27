@@ -1,0 +1,22 @@
+{
+  "schema": "coreglass/physical-bounds/v1",
+  "collectives": [
+    {"name": "synthetic all-reduce", "ranks": 4, "payload_bytes": 1000000,
+     "link_bytes_per_s": 15000000000, "observed_us": 3000,
+     "rank_arrival_spread_us": 2700, "host_stall_us": 2600}
+  ],
+  "rooflines": [
+    {"name": "synthetic decode", "flops": 1000000, "hbm_bytes": 10000,
+     "peak_flops_per_s": 200000000000000, "hbm_bytes_per_s": 1000000000000}
+  ],
+  "swizzles": [
+    {"name": "synthetic K sharding", "global_k": 1536, "tp": 16, "block_k": 256}
+  ],
+  "repeat_jitter": [
+    {"name": "synthetic serving repeats", "repeats": [
+      {"gpu_compute_us": 1007, "wall_rps": 76, "host_stall_us": 12000},
+      {"gpu_compute_us": 993, "wall_rps": 100},
+      {"gpu_compute_us": 1000, "wall_rps": 124, "host_stall_us": 0}
+    ]}
+  ]
+}

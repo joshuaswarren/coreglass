@@ -808,6 +808,28 @@ class Timelines(unittest.TestCase):
         rec = parsed(text, "timeline.jsonl")
         self.assertEqual(row(rec["attribution"], "gpu.pass")["value"], 0.002)
 
+    def test_split_passes_without_a_pass_returns_the_rows(self):
+        # The gate's off side: every vulkan-trace, sushi and plain Chrome receipt
+        # has no gpu.pass, so the rows flow through exactly as collected.
+        spans = [("gpu", "gemm", 0.0, 100.0), ("gpu", "gemm", 200.0, 50.0),
+                 ("cpu", "read", 5.0, 40.0)]
+        self.assertEqual(xray._split_passes(list(spans)), spans)
+
+    def test_split_passes_dead_pass_never_splits(self):
+        # A zero-duration or non-finite pass holds no dispatch time to subtract.
+        for dead in (("gpu", "gpu.pass", 0.0, 0.0), ("gpu", "gpu.pass", float("nan"), 100.0)):
+            spans = [dead, ("gpu", "gemm", 10.0, 100.0)]
+            self.assertEqual(xray._split_passes(list(spans)), spans)
+
+    def test_split_passes_only_cuts_the_pass_track(self):
+        spans = [("gpu", "gpu.pass", 0.0, 2000.0), ("gpu", "gemm", 100.0, 300.0),
+                 ("cpu", "read", 0.0, 50.0)]
+        out = xray._split_passes(spans)
+        self.assertIn(("cpu", "read", 0.0, 50.0), out)
+        self.assertIn(("gpu", "gemm", 100.0, 300.0), out)
+        self.assertIn(("gpu", "gpu.pass outside dispatches", 400.0, 1600.0), out)
+        self.assertNotIn(("gpu", "gpu.pass", 0.0, 2000.0), out)
+
     def test_sushi_timeline_gpu_waits_are_shown_but_not_busy(self):
         text = "# sushi.timeline.v1\n" + ndjson(
             {"v": 1, "ts_ns": 0, "dur_ns": 4000, "lane": "gpu", "event": "gpu.dispatch", "meta": {"kernel": "gemm"}},
@@ -1038,6 +1060,22 @@ class Ane(unittest.TestCase):
         self.assertEqual(parsed("1000000\n1000001\n1000000\n1000001\n", "raw.txt")["flags"], [])
         self.assertIsNone(parsed("1000000\n", "raw.txt"))
 
+    def test_a_zero_first_half_is_flagged_not_passed_as_steady(self):
+        # A wedged sampler reporting 0 ns in the first half used to skip the
+        # drift check silently (`if first and ...`), reading as steady.
+        rec = parsed("0\n0\n5000000\n5000000\n", "raw.txt")
+        self.assertTrue(any("0 ms mean" in f and "drift is not measurable" in f for f in rec["flags"]))
+
+    def test_an_all_zero_series_is_flagged_too(self):
+        rec = parsed("0\n0\n0\n0\n", "raw.txt")
+        self.assertTrue(any("0 ms mean" in f for f in rec["flags"]))
+
+    def test_a_zero_second_half_still_reports_drift(self):
+        # second mean 0 against a nonzero first mean drifts -100%; the elif
+        # must keep that visible rather than swallow it.
+        rec = parsed("5000000\n5000000\n0\n0\n", "raw.txt")
+        self.assertTrue(any("drifts -100.0%" in f for f in rec["flags"]))
+
     def test_benchmark_splits_the_ane_from_the_host(self):
         rec = parsed(HWXC_BENCH)
         self.assertEqual((rec["tool"], rec["kind"]), ("mil-hwxc", "benchmark"))
@@ -1075,7 +1113,7 @@ class Compile(unittest.TestCase):
         self.assertEqual({c["label"]: c["value"] for c in rec["compile"]}, {
             "unique shaders": 2, "spill-free shaders": 1, "spill and fill ops, all shaders": 13,
             "largest register count": 67, "largest scratch": 8192,
-            "ALU instructions, all shaders": 3410})
+            "ALU instructions, all shaders": 3410, "worst occupancy": 25.0})
 
 
 # mil-hwx-compiler emits `mil-hwxc.h<T>-anec-package.v<N>` manifests for real

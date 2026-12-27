@@ -11,6 +11,7 @@ Pure stdlib; every number is read from the profile JSON, never invented.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -24,6 +25,29 @@ _THERMAL_ORDER = {"nominal": 0, "fair": 1, "moderate": 2, "serious": 3, "critica
 
 class ProfileError(ValueError):
     """Raised when a profile JSON is missing required sections or fields."""
+
+
+def _finite_tok_s(row, key):
+    """A tok/s measurement is a finite number or absent; anything else refuses.
+
+    json.loads accepts bare NaN/Infinity and json.dumps writes them, so a
+    corrupt run can ship "decode_tok_s": NaN — which then renders a "nanx"
+    speedup or wins the prefill "best" comparison on inf. A non-finite or
+    non-numeric measurement is a corrupt receipt, not a slower run.
+    """
+    v = row.get(key)
+    try:
+        bad = v is not None and (isinstance(v, bool)
+                                 or not isinstance(v, (int, float))
+                                 or not math.isfinite(v))
+    except OverflowError:
+        # a JSON whole number past the float range overflows isfinite itself
+        # (#328/#333): it is a corrupt measurement, not a slower run
+        bad = True
+    if bad:
+        raise ProfileError(
+            f"{key}={v!r} is not a finite number (case {row.get('case')!r})")
+    return v
 
 
 def _require(mapping, key, where):
@@ -96,12 +120,16 @@ def _tag_sort(row):
     return (0 if tag.startswith("RUN2") else 1, tag)
 
 
+def _decode_key(row):
+    return row.get("case"), row.get("kv_fmt"), row.get("mtp")
+
+
 def decode_table(data):
     """Best decode rows: tok/s, median cycle, MTP ms/cycle, acceptance, thermal."""
     rows = sorted(data["decode"], key=_tag_sort)
     seen, out = set(), []
     for r in rows:
-        key = (r.get("case"), r.get("kv_fmt"), r.get("mtp"))
+        key = _decode_key(r)
         if key in seen:
             continue
         seen.add(key)
@@ -109,7 +137,7 @@ def decode_table(data):
             "case": key[0],
             "kv_fmt": key[1],
             "mtp": key[2],
-            "decode_tok_s": r.get("decode_tok_s"),
+            "decode_tok_s": _finite_tok_s(r, "decode_tok_s"),
             "med_cyc_ms": r.get("med_cyc_ms"),
             "mtp_ms_per_cyc": r.get("mtp_ms_per_cyc"),
             "accept_pct": r.get("accept_pct"),
@@ -134,7 +162,7 @@ def prefill_scaling(data):
     best = {}
     for r in rows:
         bucket = _prompt_bucket(r.get("case"))
-        tok_s = r.get("prefill_tok_s")
+        tok_s = _finite_tok_s(r, "prefill_tok_s")
         if bucket[1] is None or tok_s is None:
             continue
         if bucket not in best or tok_s > best[bucket]["prefill_tok_s"]:
@@ -203,13 +231,19 @@ def compare(profile_a, profile_b):
             "a_thermal": ra and ra["thermal"],
             "b_thermal": rb and rb["thermal"],
         })
-    da = {r["case"]: r for r in ta}
-    db = {r["case"]: r for r in tb}
+    da = {_decode_key(r): r for r in ta}
+    db = {_decode_key(r): r for r in tb}
+    # Keep unmatched variants visible without reporting a cross-config speedup.
+    keys = sorted(dict.fromkeys((*da, *db)),
+                  key=lambda key: tuple("" if part is None else str(part) for part in key))
     decode_rows = []
-    for case in sorted(set(da) | set(db)):
-        ra, rb = da.get(case), db.get(case)
+    for key in keys:
+        case, kv_fmt, mtp = key
+        ra, rb = da.get(key), db.get(key)
         decode_rows.append({
             "case": case,
+            "kv_fmt": kv_fmt,
+            "mtp": mtp,
             "a_tok_s": ra and ra["decode_tok_s"],
             "b_tok_s": rb and rb["decode_tok_s"],
             "speedup": (rb["decode_tok_s"] / ra["decode_tok_s"]
@@ -275,11 +309,13 @@ def render_markdown(report):
         sp = f"{r['speedup']:.2f}x" if r["speedup"] else "?"
         lines.append(f"| {r['prompt_size']} | {_fmt(r['a_tok_s'])} | {_fmt(r['b_tok_s'])} | {sp} | "
                      f"{r['a_thermal'] or '?'} | {r['b_thermal'] or '?'} |")
-    lines += ["", "| Decode case | A tok/s | B tok/s | speedup | A MTP ms | B MTP ms |", "|---|---|---|---|---|---|"]
+    lines += ["", "| Decode case | A tok/s | B tok/s | speedup | A MTP ms | B MTP ms | KV format | MTP depth |",
+              "|---|---|---|---|---|---|---|---|"]
     for r in report["decode"]:
         sp = f"{r['speedup']:.2f}x" if r["speedup"] else "?"
+        depth = r["mtp"] if r["mtp"] is not None else "?"
         lines.append(f"| {r['case']} | {_fmt(r['a_tok_s'])} | {_fmt(r['b_tok_s'])} | {sp} | "
-                     f"{_fmt(r['a_mtp_ms'])} | {_fmt(r['b_mtp_ms'])} |")
+                     f"{_fmt(r['a_mtp_ms'])} | {_fmt(r['b_mtp_ms'])} | {r['kv_fmt'] or '?'} | {depth} |")
     return "\n".join(lines)
 
 

@@ -1,0 +1,118 @@
+"""Native Nsight Compute Source CSV: sample and bank-counter hotspots by SASS PC.
+
+Addresses belong to the exported launch/module. PTX/source lines are not
+machine PCs, and warp samples at a PC do not prove that instruction caused
+its wait. Keep all-cycle samples, not-issued samples and memory events apart.
+"""
+
+import csv
+import heapq
+import io
+import re
+from dataclasses import dataclass, field
+
+_PC = re.compile(r"0x[0-9a-f]+", re.I)
+_SASS = re.compile(r"(?:@!?U?P\d+\s+)?[A-Z][A-Z0-9.]*\b")
+_ARCH = re.compile(r"(?:sm_([0-9]+[a-z]?)|([0-9]+)\.([0-9]+))", re.I)
+_RAW_STALL = "smsp__pcsamp_warps_issue_stalled_"
+_STALL_ALIASES = {"long_sb": "long_scoreboard", "short_sb": "short_scoreboard"}
+_TOP = 5
+
+# These exact labels refer to different hardware domains/units. In particular,
+# a shared-memory wavefront count is not a register-file conflict count.
+_BANKS = {
+    "l1 wavefronts shared excessive": ("Shared-memory excessive wavefronts", "wavefronts"),
+    "register file bank conflicts": ("Register-file bank conflicts", "conflicts"),
+    "register_file_bank_conflicts": ("Register-file bank conflicts", "conflicts"),
+    **{f"smsp__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_{op}":
+       (f"Shared-memory bank conflicts ({op.upper()})", "conflicts") for op in ("ldsm", "stsm", "ldgsts")},
+}
+
+
+def _metric(name):
+    key = name.casefold()
+    if key in _BANKS:
+        return _BANKS[key]
+    for population, labels in (("all cycles", ("all cycles", "all samples")),
+                               ("not issued", ("not-issued cycles", "not issued cycles", "not issued"))):
+        if key in {f"warp stall sampling ({label})" for label in labels}:
+            return f"Warp samples ({population})", "samples"
+    if key.startswith(_RAW_STALL):
+        reason = key.removeprefix(_RAW_STALL)
+        not_issued = reason.endswith("_not_issued")
+        reason = reason.removesuffix("_not_issued")
+    elif key.startswith("stall_"):
+        reason = key.removeprefix("stall_")
+        not_issued = reason.endswith(" (not issued)")
+        reason = reason.removesuffix(" (not issued)")
+    else:
+        return None
+    population = "not issued" if not_issued else "all cycles"
+    return f"Warp samples ({population}): {_STALL_ALIASES.get(reason, reason)}", "samples"
+
+
+def _sample(value):
+    cleaned = value.strip().replace(",", "")
+    return int(cleaned) if cleaned.isascii() and cleaned.isdecimal() else None
+
+
+@dataclass
+class Scope:
+    name: str
+    arch: str | None
+    totals: dict = field(default_factory=dict)
+    hotspots: dict = field(default_factory=dict)
+    pcs: set = field(default_factory=set)
+    duplicate_pcs: int = 0
+
+    def add(self, pc, asm, observations):
+        if pc in self.pcs:
+            self.duplicate_pcs += 1
+            return
+        self.pcs.add(pc)
+        for metric, count in observations.items():
+            self.totals[metric] = self.totals.get(metric, 0) + count
+            if count > 0:
+                heap = self.hotspots.setdefault(metric, [])
+                point = (count, -pc, asm)
+                if len(heap) < _TOP:
+                    heapq.heappush(heap, point)
+                else:
+                    heapq.heappushpop(heap, point)
+
+
+def parse(text):
+    """Read one scope per source table, without joining repeated kernel names or addresses."""
+    scopes = []
+    name, arch, header, scope = "unnamed kernel", None, None, None
+    for row in csv.reader(io.StringIO(text.lstrip("\ufeff"))):
+        if not row:
+            continue
+        first = row[0].strip().casefold()
+        if first == "kernel name" and len(row) >= 2:
+            name, arch, header, scope = row[1].strip() or "unnamed kernel", None, None, None
+        elif first in ("cc", "compute capability", "architecture") and len(row) >= 2 and header is None:
+            if match := _ARCH.fullmatch(row[1].strip()):
+                arch = "sm_" + (match[1].lower() if match[1] else match[2] + match[3])
+        elif first == "address" and len(row) >= 2 and row[1].strip().casefold() == "source":
+            header = [(i, metric) for i, col in enumerate(row[2:], 2) if (metric := _metric(col.strip())) is not None]
+            scope = Scope(name, arch)
+            scopes.append(scope)
+        elif header and len(row) >= 2 and _PC.fullmatch(row[0].strip()) and _SASS.match(asm := row[1].strip()):
+            observed = {}
+            for i, metric in header:
+                if i < len(row) and (count := _sample(row[i])) is not None:
+                    observed.setdefault(metric, count)  # raw and display aliases are the same observation
+            if observed:
+                scope.add(int(row[0], 16), asm, observed)
+    return [scope for scope in scopes if scope.totals]
+
+
+def rows(scopes):
+    for i, scope in enumerate(scopes, 1):
+        target = f" {scope.arch}" if scope.arch else ""
+        prefix = f"{scope.name}{target} [source {i}]"
+        for (label, unit), total in scope.totals.items():
+            yield f"{prefix} · {label}", total, unit, "Sum over exported SASS PCs (not a device-wide total)"
+            for value, neg_pc, asm in sorted(scope.hotspots.get((label, unit), ()), reverse=True):
+                yield f"{prefix} · {label} @ {-neg_pc:#x}", value, unit, asm

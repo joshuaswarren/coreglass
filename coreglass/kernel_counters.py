@@ -12,6 +12,7 @@ measures while it runs. A counter a receipt does not carry stays absent, never z
 """
 
 import math
+from collections import deque
 
 # counter -> (label, unit, the direction that is worse: 1 up, -1 down, 0 neither).
 # Size and memory-layout counters are reported but not judged: unrolling a loop adds
@@ -31,12 +32,20 @@ COUNTERS = {
     "cycles": ("Estimated cycles", "cycles", 1),
     "latency": ("Estimated latency", "cycles", 1),
     "inverse_throughput": ("Estimated inverse throughput", "cycles", 1),
+    "wait_carriers": ("Wait carriers", "ops", 1),
+    "cf_drains": ("Control-flow drains", "ops", 1),
+    "loop_cf_drains": ("Loop control-flow drains", "ops", 1),
+    "staging_copies": ("Staging copies", "ops", 1),
+    "loop_immediates": ("Loop immediates", "ops", 1),
+    "loop_uniform_copies": ("Loop uniform copies", "ops", 1),
     "scalar_registers": ("Scalar registers", "registers", 0),
     "instructions": ("Instructions", "instrs", 0),
     "code_bytes": ("Code size", "B", 0),
     "shared_bytes": ("Shared or threadgroup memory", "B", 0),
     "barriers": ("Barriers", "barriers", 0),
 }
+_COUNTER_ORDER = {key: index for index, key in enumerate(COUNTERS)}
+_KNOWN_COUNTERS = COUNTERS.keys()
 
 
 def _number(value):
@@ -79,6 +88,12 @@ def shader(row, src):
                         spill_ops=total(f.get("spills"), f.get("fills")))
     if isa == "agx":
         counters["max_threads"] = f.get("threads")
+        for src_key, dst_key in (("carriers", "wait_carriers"), ("cf_drains", "cf_drains"),
+                                 ("loop_cf_drains", "loop_cf_drains"), ("staging_copies", "staging_copies"),
+                                 ("loop_immediates", "loop_immediates"),
+                                 ("loop_uniform_copies", "loop_uniform_copies")):
+            if f.get(src_key) is not None:
+                counters[dst_key] = f[src_key]
     elif isa == "intel":  # the thread count follows from the register mode
         counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
     elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
@@ -104,12 +119,22 @@ def _pair(before, after, name):
     for key, (b, a) in groups.items():
         how = "name" if len(b) == len(a) == 1 else "order"
         if key is not None and how == "order":
-            for k in list(b):
-                same = next((x for x in a if x["counters"] == k["counters"]), None)
-                if same is not None:
-                    pairs.append((k, same, how))
-                    b.remove(k)
-                    a.remove(same)
+            # Equal-counters matches first: bucket the after side so each
+            # before kernel does one dict lookup, not a scan — name-colliding
+            # template instantiations make the linear version quadratic.
+            buckets = {}
+            for i, x in enumerate(a):
+                buckets.setdefault(tuple(sorted(x["counters"].items())), deque()).append(i)
+            used_b, used_a = set(), set()
+            for j, k in enumerate(b):
+                bucket = buckets.get(tuple(sorted(k["counters"].items())))
+                if bucket:
+                    i = bucket.popleft()
+                    pairs.append((k, a[i], how))
+                    used_b.add(j)
+                    used_a.add(i)
+            b = [k for j, k in enumerate(b) if j not in used_b]
+            a = [x for i, x in enumerate(a) if i not in used_a]
         if key is not None and len(b) == len(a):
             pairs += [(x, y, how) for x, y in zip(b, a)]
         else:
@@ -142,8 +167,17 @@ def worse_by(row):
 
 def _shared_counters(b, a):
     """The known counters with finite measurements on both sides of a kernel match."""
-    for key in COUNTERS:
-        old, new = _number(b["counters"].get(key)), _number(a["counters"].get(key))
+    before, after = b["counters"], a["counters"]
+    # Most producers emit only a few counters. Intersect before converting any
+    # values, then retain vocabulary order for ties in compare()'s stable sort.
+    if min(len(before), len(after)) <= len(COUNTERS) // 2:
+        shared = before.keys() & after.keys() & _KNOWN_COUNTERS
+        keys = sorted(shared, key=_COUNTER_ORDER.__getitem__)
+    else:
+        # Dense reports already benefit from walking the short, ordered vocabulary.
+        keys = COUNTERS
+    for key in keys:
+        old, new = _number(before.get(key)), _number(after.get(key))
         if old is not None and new is not None:
             yield key, old, new
 

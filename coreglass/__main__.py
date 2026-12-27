@@ -11,7 +11,8 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, requant_audit, stage_repeat
+from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover
 
 
 def build(args):
@@ -86,6 +87,20 @@ def _repeat_cmd(args, parser, tool):
     raise SystemExit(0 if report.get("ok", True) else 1)
 
 
+def _abab_stop_cmd(args, parser):
+    """Print the abab-stop verdict; exit 1 when the benchmark has not decided."""
+    try:
+        report = repeatability.abab_stop(json.loads(Path(args.path).read_text(encoding="utf-8")),
+                                         max_pairs=args.max_pairs)
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(f"abab-stop: {exc}")
+    out = json.dumps(report, indent=1, allow_nan=False)
+    if args.emit:
+        Path(args.emit).write_text(out + "\n", encoding="utf-8")
+    print(out if args.json else repeatability.text(report))
+    raise SystemExit(0 if report.get("ok", True) else 1)
+
+
 def _nothing_read(command, skipped):
     """End with 2 after the report: nothing that was given could be judged, and 0 would tell a gate that all is well."""
     more = f" (and {len(skipped) - 1} more)" if len(skipped) > 1 else ""
@@ -93,7 +108,35 @@ def _nothing_read(command, skipped):
     raise SystemExit(2)
 
 
+def _vulkan_decode_cmd(args, parser):
+    from . import vulkan_decode
+
+    allowed = {"command", "fn", "paths", "vulkan_decode", "json", "out"}
+    if args.paths or any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
+        parser.error("--vulkan-decode cannot be combined with receipt paths or other X-ray options")
+    try:
+        path = args.vulkan_decode
+        report = vulkan_decode.compare(path)
+        encoded = json.dumps(report, indent=1, allow_nan=False)
+        out = encoded if args.json else vulkan_decode.describe(report)
+        if args.out:
+            output = Path(args.out)
+            with output.open("x", encoding="utf-8") as f:
+                f.write(out + "\n")
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(f"vulkan-decode: {exc}")
+    print(out)
+
+
 def _xray_cmd(args, parser):
+    if args.vulkan_decode:
+        return _vulkan_decode_cmd(args, parser)
+    if args.mlx_memory and not args.mlx_markers:
+        parser.error("--mlx-memory requires --mlx-markers")
+    if args.mlx_markers and (len(args.paths) != 1 or args.diff):
+        parser.error("--mlx-markers requires one raw omarchy-mlx GPU profile")
+    if args.mlx_markers and args.facts:
+        parser.error("--facts cannot be combined with --mlx-markers")
     if args.attest or args.attest_verify:
         if args.paths or args.diff or args.bundle or args.summary or args.compare or args.ci_gate is not None:
             parser.error("--attest cannot be combined with receipt paths, --diff, --bundle, "
@@ -278,9 +321,9 @@ def _xray_cmd(args, parser):
         print(out)
         raise SystemExit(0 if report["ok"] else 1)
     if args.validate is not None:
-        if args.diff or args.paths:
+        if args.diff or args.paths or args.facts or args.bounds_gate is not None:
             parser.error("--validate takes one saved report or receipt JSON, not receipt "
-                         "paths or --diff")
+                         "paths, --facts, --bounds-gate or --diff")
         for flag in ("bundle", "summary"):
             if getattr(args, flag, None):
                 parser.error(f"--validate cannot be combined with --{flag}")
@@ -307,10 +350,11 @@ def _xray_cmd(args, parser):
             Path(args.out).write_text(out)
         print(out)
         raise SystemExit(0 if not xray_schema.has_errors(findings) else 1)
-    if args.diff and args.paths:
-        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths")
-    if not args.diff and not args.paths:
-        parser.error("receipt paths or --diff BEFORE AFTER required "
+    if args.diff and (args.paths or args.facts):
+        parser.error("--diff BEFORE AFTER cannot be combined with receipt paths or --facts")
+    ingest_paths = [*args.paths, *(str(p) for p in (args.facts or []))]
+    if not args.diff and not ingest_paths:
+        parser.error("receipt paths, --facts, or --diff BEFORE AFTER required "
                      "(`coreglass doctor` lists what this machine can capture)")
     if args.compare and not args.diff:
         parser.error("--compare only applies to --diff")
@@ -318,6 +362,8 @@ def _xray_cmd(args, parser):
         parser.error("--ci-gate only applies to --diff")
     if args.counter_gate is not None and not args.diff:
         parser.error("--counter-gate only applies to --diff")
+    if args.bounds_gate is not None and args.diff:
+        parser.error("--bounds-gate applies to a report, not --diff")
     if args.ci_gate is not None and \
             not (math.isfinite(args.ci_gate) and args.ci_gate >= 0):
         parser.error("--ci-gate must be a finite non-negative percent")
@@ -366,8 +412,12 @@ def _xray_cmd(args, parser):
             raise SystemExit(3)
     else:
         try:
-            report = xray.ingest(args.paths, device=args.device[0] if args.device else None,
-                                 refs=args.tco_ref, tco_kw=tco_kw)
+            options = dict(device=args.device[0] if args.device else None, refs=args.tco_ref,
+                           tco_kw=tco_kw, bounds_gap=args.bounds_gate)
+            if args.mlx_markers:
+                report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
+            else:
+                report = xray.ingest(ingest_paths, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -393,8 +443,13 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
-    if report is not None and len(report["skipped"]) == len(args.paths):
+    if report is not None and len(report["skipped"]) == len(ingest_paths):
         _nothing_read("xray", [f"{s['src']}: {s['error']}" for s in report["skipped"]])
+    if report is not None and args.bounds_gate is not None:
+        gate = report.get("bounds_gate") or physical_bounds.gate_report(report, gap_threshold=args.bounds_gate)
+        if why := physical_bounds.bounds_gate_failure(gate):
+            sys.stderr.write(why + "\n")
+            raise SystemExit(3)
 
 
 def _preflight_cmd(args):
@@ -667,6 +722,127 @@ def _jitter_report(args, parser):
                               regex=args.output_regex, timeout=args.timeout)
 
 
+def _kernel_roofline_parser(sub):
+    kr = sub.add_parser("kernel-roofline", help="profile GPU dispatches against calibrated compute and DRAM roofs, "
+                                               "with occupancy, register residency and stalls")
+    kr.add_argument("path", type=Path, metavar="CAPTURE.json", help="a coreglass/kernel-roofline/v1 capture")
+    kr.add_argument("--json", action="store_true", help="print the JSON report")
+    kr.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    kr.set_defaults(fn=lambda a: _emit_report(a, kr, lambda: kernel_roofline.inspect(a.path), kernel_roofline.describe))
+
+
+def _physical_bounds_report(path):
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(doc, dict) and doc.get("schema") == rank_timeline.SCHEMA:
+        doc = {**doc, "schema": physical_bounds.SCHEMA, "collectives": rank_timeline.collective_bound_inputs(doc)}
+    return physical_bounds.analyze(doc)
+
+
+def _vk_bottleneck_parser(sub):
+    vb = sub.add_parser("vk-bottleneck", help="Honeykrisp / Vulkan shader & pipeline-stat + Trace-vs-Physical-Bound "
+                                              "automatic bottleneck report (M5 Max / Apple Silicon & cross-vendor "
+                                              "Vulkan tuning); exit 1 on findings")
+    vb.add_argument("paths", nargs="+", type=Path, metavar="RECEIPT",
+                    help="Vulkan/Honeykrisp trace or compiler-stat file(s): MLX_OMARCHY_GPU_PROFILE NDJSON, "
+                         "GGML_VK_PERF_LOGGER, GGML_VK_PIPELINE_STATS, Fossilize CSV, AGX_MESA_DEBUG=shaderdb, "
+                         "RADV_DEBUG=shaderstats, INTEL_DEBUG=cs, HK_FRAME_ANATOMY, or vulkan-trace/1")
+    vb.add_argument("--gpu", "--profile", metavar="PROFILE",
+                    help="calibrated GPU key (e.g. m5-max, m1-ultra, rx9070, b60) or Proofline .json file; "
+                         "auto-detected from receipt device metadata when omitted")
+    vb.add_argument("--gpu-cores", type=_positive_int, metavar="N",
+                    help="override GPU core / compute-unit count for grid-starvation analysis")
+    vb.add_argument("--model", type=Path, metavar="MODEL",
+                    help="optional GGUF file, safetensors dir, or GLM-5 config.json for zero-GPU model roofline ceilings")
+    vb.add_argument("--context", type=_positive_int, default=roofline.DEFAULT_CONTEXT, metavar="TOKENS",
+                    help=f"with --model: context length for KV/prefill roofline ceilings (default {roofline.DEFAULT_CONTEXT})")
+    vb.add_argument("--top", type=_positive_int, default=10, metavar="N",
+                    help="maximum rows per ranked bottleneck/kernel/shader table (default %(default)s)")
+    vb.add_argument("--json", action="store_true", help="print the JSON report (coreglass/vk-bottleneck/v1)")
+    vb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    vb.set_defaults(fn=lambda a: _emit_report(
+        a, vb,
+        lambda: honeykrisp_bottleneck.inspect(a.paths, gpu=a.gpu, gpu_cores=a.gpu_cores,
+                                              model=a.model, context=a.context, top=a.top),
+        honeykrisp_bottleneck.describe))
+
+
+def _physical_bounds_parser(sub):
+    pb = sub.add_parser("physical-bounds", help="check collective trace attribution, device roofline, TP swizzle padding, "
+                                              "and GPU vs wall-clock repeat jitter; exit 1 on findings")
+    pb.add_argument("path", type=Path, metavar="PROFILE.json",
+                    help="a coreglass/physical-bounds/v1 profile or coreglass/rank-trace/v1 per-rank trace")
+    pb.add_argument("--json", action="store_true", help="print the JSON report")
+    pb.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    pb.set_defaults(fn=lambda a: _emit_report(a, pb, lambda: _physical_bounds_report(a.path), physical_bounds.describe))
+
+
+def _mem_cliff_parser(sub):
+    mc = sub.add_parser("mem-cliff", help="per-kernel DRAM saturation vs the peak roof, estimated L2/SLC hit rates, "
+                                          "and the working-set cliff; exit 1 on findings")
+    mc.add_argument("path", type=Path, metavar="PROFILE.json", help="a coreglass/mem-trace/v1 profile")
+    mc.add_argument("--json", action="store_true", help="print the JSON report")
+    mc.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    mc.set_defaults(fn=lambda a: _emit_report(a, mc, lambda: mem_cliff.inspect(a.path), mem_cliff.describe))
+
+
+def _rank_timeline_cmd(args, parser):
+    """`rank-timeline`: the JSON report contract of _emit_report, plus a --svg timeline export."""
+    for field, opt in (("--emit", args.emit), ("--svg", args.svg)):
+        if opt and (opt.is_dir() or not opt.parent.is_dir()):
+            parser.error(f"{field}: {opt} is not a file path that can be written")
+    try:
+        report = rank_timeline.inspect(args.path)
+        out = json.dumps(report, indent=1, allow_nan=False)
+        image = rank_timeline.render_svg(report)
+    except (OSError, ValueError, OverflowError, RecursionError, airgap.AirGapBlocked) as exc:
+        parser.error(str(exc))
+    if args.emit:
+        args.emit.write_text(out + "\n", encoding="utf-8")
+    if args.svg:
+        args.svg.write_text(image + "\n", encoding="utf-8")
+    print(out if args.json else rank_timeline.describe(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+def _rank_timeline_parser(sub):
+    rt = sub.add_parser("rank-timeline", help="per-rank compute/collective/host-stall timeline of a multi-GPU trace: "
+                                              "rank-stagger vs byte-floor decomposition, JSON and SVG export; "
+                                              "exit 1 on findings")
+    rt.add_argument("path", type=Path, metavar="TRACE.json", help="a coreglass/rank-trace/v1 per-rank trace")
+    rt.add_argument("--json", action="store_true", help="print the JSON report")
+    rt.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report for coreglass xray")
+    rt.add_argument("--svg", type=Path, metavar="TIMELINE.svg", help="write the per-rank timeline as SVG")
+    rt.set_defaults(fn=lambda a: _rank_timeline_cmd(a, rt))
+
+
+def _looped_moe_parser(sub):
+    """`looped-moe` (Workbook #374 direction)."""
+    lm = sub.add_parser("looped-moe", help="looped-MoE candidate vs baseline: the graph-baseline guard, prefill "
+                                           "amortization, and loop-count NLL monotonicity; exit 1 on findings")
+    lm.add_argument("path", type=Path, metavar="RUNS.json",
+                    help='{"baseline": RUN, "candidate": RUN, "prompt_tokens": N} with RUN = {"name", "execution", '
+                         '"prefill_s", "decode_s_per_token", "loop_count", "nll_by_loop" (candidate)}')
+    lm.add_argument("--json", action="store_true", help="print the JSON receipt")
+    lm.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    lm.set_defaults(fn=lambda a: _emit_report(a, lm, lambda: looped_moe.inspect(a.path), looped_moe.describe))
+
+
+def _optimizer_facts_parser(sub):
+    facts = sub.add_parser("optimizer-facts", help="explain optimizer refusals by kernel, pass and site, and compare "
+                                                  "compiler captures (Workbook #389)")
+    facts.add_argument("--facts", required=True, type=Path, metavar="FACTS.json",
+                       help="read a Coreglass optimizer-facts/v1 or native FTLC facts.json capture")
+    facts.add_argument("--baseline", type=Path, metavar="BEFORE.json",
+                       help="compare against a capture from the same producer")
+    facts.add_argument("--include-runtime", action="store_true",
+                       help="for native FTLC facts.json captures: include runtime standard-library functions")
+    facts.add_argument("--json", action="store_true", help="print the JSON receipt")
+    facts.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    facts.set_defaults(fn=lambda a: _emit_report(
+        a, facts, lambda: optimizer_facts.inspect(a.facts, a.baseline, include_runtime=a.include_runtime),
+        optimizer_facts.describe))
+
+
 def _budget_parser(sub):
     """`budget-cdf` (Workbook #331)."""
     bc = sub.add_parser("budget-cdf", help="attempts solved within a token budget, for two models, with a guard for task "
@@ -678,6 +854,27 @@ def _budget_parser(sub):
     bc.add_argument("--json", action="store_true", help="print the JSON receipt")
     bc.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     bc.set_defaults(fn=lambda a: _emit_report(a, bc, lambda: budget_cdf.inspect(a.path, a.budget), budget_cdf.describe))
+
+
+def _tensor_xray_parser(sub):
+    from . import tensor_xray
+
+    tx = sub.add_parser("tensor-xray", help="inspect Hugging Face weight headers and compare small tensor prefixes")
+    tx.add_argument("repo", metavar="OWNER/REPO", help="Hugging Face model repository")
+    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors or .gguf file (one shard)")
+    tx.add_argument("--revision", default="main", help="source revision (default: %(default)s); pin a commit for repeatability")
+    tx.add_argument("--against", metavar="REV", help="compare with this revision")
+    tx.add_argument("--against-repo", metavar="OWNER/REPO", help="with --against, use a different repo")
+    tx.add_argument("--against-file", metavar="FILE", help="with --against, use a different file")
+    tx.add_argument("--tensor", metavar="NAME", help="sample this tensor's prefix; omit for header-only inspection")
+    tx.add_argument("--against-tensor", metavar="NAME", help="with --against, align the sample to this same-shape tensor")
+    tx.add_argument("--sample-values", type=_positive_int, default=tensor_xray.DEFAULT_SAMPLE, metavar="N",
+                    help="maximum values in the prefix, rounded down to whole quantization blocks (default: %(default)s)")
+    tx.add_argument("--json", action="store_true", help="print the JSON report")
+    tx.add_argument("--emit", type=Path, metavar="REPORT.json", help="also write the JSON report")
+    tx.set_defaults(fn=lambda a: _emit_report(a, tx, lambda: tensor_xray.inspect(
+        a.repo, a.file, revision=a.revision, against=a.against, against_repo=a.against_repo, against_file=a.against_file,
+        tensor=a.tensor, against_tensor=a.against_tensor, sample_values=a.sample_values), tensor_xray.describe))
 
 
 def _compression_parsers(sub):
@@ -747,6 +944,23 @@ def _memory_parser(sub):
     mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     mp.set_defaults(fn=lambda a: _emit_report(
         a, mp, lambda: memory_pareto.inspect(a.path, a.candidate, a.max_leaks), memory_pareto.describe))
+
+
+def _agent_parsers(sub):
+    """`mas-fault` (Workbook #378)."""
+    mf = sub.add_parser("mas-fault", help="did a multi-agent run fail inside one agent, in the protocol, or at their "
+                                          "fit? Scores the five evidence channels of a trace against the task's own "
+                                          "contract (final answer, step outputs, handoff context, tool calls, judge "
+                                          "flags), suppresses signals an earlier fault already explains, and "
+                                          "attributes A/P/X/U (Workbook #378); exit 1 on findings")
+    mf.add_argument("path", type=Path, metavar="TRACE.json",
+                    help='{"task": {"agents", "handoffs"?, "tools"?, "final"?}, "trace": {"steps", "final"?}}')
+    mf.add_argument("--miss", type=_positive_float, metavar="F",
+                    help=f"share of a handoff's required context keys that may be missing before the edge is a "
+                         f"protocol fault (default {mas_fault.MISS})")
+    mf.add_argument("--json", action="store_true", help="print the JSON receipt")
+    mf.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    mf.set_defaults(fn=lambda a: _emit_report(a, mf, lambda: mas_fault.inspect(a.path, a.miss), mas_fault.describe))
 
 
 def _causal_parser(sub):
@@ -944,8 +1158,10 @@ def _guard_findings(args, parser):
                     static_hits.append(hit)
                     findings.append(hit)
             else:
-                code_objects += guards.recompile_records(text)
-                ok, reasons = guards.recompile_storm(text, limit=args.limit)
+                records = guards.recompile_records(text)
+                code_objects += records
+                ok, reasons = guards.recompile_storm(
+                    text, limit=args.limit, records=records)
                 findings += reasons
         if args.emit:
             receipt = {"schema": "coreglass/torch-compile-report/v1",
@@ -1317,6 +1533,13 @@ def _non_negative_float(text):
     return value
 
 
+def _bounds_gap_float(text):
+    value = _parsed(float, text)
+    if not math.isfinite(value) or value <= 1.0:
+        raise argparse.ArgumentTypeError("must be a finite multiplier > 1")
+    return value
+
+
 def duration(text):
     """Seconds from '600', '45m', or '3h'."""
     scale = {"s": 1, "m": 60, "h": 3600}.get(text[-1:].lower())
@@ -1467,6 +1690,10 @@ def build_parser():
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
     x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("--mlx-markers", metavar="JSONL",
+                   help="join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers")
+    x.add_argument("--mlx-memory", metavar="JSON",
+                   help="add sampled system headroom from omarchy-mlx qualify_backend_context.py")
     x.add_argument("--json", action="store_true", help="print the report dict instead of markdown "
                                                        "(implied by --summary)")
     x.add_argument("--summary", action="store_true",
@@ -1504,6 +1731,13 @@ def build_parser():
                         "before value (PCT points for a counter that is a percentage), or when no kernel could "
                         "be compared. Judges registers, spills, scratch, occupancy and estimated cycles from "
                         "Vulkan, Metal and CUDA compiler statistics, and the measured Metal counters")
+    x.add_argument("--bounds-gate", type=_bounds_gap_float, metavar="MULT", default=None,
+                   help="Trace-vs-Physical-Bound anomaly gate (Workbook #388): exit 3 when any trace beats its "
+                        "physical floor, exceeds a hardware roof, trips stagger/padding/wall-jitter guards, or "
+                        "exceeds MULT times its physical floor, or when no physical-bound check was evaluated")
+    x.add_argument("--facts", type=Path, action="append", metavar="FACTS.json",
+                   help="attach a native FTLC facts.json or coreglass/optimizer-facts/v1 refusal capture to the report "
+                        "(Workbook #389)")
     x.add_argument("-o", "--out", help="write the report to a file instead of stdout "
                                        "(markdown, or JSON with --summary/--diff)")
     x.add_argument("--device", metavar="NAME", action="append",
@@ -1564,6 +1798,9 @@ def build_parser():
     x.add_argument("--attest-verify", metavar="ATTEST.json",
                    help="check a kernel-attest/v1 document; exit 1 if the signature "
                         "or canonical digest does not match")
+    x.add_argument("--vulkan-decode", type=Path, metavar="MANIFEST.json",
+                   help="compare decode windows from Vulkan JSONL traces and measured totals (no build); "
+                        "--out must be a new file")
     x.add_argument("--vulkan-stats", metavar="FILE", nargs="+",
                    help="parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation "
                         "logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B "
@@ -1717,6 +1954,18 @@ def build_parser():
                     help="limit per run (default 600)")
     ba.add_argument("--samples", metavar="SAMPLES.json",
                     help="summarize recorded ABAB pairs instead of running commands")
+    asp = sub.add_parser("abab-stop", help="did this ABAB series already decide at the fewest pairs? "
+                                           "Per-load verdicts (as abab) and the prospective pair count for "
+                                           "0.8 power; stop only when every load is b-better inside its "
+                                           "budget; exit 1 when the benchmark must keep running or cannot "
+                                           "decide (RSI-1: most of a benchmark's cost is runs no gate needs)")
+    asp.add_argument("path", type=Path, metavar="SAMPLES.json",
+                     help='recorded pairs, {"better": "higher"|"lower", "loads": [{"load": NAME, "pairs": [[a, b], ...]}]}')
+    asp.add_argument("--max-pairs", type=_positive_int, default=16, metavar="N",
+                     help="largest pair count the power check may call for (default 16, minimum 5)")
+    asp.add_argument("--emit", metavar="RECEIPT.json", help="also write the JSON receipt")
+    asp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    asp.set_defaults(fn=lambda a: _abab_stop_cmd(a, asp))
     ba.add_argument("--selftest", action="store_true",
                     help="planted-error selftest (Workbook #355): write regressions into an honest seeded run and "
                          "check that abab and race-audit still catch each one; exit 1 on a miss")
@@ -1743,6 +1992,7 @@ def build_parser():
                                              "Muse-Glimmer RMSNorm bf16(w+1) canary, NVFP4 token_embd scale guard")
     ig.add_argument("path", nargs="?", type=Path,
                     help="optional GGUF file for header checks (canary always runs)")
+    _tensor_xray_parser(sub)
     kvp = sub.add_parser("kv-cert-probe", help="per-layer KV certificate fallback-rate and warm-vs-priming "
                                                "break-even probe (Workbook #191): flags high-fallback early "
                                                "layers to auto-exclude; 10b-K/6b-V asymmetric tile bytes; "
@@ -1808,9 +2058,17 @@ def build_parser():
     shp.add_argument("texts", type=Path, help="UTF-8 file with one text per line")
 
     _race_parsers(sub)
+    _kernel_roofline_parser(sub)
+    _vk_bottleneck_parser(sub)
+    _physical_bounds_parser(sub)
+    _mem_cliff_parser(sub)
+    _rank_timeline_parser(sub)
+    _looped_moe_parser(sub)
+    _optimizer_facts_parser(sub)
     _budget_parser(sub)
     _compression_parsers(sub)
     _memory_parser(sub)
+    _agent_parsers(sub)
     _causal_parser(sub)
     for parser in (roof, ptx, loc, gt, iq, ig, kvp, akv, ksq, pcp, dsd, mnx, th, shp):
         parser.add_argument("--json", action="store_true", help="print the receipt as JSON")
@@ -2302,17 +2560,32 @@ def build_parser():
                                              "ptxas -v), no GPU needed (Workbook #356); exit 1 on findings")
     rp.add_argument("path", type=Path, metavar="LOG",
                     help="stderr of the compile or the cuobjdump/ptxas resource dump")
+    shp = sub.add_parser("shader-profile", help=shader_profile.CLI_HELP)
+    shp.add_argument("path", type=Path, metavar="CAPTURE.json", help=shader_profile.MANIFEST_HELP)
+    shp.add_argument("--live", action="store_true", help=shader_profile.LIVE_HELP)
+    shp.set_defaults(fn=lambda a: _emit_report(a, shp, lambda: shader_profile.inspect(a.path, live=a.live),
+                                              shader_profile.describe))
     st = sub.add_parser("spec-tau", help="speculative-decode report stratified by realized acceptance tau: "
                                          "which acceptance bands pay, and whether the pooled mean hides a "
                                          "losing band (Workbook #355); exit 1 on findings")
     st.add_argument("path", type=Path, metavar="RECEIPT.json",
                     help="a coreglass/spec-tau/v1 receipt: rounds with offered/accepted/draft_ms/verify_ms, plus "
                          "plain_tokens/plain_ms of the no-draft baseline")
-    for p_ in (rp, st):
+    for p_ in (rp, st, shp):
         p_.add_argument("--json", action="store_true", help="print the JSON receipt")
         p_.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     rp.set_defaults(fn=lambda a: _emit_report(a, rp, lambda: reg_pressure.inspect(a.path), reg_pressure.describe))
     st.set_defaults(fn=lambda a: _emit_report(a, st, lambda: spec_tau.inspect(a.path), spec_tau.describe))
+    xov = sub.add_parser("split-crossover", help="which engine each phase of a split run favors, joined from two "
+                                                 "roofline receipts: does the narrow-vs-wide crossover reach at this "
+                                                 "shape (Workbook #5 / combination 11); exit 1 on findings")
+    xov.add_argument("path", type=Path, metavar="RECEIPT.json",
+                     help="a coreglass/split-crossover/v1 receipt: {ane: roofline receipt, gpu: roofline receipt, "
+                          "measured: {prefill_ms: {engine: ms}, decode_ms: {engine: ms}, _split_ms: ms}}")
+    xov.add_argument("--json", action="store_true", help="print the JSON receipt")
+    xov.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+    xov.set_defaults(fn=lambda a: _emit_report(a, xov, lambda: split_crossover.inspect(a.path),
+                                               split_crossover.describe))
     cmt = sub.add_parser("comm-trace", help="latency of exchanges between Macs, for payloads up to 64 KiB and above, "
                                             "per link and rank (Workbook #321)")
     cmt.add_argument("traces", nargs="+", metavar="LINK=FILE",
