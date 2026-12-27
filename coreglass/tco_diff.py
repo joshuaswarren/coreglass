@@ -248,7 +248,7 @@ def diff(baseline, candidate):
         "compared": compared,
         "notes": notes,
         "rows": rows,
-        "worst_regression_pct": round(worst, 4) if worst is not None else None,
+        "worst_regression_pct": worst,  # The CI gate compares this value to an unrounded threshold.
         "ok": worst is None and compared > 0,
     }
 

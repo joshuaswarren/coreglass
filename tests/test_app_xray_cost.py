@@ -257,9 +257,12 @@ class Cost(Forms):
         done = self.run_form("tco-diff", {**values, "--fail-on-regression": "5"}, receipts)
         self.assertEqual(done["code"], 3, done)
         (row,) = done["json"]["rows"]
-        self.assertEqual((row["status"], done["json"]["worst_regression_pct"], done["json"]["ok"]), ("regressed", -20.0, False))
+        self.assertEqual((row["status"], done["json"]["ok"]), ("regressed", False))
+        worst = done["json"]["worst_regression_pct"]
+        self.assertEqual(worst, row["deltas"]["tokens_per_dollar_pct"])
+        self.assertAlmostEqual(worst, -20.0, delta=1e-5)
         text = words(page_of(done["json"]))
-        for shown in ("regressed", "apple_m2_max", "-20"):
+        for shown in ("regressed", "apple_m2_max", f"worst_regression_pct {worst}"):
             self.assertIn(shown, text)
         self.assertEqual(self.run_form("tco-diff", {**values, "--fail-on-regression": "25"}, receipts)["code"], 0)
 

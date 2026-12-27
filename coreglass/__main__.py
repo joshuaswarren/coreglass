@@ -129,6 +129,10 @@ def _vulkan_decode_cmd(args, parser):
 
 
 def _xray_cmd(args, parser):
+    metrics = {"drafter_tok_s": args.drafter_tok_s, "ane_resident_bytes": args.ane_resident_bytes}
+    metrics = {key: value for key, value in metrics.items() if value is not None}
+    if metrics and (len(args.paths) != 1 or args.diff or args.validate or args.mlx_markers or args.vulkan_decode):
+        parser.error("--drafter-tok-s and --ane-resident-bytes require one .litertlm file")
     if args.vulkan_decode:
         return _vulkan_decode_cmd(args, parser)
     if args.mlx_memory and not args.mlx_markers:
@@ -328,7 +332,8 @@ def _xray_cmd(args, parser):
             if getattr(args, flag, None):
                 parser.error(f"--validate cannot be combined with --{flag}")
         try:
-            doc = json.loads(Path(args.validate).read_text())
+            path = Path(args.validate)
+            doc = None if xray.litertlm.is_bundle(path) else json.loads(path.read_text())
         except (OSError, ValueError) as exc:
             parser.error(f"--validate: {exc}")
         from coreglass import xray_schema
@@ -417,7 +422,7 @@ def _xray_cmd(args, parser):
             if args.mlx_markers:
                 report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
             else:
-                report = xray.ingest(ingest_paths, **options)
+                report = xray.ingest(ingest_paths, litertlm_metrics=metrics, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if args.bundle:
@@ -861,7 +866,7 @@ def _tensor_xray_parser(sub):
 
     tx = sub.add_parser("tensor-xray", help="inspect Hugging Face weight headers and compare small tensor prefixes")
     tx.add_argument("repo", metavar="OWNER/REPO", help="Hugging Face model repository")
-    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors or .gguf file (one shard)")
+    tx.add_argument("file", metavar="FILE", help="repo-relative .safetensors, .safetensors.index.json or .gguf file")
     tx.add_argument("--revision", default="main", help="source revision (default: %(default)s); pin a commit for repeatability")
     tx.add_argument("--against", metavar="REV", help="compare with this revision")
     tx.add_argument("--against-repo", metavar="OWNER/REPO", help="with --against, use a different repo")
@@ -1496,7 +1501,9 @@ def _tco_diff_cmd(args, parser):
         if not report["compared"]:
             sys.stderr.write("tco-diff: no device was measured on both sides, so the gate checked nothing\n")
             raise SystemExit(3)
-        if worst is not None and -worst > args.fail_on_regression:
+        limit = args.fail_on_regression
+        # A percentage equal to the limit can land slightly above it in floating point.
+        if worst is not None and -worst - limit > limit * 1e-12:
             raise SystemExit(3)
 
 
@@ -1720,7 +1727,11 @@ def build_parser():
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s); unrecognized ones are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported")
+    x.add_argument("--drafter-tok-s", type=float, nargs=2, metavar=("OFF", "ON"),
+                   help="one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF")
+    x.add_argument("--ane-resident-bytes", type=int, metavar="N",
+                   help="one .litertlm: measured ANE residency in bytes, separate from the Core AI payload estimate")
     x.add_argument("--mlx-markers", metavar="JSONL",
                    help="join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers")
     x.add_argument("--mlx-memory", metavar="JSON",

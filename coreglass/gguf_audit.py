@@ -36,6 +36,8 @@ Report schema: ``coreglass/gguf-audit/v1``.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import struct
 from pathlib import Path
 
@@ -53,7 +55,17 @@ GGUF_MAX_STRING = 1 << 24
 _VT_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _VT_FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f",
            7: "<B", 10: "<Q", 11: "<q", 12: "<d"}
+_VT_STRUCT = {k: struct.Struct(v) for k, v in _VT_FMT.items()}
+_VT_CODE = {k: v[1] for k, v in _VT_FMT.items()}
 _VT_STRING, _VT_ARRAY = 8, 9
+_BUF_CHUNK = 1 << 20
+_HEADER_TAIL = struct.Struct("<IQQ")
+_U32 = struct.Struct("<I")
+_U64 = struct.Struct("<Q")
+_ARRAY_HEAD = struct.Struct("<IQ")
+_NE_STRUCT = {nd: struct.Struct(f"<{nd}Q") for nd in (1, 2, 3, 4)}
+_TENSOR_TAIL = struct.Struct("<IQ")
+_AUDIT_KV_KEYS = frozenset({"general.alignment", "split.count", "split.no"})
 
 # ggml_type enum -> (name, block_size, type_size_bytes). bits-per-weight is
 # type_size*8/block_size, computed — never a rounded constant.
@@ -106,62 +118,248 @@ def type_name(type_id):
 # ---------------------------------------------------------------------------
 
 class _Reader:
+    """Chunk-buffered GGUF header reader.
+
+    Refills in 1 MiB blocks instead of one `fh.read()` per scalar or string,
+    unpacks scalar arrays in a single C `struct.unpack_from`, and verifies
+    truncation against file length even when skipping large unused KV arrays.
+    """
+
     def __init__(self, fh, path):
         self.fh, self.path = fh, path
-        self.off = 0
+        self._buf = b""
+        self._pos = 0
+        self._end = 0
+        self._base_off = 0
+        try:
+            st = os.fstat(fh.fileno())
+            self._file_size = st.st_size if stat.S_ISREG(st.st_mode) else None
+        except (OSError, AttributeError, ValueError):
+            self._file_size = None
+
+    @property
+    def off(self):
+        return self._base_off + self._pos
+
+    def _fill(self, n, what):
+        tail = self._buf[self._pos:self._end]
+        self._base_off += self._pos
+        self._pos = 0
+        chunks = [tail] if tail else []
+        got = len(tail)
+        while got < n:
+            want = max(_BUF_CHUNK, n - got)
+            chunk = self.fh.read(want)
+            if not chunk:
+                raise GgufError(f"{self.path}: truncated header reading {what}")
+            chunks.append(chunk)
+            got += len(chunk)
+        self._buf = chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        self._end = len(self._buf)
+
+    def _ensure(self, n, what):
+        if self._pos + n > self._end:
+            self._fill(n, what)
 
     def take(self, n, what):
-        b = self.fh.read(n)
-        if len(b) != n:
-            raise GgufError(f"{self.path}: truncated header reading {what}")
-        self.off += n
-        return b
+        self._ensure(n, what)
+        pos = self._pos
+        self._pos = pos + n
+        return self._buf[pos:pos + n]
 
     def unpack(self, fmt, what):
-        return struct.unpack(fmt, self.take(struct.calcsize(fmt), what))[0]
+        st = struct.Struct(fmt)
+        self._ensure(st.size, what)
+        pos = self._pos
+        self._pos = pos + st.size
+        return st.unpack_from(self._buf, pos)[0]
 
     def u32(self, what):
-        return self.unpack("<I", what)
+        self._ensure(4, what)
+        pos = self._pos
+        self._pos = pos + 4
+        return _U32.unpack_from(self._buf, pos)[0]
 
     def u64(self, what):
-        return self.unpack("<Q", what)
+        self._ensure(8, what)
+        pos = self._pos
+        self._pos = pos + 8
+        return _U64.unpack_from(self._buf, pos)[0]
 
     def string(self, what):
         n = self.u64(f"{what} length")
         if n > GGUF_MAX_STRING:
             raise GgufError(f"{self.path}: {what} length {n} is implausible")
-        return self.take(n, what).decode("utf-8", "replace")
+        if n == 0:
+            return ""
+        self._ensure(n, what)
+        pos = self._pos
+        self._pos = pos + n
+        return self._buf[pos:pos + n].decode("utf-8", "replace")
 
     def skip(self, n, what):
-        self.take(n, what)
+        if n <= 0:
+            return
+        if self._pos + n <= self._end:
+            self._pos += n
+            return
+        target = self._base_off + self._pos + n
+        if self._file_size is not None:
+            if target > self._file_size:
+                raise GgufError(f"{self.path}: truncated header reading {what}")
+            self.fh.seek(target)
+            self._buf = b""
+            self._pos = 0
+            self._end = 0
+            self._base_off = target
+            return
+        rem = n - (self._end - self._pos)
+        self._base_off += self._end
+        self._buf = b""
+        self._pos = 0
+        self._end = 0
+        while rem > 0:
+            chunk = self.fh.read(min(_BUF_CHUNK, rem))
+            if not chunk:
+                raise GgufError(f"{self.path}: truncated header reading {what}")
+            rem -= len(chunk)
+            self._base_off += len(chunk)
+
+    def string_array(self, n, what):
+        out = []
+        append = out.append
+        decode = bytes.decode
+        u64_from = _U64.unpack_from
+        max_s = GGUF_MAX_STRING
+        buf, pos, end = self._buf, self._pos, self._end
+        end8 = end - 8
+        for i in range(n):
+            if pos <= end8:
+                slen, = u64_from(buf, pos)
+                start = pos + 8
+                nxt = start + slen
+                if nxt <= end and slen <= max_s:
+                    append(decode(buf[start:nxt], "utf-8", "replace"))
+                    pos = nxt
+                    continue
+            self._pos = pos
+            if pos > end8:
+                self._fill(8, f"{what}[{i}] length")
+                buf, pos, end = self._buf, self._pos, self._end
+                end8 = end - 8
+            slen, = u64_from(buf, pos)
+            pos += 8
+            if slen > max_s:
+                self._pos = pos
+                raise GgufError(f"{self.path}: {what}[{i}] length {slen} is implausible")
+            if pos + slen > end:
+                self._pos = pos
+                self._fill(slen, f"{what}[{i}]")
+                buf, pos, end = self._buf, self._pos, self._end
+                end8 = end - 8
+            append(decode(buf[pos:pos + slen], "utf-8", "replace"))
+            pos += slen
+        self._pos = pos
+        return out
+
+    def skip_string_array(self, n, what):
+        u64_from = _U64.unpack_from
+        max_s = GGUF_MAX_STRING
+        buf, pos, end = self._buf, self._pos, self._end
+        end8 = end - 8
+        for i in range(n):
+            if pos <= end8:
+                slen, = u64_from(buf, pos)
+                nxt = pos + 8 + slen
+                if nxt <= end and slen <= max_s:
+                    pos = nxt
+                    continue
+            self._pos = pos
+            if pos > end8:
+                self._fill(8, f"{what}[{i}] length")
+                buf, pos, end = self._buf, self._pos, self._end
+                end8 = end - 8
+            slen, = u64_from(buf, pos)
+            pos += 8
+            if slen > max_s:
+                self._pos = pos
+                raise GgufError(f"{self.path}: {what}[{i}] length {slen} is implausible")
+            if pos + slen <= end:
+                pos += slen
+            else:
+                self._pos = pos
+                self.skip(slen, f"{what}[{i}]")
+                buf, pos, end = self._buf, self._pos, self._end
+                end8 = end - 8
+        self._pos = pos
+
+    def scalar_array(self, sub, n, what):
+        code = _VT_CODE.get(sub)
+        if code is None:
+            raise GgufError(f"{self.path}: {what} array subtype {sub} unsupported")
+        if n == 0:
+            return []
+        total = n * _VT_SIZES[sub]
+        self._ensure(total, what)
+        pos = self._pos
+        self._pos = pos + total
+        return list(struct.unpack_from(f"<{n}{code}", self._buf, pos))
 
 
 def _read_value(r, vt, what):
     if vt == _VT_STRING:
         return r.string(what)
     if vt == _VT_ARRAY:
-        sub = r.u32(f"{what} array subtype")
-        n = r.u64(f"{what} array length")
+        r._ensure(12, f"{what} array header")
+        pos = r._pos
+        r._pos = pos + 12
+        sub, n = _ARRAY_HEAD.unpack_from(r._buf, pos)
         if n > GGUF_MAX_TENSORS:
             raise GgufError(f"{r.path}: {what} array length {n} is implausible")
         if sub == _VT_STRING:
-            return [r.string(f"{what}[{i}]") for i in range(n)]
-        fmt = _VT_FMT.get(sub)
-        if fmt is None:
-            raise GgufError(f"{r.path}: {what} array subtype {sub} unsupported")
-        return [r.unpack(fmt, f"{what}[{i}]") for i in range(n)]
-    fmt = _VT_FMT.get(vt)
-    if fmt is None:
+            return r.string_array(n, what)
+        return r.scalar_array(sub, n, what)
+    st = _VT_STRUCT.get(vt)
+    if st is None:
         raise GgufError(f"{r.path}: {what} value type {vt} unsupported")
-    return r.unpack(fmt, what)
+    r._ensure(st.size, what)
+    pos = r._pos
+    r._pos = pos + st.size
+    return st.unpack_from(r._buf, pos)[0]
 
 
-def read_gguf_header(path):
-    """{path, version, kv, tensors:[{name, ne, type, offset}], data_start} — header only.
+def _skip_value(r, vt, what):
+    """Validate and advance past a metadata value without decoding unused objects."""
+    if vt == _VT_STRING:
+        n = r.u64(f"{what} length")
+        if n > GGUF_MAX_STRING:
+            raise GgufError(f"{r.path}: {what} length {n} is implausible")
+        r.skip(n, what)
+        return
+    if vt == _VT_ARRAY:
+        r._ensure(12, f"{what} array header")
+        pos = r._pos
+        r._pos = pos + 12
+        sub, n = _ARRAY_HEAD.unpack_from(r._buf, pos)
+        if n > GGUF_MAX_TENSORS:
+            raise GgufError(f"{r.path}: {what} array length {n} is implausible")
+        if sub == _VT_STRING:
+            r.skip_string_array(n, what)
+            return
+        size = _VT_SIZES.get(sub)
+        if size is None:
+            raise GgufError(f"{r.path}: {what} array subtype {sub} unsupported")
+        r.skip(n * size, what)
+        return
+    size = _VT_SIZES.get(vt)
+    if size is None:
+        raise GgufError(f"{r.path}: {what} value type {vt} unsupported")
+    r.skip(size, what)
 
-    A tensor's bytes start at data_start + offset. data_start is the end of the header, rounded up to
-    general.alignment (32 when the file does not set it).
-    """
+
+def _read_gguf_header(path, *, keep_kv=None):
+    """Parse a GGUF v2/v3 header. When `keep_kv` is a set of key names, other KV values
+    are validated and skipped without allocating unused Python objects (e.g. tokenizer vocab)."""
     path = str(path)
     try:
         fh = open(path, "rb")
@@ -171,27 +369,42 @@ def read_gguf_header(path):
         r = _Reader(fh, path)
         if r.u32("magic") != GGUF_MAGIC:
             raise GgufError(f"{path}: not a GGUF file (bad magic)")
-        version = r.u32("version")
+        r._ensure(20, "header")
+        version, n_tensors, n_kv = _HEADER_TAIL.unpack_from(r._buf, r._pos)
+        r._pos += 20
         if not 2 <= version <= GGUF_MAX_VERSION:
             raise GgufError(f"{path}: GGUF version {version} unsupported")
-        n_tensors, n_kv = r.u64("tensor_count"), r.u64("metadata_kv_count")
         if n_tensors > GGUF_MAX_TENSORS or n_kv > GGUF_MAX_KV:
             raise GgufError(f"{path}: implausible counts "
                             f"({n_tensors} tensors, {n_kv} kv)")
         kv = {}
         for i in range(n_kv):
             key = r.string(f"kv[{i}] key")
-            kv[key] = _read_value(r, r.u32(f"kv[{i}] type"), f"kv[{i}]")
-        tensors = []
+            vt = r.u32(f"kv[{i}] type")
+            if keep_kv is None or key in keep_kv:
+                kv[key] = _read_value(r, vt, f"kv[{i}]")
+            else:
+                _skip_value(r, vt, f"kv[{i}]")
+        tensors = [None] * n_tensors
+        u32_from = _U32.unpack_from
+        tail_from = _TENSOR_TAIL.unpack_from
+        ne_structs = _NE_STRUCT
         for i in range(n_tensors):
             name = r.string(f"tensor[{i}] name")
-            nd = r.u32(f"tensor[{i}] n_dims")
+            if r._pos + 4 > r._end:
+                r._fill(4, f"tensor[{i}] n_dims")
+            nd = u32_from(r._buf, r._pos)[0]
+            r._pos += 4
             if not 0 < nd <= 4:
                 raise GgufError(f"{path}: tensor[{i}] {name}: n_dims {nd}")
-            ne = [r.u64(f"tensor[{i}] dim") for _ in range(nd)]
-            tensors.append({"name": name, "ne": ne,
-                            "type": r.u32(f"tensor[{i}] type"),
-                            "offset": r.u64(f"tensor[{i}] offset")})
+            need = 8 * nd + 12
+            if r._pos + need > r._end:
+                r._fill(need, f"tensor[{i}] info")
+            pos = r._pos
+            ne = list(ne_structs[nd].unpack_from(r._buf, pos))
+            tid, offset = tail_from(r._buf, pos + 8 * nd)
+            r._pos = pos + need
+            tensors[i] = {"name": name, "ne": ne, "type": tid, "offset": offset}
         align = kv.get("general.alignment", 32)
         if type(align) is not int or align < 1:
             raise GgufError(f"{path}: general.alignment {align!r} is not a whole number above 0")
@@ -199,14 +412,27 @@ def read_gguf_header(path):
     return {"path": path, "version": version, "kv": kv, "tensors": tensors, "data_start": data_start}
 
 
-def read_gguf_model(path):
-    """The header of each file of a model: one, or every part when gguf-split wrote it in parts."""
-    header = read_gguf_header(path)
+def read_gguf_header(path):
+    """{path, version, kv, tensors:[{name, ne, type, offset}], data_start} — header only.
+
+    A tensor's bytes start at data_start + offset. data_start is the end of the header, rounded up to
+    general.alignment (32 when the file does not set it).
+    """
+    return _read_gguf_header(path)
+
+
+def _read_gguf_model(path, *, keep_kv=None):
+    header = _read_gguf_header(path, keep_kv=keep_kv)
     try:
         files = model_stats.gguf_files(path, header["kv"])
     except model_stats.StatsError as exc:
         raise GgufError(str(exc)) from exc
-    return [header if f.name == Path(path).name else read_gguf_header(f) for f in files]
+    return [header if f.name == Path(path).name else _read_gguf_header(f, keep_kv=keep_kv) for f in files]
+
+
+def read_gguf_model(path):
+    """The header of each file of a model: one, or every part when gguf-split wrote it in parts."""
+    return _read_gguf_model(path)
 
 
 def _numel(ne):
@@ -312,15 +538,17 @@ def audit(paths, *, kv_min_bpw=DEFAULT_KV_MIN_BPW):
     """Full gguf audit over 1..N models of one or more budgets. Parts of one model count once, as the whole of it."""
     models = {}
     for path in paths:
-        parts = read_gguf_model(path)
+        parts = _read_gguf_model(path, keep_kv=_AUDIT_KV_KEYS)
         models[parts[0]["path"]] = {**parts[0], "tensors": [t for h in parts for t in h["tensors"]], "parts": len(parts)}
     headers = list(models.values())
-    report = {"schema": AUDIT_SCHEMA,
-              "files": [{"file": h["path"],
-                         "bpw": round(file_bpw(h)[0], 4) if file_bpw(h)[1] else None,
-                         "tensors": len(h["tensors"]), "parts": h["parts"],
-                         "unknown_types": unknown_types(h)} for h in headers],
-              "checks": []}
+    file_rows = []
+    for h in headers:
+        bpw_val, elems = file_bpw(h)
+        file_rows.append({"file": h["path"],
+                          "bpw": round(bpw_val, 4) if elems else None,
+                          "tensors": len(h["tensors"]), "parts": h["parts"],
+                          "unknown_types": unknown_types(h)})
+    report = {"schema": AUDIT_SCHEMA, "files": file_rows, "checks": []}
     for h in headers:
         q = quant_fallback_audit(h)
         q["file"] = h["path"]

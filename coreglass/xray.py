@@ -139,6 +139,9 @@ Integrity guards (`coreglass guard` and the Workbook #75/#76/#88 checks):
 
 Compile statistics:
 
+  LiteRT-LM bundle     LITERTLM v1 header or coreglass/litertlm/v1 snapshot:
+                       section budgets, Core AI payload and paired drafter rates
+
   mil-hwxc plan        schema "mil-hwxc.h13-linux-plan.v1": ANE programs and
                        task descriptors per MIL operation
   anec package         schema "mil-hwxc.h<T>-anec-package.v<N>": ANEC program-pack
@@ -181,6 +184,7 @@ import tempfile
 from collections import Counter, defaultdict
 from operator import itemgetter
 from pathlib import Path
+from typing import TypeGuard
 
 from coreglass import (
     attunekv,
@@ -191,6 +195,7 @@ from coreglass import (
     guards,
     kernel_counters,
     kernel_roofline,
+    litertlm,
     locate_error,
     looped_moe,
     matmul_rate,
@@ -1233,6 +1238,131 @@ def _vulkan_trace(d, path):
         out["flags"].append(f"{drops} spans dropped by the capture layer: per-track totals undercount")
     if malformed:
         out["flags"].append(f"{malformed} record(s) skipped: a declared time was not a number")
+    return out
+
+
+_DECODE_WORK = ("device", "driver", "model", "quantization", "prompt_id", "decode_config")
+
+
+def _decode_uint(value, minimum=0) -> TypeGuard[int]:
+    return type(value) is int and minimum <= value < 2**63
+
+
+def _decode_window(capture):
+    if not isinstance(capture, dict):
+        return None
+    start, end, tokens = (capture.get(k) for k in ("start_ns", "end_ns", "tokens"))
+    if _decode_uint(start) and _decode_uint(end) and _decode_uint(tokens, 1) and end > start:
+        return start, end, tokens
+    return None
+
+
+def _decode_dispatch_bounds(spans):
+    for row in spans:
+        if not isinstance(row, dict) or not isinstance(row.get("track"), str):
+            raise TypeError("malformed trace span")
+        if row["track"] != "gpu":
+            continue
+        name = row.get("name")
+        if not isinstance(name, str):
+            raise TypeError("unnamed GPU span")
+        if name.startswith("vkCmdDispatch"):
+            ts, dur = row.get("ts_ns"), row.get("dur_ns")
+            if not _decode_uint(ts) or not _decode_uint(dur, 1):
+                raise ValueError("invalid dispatch timestamp")
+            yield ts, ts + dur
+
+
+def _decode_dispatch_ns(trace, start, end):
+    if (not isinstance(trace, dict) or trace.get("schema") != "vulkan-trace/1"
+            or type(trace.get("dropped_spans")) is not int or trace["dropped_spans"] != 0
+            or not isinstance(trace.get("spans"), list)):
+        return None
+    try:
+        intervals = [(max(start, a), min(end, b)) for a, b in _decode_dispatch_bounds(trace["spans"])
+                     if max(start, a) < min(end, b)]
+    except (TypeError, ValueError):
+        return None
+    return _union(intervals) if intervals else None
+
+
+def _decode_rate(arm):
+    """Use the capture window or a quoted rate, never mix the two."""
+    if "capture" in arm:
+        if "tok_s" not in arm and (window := _decode_window(arm["capture"])):
+            start, end, tokens = window
+            wall_ns = end - start
+            return tokens * 1e9 / wall_ns, wall_ns / tokens / 1e6, window
+    elif (rate := _positive(arm.get("tok_s"))) is not None and _finite(ms := 1000 / rate):
+        return rate, ms, None
+    return None
+
+
+def _vulkan_decode_arm(out, side, arm, src, prov):
+    if not isinstance(arm, dict) or not all(
+            isinstance(arm.get(k), str) and arm[k].strip() for k in ("engine", "source")):
+        out["flags"].append(f"{side}: engine or source not captured")
+        return None
+    if not (timing := _decode_rate(arm)):
+        out["flags"].append(f"{side}: supply exactly one of tok_s or capture, with a positive rate or valid window")
+        return None
+    rate, ms, window = timing
+    label = f"{side}: {arm['engine']}"
+    derived = "demo" if prov == "demo" else "modeled"
+    out["attribution"].extend([
+        _att("gpu", f"{label} decode rate", rate, "tok/s", src, derived if window else prov, note=arm["source"]),
+        _att("gpu", f"{label} wall time", ms, "ms/token", src, derived, note="1000 / decode rate"),
+    ])
+    if window:
+        start, end, tokens = window
+        if (ns := _decode_dispatch_ns(arm["capture"].get("trace"), start, end)) is not None:
+            return rate, ms, ns / tokens / 1e6
+    out["flags"].append(f"{side}: complete in-window GPU dispatch timing not captured")
+    return rate, ms, None
+
+
+def _decode_work_mismatches(baseline, reference):
+    left, right = (arm.get("workload") for arm in (baseline, reference))
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return list(_DECODE_WORK)
+    return [key for key in _DECODE_WORK
+            if not isinstance(left.get(key), str) or not left[key].strip() or left[key] != right.get(key)]
+
+
+def _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, prov):
+    if missing := _decode_work_mismatches(d["baseline"], d["reference"]):
+        out["flags"].append(f"Matched workload not established ({', '.join(missing)}); no bottleneck ranking")
+    elif base_gpu is not None and ref_gpu is not None:
+        if d["baseline"]["capture"]["tokens"] != d["reference"]["capture"]["tokens"]:
+            out["flags"].append("Decode windows have different token counts; no bottleneck ranking")
+            return
+        rows = [(base_gpu - ref_gpu, "Observed GPU dispatch coverage"),
+                ((base_ms - base_gpu) - (ref_ms - ref_gpu), "Time outside observed GPU dispatches")]
+        for value, label in sorted(rows, reverse=True):
+            out["attribution"].append(_att("gpu", label, value, "ms/token delta", src, prov,
+                                          note="Baseline minus reference; positive makes the baseline slower"))
+        out["flags"].append("A timing delta is not a root cause. Time outside GPU dispatches can include "
+                            "other GPU work, submission, waits, host work or idle time.")
+
+
+def _vulkan_decode_compare(d, path):
+    src, prov = _src(path), d.get("prov")
+    out = {"tool": "Vulkan decode", "kind": "vulkan-decode-compare", "attribution": [], "headroom": [], "flags": []}
+    if prov not in ("measured", "replay", "demo"):
+        out["flags"].append("Receipt provenance must be measured, replay or demo")
+        return out
+    a, b = (_vulkan_decode_arm(out, side, d.get(side), src, prov) for side in ("baseline", "reference"))
+    if a is None or b is None:
+        return out
+    derived = "demo" if prov == "demo" else "modeled"
+    base_rate, base_ms, base_gpu = a
+    ref_rate, ref_ms, ref_gpu = b
+    if _finite(ratio := ref_rate / base_rate):
+        out["attribution"].append(_att("gpu", "Reference / baseline decode rate", ratio, "x", src, derived,
+                                      note="Descriptive ratio; check workload and capture flags before comparing"))
+    out["attribution"].append(_att("gpu", "Baseline minus reference wall time", base_ms - ref_ms, "ms/token",
+                                  src, derived, note="Descriptive gap; not evidence of a bottleneck"))
+    _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, derived)
     return out
 
 
@@ -6119,10 +6249,56 @@ def _splitk_trace(d, path):
     return out
 
 
+def _litertlm(header, path):
+    """Static byte counts are not time attribution or live ANE counters."""
+    info = litertlm.inspect(header)
+    rows, flags = [], []
+
+    def add(target, label, value, unit="bytes", note="", prov="measured"):
+        rows.append({"target": target, "label": label, "value": value, "unit": unit,
+                     "note": note, "prov": prov, "src": _src(path)})
+
+    metadata = info["system_metadata"]
+    add("LiteRT-LM", f"Bundle v{info['version']}", info["file_bytes"],
+        note=json.dumps(metadata, sort_keys=True) if metadata else "")
+    if info["drafter_speedup"] is not None:
+        off, on = info["drafter_tok_s"]
+        add("Drafter", "Decode speedup (on / off)", info["drafter_speedup"], "x",
+            f"{on:g} / {off:g} tok/s", "modeled")
+    else:
+        flags.append("Drafter speedup not captured; supply --drafter-tok-s OFF ON.")
+    for part, size in info["partition_bytes"].items():
+        add("Partition", part.replace("_", " "), size, prov="modeled")
+    if info["ane_payload_bytes"] is not None:
+        add("Core AI", "ANE payload estimate", info["ane_payload_bytes"],
+            note="prefill_decode + mtp_drafter, excluding incompatible backends", prov="modeled")
+        add("Core AI", "ANE payload / file", 100 * info["ane_payload_fraction"], "%", prov="modeled")
+        flags.append("ANE payload assumes the Core AI decoder/drafter layout; not runtime ANE residency.")
+    else:
+        flags.append("Core AI ANE payload not identified.")
+    if info["ane_resident_bytes"] is not None:
+        add("ANE", "Resident footprint", info["ane_resident_bytes"])
+        add("ANE", "Resident / file", 100 * info["ane_resident_to_file"], "%", prov="modeled")
+    else:
+        flags.append("ANE residency not captured; supply --ane-resident-bytes N.")
+    add("LiteRT-LM", "Header", info["header_bytes"])
+    add("LiteRT-LM", "Padding", info["padding_bytes"], prov="modeled")
+    for i, s in enumerate(info["sections"]):
+        model = s["items"].get("model_type", "")
+        label = f"{i}: {s['data_type']} {model}".strip()
+        add("Section", "".join(c if c.isprintable() else "?" for c in label), s["bytes"],
+            note=f"{s['partition']} [{s['begin_offset']}, {s['end_offset']})")
+    return {"tool": "litertlm", "kind": "litertlm-bundle", "attribution": [], "headroom": [],
+            "compile": rows, "flags": flags, "litertlm": {"src": _src(path), **info},
+            "meta": info["system_metadata"]}
+
+
 def _detect_json(d):
     if not isinstance(d, dict):
         return None
     schema = d.get("schema")
+    if schema == litertlm.SCHEMA:
+        return "litertlm-bundle"
     if schema == "cuda-xray-analyze/1":
         return "cuda-analyze"
     if schema in ("cuda-xray-dossier/1",):
@@ -6155,6 +6331,8 @@ def _detect_json(d):
         return "sandwich-norm-bench"
     if schema == "vulkan-trace/1":
         return "vulkan-trace"
+    if schema == "coreglass/vulkan-decode-compare/v1":
+        return "vulkan-decode-compare"
     if schema == "vulkan-compile-stats/1":
         return "vulkan-compile"
     if schema == "omarchy-ane.parakeet-encoder-islands.v1":
@@ -6306,6 +6484,8 @@ def _scrub_huge(node):
 
 def _parse(path):
     path = Path(path)
+    if litertlm.is_bundle(path):
+        return _litertlm(litertlm.read_header(path), path)
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
@@ -6342,9 +6522,11 @@ def _parse(path):
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "anec-package": _anec_package, "anep-package": _anep_package,
+                      "litertlm-bundle": _litertlm,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
+                      "vulkan-decode-compare": _vulkan_decode_compare,
                       "ane-islands": _ane_islands,
                       "hawkeye-check": _hawkeye_check,
                       "cuda-llmprobe": _cuda_llmprobe, "cuda-pick": _cuda_pick,
@@ -6497,14 +6679,19 @@ def _record_device(rec):
     return None
 
 
-def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
     records, skipped = [], []
+    if litertlm_metrics and len(paths) != 1:
+        raise ValueError("ANE residency and drafter rates require one .litertlm file")
     for p in paths:
         try:
-            rec = parse(p)
+            if litertlm_metrics:
+                rec = _litertlm({**litertlm.read_header(Path(p)), **litertlm_metrics}, p)
+            else:
+                rec = parse(p)
         except Exception as exc:  # noqa: BLE001 — one bad receipt never sinks the report
             skipped.append({"src": str(p), "error": f"parser failed: {exc}"})
             continue
@@ -6604,6 +6791,9 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
     report = {"schema": REPORT_SCHEMA, "tools": tools, "sources": sorted(set(sources)),
               "attribution": attribution, "headroom": headroom, "timeline": timeline, "compile": compiled,
               "flags": flags_u, "skipped": skipped, "evidence": evidence}
+    bundles = [rec["litertlm"] for rec in records if "litertlm" in rec]
+    if bundles:
+        report["litertlm"] = bundles
     if workloads:
         report["workloads"] = workloads
     if waterfall:
@@ -6743,6 +6933,8 @@ def load_report(path, *, cache_dir=None):
     lives in its own directory, outside the receipt listing."""
     p = Path(path)
     try:
+        if litertlm.is_bundle(p):  # neither text decoding nor the whole-file cache is safe here
+            return ingest([p])
         d = None if metal_counters.is_xctrace_export(p) else json.loads(p.read_text())
     except (OSError, ValueError):  # ValueError: no JSON, or bytes that are no text. `ingest` names such a file as skipped
         d = None
@@ -6817,6 +7009,8 @@ def reading(*paths):
         from coreglass import xray_schema  # it imports this module
         for path in dict.fromkeys(map(str, paths)):
             try:
+                if litertlm.is_bundle(Path(path)):
+                    continue
                 saved = json.loads(Path(path).read_text())
             except (OSError, ValueError):
                 continue
@@ -7338,6 +7532,18 @@ def _fmt(v, unit):
     return f"{v} {unit}".strip()
 
 
+def _compile_value(row):
+    value, unit = row["value"], row["unit"]
+    if row.get("tool") == "litertlm":
+        if unit in ("%", "x"):
+            return f"{value:.4g}{unit}"
+        if unit == "bytes":
+            for power, suffix in ((30, "GiB"), (20, "MiB"), (10, "KiB")):
+                if value >= 1 << power:
+                    return f"{value / (1 << power):.4g} {suffix}"
+    return _fmt(value, unit)
+
+
 def _cell(v):
     return str(v).replace("|", "\\|") if v is not None else ""
 
@@ -7432,7 +7638,7 @@ def markdown(report, title="xray"):
         lines.append("| target | value | label | note | tool | src |")
         lines.append("|---|---|---|---|---|---|")
         for c in report["compile"]:
-            lines.append(f"| {c['target']} | {_fmt(c['value'], c['unit'])} | {_cell(c['label'])} | "
+            lines.append(f"| {c['target']} | {_compile_value(c)} | {_cell(c['label'])} | "
                          f"{_cell(c.get('note'))} | {c['tool']} | `{c['src']}` |")
         lines.append("")
     if report["skipped"]:

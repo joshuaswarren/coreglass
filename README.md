@@ -295,6 +295,40 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Offline Vulkan decode comparison.** Run
+`python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
+7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
+the replay does not identify a bottleneck. Use `--json` for structured output.
+
+A `coreglass/vulkan-decode-compare/v1` JSON receipt has `prov` (`measured`, `replay`, or `demo`),
+`baseline`, and `reference`. Each arm gives an `engine` and a `source` identifying its evidence. Supply
+either `tok_s` for a descriptive comparison or a `capture` with `start_ns`, `end_ns`, `tokens`
+(generated tokens in the steady decode window, excluding prefill and the first token), and an embedded
+`trace` in the existing `vulkan-trace/1` format. For example, a synthetic arm looks like this:
+
+```json
+{
+  "engine": "omarchy-mlx",
+  "source": "synthetic capture",
+  "workload": {"device": "fixture GPU", "driver": "fixture ICD", "model": "model revision",
+               "quantization": "Q4 format", "prompt_id": "tokenized prompt hash",
+               "decode_config": "context=2048, batch=1, greedy, no speculation"},
+  "capture": {"start_ns": 0, "end_ns": 100000000, "tokens": 2,
+              "trace": {"schema": "vulkan-trace/1", "dropped_spans": 0,
+                        "spans": [{"track": "gpu", "name": "vkCmdDispatch matvec",
+                                   "ts_ns": 10000000, "dur_ns": 50000000}]}}
+}
+```
+
+Run one receipt per reference (for example, one SandRunes pair and one TensorFold pair). To rank timing
+differences, X-Ray requires the six `workload` fields shown above to be nonempty and identical,
+the same generated token count, and usable GPU dispatches on both sides.
+Use device-timed `gpu` spans named `vkCmdDispatch…` calibrated into the same clock as their decode window;
+do not use CPU API-call durations. Overlaps count once, and spans are clipped at the window boundaries.
+The report ranks signed baseline-minus-reference deltas for dispatch coverage and the remaining wall time.
+That remainder is **not** a measurement of host overhead or GPU idle time; this comparison cannot identify
+bandwidth, driver, or kernel causes without more evidence. Nothing is compiled or run.
+
 **MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
 decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
 For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
@@ -433,10 +467,26 @@ through the per-receipt one, and every finding names its JSON path. Exit is 1 on
 `prov` or `share` outside its domain, a row whose `src` is not in `sources`, an inference the report never marked
 `modeled`) and 0 with warnings only. `--json` prints the same verdict as machine-readable findings for a CI gate.
 
+`coreglass xray model.litertlm` reads only the LiteRT-LM v1 header. For the
+[Gemma 4 E4B Core AI layout](https://huggingface.co/KamilPyc/gemma-4-E4B-it-coreai/tree/main/recipe),
+the ANE payload estimate counts the decoder and MTP drafter, not word tables, the drafter's
+auxiliary model, vision, or alignment gaps. It's a file budget, not measured residency.
+Supply your own matched decode rates (off, on) and resident bytes when available, for example:
+
+```bash
+coreglass xray model.litertlm --drafter-tok-s 20 27 --ane-resident-bytes 3000000000 --json
+```
+
+These example inputs give `1.35x`, not a benchmark of the linked model. Without measurements,
+residency and speedup stay null. `litertlm[]` in the JSON report keeps system metadata,
+section offsets, exact byte totals and ratios per file. Each entry can be saved separately
+as a `coreglass/litertlm/v1` receipt; the app imports that snapshot instead of copying weights.
+
 Recognized receipts (sniffed by content, any mix in one call):
 
 | Producer | Receipt | What it contributes |
 |---|---|---|
+| LiteRT-LM | `.litertlm` or `coreglass/litertlm/v1` JSON | decoder, drafter, vision and support budgets, Core AI ANE footprint and paired drafter speedup |
 | cuda-xray | `analyze --out` (`cuda-xray-analyze/1`) | per-kernel registers, spill loads/stores, local memory, occupancy and labeled heuristics; the SASS instruction census (global/shared load and store widths, async/TMA/PDL/atomics/SHFL by class, tensor-op and FP8 classes) with its narrow-global-load share; the occupancy cliff as headroom (registers to cut for another block per SM); `unavailable_fields` as evidence unknowns |
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
@@ -665,9 +715,10 @@ much time each difference caused.
 
 ## Remote weight inspection
 
-`coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
-It reads only the header with HTTP byte ranges and refuses a server that returns the whole file. Add `--against REV`
-to compare tensor names, shapes, dtypes, and metadata across revisions; this does not establish weight equality.
+`coreglass tensor-xray` inventories tensors in Hugging Face Safetensors and little-endian GGUF v2/v3 files.
+Pass a `.safetensors.index.json` file to compare a checkpoint or LoRA adapter across all its shards.
+Coreglass reads headers with HTTP byte ranges and refuses a server that returns the whole weight file.
+Add `--against REV` to compare tensor names, shapes, dtypes, and metadata across revisions.
 `HF_TOKEN` can authenticate the initial Hugging Face request, and air-gapped mode blocks the command.
 
 ```sh
@@ -678,7 +729,8 @@ Install the `tensor-xray` extra (`pip install -e '.[tensor-xray]'` from this che
 `--tensor NAME --sample-values N` reads a bounded prefix from that tensor, not the checkpoint. For a diff, the shapes
 must match; `--against-file` and `--against-tensor` can name the matching tensor in another file. Sampling supports
 Safetensors F64/F32/F16/BF16, integer and bool dtypes, and GGUF F64/F32/F16/BF16, integer, Q4_0, Q4_K and Q8_0 tensors.
-It compares stored order without remapping layouts and cannot detect changes beyond the sampled prefix.
+It compares stored order and cannot detect changes beyond the sampled prefix. For LoRA, select a stored factor
+such as `proj.lora_A.weight`; the command does not reconstruct the merged update.
 
 ## Eval receipts
 
