@@ -27,7 +27,7 @@ from test_app_xray_cost import KEY, KSLAB, shader_log
 from test_attunekv import ATTENTION, MESSAGES, VALUES, attention_event
 from test_model_stats import QWEN_MD, make_gguf
 
-from coreglass import app_tools, xray
+from coreglass import app_tools, quant_pareto, xray
 from coreglass.__main__ import build_parser
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +44,7 @@ FILES |= {name: json.dumps(doc).encode() for name, doc in {
     "energy.json": tae.receipt(),  # its ANE used nothing
     "scores.json": ths.doc(("easy", 90, 88), ("hard", 50, 20)),
     "memory.json": tmpar.LEAKY,
+    "quant.json": json.loads(quant_pareto.EXAMPLE),
 }.items()}
 with tempfile.TemporaryDirectory() as made:
     for i, name in enumerate(("old.gguf", "new.gguf")):
@@ -89,6 +90,9 @@ RUNS = (
     ("hard-strata", {"path": "scores.json", "--floor": "0.4", "--json": True, "--emit": "out.json"}, 0),
     ("memory-pareto", {"path": "memory.json"}, 1),
     ("memory-pareto", {"path": "memory.json", "--candidate": "compact", "--max-leaks": "1", "--json": True, "--emit": "out.json"}, 0),
+    ("quant-pareto", {"path": "quant.json"}, 1),
+    ("quant-pareto", {"path": "quant.json", "--draws": "200", "--seed": "7", "--margin-score": "0.01",
+                      "--margin-ram": "0.25", "--margin-toks": "1", "--json": True, "--emit": "out.json"}, 1),
     ("shader-profile", {"path": "shader-capture.json", "--live": True, "--json": True, "--emit": "out.json"}, 0),
     ("shader-profile", {"path": "shader-capture.json", "--json": True, "--emit": "out.json"}, 0),
 )
