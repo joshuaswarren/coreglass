@@ -199,6 +199,7 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 | `--attest-key` | text | `-` | with --attest: 32-byte Ed25519 seed as hex, or JSON seed_hex |
 | `--attest-kernel` | text | `-` | with --attest: sign one named kernel instead of the whole profile |
 | `--attest-verify` | file | `-` | check a kernel-attest/v1 document; exit 1 if the signature or canonical digest does not match |
+| `--vulkan-decode` | file | `-` | compare decode windows from Vulkan JSONL traces and measured totals (no build); --out must be a new file |
 | `--vulkan-stats` | file | `-` | parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B and Wave32/Wave64, validation severity counts, plus a working-set L3/Infinity-Cache hot-set aliasing flag; coreglass/vulkan-stats/v1 JSON with --json; exit 1 on findings |
 | `--workset-bytes` | number | `-` | with --vulkan-stats: resident bytes of the benchmark working set (the L3 hot-set flag arms when this fits inside --l3-bytes) |
 | `--l3-bytes` | number | `100663296` | with --vulkan-stats: GPU L3/Infinity Cache size for the hot-set flag (default 100663296) |

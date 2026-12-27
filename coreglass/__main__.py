@@ -108,7 +108,29 @@ def _nothing_read(command, skipped):
     raise SystemExit(2)
 
 
+def _vulkan_decode_cmd(args, parser):
+    from . import vulkan_decode
+
+    allowed = {"command", "fn", "paths", "vulkan_decode", "json", "out"}
+    if args.paths or any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
+        parser.error("--vulkan-decode cannot be combined with receipt paths or other X-ray options")
+    try:
+        path = args.vulkan_decode
+        report = vulkan_decode.compare(path)
+        encoded = json.dumps(report, indent=1, allow_nan=False)
+        out = encoded if args.json else vulkan_decode.describe(report)
+        if args.out:
+            output = Path(args.out)
+            with output.open("x", encoding="utf-8") as f:
+                f.write(out + "\n")
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(f"vulkan-decode: {exc}")
+    print(out)
+
+
 def _xray_cmd(args, parser):
+    if args.vulkan_decode:
+        return _vulkan_decode_cmd(args, parser)
     if args.mlx_memory and not args.mlx_markers:
         parser.error("--mlx-memory requires --mlx-markers")
     if args.mlx_markers and (len(args.paths) != 1 or args.diff):
@@ -1748,6 +1770,9 @@ def build_parser():
     x.add_argument("--attest-verify", metavar="ATTEST.json",
                    help="check a kernel-attest/v1 document; exit 1 if the signature "
                         "or canonical digest does not match")
+    x.add_argument("--vulkan-decode", type=Path, metavar="MANIFEST.json",
+                   help="compare decode windows from Vulkan JSONL traces and measured totals (no build); "
+                        "--out must be a new file")
     x.add_argument("--vulkan-stats", metavar="FILE", nargs="+",
                    help="parse Mesa RADV_DEBUG=shaderstats and VK_LAYER_KHRONOS_validation "
                         "logs (Workbook #202): per-shader VGPRs/SGPRs/LDS/Spilled==0/Scratch==0B "

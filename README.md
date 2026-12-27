@@ -617,6 +617,51 @@ A `coreglass/hawkeye-check/v1` receipt (naive vs optimized kernel times plus the
 strategy engaged) ingests as `hawkeye:check`; when the receipt names a matrix cell the verdict is recomputed from
 its numbers, never taken from the receipt's own flags.
 
+### Compare Vulkan decode windows without a build
+
+```sh
+gfxrecon-convert --format jsonl --output run.jsonl run.gfxr
+python3 -m coreglass xray --vulkan-decode decode.json --json
+```
+
+Use an existing GFXReconstruct capture and converter. Coreglass reads the
+[JSONL export](https://github.com/LunarG/gfxreconstruct/blob/dev/tools/convert/README.md)
+with Python alone. Drop `--json` for a table. The first run sets the speedup baseline.
+
+Example manifest (demo data, not a benchmark):
+
+```json
+{
+  "workload": "same device, model, quantization, context, and batch",
+  "runs": [
+    {
+      "engine": "omarchy-mlx", "decode_tokens": 64, "decode_seconds": 8,
+      "trace": {"file": "run.jsonl", "submit_blocks": [1200, 1620]},
+      "bandwidth": {"dram_bytes": 400000000000, "peak_gbps": 200}
+    },
+    {"engine": "SandRunes", "decode_tokens": 64, "decode_seconds": 2},
+    {"engine": "TensorFold", "decode_tokens": 64, "decode_seconds": 2.5}
+  ]
+}
+```
+
+Use steady decode totals, with prompt processing and warmup excluded. Match the
+workload across engines. Trace files are relative to the manifest. Give the
+first and last decode submit block `index` (inclusive), not `sub_index`. Start the
+capture early enough to include every command-buffer recording used by those
+submits. The window must not include unrelated GPU work. Coreglass counts one
+op per submitted dispatch and one barrier per `vkCmdPipelineBarrier[2][KHR]`
+call, including repeated submissions and secondary command buffers. It does not
+count workgroups, barrier descriptors, or GPU stall time.
+
+Supply DRAM bytes read plus written over the measured decode interval and a
+bandwidth ceiling for the same device. Effective GB/s is bytes per wall second
+divided by one billion. Efficiency is effective GB/s divided by the ceiling.
+Values over 100% are not clipped: check that the byte counters and ceiling use
+the same scope. Omit `trace` or `bandwidth` when not captured; the report shows
+those columns as missing. Counts and bandwidth identify differences, not how
+much time each difference caused.
+
 ## Remote weight inspection
 
 `coreglass tensor-xray` inventories tensors in one Hugging Face `.safetensors` or little-endian GGUF v2/v3 shard.
