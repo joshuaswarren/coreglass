@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import ingest, model, page, theme, views
+from . import ingest, model, page, remote, theme, views
 
 CHROMES = ("chromium", "google-chrome", "google-chrome-stable", "chromium-browser")
 REFERENCE = Path(__file__).with_name("fixtures") / "apple-silicon-linux-2026-10-02.json"
@@ -40,10 +40,18 @@ def resolve(item):
     return ingest.capture(item) if str(item).endswith(".jsonl") else item
 
 
+def _load_item(item):
+    return model.load_part(resolve(item))
+
+
 def load(items):
-    """The bundle of these captures and bundle files. A file that is neither ends with the reason."""
+    """The bundle of these captures and bundle files. A file that is neither ends with the reason.
+
+    Several captures parse concurrently (map_pool); the merge stays ordered, so the bundle is
+    identical either way."""
     try:
-        return model.load([resolve(i) for i in items])
+        return model.merge(remote.map_pool(_load_item, items)) if len(items) > 1 \
+            else model.load([resolve(i) for i in items])
     except (OSError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
 
