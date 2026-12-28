@@ -1246,7 +1246,10 @@ def _is_rate_unit(unit):
     return u.endswith("/s") or u in {"tok/s", "gb/s", "mb/s", "gflops", "tops"}
 
 def _diff_direction(unit, delta, monotonic=False, counter=None):
-    if monotonic or counter is not None:
+    # Phase durations measure latency, unlike hardware utilization or event counts.
+    phase_time = counter in ("ttft_ms", "prefill_ms") or (
+        isinstance(counter, str) and counter.startswith("vk_") and counter.endswith("_ms"))
+    if monotonic or (counter is not None and not phase_time):
         # A since-boot counter only grows, so "up" is not a regression; the
         # delta is informational (see _att monotonic). A metal counter row is
         # diagnostic too: metal_counters.compare decides better/worse, so an

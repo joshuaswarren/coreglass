@@ -17,9 +17,11 @@ from coreglass import (
 from coreglass.xray_common import (
     _at_least,
     _att,
+    _counter,
     _finite,
     _head,
     _jsonl,
+    _phase_counter_rows,
     _plural,
     _positive,
     _share01,
@@ -349,26 +351,51 @@ def _mlx_phase_at(windows, t):
                 return phase
     return None
 
-def _mlx_phase_costs(windows, records, timed, spans):
-    host, kernels = defaultdict(Counter), defaultdict(Counter)
-    submits = {}
+def _mlx_host_intervals(records, flags):
+    """gpu_profiler.h: begin/submit stamp return, join stamps entry, q stamps both queue boundaries."""
+    def ns(v):
+        return type(v) is int and 0 <= v < 1 << 64
+
+    reversed_pairs = 0
     for r in records:
-        kind = r.get("k")
-        if kind not in _MLX_HOST:
-            continue
-        phase = _mlx_phase_at(windows, r.get("t"))
-        if kind == "s" and type(r.get("s")) is int:
-            submits[r["s"]] = phase
-        key, label = _MLX_HOST[kind]
-        if phase and _finite(r.get(key)) and r[key] >= 0:
-            host[phase][label] += r[key]
+        kind, t = r.get("k"), r.get("t")
+        if kind == "q":
+            close, start, end = (r.get(k) for k in ("close", "queue_t0", "queue_t1"))
+            # The producer leaves unrecorded boundaries at zero.
+            if ns(start) and start:
+                if ns(close) and close:
+                    if close <= start:
+                        yield "cpu", "vk_close_to_queue_ms", "close to queue", close, start
+                    else:
+                        reversed_pairs += 1
+                if ns(end) and end:
+                    if start <= end:
+                        yield "cpu", "vk_queue_submit_ms", "queue submit", start, end
+                    else:
+                        reversed_pairs += 1
+        elif kind == "j" and ns(t) and ns(r.get("wait")):
+            waited = t + r["wait"]
+            if ns(waited):
+                yield "cpu", "vk_wait_ms", "join wait", t, waited
+                if ns(r.get("inval")) and ns(waited + r["inval"]):
+                    yield "cpu", "vk_invalidate_ms", "invalidate", waited, waited + r["inval"]
+        elif kind in ("b", "s") and ns(t) and ns(r.get("dur")) and r["dur"] <= t:
+            key = "vk_submit_ms" if kind == "s" else "vk_begin_ms"
+            yield "cpu", key, _MLX_HOST[kind][1], t - r["dur"], t
+    if reversed_pairs:
+        flags.append(f"{reversed_pairs} reversed queue timing interval(s) omitted from phase counters")
+
+def _mlx_phase_costs(windows, records, timed, spans):
+    kernels = defaultdict(Counter)
+    submits = {r["s"]: _mlx_phase_at(windows, r.get("t")) for r in records
+               if r.get("k") == "s" and type(r.get("s")) is int}
     for r, (_, name, _, ns) in zip(timed, spans):
         if _finite(ns) and ns >= 0:
             kernels[submits.get(r.get("s"))][name] += ns
-    return host, kernels
+    return kernels
 
-def _mlx_phase_cost_rows(phase, host, kernels, src):
-    rows = [_att("cpu", f"{phase}: {label}", ns / 1e6, "ms", src) for label, ns in host.items()]
+def _mlx_phase_cost_rows(phase, window, intervals, kernels, src):
+    rows = _phase_counter_rows(phase, window, intervals, src)
     total = kernels.total()
     rows.extend(_att("gpu", f"{phase}: {name}", ns / 1e6, "ms", src,
                      share=_share01(ns / total) if total else None, note="share of phase's recorded GPU time")
@@ -377,21 +404,27 @@ def _mlx_phase_cost_rows(phase, host, kernels, src):
 
 def _mlx_phase_rows(out, records, timed, spans, src, markers):
     windows, tokens = _mlx_phase_bounds(markers)
-    host, kernels = _mlx_phase_costs(windows, records, timed, spans)
+    kernels = _mlx_phase_costs(windows, records, timed, spans)
     rows, flags = out["attribution"], out["flags"]
+    intervals = list(_mlx_host_intervals(records, flags))
     if kernels.pop(None, None):
         flags.append("GPU work without a submit in a named phase is not attributed to prefill or decode")
-    if not host and not kernels:
-        flags.append("no trace work matched the markers; check that they came from the same run")
+    matched = False
     flags.append("phases use host submit times, not GPU-clock alignment; pipelined decode may start during prefill")
 
     for phase, (start, end) in windows.items():
         if end is None:
             flags.append(f"{phase} did not close: only observed work is shown; cause unknown")
+        elif phase == "prefill":
+            rows.append(_counter("host", "ttft_ms", "time to first token", (end - start) / 1e6,
+                                 "ms", str(markers), scope=phase))
         else:
-            label = "time to first token" if phase == "prefill" else "marker window"
-            rows.append(_att("host", f"{phase}: {label}", (end - start) / 1e6, "ms", str(markers)))
-        rows.extend(_mlx_phase_cost_rows(phase, host[phase], kernels[phase], src))
+            rows.append(_att("host", f"{phase}: marker window", (end - start) / 1e6, "ms", str(markers)))
+        costs = _mlx_phase_cost_rows(phase, (start, end), intervals, kernels[phase], src)
+        matched |= bool(costs)
+        rows.extend(costs)
+    if not matched:
+        flags.append("no trace work matched the markers; check that they came from the same run")
     decode = [t for t in tokens if _mlx_phase_at(windows, t) == "decode"]
     if decode and (elapsed := decode[-1] - decode[0]) > 0:
         rows.append(_att("host", "decode: emitted token rate",

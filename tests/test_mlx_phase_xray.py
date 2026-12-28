@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from coreglass import xray
 from coreglass.__main__ import main
 from test_xray import MLX_END, mlx_profile, ndjson
 
@@ -49,11 +50,11 @@ class MlxStockWaveTests(unittest.TestCase):
 
 
 class MlxPhaseXrayTests(unittest.TestCase):
-    def run_xray(self, markers, memory=None, *, status=0, second_submit=True, facts=False):
+    def run_xray(self, markers, memory=None, *, status=0, second_submit=True, facts=False, extra=()):
         with TemporaryDirectory() as tmp:
             trace, sidecar, receipt = (Path(tmp) / name for name in ('gpu.jsonl', 'markers.jsonl', 'memory.json'))
             tail = ({'k': 's', 's': 2, 'dur': 200_000, 't': 1_015_000_000},) if second_submit else ()
-            trace.write_text(mlx_profile(tail=(*tail, MLX_END)))
+            trace.write_text(mlx_profile(tail=(*tail, *extra, MLX_END)))
             sidecar.write_text(ndjson(*({'t': ts, 'p': phase} for ts, phase in markers)))
             args = ['xray', str(trace), '--mlx-markers', str(sidecar), '--json']
             if facts:
@@ -91,6 +92,35 @@ class MlxPhaseXrayTests(unittest.TestCase):
         flags = ' '.join(report['flags'])
         self.assertIn('not a Vulkan heap budget', flags)
         self.assertIn('not phase-aligned', flags)
+
+    def test_host_costs_are_clipped_to_ttft_not_charged_to_one_side_of_the_boundary(self):
+        report = self.run_xray([
+            (1_001_500_000, 'prefill_start'), (1_004_000_000, 'prefill_done'),
+            (1_004_000_000, 'decode_start'), (1_006_000_000, 'decode_done'),
+        ], extra=(
+            {'k': 'q', 's': 1, 'close': 1_001_400_000, 'queue_t0': 1_001_600_000, 'queue_t1': 1_001_900_000},
+            {'k': 'q', 's': 2, 'close': 0, 'queue_t0': 0, 'queue_t1': 1_004_000_000},
+            {'k': 'q', 's': 3, 'queue_t0': 1_002_000_000, 'queue_t1': 1_001_000_000},
+            {'k': 'j', 's': 4, 't': 1_002_000_000, 'wait': False, 'inval': 200_000},
+        ))
+        counters = {(r['scope'], r['counter']): r['value'] for r in report['attribution'] if 'counter' in r}
+        self.assertEqual(counters['prefill', 'ttft_ms'], 2.5)
+        self.assertEqual(counters['prefill', 'vk_submit_ms'], 0.5)
+        self.assertEqual(counters['prefill', 'vk_close_to_queue_ms'], 0.1)
+        self.assertEqual(counters['prefill', 'vk_queue_submit_ms'], 0.3)
+        self.assertIn('1 reversed queue timing', ' '.join(report['flags']))
+        self.assertEqual(counters['prefill', 'vk_wait_ms'], 1)
+        self.assertEqual(counters['prefill', 'vk_wait_count'], 1)
+        self.assertNotIn(('prefill', 'vk_invalidate_ms'), counters)
+        self.assertEqual(counters['decode', 'vk_wait_ms'], 1)
+        self.assertEqual(counters['decode', 'vk_invalidate_ms'], 0.000125)
+
+    def test_ttft_still_counts_as_latency_in_a_diff(self):
+        def run(end):
+            return self.run_xray([(1_001_000_000, 'prefill_start'), (end, 'prefill_done')])
+        diff = xray.diff(run(1_006_000_000), run(1_011_000_000))
+        pct, row = xray.diff_gate(diff)
+        self.assertEqual((pct, row['counter']), (100, 'ttft_ms'))
 
     def test_open_prefill_keeps_work_without_inventing_first_token(self):
         report = self.run_xray([(1_001_000_000, 'prefill_start')], second_submit=False)

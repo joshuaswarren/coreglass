@@ -332,12 +332,20 @@ bandwidth, driver, or kernel causes without more evidence. Nothing is compiled o
 **MLX Vulkan serving.** Read the handoff's `stock-timing.jsonl` to compare per-wave median TTFT, aggregate
 decode (excluding first tokens), failures, and sampled memory headroom, including failed 32K/4 waves.
 For a GPU capture, join the matching `profile_generate.py` sidecar by host submit time to rank prefill
-and decode work. Serving memory samples are not phase-aligned or proof of a Vulkan OOM.
+and decode work. `prefill_done` marks the first token. X-ray clips host waits, invalidation and submit
+costs to each phase. The `q` records split out close-to-queue and queue-submit time **inside** submit;
+don't add them to it. A wait can overlap GPU work and is not a count of GPU stall cycles.
+Serving memory samples are not phase-aligned or proof of a Vulkan OOM.
 
 ```sh
 coreglass xray stock-timing.jsonl --json
 coreglass xray gpu.jsonl --mlx-markers markers.jsonl --json
 ```
+
+For `vulkan-trace/1`, use a single host or CPU span named `prefill` or `ttft` for each window
+on the trace clock. X-ray reports time covered by Vulkan waits, the longest wait and call count,
+queue submits, compute pipeline creation, GPU dispatches and explicit GPU waits. Overlapping calls
+within one category count once toward its duration. A missing window or category is not a measured zero.
 
 **Native NVIDIA counters.** X-ray also reads the long-form CSV from Nsight Compute directly. Ask `ncu` for raw
 counter names in the details page (use `ncu --query-metrics` to check which ones the GPU exposes):
@@ -513,7 +521,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags; exec time per ANE clock level when the driver prints the `aux` column |
 | linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`, `dvfs_level`, `boost_held`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges, ANE clock level and CPU boost; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
-| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile statistics: programs, task descriptors, surfaces |
+| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile counters: artifacts, programs, task descriptors, program/constant/scratch bytes, surface bindings and logical/allocated bytes, driver slots. Byte totals require complete counts; bound surfaces can repeat across programs. |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
 | coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
 | neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |

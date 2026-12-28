@@ -165,6 +165,26 @@ def _union(intervals):
     """Time covered by at least one interval."""
     return sum(b - a for a, b in _merged(intervals))
 
+def _phase_counter_rows(phase, window, intervals, src):
+    """Clip same-clock intervals to a marker window. Overlapping calls cover wall time only once."""
+    lo, hi = window
+    groups = {}
+    for component, key, label, start, end in intervals:
+        if (hi is not None and start >= hi) or end < lo:
+            continue
+        a, b = max(start, lo), min(end, hi) if hi is not None else end
+        if a < b or (start == end and a == start):  # preserve an explicit zero, not a boundary touch
+            groups.setdefault((component, key, label), []).append((a, b))
+    rows = []
+    for (component, key, label), spans in groups.items():
+        rows.append(_counter(component, key, label, _union(spans) / 1e6, "ms", src, scope=phase,
+                             note=f"Union of {len(spans)} clipped intervals; categories can overlap"))
+        if key == "vk_wait_ms":
+            rows.append(_counter(component, "vk_wait_count", "wait calls", len(spans), "calls", src, scope=phase))
+            rows.append(_counter(component, "vk_wait_max_ms", "longest wait in window",
+                                 max(b - a for a, b in spans) / 1e6, "ms", src, scope=phase))
+    return rows
+
 def _track_row(track, src, durs_ns, busy_ns, wall_ns, label=None):
     durs = sorted(durs_ns)
     pct = 100.0 * busy_ns / wall_ns if wall_ns and _finite(busy_ns) and _finite(wall_ns) else None

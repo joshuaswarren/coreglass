@@ -26,6 +26,7 @@ from coreglass.xray_common import (
     _g,
     _gpu_waits,
     _head,
+    _phase_counter_rows,
     _positive,
     _spans_record,
     _src,
@@ -105,6 +106,47 @@ def _count_dispatch(totals, name, counters):
         totals[name, key] = total + value, count + 1
     return invalid
 
+_VK_WAITS = {"vkWaitForFences", "vkWaitSemaphores", "vkWaitSemaphoresKHR", "vkQueueWaitIdle", "vkDeviceWaitIdle"}
+
+def _vulkan_phase_intervals(spans):
+    for track, name, start, dur in spans:
+        if dur < 0 or not name.strip():
+            continue
+        api = name.split(maxsplit=1)[0]
+        component = _component(track)
+        if component == "gpu":
+            if api in ("vkCmdDispatch", "vkCmdDispatchIndirect", "vkCmdDispatchBase"):
+                yield "gpu", "vk_dispatch_ms", "GPU dispatch", start, start + dur
+            elif _gpu_waits(name):
+                yield "gpu", "vk_gpu_wait_ms", "explicit GPU wait or idle", start, start + dur
+        elif component in ("cpu", "host"):
+            if api in _VK_WAITS:
+                yield "host", "vk_wait_ms", "Vulkan wait", start, start + dur
+            elif api in ("vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR"):
+                yield "host", "vk_queue_submit_ms", "queue submit", start, start + dur
+            elif api == "vkCreateComputePipelines":
+                yield "host", "vk_pipeline_create_ms", "compute pipeline creation", start, start + dur
+
+def _vulkan_phase_rows(out, spans, src):
+    """A layer trace uses one clock. Do not infer prompt boundaries from the first/last GPU work."""
+    windows = {}
+    for track, name, start, dur in spans:
+        phase = name.lower()
+        if phase in ("prefill", "ttft") and dur > 0 and _component(track) in ("cpu", "host"):
+            windows.setdefault(phase, []).append((start, start + dur))
+    if windows and any(_component(track) == "gpu" and name.strip() and name.split(maxsplit=1)[0] in _VK_WAITS
+                       for track, name, _, _ in spans):
+        out["flags"].append("Vulkan host wait on a GPU track: excluded from phase wait counters")
+    for phase, ranges in windows.items():
+        if len(ranges) != 1:
+            out["flags"].append(f"multiple {phase} spans: no single request window for stall counters")
+            continue
+        start, end = ranges[0]
+        label = "time to first token" if phase == "ttft" else "marker window"
+        out["attribution"].append(_counter("host", f"{phase}_ms", label, (end - start) / 1e6,
+                                           "ms", src, scope=phase))
+        out["attribution"].extend(_phase_counter_rows(phase, (start, end), _vulkan_phase_intervals(spans), src))
+
 def _vulkan_trace(d, path):
     """Vulkan timeline receipt (schema "vulkan-trace/1"): the capturing layer (a VK_LAYER trace or a
     Honeykrisp instrumented build) has already decoded API calls into spans of (track, name, ts_ns, dur_ns)."""
@@ -123,6 +165,7 @@ def _vulkan_trace(d, path):
                 and name != "gpu.pass" and not _gpu_waits(name)):
             invalid += _count_dispatch(totals, name, counters)
     out = _spans_record("vulkan", "timeline", src, spans)
+    _vulkan_phase_rows(out, spans, src)
     for (name, key), (total, count) in totals.items():
         label, unit = _DISPATCH_COUNTERS[key]
         mean = unit == "%"
