@@ -1100,6 +1100,52 @@ coreglass comm-trace tb4=rank0.log tb4=rank1.log rdma=other-link.json
  "exchanges": [{"start_us": 0.0, "end_us": 41.3, "bytes": 65536}]}
 ```
 
+## M6 Mac mini: Linux vs macOS
+
+[tools/m6_mini_bench.py](tools/m6_mini_bench.py) runs the eight M4 comparison categories locally.
+Boot the **same M6 mini** twice, keeping the display mode, cooling, power settings and peripherals fixed.
+Use a quiet, dedicated machine; on shared targets follow the [GPU lock and preflight rules](AGENTS.md#rules-for-runs-on-shared-machines)
+and run the measurement as a `--gpu-step`. This standalone tool does not acquire the lock itself.
+
+On both boots use Python 3.11+, matching benchmark builds on `PATH`, the same 1920×1080 clip
+(e.g. H.264) and the same single-file GGUF that fits in GPU memory:
+
+| Category | Work measured |
+|---|---|
+| VA-API decode | `ffprobe` checks the clip; `ffmpeg` decodes 1,800 frames to null, VA-API on Linux vs VideoToolbox on macOS (fps). Override the Linux render node with `--vaapi-device`. |
+| Energy | Wall joules at idle, real-time 1080p decode, and all-core load (one Python factorial loop per logical CPU). Each phase warms up for 5 s, then samples for 30 s at 1 Hz. |
+| fio NVMe | `fio` sequential direct write then read, 1 MiB blocks, bytes/s. Use an existing directory on the internal NVMe with over 2 GiB free. Only a new temporary file is tested and it is removed afterwards. |
+| llama.cpp Vulkan | `llama-bench` tg128 tokens/s, five repeats, Vulkan0 on Linux vs Metal (MTL0) on macOS. Use the same llama.cpp commit. |
+| STREAM | Validated Triad MB/s. Install the OpenMP STREAM binary as `stream`, with identical array size and build flags. |
+| CoreMark / 7-Zip | Validated `coremark` iterations/s and `7zz b` (or `7z b`) total MIPS. |
+| Speedometer / JetStream | BrowserBench Speedometer 3.1 and JetStream 2.2 scores. |
+| MotionMark | BrowserBench MotionMark 1.3.1 score. |
+
+Start `chromedriver --port=9515` in another terminal on each boot, with matching Chrome/Chromium
+installed and access to `browserbench.org`. Leave the full-screen browser in front. Plug **only the mini**
+into the same power meter. `--watts-cmd` is run without a shell once per second and must return the current
+watts as a number or a Shelly `apower` JSON object in under a second. Replace `meter.local` with your
+plug's address or use your own meter reader.
+
+```sh
+# Run once per boot from the checkout. Keep both JSON files across the reboot.
+mkdir -p captures
+./tools/m6_mini_bench.py run --video clip.mp4 --model model.gguf --nvme-dir "$HOME" \
+  --watts-cmd 'curl -fsS http://meter.local/rpc/Switch.GetStatus?id=0' \
+  -o "captures/m6-$(uname -s).json"
+
+# On either OS (or another machine), with both captures:
+./tools/m6_mini_bench.py compare --linux captures/m6-Linux.json --macos captures/m6-Darwin.json \
+  -o captures/m6-comparison.json
+```
+
+Omit `-o` for JSON on stdout. The comparison receipt contains both runs, `metric_percentages` and
+eight `percentages`. **100 is macOS parity; higher favors Linux.** Each score is 100 × Linux/macOS,
+inverted for joules (100 × macOS/Linux). Multi-test categories use the geometric mean of their ratios.
+A failed test, missing or invalid measurement, or mismatched inputs (including file hashes, chip, CPU
+count, llama.cpp commit, browser major version, viewport or MotionMark refresh rate) stops the comparison
+with a nonzero exit instead of publishing a partial score.
+
 ## Benchmark receipts
 
 `bench-receipt` checks a benchmark average before you publish it (Workbook #320). A cell is one benchmark on one base
