@@ -441,7 +441,8 @@ more memory costs much more than the base one. The report states each price it u
 shader stats, and the pipeline statistics of these and NVIDIA drivers), Metal (metal-xray's AIR profile) and CUDA
 (`analyze`, `ptxas -v`, SASS, Tile IR). More registers, spills, scratch, local memory or estimated cycles, and lower
 occupancy, waves, warps or threads, read as worse. Instruction count, code size and shared memory are shown but not
-judged, because unrolling and larger tiles raise them on purpose.
+judged, because unrolling and larger tiles raise them on purpose. For Honeykrisp, `--diff` also shows changes in
+preamble instructions, native instructions, native immediate loads and texture operations without judging them.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal

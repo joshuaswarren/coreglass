@@ -318,7 +318,7 @@ _SHADER_LINE = re.compile(r"^(CS SIMD(?:8|16|32)|[A-Za-z][A-Za-z0-9]{0,7})\s+sha
 # "shaderdb nt k4s8 CS shader: ...". Only these two marks count: a name from any other text would be a guess.
 _SHADER_NAME = re.compile(r"^(?:--|shaderdb)\s+(\S.*?):?\s+(?=(?:CS SIMD(?:8|16|32)|[A-Z]{2,3})\s+shader:)")
 
-_NUM_LABEL = re.compile(r"(\d[\d,]*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
+_NUM_LABEL = re.compile(r"(?:^|\s|(?<!\d),)(\d+(?:,\d{3})*)\s+([A-Za-z][A-Za-z0-9 _/-]*?)(?=,|$)")
 
 _SPILLS_FILLS = re.compile(r"(\d+):(\d+)\s+spills:fills")
 
@@ -482,7 +482,9 @@ def parse_shaderdb_text(text, path):
         rest2 = _SPILLS_FILLS.sub(lambda mm: f"{mm.group(1)} spills, {mm.group(2)} fills", rest)
         for num, label in _NUM_LABEL.findall(rest2):
             key = label.strip().lower().replace(" ", "_")
-            fields[key] = int(num.replace(",", ""))
+            digits = num.replace(",", "")
+            if len(digits) <= 20 and (count := int(digits)) < 2**64:
+                fields[key] = count
         # Intel/brw lines are period-separated; the AGX comma regex can still
         # pick up spills:fills/sends from them, so prefer the richer parse.
         isa = "agx"

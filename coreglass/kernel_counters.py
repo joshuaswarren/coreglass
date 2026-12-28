@@ -40,6 +40,10 @@ COUNTERS = {
     "loop_uniform_copies": ("Loop uniform copies", "ops", 1),
     "scalar_registers": ("Scalar registers", "registers", 0),
     "instructions": ("Instructions", "instrs", 0),
+    "preamble_instructions": ("Preamble instructions", "instrs", 0),
+    "native_instructions": ("Native instructions", "instrs", 0),
+    "native_immediate_loads": ("Native immediate loads", "ops", 0),
+    "texture_operations": ("Texture operations", "ops", 0),
     "code_bytes": ("Code size", "B", 0),
     "shared_bytes": ("Shared or threadgroup memory", "B", 0),
     "barriers": ("Barriers", "barriers", 0),
@@ -120,13 +124,13 @@ def shader(row, src):
         counters.update(registers=f.get("grf") if isa == "intel" else f.get("gprs", f.get("registers")),
                         spill_ops=spill_total)
     if isa == "agx":
-        counters["max_threads"] = f.get("threads")
-        for src_key, dst_key in (("carriers", "wait_carriers"), ("cf_drains", "cf_drains"),
-                                 ("loop_cf_drains", "loop_cf_drains"), ("staging_copies", "staging_copies"),
-                                 ("loop_immediates", "loop_immediates"),
-                                 ("loop_uniform_copies", "loop_uniform_copies")):
-            if f.get(src_key) is not None:
-                counters[dst_key] = f[src_key]
+        counters.update(max_threads=f.get("threads"), wait_carriers=f.get("carriers"),
+                        preamble_instructions=f.get("preamble_inst"), native_instructions=f.get("native"),
+                        native_immediate_loads=f.get("native_ldimm"))
+        for key in ("cf_drains", "loop_cf_drains", "staging_copies", "loop_immediates",
+                    "loop_uniform_copies", "texture_operations"):
+            if key in f:
+                counters[key] = f[key]
     elif isa == "intel":  # the thread count follows from the register mode
         counters["occupancy"] = (row.get("occupancy") or {}).get("pct")
     elif isa == "nvidia":  # the most warps an SM can hold differs by chip, so there is no percentage
