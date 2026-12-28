@@ -1,0 +1,8 @@
+ggml_vulkan: pipeline stats for mul_mat:
+ggml_vulkan:   Instructions: 2400
+ggml_vulkan:   GPRs: 96
+ggml_vulkan:   Uniforms: 112
+ggml_vulkan:   Preamble instructions: 88
+ggml_vulkan:   Native instructions: 2440
+ggml_vulkan:   Native immediate loads: 0
+ggml_vulkan:   Texture operations: 3

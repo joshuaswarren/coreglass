@@ -93,7 +93,31 @@ class Drivers(Case):
     def test_honeykrisp(self):
         self.assertEqual(self.counters(AGX), {
             "registers": 57, "spill_ops": 0, "scratch_bytes": 0, "max_threads": 1024, "instructions": 2647,
-            "code_bytes": 18134})
+            "code_bytes": 18134, "preamble_instructions": 319})
+
+    def test_honeykrisp_invalid_counts_are_not_zeros(self):
+        stats = {**AGX, "Native instructions": -1, "Native immediate loads": 1.5,
+                 "Preamble instructions": 2**64, "Texture operations": 0}
+        counters = self.counters(stats)
+        self.assertEqual(counters["texture_operations"], 0)
+        for key in ("native_instructions", "native_immediate_loads", "preamble_instructions"):
+            self.assertNotIn(key, counters)
+
+    def test_honeykrisp_shaderdb_and_fossilize_agree_on_instruction_mix(self):
+        text = "-- tile: CS shader: 2,420 native, 22 native ldimm, 96 preamble inst, 0 texture operations\n"
+        shader, = self.record(text)["kernels"]
+        stats = {"GPRs": 64, "Uniforms": 12, "Native instructions": 2420, "Native immediate loads": 22,
+                 "Preamble instructions": 96, "Texture operations": 0}
+        pipeline, = self.record(csv(("Compute Shader", "ab", 32, stats), stats=stats))["kernels"]
+        self.assertEqual(shader["counters"], {"native_instructions": 2420, "native_immediate_loads": 22,
+                                              "preamble_instructions": 96, "texture_operations": 0})
+        self.assertEqual(pipeline["counters"], {"registers": 64, **shader["counters"]})
+
+    def test_shaderdb_does_not_read_the_suffix_of_an_invalid_count(self):
+        text = ("-- tile: CS shader: -1,017 native, 1.5 native ldimm, 0 preamble inst, "
+                "18446744073709551616 texture operations, 64 gprs\n")
+        shader, = self.record(text)["kernels"]
+        self.assertEqual(shader["counters"], {"registers": 64, "preamble_instructions": 0})
 
     def test_nvk_moves_between_register_files_are_not_spills(self):
         self.assertEqual(self.counters(NVK), {
@@ -270,6 +294,26 @@ class Report(Case):
                          {("mul_mat", "registers", 48, 96), ("mul_mat", "spilled_registers", 0, 8),
                           ("mul_mat", "max_waves", 16, 8)})
         self.assertEqual(self.gate(before, before)[0], 0)
+
+    def test_honeykrisp_instruction_mix_changes_without_a_regression(self):
+        folder = FIXTURES.parent / "ggml-vulkan"
+        before, after = (str(folder / f"agx-mix-{side}.log") for side in ("before", "after"))
+        code, counters = self.gate(before, after)
+        self.assertEqual(code, 0)
+        self.assertEqual((counters["unchanged"], counters["gate_worst"]), (0, None))
+        self.assertEqual({r["counter"]: (r["before"], r["after"], r["change"]) for r in counters["rows"]}, {
+            "preamble_instructions": (96, 88, "changed"), "native_instructions": (2420, 2440, "changed"),
+            "native_immediate_loads": (22, 0, "changed"), "texture_operations": (0, 3, "changed")})
+        self.assertIn("| mul_mat | Texture operations | 0 | 3 | +3 ops | changed |",
+                      "\n".join(kernel_counters.compare_markdown(counters)))
+
+    def test_missing_instruction_mix_does_not_hide_a_stall_regression(self):
+        before = block("tile", AGX, Wait_carriers=0)
+        after = block("tile", AGX, Wait_carriers=1, Native_instructions=10, Preamble_instructions=123)
+        code, counters = self.gate(self.file(before, "before.log"), self.file(after, "after.log"))
+        self.assertEqual(code, 3)
+        self.assertEqual([(r["counter"], r["change"]) for r in counters["rows"]],
+                         [("wait_carriers", "worse"), ("preamble_instructions", "changed")])
 
     def test_fewer_warps_are_worse(self):
         code, counters = self.gate(self.file(block("a", NVK), "before.log"),
