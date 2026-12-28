@@ -163,6 +163,13 @@ class Restoration(unittest.TestCase):
         self.assertIn("key.3: gain +0.09375", describe(report))
         self.assertIn("32 prompts", describe(report))
 
+    def test_same_gain_order_when_residual_errors_swap(self):
+        self.state["values"] = [[3, 4]]
+        self.key["values"] = [0]
+        rows = locate(self.ref, self.cand)["kv_restoration"]["layers"]
+        self.assertEqual([row["layer"] for row in rows], ["key.3", "state.0"])
+        self.assertEqual([row["post_residual_nmse"] for row in rows], [1, 0])
+
     def test_equal_number_of_different_prompts_is_not_paired(self):
         losses = self.state["restored_nll"]
         losses["other"] = losses.pop("p1")
