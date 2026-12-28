@@ -127,6 +127,97 @@ class DispatchCounters(unittest.TestCase):
         self.assertEqual(len({r["label"] for r in rec["attribution"]}), 6)
         self.assertFalse(any(r.get("counter") == "subgroup_occupancy_pct" for r in rec["attribution"]))
 
+    def test_ane_compile_counters_cover_plan_package_and_slot_layout(self):
+        plan = counters(xray.parse(FIXTURES / "xray" / "hwxc-plan.json"))
+        self.assertEqual({key: row["value"] for key, row in plan.items()}, {
+            "ane_programs": 2, "ane_task_descriptors": 6, "ane_surface_bindings": 5,
+            "ane_surface_allocation_bytes": 23552,
+        })
+        anec = xray.ingest([FIXTURES / "xray" / "ane-package-v2.json"])
+        rows = counters(anec)
+        self.assertEqual({key: row["value"] for key, row in rows.items()}, {
+            "ane_programs": 1, "ane_task_descriptors": 1, "ane_surface_bindings": 2,
+            "ane_surface_allocation_bytes": 65536, "ane_surface_logical_bytes": 2048,
+            "ane_program_bytes": 529024, "ane_constant_bytes": 524288, "ane_scratch_bytes": 0,
+        })
+        self.assertTrue(all(r["prov"] == "measured" and r["component"] == "ane" for r in rows.values()))
+        self.assertEqual(rows["ane_scratch_bytes"]["unit"], "B")
+        anep = counters(xray.parse(DUMPS / "anep-package.json"))
+        self.assertEqual(anep["ane_slots"]["value"], 6)
+        self.assertEqual(anep["ane_program_bytes"]["value"], 1500)
+        self.assertNotIn("ane_surface_bindings", anep)
+        log = self.parse("compiled target=H13 artifacts=2 format=anec output=programs\n")
+        self.assertEqual(counters(log, "H13")["ane_artifacts"]["value"], 2)
+
+    def test_ane_never_totals_partial_or_invalid_compile_dimensions(self):
+        program = dict(operation="matmul", encoder="test", taskDescriptors=1, bytes=1024,
+                       scratchBytes=0, constantBytes=512, inputs=[{"allocationBytes": 128}], outputs=[])
+        fallback = self.parse({"schema": "mil-hwxc.h13-anec-package.v2", "bytes": None, "programs": [program]})
+        self.assertEqual(fallback["meta"]["package_bytes"], 1024)
+        self.assertEqual(fallback["headroom"][0]["value"], 50)
+        for bad in (None, -1, 2.5, True, "64", 2**64):
+            with self.subTest(value=bad):
+                other = dict(program, taskDescriptors=bad, bytes=bad, scratchBytes=bad,
+                             inputs=[{"allocationBytes": bad}])
+                rec = self.parse({"schema": "mil-hwxc.h13-anec-package.v1", "programs": [program, other]})
+                self.assertEqual(set(counters(rec)), {"ane_programs", "ane_constant_bytes", "ane_surface_bindings"})
+                self.assertEqual(counters(rec)["ane_constant_bytes"]["value"], 1024)
+                self.assertIsNone(rec["meta"]["task_descriptors"])
+                self.assertIsNone(rec["meta"]["scratch_bytes"])
+                self.assertEqual(len(rec["compile"]), 1)
+                self.assertFalse(rec["headroom"])
+        plan = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "programs": [program, None]})
+        self.assertNotIn("ane_task_descriptors", counters(plan))
+        self.assertNotIn("ane_surface_allocation_bytes", counters(plan))
+
+    def test_vulkan_waits_cover_only_their_union_inside_each_marker(self):
+        def span(track, name, start, end):
+            return dict(track=track, name=name, ts_ns=start * 1_000_000, dur_ns=(end - start) * 1_000_000)
+
+        spans = [
+            span("host", "TTFT", 1, 11), span("cpu", "prefill", 2, 7),
+            span("host", "vkWaitForFences", 0, 4), span("cpu", "vkWaitSemaphoresKHR", 3, 5),
+            span("cpu", "vkQueueWaitIdle", 6, 9), span("cpu", "vkDeviceWaitIdle", 11, 12),
+            span("cpu", "vkQueueSubmit2", 3, 4), span("host", "vkCreateComputePipelines", 1, 2),
+            span("gpu", "vkCmdDispatch qmm", 3, 6), span("gpu", "vkCmdDispatch attn", 5, 8),
+            span("gpu", "gpu.wait.event", 9, 10), span("gpu", "vkWaitForFences", 1, 10),
+        ]
+        rec = self.parse({"schema": "vulkan-trace/1", "device": "Apple (Honeykrisp)", "spans": spans})
+        ttft, prefill = counters(rec, "ttft"), counters(rec, "prefill")
+        self.assertEqual({key: r["value"] for key, r in ttft.items()}, {
+            "ttft_ms": 10, "vk_wait_ms": 7, "vk_wait_max_ms": 3, "vk_wait_count": 3,
+            "vk_queue_submit_ms": 1, "vk_pipeline_create_ms": 1, "vk_dispatch_ms": 5, "vk_gpu_wait_ms": 1,
+        })
+        self.assertEqual(prefill["vk_wait_ms"]["value"], 4)
+        self.assertEqual(prefill["vk_wait_max_ms"]["value"], 2)
+        self.assertEqual(prefill["vk_dispatch_ms"]["value"], 4)
+        self.assertNotIn("vk_gpu_wait_ms", prefill)
+        self.assertNotIn("vk_pipeline_create_ms", prefill)
+        self.assertNotIn("dispatch_stall_cycles", ttft)
+        self.assertIn("host wait on a GPU track", " ".join(rec["flags"]))
+        self.assertTrue(all(row["prov"] == "measured" for row in ttft.values()))
+
+    def test_queue_submit_latency_is_compared_even_when_count_is_unchanged(self):
+        def report(duration):
+            spans = [dict(track="host", name="prefill", ts_ns=0, dur_ns=10_000_000),
+                     dict(track="cpu", name="vkQueueSubmit", ts_ns=0, dur_ns=duration)]
+            rec = self.parse({"schema": "vulkan-trace/1", "spans": spans})
+            return xray.build_report([rec], [])
+
+        diff = xray.diff(report(1_000_000), report(3_000_000))
+        counter = next(row for row in diff["deltas"] if row.get("counter") == "vk_queue_submit_ms")
+        self.assertEqual(counter["direction"], "regression")
+
+    def test_ambiguous_or_absent_windows_do_not_invent_ttft(self):
+        marker = dict(track="cpu", name="prefill", ts_ns=0, dur_ns=100)
+        wait = dict(track="cpu", name="vkQueueWaitIdle", ts_ns=10, dur_ns=0)
+        rec = self.parse({"schema": "vulkan-trace/1", "spans": [marker, marker, wait]})
+        self.assertFalse(counters(rec, "prefill"))
+        self.assertTrue(any("multiple prefill" in f for f in rec["flags"]))
+        rec = self.parse({"schema": "vulkan-trace/1", "spans": [marker, wait]})
+        self.assertFalse(counters(rec, "ttft"))
+        self.assertEqual(counters(rec, "prefill")["vk_wait_ms"]["value"], 0)
+
     def test_gpu_dispatch_counters_stay_separate_from_cpu_waits_and_untimed_work(self):
         def span(t, track, **values):
             return {"track": track, "name": "qmm", "ts_ns": t, "dur_ns": 5, "counters": values}

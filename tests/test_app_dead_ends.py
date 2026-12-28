@@ -169,17 +169,20 @@ class Said(unittest.TestCase):
         self.assertIn("Replay", stage)
 
     def test_an_empty_result_is_named(self):
+        plan = xray.ingest([FIXTURES / "hwxc-plan.json"])
+        legacy = dict(plan, attribution=[])  # saved plans predating the compile counters
         views = ({"kind": "macos-thermal", "ok": True, "findings": []}, [], xray.ingest([FIXTURES / "unrecognized.txt"]),
-                 xray.diff(*[xray.ingest([FIXTURES / "perf-stat.csv"])] * 2), xray.diff(*[xray.ingest([FIXTURES / "hwxc-plan.json"])] * 2))
-        guard, empty, unread, same, plans = page(*(f"return resultView({json.dumps(v)})" for v in views))
+                 xray.diff(*[xray.ingest([FIXTURES / "perf-stat.csv"])] * 2), xray.diff(plan, plan), xray.diff(legacy, legacy))
+        guard, empty, unread, same, plans, old = page(*(f"return resultView({json.dumps(v)})" for v in views))
         self.assertIn("<th>findings</th><td>none</td>", guard)
         self.assertIn("an empty result", empty)
         self.assertIn("No measurement was read from this file", unread)
         self.assertIn("No value moved between the two receipts", same)
-        self.assertIn("neither receipt has one", plans)
+        self.assertIn("No value moved between the two receipts", plans)
+        self.assertIn("neither receipt has one", old)
 
     def test_a_result_with_rows_has_no_such_note(self):
-        plan = xray.ingest([FIXTURES / "hwxc-plan.json"])  # compile rows only
+        plan = dict(xray.ingest([FIXTURES / "hwxc-plan.json"]), attribution=[])  # compile rows only
         moved = xray.diff(xray.ingest([FIXTURES / "perf-stat.csv"]), xray.ingest([FIXTURES / "shaderdb-agx.log"]))
         for html in page(*(f"return resultView({json.dumps(v)})" for v in (plan, moved))):
             self.assertNotIn("No measurement was read", html)

@@ -14,6 +14,7 @@ from coreglass import (
 from coreglass.xray_common import (
     _att,
     _comp,
+    _counter,
     _dicts,
     _finite,
     _head,
@@ -81,7 +82,12 @@ def _ane_text(text, path):
                                        note=f"{calls} calls in {wall} ms wall, {per_call} ms/call"))
     for m in _HWXC.finditer(text) if "compiled target=" in text else ():
         target, artifacts, fmt, output = m.groups()
-        out["compile"].append(_comp("ane", f"mil-hwxc {target}", int(artifacts), "artifacts", src,
+        count = _count(int(artifacts)) if len(artifacts) <= 20 else None
+        if count is None:
+            continue
+        out["attribution"].append(_counter("ane", "ane_artifacts", "compiled artifacts", count,
+                                           "artifacts", src, scope=target))
+        out["compile"].append(_comp("ane", f"mil-hwxc {target}", count, "artifacts", src,
                                     note=f"format {fmt}, output {output}" if fmt else f"output {output}"))
     if not runs and out["compile"]:
         out["tool"], out["kind"] = "mil-hwxc", "compile"
@@ -223,21 +229,73 @@ def _hwxc_benchmark(d, path):
                                             "between programs"))
     return out
 
+def _count(value):
+    return value if type(value) is int and 0 <= value < 1 << 64 else None
+
+def _total(rows, key):
+    """A partial sum would read as the whole program pack."""
+    values = [_count(row.get(key)) for row in rows]
+    return sum(values) if values and None not in values else None
+
+def _bindings(programs):
+    """Surface bindings, not unique allocations: intermediates can be bound by several programs."""
+    surfaces = []
+    for p in programs:
+        for key in ("inputs", "outputs"):
+            bindings = p.get(key)
+            if not isinstance(bindings, list) or not all(isinstance(b, dict) for b in bindings):
+                return None
+            surfaces.extend(bindings)
+    return surfaces
+
+def _programs(d):
+    """Keep a missing entry unknown in totals instead of silently summing the other programs."""
+    rows = d.get("programs")
+    return [p if isinstance(p, dict) else {} for p in rows] if isinstance(rows, list) else []
+
+def _compile_stats(programs, src):
+    """Comparable compile counters. Only include a dimension reported across the entire pack."""
+    surfaces = _bindings(programs)
+    stats = {
+        "programs": (len(programs), "programs", "programs"),
+        "task_descriptors": (_total(programs, "taskDescriptors"), "task descriptors", "TDs"),
+        "program_bytes": (_total(programs, "bytes"), "program images", "B"),
+        "constant_bytes": (_total(programs, "constantBytes"), "constants", "B"),
+        "scratch_bytes": (_total(programs, "scratchBytes"), "scratch workspace", "B"),
+    }
+    if surfaces is not None:
+        stats.update({
+            "surface_bindings": (len(surfaces), "surface bindings", "bindings"),
+            "surface_allocation_bytes": (_total(surfaces, "allocationBytes"), "bound surface allocation", "B"),
+            "surface_logical_bytes": (_total(surfaces, "logicalBytes"), "bound logical tensors", "B"),
+        })
+    rows = [_counter("ane", f"ane_{key}", label, value, unit, src,
+                     note="Sum over bindings, not unique memory" if key.startswith("surface_") else None)
+            for key, (value, label, unit) in stats.items() if value is not None and programs]
+    return rows, {key: value for key, (value, _, _) in stats.items()}
+
+def _surface_note(p):
+    surfaces = _bindings([p])
+    if surfaces is None:
+        return "surfaces unknown"
+    size = _total(surfaces, "allocationBytes")
+    size_text = f"{size} B surfaces" if size is not None else "surface size unknown"
+    return f"{len(p['inputs'])} in / {len(p['outputs'])} out, {size_text}"
+
 def _hwxc_plan(d, path):
     """mil-hwxc dispatch plan (`--dry-run`): what the compiler produced for each MIL operation."""
     src = _src(path)
-    programs = _dicts(d.get("programs"))
-    out = {"tool": "mil-hwxc", "kind": "plan", "attribution": [], "headroom": [], "flags": [], "compile": [],
+    programs = _programs(d)
+    counters, stats = _compile_stats(programs, src)
+    out = {"tool": "mil-hwxc", "kind": "plan", "attribution": counters, "headroom": [], "flags": [], "compile": [],
            "meta": {"programs": len(programs), "schedule": d.get("schedule") or "per-op",
-                    "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs)}}
+                    "task_descriptors": stats["task_descriptors"]}}
     observations, unknowns = [], []
     for i, p in enumerate(programs):
-        surfaces = _dicts(p.get("inputs")) + _dicts(p.get("outputs"))
-        if p.get("taskDescriptors") is not None:  # without the count, `unknowns` below names it
+        if _count(p.get("taskDescriptors")) is not None:
             out["compile"].append(_comp(
                 "ane", f"{p.get('operation', '?')} ({p.get('file', '?')})", p["taskDescriptors"], "TDs", src,
-                note=f"encoder {p.get('encoder')}, {len(p.get('inputs') or [])} in / {len(p.get('outputs') or [])} out, "
-                     f"{sum(s.get('allocationBytes') or 0 for s in surfaces)} B surfaces"))
+                note=f"encoder {p.get('encoder')}, {_surface_note(p)}"))
         # knife anti-fabrication (#14477): ANE op names are unmodeled — they
         # record verbatim as observations, and a plan row missing its
         # operation/encoder/taskDescriptor fields is an explicit unknown,
@@ -245,8 +303,9 @@ def _hwxc_plan(d, path):
         if p.get("operation"):
             observations.append({"what": "ANE operation",
                                  "program": i, "values": [p["operation"]]})
-        missing = [f for f in ("operation", "encoder", "taskDescriptors")
-                   if p.get(f) is None]
+        missing = [f for f in ("operation", "encoder") if p.get(f) is None]
+        if _count(p.get("taskDescriptors")) is None:
+            missing.append("taskDescriptors")
         if missing:
             unknowns.append({"what": "plan program fields absent",
                              "program": i, "values": missing})
@@ -271,29 +330,22 @@ def _anec_package(d, path):
     src = _src(path)
     # v2 manifests mirror the single program's fields at top level; v1 packs
     # list programs only. Never double-count the mirror.
-    programs = _dicts(d.get("programs")) or ([d] if d.get("operation") else [])
+    programs = _programs(d) or ([d] if d.get("operation") else [])
     out = {"tool": "mil-hwxc", "kind": "anec-package", "attribution": [], "headroom": [],
            "flags": [], "meta": {}, "timeline": [], "compile": []}
-    prog_bytes = sum(p.get("bytes") or 0 for p in programs)
-    const_bytes = sum(p.get("constantBytes") or 0 for p in programs)
-    scratch_bytes = sum(p.get("scratchBytes") or 0 for p in programs)
-    alloc_bytes = 0
-    logical_bytes = 0
+    out["attribution"], stats = _compile_stats(programs, src)
+    const_bytes, scratch_bytes = stats["constant_bytes"], stats["scratch_bytes"]
+    alloc_bytes, logical_bytes = stats.get("surface_allocation_bytes"), stats.get("surface_logical_bytes")
     scratchy = 0
     observations, unknowns = [], []
     for i, p in enumerate(programs):
-        surfaces = _dicts(p.get("inputs")) + _dicts(p.get("outputs"))
-        surf_alloc = sum(s.get("allocationBytes") or 0 for s in surfaces)
-        surf_logical = sum(s.get("logicalBytes") or 0 for s in surfaces)
-        alloc_bytes += surf_alloc
-        logical_bytes += surf_logical
-        if p.get("scratchBytes"):
+        if _count(p.get("scratchBytes")):
             scratchy += 1
-        note = (f"{p.get('encoder') or '?'}, {p.get('bytes')} B program "
-                f"({p.get('constantBytes')} B constants, {p.get('scratchBytes')} B scratch), "
-                f"{len(_dicts(p.get('inputs')))} in / {len(_dicts(p.get('outputs')))} out, "
-                f"{surf_alloc} B surfaces")
-        if p.get("taskDescriptors") is not None:  # without the count, `unknowns` below names it
+        sizes = [f"{size} B {label}" for key, label in (("bytes", "program"), ("constantBytes", "constants"),
+                                                       ("scratchBytes", "scratch"))
+                 if (size := _count(p.get(key))) is not None]
+        note = ", ".join([str(p.get("encoder") or "?"), *sizes, _surface_note(p)])
+        if _count(p.get("taskDescriptors")) is not None:
             out["compile"].append(_comp("ane", f"{p.get('operation', '?')} ({p.get('file', '?')})",
                                         p["taskDescriptors"], "TDs", src, note=note))
         # knife anti-fabrication (#14477): op names record verbatim; absent
@@ -309,10 +361,12 @@ def _anec_package(d, path):
     intermediates = max(
         sum(1 for t in tensor_map if isinstance(t, dict) and t.get("role") == "intermediate"),
         len(d.get("intermediates") or []))
-    if scratchy:
+    if scratchy and scratch_bytes is not None:
         out["flags"].append(f"{scratchy} of {len(programs)} programs carry scratch workspace "
                             f"({scratch_bytes} B SRAM-resident spill space)")
-    package_bytes = d.get("bytes") or prog_bytes
+    package_bytes = _count(d.get("bytes"))
+    if package_bytes is None:
+        package_bytes = stats["program_bytes"]
     if package_bytes and const_bytes:
         out["headroom"].append(_head(
             "constant share of package", round(100.0 * const_bytes / package_bytes, 1), 100.0, "%", src,
@@ -324,9 +378,9 @@ def _anec_package(d, path):
                                   f"{alloc_bytes} B of allocated surfaces"))
     out["meta"] = {"schema": d.get("schema"), "target": d.get("target"), "encoder": d.get("encoder"),
                    "artifact_format": d.get("artifactFormat"), "programs": len(programs),
-                   "task_descriptors": sum(p.get("taskDescriptors") or 0 for p in programs),
-                   "package_bytes": package_bytes or None, "constant_bytes": const_bytes or None,
-                   "scratch_bytes": scratch_bytes or None,
+                   "task_descriptors": stats["task_descriptors"],
+                   "package_bytes": package_bytes, "constant_bytes": const_bytes,
+                   "scratch_bytes": scratch_bytes,
                    "intermediates": intermediates,
                    "dispatch_plan": d.get("dispatchPlan")}
     if observations or unknowns:
@@ -391,25 +445,24 @@ def _ane_islands(d, path):
 
 def _anep_package(d, path):
     """An H18G ANEP pack: up to 1,024 one-tile programs on driver slots, so one row per program kind."""
-    src, programs, kinds = _src(path), _dicts(d.get("programs")), {}
+    src, programs, kinds = _src(path), _programs(d), {}
     for p in programs:
         kinds.setdefault(str(p.get("kind") or "?"), []).append(p)
 
-    def total(rows, key):
-        """None unless every program states the count: a sum over some of them would read as the whole."""
-        values = [p.get(key) for p in rows]
-        return sum(values) if values and all(map(_finite, values)) else None
-
     def note(rows):
-        size = total(rows, "bytes")
+        size = _total(rows, "bytes")
         return f"{len(rows)} programs, " + ("size unknown" if size is None else f"{size} B")
 
     layout = d.get("iovaLayout") if isinstance(d.get("iovaLayout"), dict) else {}
-    return {"tool": "mil-hwxc", "kind": "anep-package", "attribution": [], "headroom": [], "flags": [],
-            "compile": [_comp("ane", kind, total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
+    counters, stats = _compile_stats(programs, src)
+    slots = _count(layout.get("slotCount"))
+    if slots is not None:
+        counters.append(_counter("ane", "ane_slots", "driver slots", slots, "slots", src))
+    return {"tool": "mil-hwxc", "kind": "anep-package", "attribution": counters, "headroom": [], "flags": [],
+            "compile": [_comp("ane", kind, _total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
                         for kind, rows in sorted(kinds.items())],
             "meta": {"schema": d.get("schema"), "target": d.get("target"), "soc": d.get("soc"),
                      "artifact_format": d.get("artifactFormat"), "programs": len(programs),
-                     "task_descriptors": total(programs, "taskDescriptors"),
-                     "package_bytes": total(programs, "bytes"), "slots": layout.get("slotCount"),
+                     "task_descriptors": stats["task_descriptors"],
+                     "package_bytes": stats["program_bytes"], "slots": slots,
                      "rows": d.get("rows"), "column_tiles": d.get("columnTiles")}}
