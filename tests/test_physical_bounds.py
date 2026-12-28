@@ -187,6 +187,44 @@ class Validation(unittest.TestCase):
                 pb.analyze(doc)
 
 
+class SharedMemory(unittest.TestCase):
+    def test_partial_group_and_xray_recomputation(self):
+        doc = profile(prefix_kv=[dict(agents=9, agents_per_read=8, prefix_kv_bytes=1000,
+                                      dram_bytes_per_s=1e9, observed_us=4)],
+                      macos_memory=[dict(phys_footprint_bytes=4000, ru_maxrss_bytes=8000,
+                                         first_load_ms=13, specialization_ms=10)])
+        report = pb.analyze(doc)
+        self.assertTrue(report["ok"])
+        row, = report["prefix_kv"]
+        self.assertEqual((row["group_floor_us"], row["slot_floor_us"], row["group_floor_pct"]), (2, 9, 50))
+        self.assertIn("2 prefix reads", pb.describe(report))
+        row["group_floor_pct"] = 999
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "profile.json")
+            path.write_text(json.dumps(report))
+            parsed = xray.parse(path)
+            self.assertEqual([a["value"] for a in parsed["attribution"]], [50, 4000, 8000, 13, 10])
+            self.assertFalse(xray_schema.has_errors(xray_schema.receipt_findings(parsed)))
+
+    def test_missing_counter_is_never_imputed(self):
+        for key in ("phys_footprint_bytes", "ru_maxrss_bytes"):
+            report = pb.analyze(profile(macos_memory=[{key: 100}]))
+            self.assertFalse(report["ok"])
+            row, = report["macos_memory"]
+            self.assertEqual({k for k in row if k.endswith("_bytes")}, {key})
+            self.assertIn(report["findings"][0], pb.describe(report))
+
+    def test_cache_or_timer_mismatch_and_invalid_inputs(self):
+        row = dict(agents=16, agents_per_read=8, prefix_kv_bytes=1000, dram_bytes_per_s=1e9, observed_us=1)
+        self.assertIn("cache reuse", pb.analyze(profile(prefix_kv=[row]))["findings"][0])
+        for bad in (dict(agents_per_read=0), dict(agents=True), dict(observed_us=float("nan"))):
+            with self.assertRaises(ValueError):
+                pb.analyze(profile(prefix_kv=[{**row, **bad}]))
+        for bad in ({}, dict(ru_maxrss_bytes=-1), dict(phys_footprint_bytes=1, first_load_ms=-1)):
+            with self.assertRaises(ValueError):
+                pb.analyze(profile(macos_memory=[bad]))
+
+
 class Integration(unittest.TestCase):
     def test_cli_gates_rank_traces_without_relabeling_host_stall(self):
         trace = json.loads(SAMPLE.with_name("rank-trace.json").read_text(encoding="utf-8"))
