@@ -592,6 +592,30 @@ For a GGUF file the KV cache follows what each layer keeps, by the rules of llam
 keeps its last tokens only, and a recurrent layer keeps a state of fixed size and no KV cache. The banks are listed. A
 window that coreglass does not know is named in the assumptions, and every token is counted then.
 
+To find which cache layer to keep at higher precision, run
+`coreglass locate-error ref.json quant.json --json`. Capture the same named **post-residual**
+checkpoints in both runs. In the quantized trace, add `quantized_nll` with the teacher-forced
+mean negative log likelihood for each prompt. For each layer, rerun the same targets with only
+that layer's keys or recurrent state restored and record `restored_nll`. Use 32 prompts for
+calibration. This single-prompt example shows the format:
+
+```json
+{"layers":[{"name":"key.3","values":[2,1]}]}
+```
+
+```json
+{"quantized_nll":{"p1":2.1},"layers":[{"name":"key.3","values":[2,1.1],
+ "restored_nll":{"p1":1.9},
+ "direction":{"head_dim":2,"query_dot_direction":1,"key_error_parallel":[0.2,-0.1]}}]}
+```
+
+`kv_restoration` ranks layers by mean loss reduction per prompt. A negative gain means
+restoration hurt. The report also shows squared error divided by reference energy. For
+one attention head, optionally supply the query and each token's key error projected
+onto the same unit direction (the normalized mean key). The report gives the population
+variance of their products scaled by `1/sqrt(head_dim)`. Omit `direction` for recurrent
+states. Neither score changes the first divergence or the `--fail-on-regression` verdict.
+
 For GLM-5 to GLM-5.4 the config alone is enough. `hf:OWNER/NAME` fetches that one file and no weights:
 
 ```sh
