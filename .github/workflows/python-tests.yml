@@ -54,3 +54,33 @@ jobs:
           .venv/bin/pip install -q pytest -e '.[tensor-xray]'
       - name: whole tests/ suite
         run: .venv/bin/python -m pytest -q tests
+  coreglass-spec-gate:
+    # Every pull request holds to the spec v1 bundle in specs/ (`specs/README.md`):
+    # a spec file without its `coreglass/spec-pack/v1` version fails the first
+    # step before validation runs, and the second fails when check-specs exits
+    # non-zero — 1 on a pack, drift or evidence violation (the CI evidence of
+    # specs/evidence/ci.json is judged too), 2 on a file it cannot read.
+    # coreglass is standard-library only: no install, no GPU.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: spec bundle version present
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib, sys
+          bad = []
+          for path in sorted(pathlib.Path("specs").glob("*.json")):
+              doc = json.loads(path.read_text())
+              if not isinstance(doc, dict) or doc.get("schema") != "coreglass/spec-pack/v1":
+                  bad.append(f"{path}: expected schema coreglass/spec-pack/v1, got {doc.get('schema')!r}")
+          for line in bad:
+              print(line, file=sys.stderr)
+          if bad:
+              sys.exit("spec bundle version is missing")
+          EOF
+      - name: check-specs (pack + CI evidence)
+        run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
