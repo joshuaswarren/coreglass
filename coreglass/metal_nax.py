@@ -12,7 +12,8 @@ families:
     that also lower onto the matrix unit.
 
 The type suffix of each matmul2d run symbol gives its operand types, so the receipt counts
-int8 x int8 -> int32 products apart from the floating-point ones (Workbook #300). The mangled
+int8 x int8 -> int32 products and FP8 x FP8 products separately. The FP8 count requires two
+FP8 inputs in one run, not a packed weight or a kernel name. It does not measure speed. The mangled
 descriptor gives the tile shape, and a tile with a side of 8 or less is reported as a note: at
 that batch size the matrix units have been measured slower than the 8x8 SIMD-group kernels.
 
@@ -78,6 +79,7 @@ _MATRIX = (b"air.simdgroup_matrix_8x8_", re.compile(rb"[a-z_]+\.(v\d+[a-z0-9]+\.
 _TARGET = (b"air64_v", re.compile(rb"\d+-apple-macosx\d+\.\d+\.\d+"))
 
 INT8_RUN = "i8 x i8 -> i32"
+FP8_INPUTS = {b"fp8e4m3", b"fp8e5m2"}
 SMALL_BATCH_ROWS = 8
 SMALL_BATCH_NOTE = ("M or N is 8 or less. For batches of 8 rows ANEMLL Forge v0.2.4 measured 73-101 GB/s on the matrix "
                     "units of an M6 against 104-123 GB/s for the 8x8 SIMD-group kernels. MPP rejects a side below 8 with "
@@ -131,18 +133,25 @@ def scan(path) -> dict:
     runs = {}
     shapes = {}
     int8_mods = 0
+    fp8_mods = 0
     nax_mods = 0
     coop_mods = 0
     for start, end in zip(offs, offs[1:] + [len(data)]):
-        hit = False
-        for needle, op_class, _unit, _note in NAX_OPS:
-            if data.find(needle, start, end) != -1:
-                op_hist[op_class] = op_hist.get(op_class, 0) + 1
-                hit = True
+        ops = {op_class for needle, op_class, _unit, _note in NAX_OPS
+               if data.find(needle, start, end) != -1}
         module_runs = set()
+        has_fp8_pair = False
         for _, match in _symbols(data, start, end, _RUN):
             coop, a, b, c = match.groups()
             module_runs.add((f"{a.decode()} x {b.decode()} -> {c.decode()}", bool(coop)))
+            if a in FP8_INPUTS and b in FP8_INPUTS:
+                has_fp8_pair = True
+        fp8_mods += has_fp8_pair
+        # Direct runs need not carry a descriptor or the cooperative marker.
+        if module_runs:
+            ops.add("matmul2d_run")
+        for op_class in ops:
+            op_hist[op_class] = op_hist.get(op_class, 0) + 1
         for sig in {sig for sig, _ in module_runs}:
             row = runs.setdefault(sig, {"modules": 0, "cooperative": 0, "direct": 0})
             row["modules"] += 1
@@ -151,7 +160,7 @@ def scan(path) -> dict:
         int8_mods += any(sig == INT8_RUN for sig, _ in module_runs)
         for shape in {tuple(map(int, match.groups())) for _, match in _symbols(data, start, end, _DESCRIPTOR)}:
             shapes[shape] = shapes.get(shape, 0) + 1
-        if hit:
+        if ops:
             nax_mods += 1
             coop_mods += data.find(COOP_MARKER, start, end) != -1
         for fam, needle in KERNEL_FAMILIES:
@@ -176,9 +185,10 @@ def scan(path) -> dict:
         "modules": {"wrapped_bitcode": len(offs),
                     "nax_ops_present": nax_mods,
                     "cooperative_execution": coop_mods},
-        "nax_op_histogram": op_hist,
+        "nax_op_histogram": dict(sorted(op_hist.items())),
         "matmul2d_runs": dict(sorted(runs.items())),
         "int8_int32_modules": int8_mods,
+        "fp8_fp8_modules": fp8_mods,
         "matmul2d_shapes": [{"m": m, "n": n, "k": k, "modules": count}
                             for (m, n, k), count in sorted(shapes.items())],
         "notes": [{"kind": "small-batch-nax", "shapes": small, "detail": SMALL_BATCH_NOTE}] if small else [],
@@ -247,6 +257,8 @@ def describe(report: dict) -> str:
                  f"({mods['cooperative_execution']} cooperative-execution)")
     for op, n in sorted(report["nax_op_histogram"].items()):
         lines.append(f"  {op}: {n}")
+    if report.get("fp8_fp8_modules"):
+        lines.append(f"  modules with FP8 x FP8 matmul2d: {report['fp8_fp8_modules']} (static count)")
     for sig, row in report["matmul2d_runs"].items():
         lines.append(f"  matmul2d {sig}: {row['modules']} modules "
                      f"({row['cooperative']} cooperative, {row['direct']} direct)")
