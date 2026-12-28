@@ -531,7 +531,7 @@ C1 membench CSV reports median cycles and L1D refills per load for each mode and
 ## Trace versus physical bounds (`coreglass physical-bounds`)
 
 `coreglass physical-bounds PROFILE.json --emit report.json` checks a normalized `coreglass/physical-bounds/v1`
-profile offline. At least one row is required across the `collectives`, `rooflines`, `swizzles`, and `repeat_jitter`
+profile offline. At least one row is required across the `collectives`, `rooflines`, `swizzles`, `prefix_kv`, `macos_memory` and `repeat_jitter`
 arrays. Any array may be omitted. Each row can have a `name`. See the
 [synthetic profile](../tests/fixtures/receipts/physical-bounds.json) for a complete example.
 
@@ -550,6 +550,15 @@ are not copied into a collective's window. The same `repeat_jitter` array can ac
   does not separate real link time from rank stagger or host stall. If available, report `rank_arrival_spread_us`
   (synchronized rank timestamps) and `host_stall_us` within the same observed window. Neither is inferred from the
   gap, and the two may overlap; the check never adds or subtracts them.
+- **Shared prefix (`prefix_kv`):** Supply `prefix_kv_bytes` for one copy of the common keys and values,
+  `agents`, `agents_per_read`, `dram_bytes_per_s` and the prefix kernel's `observed_us`. The grouped
+  floor assumes one read per group, including a partial group. The per-slot floor assumes one read
+  per agent. Neither includes private tails or merge work. Above 100% of the grouped roof, check
+  whether the cache served some reads. The ratio of the two floors is not a measured speedup.
+- **macOS process (`macos_memory`):** Record the live `phys_footprint_bytes` sample separately from
+  the process high-water mark `ru_maxrss_bytes`. A missing counter is a finding. Optional
+  `first_load_ms` and `specialization_ms` are separate intervals that can overlap. Use one named
+  row per process so a cold load cannot be confused with a later inference sample.
 - **Roofline:** Give `flops` and total read plus write `hbm_bytes` for the same workload window, and device ceilings
   `peak_flops_per_s` (same precision and FLOP-counting convention) and `hbm_bytes_per_s`. FLOP/B below the device
   ridge (`peak_flops_per_s / hbm_bytes_per_s`) indicates an HBM-bound model; above it indicates compute-bound.

@@ -707,6 +707,16 @@ def _physical_bounds_report(d, path):
         if "observed_us" in item:
             roofs.append(_head(f"{item['name']} · {item['regime']} roof", item["achieved_pct"], 100.0, "% roof", src,
                                prov="modeled", note=f"{item['observed_us']:.6g} us vs {item['physical_floor_us']:.6g} us floor; {item['status']}"))
+    for item in r["prefix_kv"]:
+        rows.append(_att("gpu", f"{item['name']} grouped prefix DRAM", item["group_floor_pct"], "%", src,
+                         prov="modeled", note=f"{item['group_floor_us']:.6g} us grouped vs "
+                         f"{item['slot_floor_us']:.6g} us per-slot floor for {item['agents']} agents"))
+    for item in r["macos_memory"]:
+        for key, value in item.items():
+            if key not in ("name", "warning"):
+                label, unit = key.rsplit("_", 1)
+                rows.append(_att("host", f"{item['name']} {label}", value, unit, src, prov="replay",
+                                 note="Process counters and timings have separate scopes; do not sum them."))
     for item in r["swizzles"]:
         rows.append(_att("gpu", f"{item['name']} K padding", item["padding_factor"], "x", src, prov="modeled",
                          note=f"TP={item['tp']}, {item['efficiency']:.2%} efficient; {item['status']}"))

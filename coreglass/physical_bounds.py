@@ -184,6 +184,38 @@ def _repeat_jitter(row, at):
             "host_stall_max_us": max(stalls) if stalls else None, "status": status, "note": note}
 
 
+def _prefix_kv(row, at):
+    agents = _count(row, "agents", at)
+    group = _count(row, "agents_per_read", at)
+    size = _count(row, "prefix_kv_bytes", at)
+    rate = _number(row, "dram_bytes_per_s", at)
+    elapsed = _number(row, "observed_us", at)
+    reads = (agents + group - 1) // group
+    shared = _finite(size * reads / rate * 1e6, f"{at} grouped floor")
+    separate = _finite(size * agents / rate * 1e6, f"{at} per-slot floor")
+    out = {"agents": agents, "agents_per_read": group, "prefix_kv_bytes": size,
+           "dram_bytes_per_s": rate, "observed_us": elapsed, "group_reads": reads,
+           "group_floor_us": shared, "slot_floor_us": separate,
+           "group_floor_pct": _finite(shared / elapsed * 100, f"{at} grouped floor percent")}
+    if _compare(shared, elapsed) > 0:
+        out["warning"] = "faster than grouped DRAM reads; check cache reuse and timing scope"
+    return out
+
+
+def _macos_memory(row, at):
+    out = {key: _count(row, key, at) for key in ("phys_footprint_bytes", "ru_maxrss_bytes") if key in row}
+    if not out:
+        raise ValueError(f"{at}: need phys_footprint_bytes or ru_maxrss_bytes")
+    if "phys_footprint_bytes" not in out:
+        out["warning"] = "peak RSS cannot establish the live physical footprint"
+    elif "ru_maxrss_bytes" not in out:
+        out["warning"] = "a footprint sample cannot establish peak RSS"
+    for key in ("first_load_ms", "specialization_ms"):
+        if key in row:
+            out[key] = _number(row, key, at, zero=True)
+    return out
+
+
 def _rows(doc, key, analyze_row):
     entries = doc.get(key, [])
     if not isinstance(entries, list):
@@ -201,7 +233,7 @@ def _rows(doc, key, analyze_row):
 
 
 def analyze(doc):
-    """Evaluate any nonempty combination of the four sets of checks."""
+    """Evaluate a nonempty physical profile."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise ValueError(f"expected a {SCHEMA} object")
     gap = _finite(doc.get("trace_gap_threshold", TRACE_GAP), "trace_gap_threshold")
@@ -214,16 +246,19 @@ def analyze(doc):
     rooflines = _rows(doc, "rooflines", lambda row, at: _roofline(row, at, gap))
     swizzles = _rows(doc, "swizzles", lambda row, at: _swizzle(row, at, minimum))
     repeat_jitter = _rows(doc, "repeat_jitter", _repeat_jitter)
-    if not any((collectives, rooflines, swizzles, repeat_jitter)):
-        raise ValueError("expected at least one row in collectives, rooflines, swizzles, or repeat_jitter")
+    prefix = _rows(doc, "prefix_kv", _prefix_kv)
+    memory = _rows(doc, "macos_memory", _macos_memory)
+    if not any((collectives, rooflines, swizzles, repeat_jitter, prefix, memory)):
+        raise ValueError("expected at least one row in collectives, rooflines, swizzles, repeat_jitter, prefix_kv or macos_memory")
     flagged = [r for r in (*collectives, *swizzles) if r["status"] != "within-threshold"]
     flagged.extend(r for r in rooflines if "status" in r and r["status"] != "within-threshold")
     flagged.extend(r for r in repeat_jitter if r["status"] == "wall-only-jitter")
     findings = [f"{r['name']}: {r['status']}" for r in flagged]
+    findings.extend(f"{r['name']}: {r['warning']}" for rows in (prefix, memory) for r in rows if "warning" in r)
     return {"schema": REPORT_SCHEMA, "prov": "modeled", "ok": not findings, "trace_gap_threshold": gap,
             "min_swizzle_efficiency": minimum, "collectives": collectives, "rooflines": rooflines, "swizzles": swizzles,
             "gpu_stable_cv_pct": GPU_STABLE_CV_PCT, "wall_jitter_cv_pct": WALL_JITTER_CV_PCT,
-            "repeat_jitter": repeat_jitter, "findings": findings}
+            "repeat_jitter": repeat_jitter, "prefix_kv": prefix, "macos_memory": memory, "findings": findings}
 
 
 def inspect(path):
@@ -246,6 +281,14 @@ def describe(report):
             line += (f"; {r['observed_us']:.6g} us observed vs {r['physical_floor_us']:.6g} us floor "
                      f"({r['trace_over_floor']:.6g}x, {r['achieved_pct']:.3g}% roof) [{r['status']}]. {r['note']}")
         lines.append(line)
+    for r in report.get("prefix_kv", []):
+        lines.append(f"{r['name']}: {r['group_reads']} prefix reads for {r['agents']} agents, "
+                     f"{r['group_floor_us']:.6g} us grouped vs {r['slot_floor_us']:.6g} us per-slot floor; "
+                     f"{r['group_floor_pct']:.4g}% of DRAM roof at {r['observed_us']:.6g} us observed")
+    for r in report.get("macos_memory", []):
+        lines.append(f"{r['name']}: " + ", ".join(f"{k}={v}" for k, v in r.items() if k not in ("name", "warning")))
+    for key in ("prefix_kv", "macos_memory"):
+        lines.extend(f"{r['name']}: {r['warning']}" for r in report.get(key, []) if "warning" in r)
     for r in report["swizzles"]:
         lines.append(f"{r['name']}: TP={r['tp']} local K={r['local_k']} -> {r['padded_local_k']} with BLOCK_K={r['block_k']}; "
                      f"{r['efficiency']:.2%} efficient (TP=1: {r['tp1_efficiency']:.2%}, minimum: "
