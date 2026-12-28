@@ -4,6 +4,13 @@
 
 ### Added
 
+- `tools/lean_proof_bench.py` runs the local Lean 4 kernel proof-coding
+  benchmark in `proofs/lean/` — arithmetic identities, bit-lane algebra and
+  memory-bound proofs — rejects proof shortcuts (`sorry`, `admit`, project
+  `axiom` or `opaque`), requires a kernel axiom report for each checked
+  theorem, and writes pass/fail as `coreglass/spec-evidence/v1`. A targeted
+  GitHub workflow installs the pinned Lean 4.5.0 toolchain, judges the
+  evidence against the new `proof-coding` spec pack and uploads the receipt.
 - `mem-cliff` estimates each profiled kernel's DRAM saturation against the
   peak roof and its L2/SLC hit rate from demand-side vs DRAM-side traffic,
   and sweeps the rows' working-set sizes for the footprint where the hit

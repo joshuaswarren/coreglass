@@ -42,6 +42,11 @@ CASES = {
     "RND-BF16-LOW-BITS-CLEAR": ({"numbers": [1.0, 1.0078125, -0.0, float("inf")]},
                                 {"numbers": [1.0, 1.00390625]}, "evidence", "numbers[1]: 1.00390625 is not a bf16"),
     "RND-ANE-ACCUMULATOR": ({"b": 16, "sum": 32767.5}, {"b": 16, "sum": 32768}, "evidence", "reaches 2^15"),
+    "PROOF-LEAN4-KERNEL-PASS": ({"values": {"proofs_total": 3, "proofs_passed": 3, "proofs_failed": 0,
+                                           "proof_shortcuts": 0, "pass_rate": 1.0}},
+                                {"values": {"proofs_total": 3, "proofs_passed": 3, "proofs_failed": 0,
+                                            "proof_shortcuts": 0, "pass_rate": 2 / 3}}, "evidence",
+                                "pass_rate is 0.666667; min 1"),
     "GPU-SPILL-APPLE": ({"class": "apple9", "values": {"spills": 0, "fills": 0}},
                         {"class": "apple7", "values": {"spills": 0, "fills": 3}}, "evidence", "fills is 3; max 0"),
     "GPU-SPILL-NVIDIA": ({"values": {"spill_stores_bytes": 0, "spill_loads_bytes": 0}},
@@ -167,8 +172,8 @@ class SpecPackTest(unittest.TestCase):
         assert report["violations"] == []
         assert report["ok"] is True and report["schema"] == "coreglass/spec-check/v1"
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 7), ("numerics", 8)]
-        assert report["invariants"] == 64 == len(CASES)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 7), ("numerics", 8), ("proof-coding", 1)]
+        assert report["invariants"] == 65 == len(CASES)
 
 
     def test_every_invariant_has_a_case_here(self):
@@ -389,7 +394,7 @@ class SpecPackTest(unittest.TestCase):
                 assert report["ok"] is False
                 assert [v["kind"] for v in report["violations"]] == kinds, report["violations"]
                 assert all(words in v["detail"] for v in report["violations"]), report["violations"]
-                assert report["invariants"] == (64 if kinds[0] == "drift" else 63)
+                assert report["invariants"] == (65 if kinds[0] == "drift" else 64)
 
 
     def test_representable_flags_nan_but_keeps_the_infinities(self):
@@ -468,7 +473,7 @@ class SpecPackTest(unittest.TestCase):
         def bits(bits_value):
             return lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": bits_value})
         held = spec_check.check(changed(tmp_path / "held", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x7c00")))
-        assert held["violations"] == [] and held["invariants"] == 64
+        assert held["violations"] == [] and held["invariants"] == 65
         flagged = spec_check.check(changed(tmp_path / "flagged", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x3c00")))
         assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
             ("pack", "vectors[0]: 0x1p1024 is stored as 0x7c00, not 0x3c00")]
@@ -503,7 +508,7 @@ class SpecPackTest(unittest.TestCase):
             inv["offsets"][0]["offset"] = "010"
 
         folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", dec)
-        assert spec_check.check(folder)["invariants"] == 64  # the offset reads as the decimal 10
+        assert spec_check.check(folder)["invariants"] == 65  # the offset reads as the decimal 10
         report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS",
                                    "accesses": [{"offset": 10, "op": "read"}]}, specs=folder)
         assert [v["detail"] for v in report["violations"]] == ["accesses[0]: a read of engine + 0xa"]
@@ -513,9 +518,9 @@ class SpecPackTest(unittest.TestCase):
         tmp_path = self.tmp()
         report = spec_check.check(changed(tmp_path, "gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason")))
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8)]
-        assert report["invariants"] == 63
-        assert "63 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8), ("proof-coding", 1)]
+        assert report["invariants"] == 64
+        assert "64 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
 
 
     def test_evidence_for_an_invariant_that_is_wrong_is_not_judged(self):
@@ -540,7 +545,7 @@ class SpecPackTest(unittest.TestCase):
                 report = spec_check.check(folder)
                 assert [(v["kind"], v["where"]) for v in report["violations"]] == [("pack", "extra.json")]
                 assert words in report["violations"][0]["detail"]
-                assert report["invariants"] == 64
+                assert report["invariants"] == 65
 
 
     def test_a_folder_that_cannot_be_read_is_an_error_and_no_report(self):
@@ -590,7 +595,7 @@ class SpecPackTest(unittest.TestCase):
     def test_the_command_passes_on_the_shipped_pack(self):
         code, out = run()
         assert code == 0
-        assert out.out.splitlines()[0].startswith("check-specs: 64 valid invariants in ")
+        assert out.out.splitlines()[0].startswith("check-specs: 65 valid invariants in ")
         assert out.out.splitlines()[-1] == "  ok"
         code, out = run("--json")
         assert code == 0

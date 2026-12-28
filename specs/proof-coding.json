@@ -1,0 +1,21 @@
+{
+  "schema": "coreglass/spec-pack/v1",
+  "pack": "proof-coding",
+  "title": "Machine-checked kernel proof-coding benchmarks",
+  "invariants": [
+    {
+      "id": "PROOF-LEAN4-KERNEL-PASS",
+      "kind": "limits",
+      "statement": "A Lean 4 kernel proof-coding benchmark run checks at least three proof files; every file passes and no proof shortcut is present.",
+      "prov": "policy",
+      "source": "tools/lean_proof_bench.py executing proofs/lean/*.lean with the Lean 4 kernel",
+      "metrics": {
+        "proofs_total": {"min": 3},
+        "proofs_passed": {"min": 3},
+        "proofs_failed": {"min": 0, "max": 0},
+        "proof_shortcuts": {"min": 0, "max": 0},
+        "pass_rate": {"min": 1, "max": 1}
+      }
+    }
+  ]
+}
