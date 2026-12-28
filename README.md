@@ -1597,6 +1597,7 @@ These are the published scores of Nested-MoE (arXiv:2612.37744) for Qwen3.5-35B-
 specialty and how much its score depends on calibration. This synthetic example
 exercises all three checks. Run `coreglass moe-prune-audit --negative-control` to
 check the audit without an input file.
+Set `prov` to `measured`, `replay`, `modeled` or `demo` to identify the source of the counts.
 
 ```json
 {"model":"example","prov":"demo","domains":["sql","math"],
@@ -1611,7 +1612,8 @@ check the audit without an input file.
   records no loop counts is `think-unmeasured`: the check is missing, not fine.
 - `home` names the diagonal of its arm; `null` marks a reference arm that has none. A cell more than
   `--drop-min` points (default 50) below its arm's home score is `off-diagonal-drop`; with `chance`, a score no better
-  than guessing is also `at-chance`. A domain without a cell is `not-scored`, and a home without its cell is `no-diagonal`.
+  than guessing is `at-chance` if the home score beats that baseline. A domain without a cell is
+  `not-scored`, and a home without its cell is `no-diagonal`.
 - `solved_cal` grades the same prompts again with the calibration bias vector applied. A gain above `--cal-gap` points
   (default 20) is `calibration-dependent`: the headline must ship the vector to hold, and `shipped: false` is named as
   the blocker. Calibrated cells without a `calibration` block are `cal-unattributed`; a declared calibration without a

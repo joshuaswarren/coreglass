@@ -140,7 +140,7 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None):
         raise ValueError("drop-min and cal-gap: must be 0 or more")
     loop_max, drop_min, cal_gap = _exact(loop_max), _exact(drop_min), _exact(cal_gap)
     model, domains, arms, calibration = _parse(doc)
-    prov = doc.get("prov", "measured")
+    prov = doc.get("prov")
     if prov not in ("measured", "replay", "modeled", "demo"):
         raise ValueError("prov must be measured, replay, modeled or demo")
     rows, findings = [], []
@@ -183,8 +183,8 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None):
                 row["cal_gain"] = float(cal - raw)
                 if cal - raw > cal_gap:
                     finding("calibration-dependent", arm["arm"], cell["domain"],
-                            f"{arm['arm']} gains {float(cal - raw):.1f} points on {cell['domain']} from the "
-                            f"calibration vector alone ({float(raw):.1f}% raw -> {float(cal):.1f}% calibrated, "
+                            f"{arm['arm']} gains {float(cal - raw):.1f} points on {cell['domain']} "
+                            f"after calibration ({float(raw):.1f}% raw -> {float(cal):.1f}% calibrated, "
                             f"{cell['solved']} -> {cell['solved_cal']} of {cell['prompts']})"
                             + ("; the bias vector is not shipped, and the headline does not survive without it"
                                if calibration is not None and not calibration["shipped"] else

@@ -215,6 +215,13 @@ class RefusalTest(InspectCase):
             with self.subTest(bad=str(bad)[:30]):
                 self.refuse(bad, pattern)
 
+    def test_unlabelled_counts_are_not_measurements(self):
+        unlabelled = dict(CLEAN)
+        del unlabelled["prov"]
+        self.refuse(unlabelled, "prov")
+        self.refuse({**CLEAN, "prov": "unknown"}, "prov")
+        self.assertEqual(self.inspect({**CLEAN, "prov": "replay"})["prov"], "replay")
+
     def test_one_domain_has_no_off_diagonal(self):
         self.refuse(doc({"arm": "x", "home": "a", "cells": [cell("a", 1, 1)]}, domains=("a",)),
                     "no off-diagonal to drop from")
