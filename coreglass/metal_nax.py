@@ -12,8 +12,9 @@ families:
     that also lower onto the matrix unit.
 
 The type suffix of each matmul2d run symbol gives its operand types, so the receipt counts
-int8 x int8 -> int32 products and FP8 x FP8 products separately. The FP8 count requires two
-FP8 inputs in one run, not a packed weight or a kernel name. It does not measure speed. The mangled
+int8 x int8 -> int32 products and FP8 x FP8 products separately, and counts modules with exactly
+one FP8 input apart from those with two. The FP8 counts read each run's operand types, not a packed
+weight or a kernel name. They do not measure speed. The mangled
 descriptor gives the tile shape, and a tile with a side of 8 or less is reported as a note: at
 that batch size the matrix units have been measured slower than the 8x8 SIMD-group kernels.
 
@@ -134,6 +135,7 @@ def scan(path) -> dict:
     shapes = {}
     int8_mods = 0
     fp8_mods = 0
+    fp8_mixed_mods = 0
     nax_mods = 0
     coop_mods = 0
     for start, end in zip(offs, offs[1:] + [len(data)]):
@@ -141,12 +143,16 @@ def scan(path) -> dict:
                if data.find(needle, start, end) != -1}
         module_runs = set()
         has_fp8_pair = False
+        has_fp8_mixed = False
         for _, match in _symbols(data, start, end, _RUN):
             coop, a, b, c = match.groups()
             module_runs.add((f"{a.decode()} x {b.decode()} -> {c.decode()}", bool(coop)))
             if a in FP8_INPUTS and b in FP8_INPUTS:
                 has_fp8_pair = True
+            elif a in FP8_INPUTS or b in FP8_INPUTS:
+                has_fp8_mixed = True
         fp8_mods += has_fp8_pair
+        fp8_mixed_mods += has_fp8_mixed
         # Direct runs need not carry a descriptor or the cooperative marker.
         if module_runs:
             ops.add("matmul2d_run")
@@ -189,6 +195,7 @@ def scan(path) -> dict:
         "matmul2d_runs": dict(sorted(runs.items())),
         "int8_int32_modules": int8_mods,
         "fp8_fp8_modules": fp8_mods,
+        "fp8_mixed_modules": fp8_mixed_mods,
         "matmul2d_shapes": [{"m": m, "n": n, "k": k, "modules": count}
                             for (m, n, k), count in sorted(shapes.items())],
         "notes": [{"kind": "small-batch-nax", "shapes": small, "detail": SMALL_BATCH_NOTE}] if small else [],
@@ -259,6 +266,8 @@ def describe(report: dict) -> str:
         lines.append(f"  {op}: {n}")
     if report.get("fp8_fp8_modules"):
         lines.append(f"  modules with FP8 x FP8 matmul2d: {report['fp8_fp8_modules']} (static count)")
+    if report.get("fp8_mixed_modules"):
+        lines.append(f"  modules with one FP8 input matmul2d: {report['fp8_mixed_modules']} (static count)")
     for sig, row in report["matmul2d_runs"].items():
         lines.append(f"  matmul2d {sig}: {row['modules']} modules "
                      f"({row['cooperative']} cooperative, {row['direct']} direct)")

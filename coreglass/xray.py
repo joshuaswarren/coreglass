@@ -37,6 +37,8 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        --out`): the safe-kernel gate — zero-spill cubin plus
                        cuBLASLt output parity, verdict and perf share of the
                        cuBLASLt reference
+  metal-nax            `metal-nax --emit` static AIR module counts, including
+                       matmul2d with one or two FP8 inputs (not GPU dispatches)
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -193,6 +195,7 @@ from coreglass import (
     looped_moe,
     mem_cliff,
     metal_counters,
+    metal_nax,
     optimizer_facts,
     physical_bounds,
     pipeline_stats,
@@ -401,6 +404,7 @@ from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing call
     _metal_dispatch_profile,
     _metal_group_note,
     _metal_groups,
+    _metal_nax,
     _metal_occupancy,
     _metal_shader_profile,
     _metal_shape_row,
@@ -524,6 +528,8 @@ def _detect_json(d):
     schema = d.get("schema")
     if schema == litertlm.SCHEMA:
         return "litertlm-bundle"
+    if schema == metal_nax.SCHEMA:
+        return "metal-nax"
     if schema == "cuda-xray-analyze/1":
         return "cuda-analyze"
     if schema in ("cuda-xray-dossier/1",):
@@ -736,6 +742,7 @@ def _parse(path):
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "anec-package": _anec_package, "anep-package": _anep_package,
                       "litertlm-bundle": _litertlm,
+                      "metal-nax": _metal_nax,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
                       "vulkan-trace": _vulkan_trace, "vulkan-compile": _vulkan_compile,
