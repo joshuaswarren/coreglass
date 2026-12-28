@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_app_cli_runs as app_runs
+import test_moe_prune_audit as tmpa
 import test_budget_cdf as tbc
 import test_dead_scan as tds
 import test_forge_profile as tfp
@@ -100,6 +101,9 @@ FILES = {
                                           "decode_s_per_token": 0.006, "loop_count": 2,
                                           "nll_by_loop": {"1": 3.0, "2": 2.5}},
                             "prompt_tokens": 512},
+    "pruned-eval.json": tmpa.CALE,
+    "pruned-clean.json": tmpa.CLEAN,
+    "not-audit.json": {"scores": [1, 2, 3]},
     "race.json": RACE,
     "loads.json": {"better": "lower", "metric": "ms", "loads": [trt.series(100.0, 5.0, 0.5, load=str(i))["loads"][0] for i in range(4)]},
     "mas.json": RECEIPTS["mas-fault"],
@@ -158,6 +162,9 @@ RUNS = (
     ("rank-timeline", {"path": "rank-gap.json"}, 1),
     ("looped-moe", {"path": "loops.json"}, 0),
     ("looped-moe", {"path": "loops-mismatch.json"}, 1),
+    ("moe-prune-audit", {"path": "pruned-clean.json"}, 0),
+    ("moe-prune-audit", {"path": "pruned-eval.json"}, 1),
+    ("moe-prune-audit", {"path": "not-audit.json"}, 2),
     ("optimizer-facts", {"--facts": "facts.json"}, 0),
     ("optimizer-facts", {"--facts": "facts.json", "--baseline": "before-facts.json"}, 0),
     ("split-crossover", {"path": "crossover.json"}, 0),

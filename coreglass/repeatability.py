@@ -499,6 +499,49 @@ def _controls(tool):
                 ("clear loss", "b-worse", abab(_control_doc([p[::-1] for p in wins]))),
                 ("coin flip", "noise", abab(_control_doc(coin))),
                 ("steady drift, equal arms", "drift", abab(_control_doc(drift)))]
+    if tool == "moe-prune-audit":
+        from . import moe_prune_audit as mpa  # local: the module imports _number from here
+
+        def arm(name, home, *cells):
+            return {"arm": name, "home": home, "cells": list(cells)}
+
+        def cell(domain, prompts, solved, **extra):
+            return {"domain": domain, "prompts": prompts, "solved": solved, **extra}
+
+        def receipt(*arms, model="control cartridge", calibration=None):
+            out = {"model": model, "prov": "demo", "domains": ["sql", "math", "rust"], "arms": list(arms)}
+            if calibration is not None:
+                out["calibration"] = calibration
+            return out
+        clean = receipt(arm("cartridge", "sql",
+                            cell("sql", 24, 20, think_loop=1),
+                            cell("math", 24, 17, think_loop=1),
+                            cell("rust", 16, 12, think_loop=1)))
+        loops = receipt(arm("cartridge", "sql",
+                            cell("sql", 24, 20, think_loop=1),
+                            cell("math", 24, 17, think_loop=20),
+                            cell("rust", 16, 12, think_loop=1)))
+        drop = receipt(arm("cartridge", "sql",
+                           cell("sql", 24, 20),
+                           cell("math", 24, 0, chance=25),
+                           cell("rust", 16, 12)))
+        offset = receipt(arm("cartridge", "sql",
+                             cell("sql", 60, 43, solved_cal=56),
+                             cell("math", 60, 40, solved_cal=44),
+                             cell("rust", 16, 12)),
+                         calibration={"donor_prompts": 20, "method": "mean donor logit offset", "shipped": True})
+        uncounted = receipt(arm("cartridge", "sql",
+                                cell("sql", 24, 20),
+                                cell("math", 24, 17),
+                                cell("rust", 16, 12)),
+                            calibration={"donor_prompts": 20, "method": "mean donor logit offset", "shipped": False})
+        return [("clean cartridge", "ok", mpa.analyze(clean)),
+                ("OOD <think> loops", "ood-think-loop", mpa.analyze(loops)),
+                ("off-diagonal collapse to chance", "off-diagonal-drop", mpa.analyze(drop)),
+                ("at-chance off-domain score", "at-chance", mpa.analyze(drop)),
+                ("calibration-dependent headline", "calibration-dependent", mpa.analyze(offset)),
+                ("no <think> counts recorded", "think-unmeasured", mpa.analyze(uncounted)),
+                ("calibration declared, never measured", "cal-unmeasured", mpa.analyze(uncounted))]
     mostly = ([[100.0, 110.0]] * 7 + [[100.0, 90.0]] * 3) * 4
     return [("clear gain on four loads", "ok", race_audit([_control_doc(wins, wins, wins, wins)])),
             ("coin flip on one load", "race", race_audit([_control_doc(wins, wins, wins, coin)])),

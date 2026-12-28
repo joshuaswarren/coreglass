@@ -4,6 +4,9 @@
 
 ### Added
 
+- `moe-prune-audit` flags unclosed reasoning loops, accuracy drops outside a
+  pruned model's home domain, and gains that depend on logit calibration.
+  Run `--negative-control` to exercise each check.
 - `tools/lean_proof_bench.py` runs the local Lean 4 kernel proof-coding
   benchmark in `proofs/lean/` — arithmetic identities, bit-lane algebra and
   memory-bound proofs — rejects proof shortcuts (`sorry`, `admit`, project
