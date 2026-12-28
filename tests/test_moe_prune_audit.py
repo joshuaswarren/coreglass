@@ -1,14 +1,4 @@
-"""Tests for moe-prune-audit (WB #391 direction): the OOD <think> loop rate, the off-diagonal
-domain drop, and the raw-vs-calibrated logit offset - every bad input is a named refusal, never
-a guessed verdict, and a check whose data is missing is a named finding.
-
-The measured receipt mirrors the Cale audit of dossier #225 (WB #391): the 6b_regex_sql
-cartridge scores 17/24 SQL and 0 everywhere else, the backbone traps <think> on most
-out-of-domain prompts (the audit's 83% loop rate), and the Micro-Jev cell carries the
-published raw -> calibrated pair (43/60 = 71.7% raw, 56/60 = 93.3% calibrated).
-
-Run: python3 -m unittest discover -s tests -p test_moe_prune_audit.py
-"""
+"""Synthetic evaluation counts for the pruned-MoE audit."""
 import contextlib
 import io
 import json
@@ -27,13 +17,12 @@ def cell(domain, prompts, solved, **extra):
 
 
 def doc(*arms, model="test cartridge", domains=("sql", "math", "rust"), calibration=None):
-    out = {"model": model, "domains": list(domains), "arms": [dict(arm, cells=list(arm["cells"])) for arm in arms]}
+    out = {"model": model, "prov": "demo", "domains": list(domains), "arms": list(arms)}
     if calibration is not None:
         out["calibration"] = calibration
     return out
 
 
-# The dossier-shaped receipt: measured counts as published, not invented ones.
 CALE = doc(
     {"arm": "cartridge", "home": "sql", "cells": [
         cell("sql", 24, 17, think_loop=0, chance=25),
@@ -46,7 +35,7 @@ CALE = doc(
         cell("rust", 16, 0, think_loop=13),
         cell("socratic", 16, 0, think_loop=13)]},
     domains=("sql", "math", "rust", "socratic"),
-    model="6b_regex_sql cartridge on 35B backbone",
+    model="example cartridge",
     calibration={"donor_prompts": 20, "method": "mean donor logit offset", "shipped": True})
 
 CLEAN = doc(
@@ -55,7 +44,6 @@ CLEAN = doc(
         cell("math", 24, 17, think_loop=1),
         cell("rust", 16, 12, think_loop=1)]})
 
-# Micro-Jev-shaped: raw 43/60 (71.7%) -> calibrated 56/60 (93.3%), as the dossier reports.
 MICRO = doc(
     {"arm": "shell", "home": "sql", "cells": [
         cell("sql", 60, 43, solved_cal=56, think_loop=0),
@@ -82,10 +70,8 @@ class InspectCase(unittest.TestCase):
             return moe_prune_audit.inspect(p, **over)
 
 
-class DossierTest(InspectCase):
-    """The audit catches the three published findings of the Cale receipt."""
-
-    def test_the_three_checks_fire_on_the_measured_receipt(self):
+class DomainTest(InspectCase):
+    def test_loops_and_domain_drop_are_independent_of_calibration(self):
         r = self.inspect(CALE)
         self.assertFalse(r["ok"])
         found = kinds(r)
@@ -118,7 +104,7 @@ class DossierTest(InspectCase):
         f = next(f for f in r["findings"] if f["kind"] == "ood-think-loop" and f["domain"] == "sql")
         self.assertIn("in-domain", f["detail"])
 
-    def test_a_calibrated_gain_of_the_published_size_is_calibration_dependent(self):
+    def test_large_gain_is_calibration_dependent(self):
         r = self.inspect(MICRO)
         f = next(f for f in r["findings"] if f["kind"] == "calibration-dependent")
         self.assertEqual((f["arm"], f["domain"]), ("shell", "sql"))
@@ -140,7 +126,7 @@ class CleanTest(InspectCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["findings"], [])
         self.assertEqual(r["schema"], "coreglass/moe-prune-audit/v1")
-        self.assertEqual(r["prov"], "measured")
+        self.assertEqual(r["prov"], "demo")
 
     def test_thresholds_are_allowances_not_triggers(self):
         # loop 1/16 = 6.25% and drop 12.5 points sit exactly on the allowance: still clean
@@ -156,7 +142,7 @@ class CleanTest(InspectCase):
 
     def test_the_text_names_the_numbers(self):
         text = moe_prune_audit.describe(self.inspect(CALE))
-        self.assertIn("6b_regex_sql cartridge", text)
+        self.assertIn("example cartridge", text)
         self.assertIn("<think> loop 83.3%", text)
         self.assertIn("bias vector shipped", text)
         self.assertIn("drops 70.8 points off the diagonal", text)
@@ -169,7 +155,13 @@ class UnmeasuredTest(InspectCase):
         r = self.inspect(doc({"arm": "cartridge", "home": "sql", "cells": [
             cell("sql", 24, 20), cell("math", 24, 17), cell("rust", 16, 12)]}))
         self.assertEqual([f["kind"] for f in r["findings"]], ["think-unmeasured"])
-        self.assertIn("83% backbone loops", r["findings"][0]["detail"])
+        self.assertIn("no <think> loop counts", r["findings"][0]["detail"])
+
+    def test_reference_cannot_hide_missing_domain(self):
+        ref = {"arm": "reference", "home": None, "cells": [cell("sql", 8, 6, think_loop=0)]}
+        r = self.inspect(doc(*CLEAN["arms"], ref))
+        self.assertFalse(r["ok"])
+        self.assertIn(("not-scored", "reference", "math"), kinds(r))
 
     def test_a_partly_counted_arm_names_the_bare_cells(self):
         r = self.inspect(doc({"arm": "cartridge", "home": "sql", "cells": [

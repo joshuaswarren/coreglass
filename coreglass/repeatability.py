@@ -509,7 +509,7 @@ def _controls(tool):
             return {"domain": domain, "prompts": prompts, "solved": solved, **extra}
 
         def receipt(*arms, model="control cartridge", calibration=None):
-            out = {"model": model, "domains": ["sql", "math", "rust"], "arms": list(arms)}
+            out = {"model": model, "prov": "demo", "domains": ["sql", "math", "rust"], "arms": list(arms)}
             if calibration is not None:
                 out["calibration"] = calibration
             return out

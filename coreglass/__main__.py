@@ -923,7 +923,7 @@ def _looped_moe_parser(sub):
 
 
 def _moe_prune_audit_parser(sub):
-    """`moe-prune-audit` (Workbook #391 direction)."""
+    """Audit a pruned model's per-domain evaluation counts."""
     mp = sub.add_parser("moe-prune-audit", help="pruned-MoE audit: OOD <think> loop rate, off-diagonal domain drop, "
                                                 "and raw-vs-calibrated logit offset of a carved cartridge's eval "
                                                 "counts; exit 1 on findings")

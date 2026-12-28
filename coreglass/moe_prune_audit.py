@@ -1,33 +1,4 @@
-"""moe-prune-audit: three checks for the evaluation of a pruned-MoE model (Workbook #391).
-
-A pruned MoE (a carved cartridge on a shared backbone) is usually reported by its home-domain
-score alone. The Cale "library of circuits" audit (dossier #225, WB #391) measured what that
-hides: the ``6b_regex_sql`` cartridge scores ``17/24`` on SQL but ``0/24`` Math, ``0/16`` Rust
-and ``0/16`` Socratic; prompts outside the home domain fall into pruned experts and the
-untouched backbone traps ``<think>`` in ``83%`` infinite loops; and the Micro-Jev headline
-accuracy is calibrated - raw ``71.7%`` becomes ``93.3%`` only with the 20-donor mean logit
-offset applied. This audit reads the per-domain evaluation counts of a pruned-MoE model and
-runs the three checks, all fail-closed (a bad input is a named refusal, never a guessed
-verdict; a check whose data is missing is a named finding, never a silent pass):
-
-1. **OOD ``<think>`` loop rate.** Each cell records how many prompts ended in an unclosed
-   ``<think>`` loop. A cell whose loop rate is above ``--loop-max`` is a finding; the home
-   domain is the reference, so the finding names out-of-domain (routed into pruned experts)
-   versus in-domain. An arm that records no loop counts anywhere is one finding; an arm that
-   records them only somewhere is a finding per bare cell.
-2. **Off-diagonal domain drop.** Every arm names its ``home`` domain. A cell that drops more
-   than ``--drop-min`` points below the arm's home score is a finding; a non-home cell at or below
-   its stated guessing baseline is also named, because a score that chance already gives
-   cannot argue competence. A domain left unscored, or the home domain itself missing, is a
-   finding: a gap can hide the collapse.
-3. **Raw-vs-calibrated logit offset.** A cell may carry a second graded run with the
-   calibration bias vector applied (``solved_cal``). A gain of more than ``--cal-gap`` points is
-   a finding: the headline depends on shipping that vector. Calibrated cells without a
-   ``calibration`` block are unattributed; a declared calibration without any calibrated run
-   is unmeasured.
-
-Scores are worked out on the counts as they are written, in exact fractions, like hard-strata.
-"""
+"""Audit per-domain loop counts, score drops and calibration gains for a pruned MoE."""
 
 import json
 from fractions import Fraction
@@ -47,7 +18,7 @@ EXPECTED = ('expected {"model": NAME, "domains": [NAME, ...], "arms": [ARM, ...]
 
 
 def _name(value, where):
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{where}: expected a name, got {value!r}")
     return value
 
@@ -158,7 +129,7 @@ def _parse(doc):
     return model, domains, arms, calibration
 
 
-def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
+def analyze(doc, loop_max=None, drop_min=None, cal_gap=None):
     """`coreglass/moe-prune-audit/v1`: the OOD loop-rate, off-diagonal drop and calibration checks."""
     loop_max = _number(LOOP_MAX if loop_max is None else loop_max, "loop-max")
     if not 0 < loop_max <= 1:
@@ -169,6 +140,9 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
         raise ValueError("drop-min and cal-gap: must be 0 or more")
     loop_max, drop_min, cal_gap = _exact(loop_max), _exact(drop_min), _exact(cal_gap)
     model, domains, arms, calibration = _parse(doc)
+    prov = doc.get("prov", "measured")
+    if prov not in ("measured", "replay", "modeled", "demo"):
+        raise ValueError("prov must be measured, replay, modeled or demo")
     rows, findings = [], []
     homes = {arm["arm"]: arm["home"] for arm in arms}
 
@@ -189,8 +163,6 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
     for arm in arms:
         counted = [cell for cell in arm["cells"] if cell.get("think_loop") is not None]
 
-        # Check 3: raw-vs-calibrated logit offset. Cells without a calibrated run while the
-        # receipt declares one are unmeasured, like a benchmark left out in hard-strata.
         if calibrated and calibration is not None:
             for cell in arm["cells"]:
                 if cell.get("solved_cal") is None:
@@ -209,7 +181,6 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
                 row["solved_cal"] = cell["solved_cal"]
                 row["score_cal"] = float(cal)
                 row["cal_gain"] = float(cal - raw)
-                # Check 3: raw-vs-calibrated logit offset.
                 if cal - raw > cal_gap:
                     finding("calibration-dependent", arm["arm"], cell["domain"],
                             f"{arm['arm']} gains {float(cal - raw):.1f} points on {cell['domain']} from the "
@@ -223,11 +194,9 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
                 row["loop_rate"] = float(Fraction(100 * cell["think_loop"], cell["prompts"]))
             rows.append(row)
 
-        # Check 1: OOD <think> loop rate. The home cell is the in-domain reference.
         if not counted:
             finding("think-unmeasured", arm["arm"], None,
-                    f"{arm['arm']} records no <think> loop counts: the OOD loop-rate check is "
-                    "unmeasured, and the 83% backbone loops of the Cale audit stay invisible")
+                    f"{arm['arm']} records no <think> loop counts")
         else:
             for cell in arm["cells"]:
                 if cell.get("think_loop") is None:
@@ -243,7 +212,11 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
                             f"prompts ({cell['think_loop']} of {cell['prompts']}, above the "
                             f"{100 * float(loop_max):g}% loop max, {scope})")
 
-        # Check 2: off-diagonal domain drop. Reference arms (home null) have no diagonal.
+        scored = {cell["domain"] for cell in arm["cells"]}
+        for domain in domains:
+            if domain not in scored and domain != arm["home"]:
+                finding("not-scored", arm["arm"], domain,
+                        f"{arm['arm']} has no cell for {domain}: a domain that is left out can hide the collapse")
         if arm["home"] is None:
             continue
         home_cell = next((cell for cell in arm["cells"] if cell["domain"] == arm["home"]), None)
@@ -267,11 +240,6 @@ def analyze(doc, loop_max=None, drop_min=None, cal_gap=None, prov="measured"):
                     finding("at-chance", arm["arm"], cell["domain"],
                             f"{arm['arm']} scores {float(score):.1f}% on off-diagonal {cell['domain']}, no "
                             f"better than guessing ({chance:g}%)")
-        missing = [domain for domain in domains if domain not in {cell["domain"] for cell in arm["cells"]}]
-        for domain in missing:
-            if domain != arm["home"]:
-                finding("not-scored", arm["arm"], domain,
-                        f"{arm['arm']} has no cell for {domain}: a domain that is left out can hide the collapse")
     return {"schema": SCHEMA, "prov": prov, "model": model, "loop_max": float(loop_max),
             "drop_min": float(drop_min), "cal_gap": float(cal_gap), "calibration": calibration,
             "domains": domains, "arms": [arm["arm"] for arm in arms], "homes": homes, "rows": rows,
@@ -293,7 +261,7 @@ def describe(report):
     for row in report["rows"]:
         cells = [f"{row['prompts']:>4} prompts", f"{row['score']:5.1f}%"]
         if row.get("score_cal") is not None:
-            cells.append(f"cal {row['score_cal']:5.1f}% (+{row['cal_gain']:.1f})")
+            cells.append(f"cal {row['score_cal']:5.1f}% ({row['cal_gain']:+.1f})")
         if row.get("loop_rate") is not None:
             cells.append(f"<think> loop {row['loop_rate']:4.1f}%")
         if row.get("chance") is not None:
