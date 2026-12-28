@@ -1,0 +1,60 @@
+name: Lean proof bench
+
+# Lean 4.5.0 is pinned for reproducible kernel proof runs. The archive is
+# checked before it is unpacked.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/lean-proof-bench.yml"
+      - "proofs/lean/**"
+      - "tools/lean_proof_bench.py"
+      - "tests/test_lean_proof_bench.py"
+      - "coreglass/spec_check.py"
+      - "specs/proof-coding.json"
+  pull_request:
+    paths:
+      - ".github/workflows/lean-proof-bench.yml"
+      - "proofs/lean/**"
+      - "tools/lean_proof_bench.py"
+      - "tests/test_lean_proof_bench.py"
+      - "coreglass/spec_check.py"
+      - "specs/proof-coding.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean4-kernel-proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: install pinned Lean 4
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/lean4"
+          mkdir -p "$work"
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+          archive="$work/lean.tar.zst"
+          curl -fL --retry 2 -o "$archive" \
+            https://github.com/leanprover/lean4/releases/download/v4.5.0/lean-4.5.0-linux.tar.zst
+          echo "54d43593431452809096b24d3588b222feb20c1f77367fb69a7ed3a34569affb  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive" -C "$work"
+          echo "$work/lean-4.5.0-linux/bin" >> "$GITHUB_PATH"
+      - name: run Lean 4 kernel proof suite
+        run: python3 tools/lean_proof_bench.py --out out/lean-proof-evidence.json
+      - name: judge spec evidence
+        if: always()
+        run: python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json
+      - name: publish evidence receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-proof-evidence-${{ github.sha }}
+          path: out/lean-proof-evidence.json
+          if-no-files-found: ignore

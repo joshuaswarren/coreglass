@@ -17,6 +17,7 @@ Neural Engine. The folder is not in the wheel: outside a checkout, give it with 
 | file | what it holds |
 |---|---|
 | `numerics.json` | bit parity of repeated runs, ULP tolerances, the top-k KL ceiling, how fp16 and fp32 round, what a bf16 number is, and the range of the Neural Engine's accumulator |
+| `proof-coding.json` | the local Lean 4 kernel proof-coding benchmark: at least three proof files, no proof shortcuts, and every file passing |
 | `gpu-registers.json` | no spills on Apple7 to Apple10 and later, NVIDIA and AMD; the shared-memory budget; the registers that keep every resident warp on NVIDIA by compute capability, and every wave on AMD |
 | `ane-safety.json` | the timeout range of the H13 driver and its recovery after a timeout, the watchdog of the hang test, the power gate on reads of the engine window, and the offsets that are never touched |
 | `ane-hardware.json` | the ANE hardware address facts per chip, pinned exactly: the engine-node unit address each omarchy-ane device-tree overlay creates (incl. the Ultra die-1 nodes), the first `reg` entry base of those nodes (what the kernel consumes; it legitimately differs from the unit address on the M1/M2 overlays), the ADT `engine` and `ane` register-window bases from the SoC JSON receipts, and the engine base a data-only overlay carries in `ane-reg`. joshuaswarren/omarchy-ane gates its `packaging/dt/**` and `data/ane-soc/**` changes on this pack in CI, so an address cannot drift in either repo silently |
@@ -88,6 +89,18 @@ python3 -m tools.ci.check_spec_evidence
 The first file contains synthetic controls, not hardware measurements. The second command checks tracked
 `coreglass/spec-evidence/v1` JSON anywhere in the tree. Put new evidence in `specs/evidence/` or use the
 suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add` before checking locally.
+
+When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
+Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a
+receipt. The same local run is:
+
+```sh
+python3 tools/lean_proof_bench.py --out out/lean-proof-evidence.json
+python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json
+```
+
+The runner exits 0 only when every proof file passes. Per-file pass/fail, the kernel axiom report and the aggregate
+`PROOF-LEAN4-KERNEL-PASS` values are in the evidence JSON.
 
 For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
 with top-level `prov` set to `measured` and `source_sha256` set to the lowercase SHA-256 of the source bytes.
