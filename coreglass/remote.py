@@ -622,13 +622,15 @@ def _commit():
 
 
 def map_pool(fn, items, workers=4):
-    """`map` over a fork pool when the platform has one; the items must pickle in and out.
+    """Use a fork pool for single-threaded callers; items must pickle in and out.
 
     Per-capture work (parse + ingest + phases) is the report pipeline's serial bottleneck;
     captures are independent, so a multi-capture report runs them concurrently. A pool that
     cannot start falls back to the serial map; a worker's own exception propagates unchanged.
     """
-    if len(items) < 2:
+    # A dashboard request can fork while another thread owns stderr's lock.
+    # The child then hangs flushing stderr at exit, before pool shutdown can finish.
+    if len(items) < 2 or threading.current_thread() is not threading.main_thread() or threading.active_count() > 1:
         return [fn(i) for i in items]
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor

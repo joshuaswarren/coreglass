@@ -8,12 +8,15 @@ import random
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import bench_report_ingest as refbench
-from coreglass import build, ingest, model, remote
+
+from coreglass import build, compare, ingest, model, remote
 
 
 def ref_slide_mean(series, k):  # the retired double-slice windowed mean
@@ -118,6 +121,25 @@ class ReportIngest(unittest.TestCase):
         second = remote.phases(path)
         self.assertIsNot(first, second)
         self.assertEqual(len(second["phases"]), 3)  # idle + 2 steps
+
+    def test_threaded_compare_and_build_never_start_a_fork_pool(self):
+        paths = [self.cap("a.jsonl", seed=1), self.cap("b.jsonl", seed=2)]
+
+        def request():
+            runs = remote.phases_many(paths)
+            specs = [f"{p}#{run['results'][0]['label']}" for p, run in zip(paths, runs)]
+            return compare.variants(specs), build.load(paths)
+
+        # Fail before a real fork could inherit a locked stderr and hang the test.
+        with (
+            patch.object(mp, "get_context", side_effect=AssertionError("pool in threaded server")),
+            ThreadPoolExecutor(max_workers=1) as server,
+        ):
+            variants, report = server.submit(request).result()
+            # The main thread is also unsafe while the server thread is alive.
+            self.assertEqual([2, 4], remote.map_pool(_twice, [1, 2]))
+        self.assertEqual(len(variants), 2)
+        self.assertEqual(report, model.merge([model.load_part(ingest.capture(p)) for p in paths]))
 
     def test_map_pool_order_and_single_item(self):
         got = remote.map_pool(_twice, [1, 2, 3])
