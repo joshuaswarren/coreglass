@@ -1,6 +1,7 @@
 """Find the first divergent checkpoint in two ordered JSON activation traces."""
 
 import math
+import statistics
 
 SCHEMA = "coreglass/locate-error/v1"
 
@@ -82,6 +83,72 @@ def _tensor_difference(ref, cand, atol, rtol):
     return None
 
 
+def _number(x):
+    if type(x) not in (int, float) or not math.isfinite(x):
+        raise ValueError("KV calibration needs finite numbers")
+    return x
+
+
+def _losses(losses):
+    if not isinstance(losses, dict) or not losses:
+        raise ValueError("expected teacher-forced losses keyed by prompt ID")
+    for prompt, loss in losses.items():
+        if not isinstance(prompt, str) or not prompt.strip() or _number(loss) < 0:
+            raise ValueError("expected a prompt ID and nonnegative loss")
+    return losses
+
+
+def _residual_pairs(a, b):
+    if isinstance(a, list):
+        if not a or not isinstance(b, list) or len(a) != len(b):
+            raise ValueError("post-residual tensors must have matching nonempty shapes")
+        for x, y in zip(a, b):
+            yield from _residual_pairs(x, y)
+    else:
+        yield _number(a), _number(b)
+
+
+def _directional_variance(direction):
+    if not isinstance(direction, dict) or "query_dot_direction" not in direction:
+        raise ValueError("expected a key error projection and query_dot_direction")
+    d, errors = direction.get("head_dim"), direction.get("key_error_parallel")
+    if type(d) is not int or d < 1 or not isinstance(errors, list) or len(errors) < 2:
+        raise ValueError("need a positive head_dim and at least two parallel key errors")
+    scale = _number(direction["query_dot_direction"]) / math.sqrt(d)
+    return _number(statistics.pvariance(_number(scale * _number(e)) for e in errors))
+
+
+def _rank_restorations(ref, cand, baseline):
+    losses = _losses(baseline)
+    if len(ref) != len(cand):
+        raise ValueError("KV calibration needs the same checkpoints in both traces")
+    ranked = []
+    seen = set()
+    for i, layer in enumerate(cand):
+        name, a = _layer(ref, i)
+        other, b = _layer(cand, i)
+        if (not isinstance(layer, dict) or "name" not in layer or name != other
+                or not isinstance(ref[i], dict) or "name" not in ref[i] or name in seen):
+            raise ValueError("expected matching, unique named post-residual checkpoints")
+        seen.add(name)
+        restored = _losses(layer.get("restored_nll"))
+        if restored.keys() != losses.keys():
+            raise ValueError(f"{name}: restored prompt IDs differ from the baseline")
+        gain = math.fsum(loss - restored[p] for p, loss in losses.items()) / len(losses)
+        energy = error = 0.0
+        for x, y in _residual_pairs(a, b):
+            energy += x * x
+            error += (x - y) ** 2
+        if not _number(energy):
+            raise ValueError(f"{name}: zero post-residual reference energy")
+        row = {"layer": name, "gain": _number(gain), "post_residual_nmse": _number(error / energy)}
+        if "direction" in layer:
+            row["directional_logit_variance"] = _directional_variance(layer["direction"])
+        ranked.append(row)
+    ranked.sort(key=lambda row: -row["gain"])
+    return {"prompts": len(losses), "layers": ranked}
+
+
 def locate(reference, candidate, *, atol=1e-5, rtol=1e-5):
     """Return a JSON-safe first witness, with zero-based checkpoint and tensor indices."""
     for name, value in (("atol", atol), ("rtol", rtol)):
@@ -112,10 +179,12 @@ def locate(reference, candidate, *, atol=1e-5, rtol=1e-5):
         result.update(first_index=shared, layer=name, reason="checkpoint_count_mismatch",
                       evidence={"missing_side": missing, "extra_checkpoints": abs(len(ref) - len(cand))})
     result["ok"] = result["first_index"] is None
+    if isinstance(candidate, dict) and "quantized_nll" in candidate:
+        result["kv_restoration"] = _rank_restorations(ref, cand, candidate["quantized_nll"])
     return result
 
 
-def describe(report):
+def _witness(report):
     if report["ok"]:
         return f"{report['reference_checkpoints']} checkpoints agree within tolerance"
     location = "".join(f"[{i}]" for i in report.get("tensor_index", []))
@@ -125,3 +194,18 @@ def describe(report):
     if "tolerance" in report:
         message += f", absolute error {report['abs_diff']}, tolerance {report['tolerance']}"
     return message
+
+
+def describe(report):
+    message = _witness(report)
+    if "kv_restoration" not in report:
+        return message
+    ranking = report["kv_restoration"]
+    lines = [message, f"KV restoration over {ranking['prompts']} prompts (positive gain reduces loss):"]
+    for row in ranking["layers"]:
+        line = (f"{row['layer']}: gain {row['gain']:+.6g}, "
+                f"post-residual NMSE {row['post_residual_nmse']:.6g}")
+        if "directional_logit_variance" in row:
+            line += f", directional logit variance {row['directional_logit_variance']:.6g}"
+        lines.append(line)
+    return "\n".join(lines)

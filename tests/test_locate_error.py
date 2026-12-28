@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from coreglass.locate_error import SCHEMA, locate
+from coreglass.locate_error import SCHEMA, describe, locate
 
 
 class LocateOk(unittest.TestCase):
@@ -138,6 +138,56 @@ class LocateInvalid(unittest.TestCase):
     def test_checkpoint_with_string_element(self):
         with self.assertRaises(ValueError):
             locate([1.0, "x"], [1.0, 2.0])
+
+
+class Restoration(unittest.TestCase):
+    def setUp(self):
+        self.ref = [{"name": "state.0", "values": [[3, 4]]}, {"name": "key.3", "values": [2]}]
+        self.losses = {f"p{i}": 2.0 for i in range(32)}
+        self.state = {"name": "state.0", "values": [[0, 0]],
+                      "restored_nll": dict(self.losses, p0=6)}
+        self.key = {"name": "key.3", "values": [2.25],
+                    "restored_nll": dict(self.losses, p1=0, p2=1),
+                    "direction": {"head_dim": 4, "query_dot_direction": 3,
+                                  "key_error_parallel": [-1, 1]}}
+        self.cand = {"quantized_nll": self.losses, "layers": [self.state, self.key]}
+
+    def test_recover_lower_loss_not_largest_error(self):
+        report = locate(self.ref, self.cand)
+        self.assertEqual(report["first_index"], 0)
+        self.assertFalse(report["ok"])
+        key, state = report["kv_restoration"]["layers"]
+        self.assertEqual(key, {"layer": "key.3", "gain": 3 / 32, "post_residual_nmse": 1 / 64,
+                               "directional_logit_variance": 2.25})
+        self.assertEqual(state, {"layer": "state.0", "gain": -0.125, "post_residual_nmse": 1})
+        self.assertIn("key.3: gain +0.09375", describe(report))
+        self.assertIn("32 prompts", describe(report))
+
+    def test_same_gain_order_when_residual_errors_swap(self):
+        self.state["values"] = [[3, 4]]
+        self.key["values"] = [0]
+        rows = locate(self.ref, self.cand)["kv_restoration"]["layers"]
+        self.assertEqual([row["layer"] for row in rows], ["key.3", "state.0"])
+        self.assertEqual([row["post_residual_nmse"] for row in rows], [1, 0])
+
+    def test_equal_number_of_different_prompts_is_not_paired(self):
+        losses = self.state["restored_nll"]
+        losses["other"] = losses.pop("p1")
+        with self.assertRaisesRegex(ValueError, "prompt IDs"):
+            locate(self.ref, self.cand)
+
+    def test_reject_corrupt_evidence_even_after_first_mismatch(self):
+        for field, bad in (("restored_nll", {}), ("restored_nll", dict(self.losses, p1=-1)),
+                           ("values", [float("nan")]), ("values", [2, 3]), ("direction", {}),
+                           ("direction", dict(self.key["direction"], query_dot_direction=True))):
+            self.cand["layers"][1] = {**self.key, field: bad}
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                locate(self.ref, self.cand)
+
+    def test_zero_reference_is_not_zero_error(self):
+        self.ref[1]["values"] = [0]
+        with self.assertRaisesRegex(ValueError, "zero post-residual"):
+            locate(self.ref, self.cand)
 
 
 class LocateJson(unittest.TestCase):
