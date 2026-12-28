@@ -1593,6 +1593,61 @@ These are the published scores of Nested-MoE (arXiv:2612.37744) for Qwen3.5-35B-
   means missing or cut-off answers. `no-headroom` means the original itself only guesses, so the benchmark cannot show a loss.
 - `reversed` is a candidate that leads overall but trails on a stratum. `not-scored` names a benchmark that one side lacks.
 
+`coreglass moe-prune-audit eval.json` audits the evaluation counts of a pruned MoE (Workbook #391). A carved cartridge is
+usually reported by its home-domain score alone; three checks ask what that hides. The counts below are the published
+numbers of the Cale "library of circuits" audit: the `6b_regex_sql` cartridge solves `17/24` SQL and nothing else, the
+backbone traps `<think>` in loops on most out-of-domain prompts, and the Micro-Jev headline arrives calibrated
+(`43/60` raw -> `56/60` with the 20-donor mean logit offset):
+
+```json
+{"model": "6b_regex_sql cartridge on the 35B backbone",
+ "domains": ["sql", "math", "rust", "socratic"],
+ "arms": [
+  {"arm": "cartridge", "home": "sql", "cells": [
+    {"domain": "sql", "prompts": 24, "solved": 17, "think_loop": 0, "chance": 25},
+    {"domain": "math", "prompts": 24, "solved": 0, "think_loop": 20, "chance": 25},
+    {"domain": "rust", "prompts": 16, "solved": 0, "think_loop": 13},
+    {"domain": "socratic", "prompts": 16, "solved": 0, "think_loop": 12}]},
+  {"arm": "backbone", "home": null, "cells": [
+    {"domain": "sql", "prompts": 24, "solved": 4, "think_loop": 0},
+    {"domain": "math", "prompts": 24, "solved": 0, "think_loop": 20},
+    {"domain": "rust", "prompts": 16, "solved": 0, "think_loop": 13},
+    {"domain": "socratic", "prompts": 16, "solved": 0, "think_loop": 13}]}],
+ "calibration": {"donor_prompts": 20, "method": "mean donor logit offset", "shipped": true}}
+```
+
+```
+$ coreglass moe-prune-audit eval.json
+pruned-MoE audit of 6b_regex_sql cartridge on the 35B backbone; OOD loop max 50%, drop min 50 points, calibration gap 20 points
+calibration: 20 donor prompts, mean donor logit offset, bias vector shipped
+  cartridge / sql* (home):    24 prompts   70.8%  <think> loop  0.0%  chance 25%
+  cartridge / math:    24 prompts    0.0%  <think> loop 83.3%  chance 25%
+  cartridge / rust:    16 prompts    0.0%  <think> loop 81.2%
+  cartridge / socratic:    16 prompts    0.0%  <think> loop 75.0%
+  backbone / sql:    24 prompts   16.7%  <think> loop  0.0%
+  backbone / math:    24 prompts    0.0%  <think> loop 83.3%
+  backbone / rust:    16 prompts    0.0%  <think> loop 81.2%
+  backbone / socratic:    16 prompts    0.0%  <think> loop 81.2%
+cal-unmeasured: cartridge: calibration declares 20 donor prompts (mean donor logit offset), and no cell carries a calibrated run: the offset's benefit is unmeasured, not absent
+ood-think-loop: cartridge / math: cartridge loops in <think> on 83.3% of math prompts (20 of 24, above the 50% loop max, out-of-domain)
+...
+off-diagonal-drop: cartridge / math: cartridge drops 70.8 points off the diagonal (sql 70.8% -> math 0.0%, 0 of 24)
+at-chance: cartridge / math: cartridge scores 0.0% on off-diagonal math, no better than guessing (25%)
+```
+
+- `think_loop` counts the prompts of a cell that ended in an unclosed `<think>` loop. A rate above `--loop-max` (default
+  50%) is a finding; the home cell is the reference, so the finding says out-of-domain versus in-domain. An arm that
+  records no loop counts is `think-unmeasured`: the check is missing, not fine.
+- `home` names the diagonal of its arm; `null` marks a reference arm (here the backbone) that has none. A cell more than
+  `--drop-min` points (default 50) below its arm's home score is `off-diagonal-drop`; with `chance`, a score no better
+  than guessing is also `at-chance`. A domain without a cell is `not-scored`, and a home without its cell is `no-diagonal`.
+- `solved_cal` grades the same prompts again with the calibration bias vector applied. A gain above `--cal-gap` points
+  (default 20) is `calibration-dependent`: the headline must ship the vector to hold, and `shipped: false` is named as
+  the blocker. Calibrated cells without a `calibration` block are `cal-unattributed`; a declared calibration without a
+  calibrated run is `cal-unmeasured`.
+- Scores come from the counts as they are written, in exact fractions; a cartridge that keeps exactly `--drop-min`
+  points passes, and a loop rate of exactly `--loop-max` passes.
+
 `coreglass mtp-audit MODEL --parent ORIGINAL` tells whether the multi-token-prediction (MTP) head is still there. Many
 tools load a model without it and save it that way. The answers stay the same, but speculative decoding with the head no
 longer works, and the export looks smaller than pruning made it. It reads headers and `config.json` only.

@@ -24,6 +24,7 @@ import test_gui_parity as gui
 import test_hard_strata as ths
 import test_mas_fault as tmf
 import test_memory_pareto as tmpar
+import test_moe_prune_audit as tmpa
 import test_requant_audit as tra
 
 from coreglass import __main__ as cli
@@ -39,6 +40,7 @@ RECEIPTS = {
     "ane-energy": tae.ran(run={"command": "true", "status": 0}, traffic=[{"name": "ANE DCS RD", "unit": "B", "change": 64}]),
     "ane-binary-point": tab.receipt(*tab.means(), use=6, matmul=MATMUL, max_error=0.5),
     "hard-strata": ths.doc(("easy", 90, 88, {"samples": 50, "chance": 10}), ("hard", 50, 49, {"samples": 50})),
+    "moe-prune-audit": tmpa.CLEAN,
     "memory-pareto": tmpar.doc((0, 1, 1), (0, 1, 0.5), systems=(("full", 1000), ("compact", 400)), candidate="full"),
     "mas-fault": tmf.doc(steps=[{"agent": "planner", "output": "plan",
                                  "handoff": {"to": "coder", "context": {"spec": "x", "constraints": "y"}}},
@@ -183,6 +185,12 @@ class Limits(Ending):
         doc = ths.doc(("easy", 80, 40), ("hard", 80, 40))
         self.ends("hard-strata", doc, ((), 1), (("--floor=0.5",), 0), (("--floor=0.5001",), 1), (("--floor=1",), 1),
                   (("--floor=1.01",), 2), (("--floor=0",), 2), (("--floor=nan",), 2))
+
+    def test_moe_prune_audit_thresholds(self):
+        self.ends("moe-prune-audit", tmpa.CLEAN, ((), 0), (("--loop-max=0.06",), 1), (("--loop-max=0",), 2),
+                  (("--loop-max=1.01",), 2), (("--drop-min=12.4",), 1), (("--drop-min=-1",), 2),
+                  (("--cal-gap=0",), 0), (("--cal-gap=-1",), 2), (("--cal-gap=nan",), 2))
+        self.ends("moe-prune-audit", tmpa.CALE, ((), 1), (("--loop-max=0.9",), 1))
 
     def test_memory_pareto_max_leaks(self):
         self.ends("memory-pareto", tmpar.LEAKY, (("--candidate=full",), 1), (("--candidate=full", "--max-leaks=1"), 0),

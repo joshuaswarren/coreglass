@@ -21,6 +21,7 @@ import test_batch_parity as tbp
 import test_gui_parity as gui
 import test_hard_strata as ths
 import test_memory_pareto as tmpar
+import test_moe_prune_audit as tmpa
 import test_requant_audit as tra
 import test_shader_profile as tsp
 from test_app_xray_cost import KEY, KSLAB, shader_log
@@ -37,6 +38,7 @@ FILES = {"m.gguf": GGUF, "event.json": json.dumps(attention_event(ATTENTION, VAL
          "glm.json": (Path(__file__).parent / "fixtures" / "hf-configs" / "GLM-5.4.json").read_bytes(),
          "point.json": (Path(__file__).parent / "fixtures" / "ane" / "binary-point-m1.json").read_bytes()}
 # One receipt for each check of Workbooks #332 to #335, near enough to its limit that an option decides how it ends.
+FILES |= {"pruned-eval.json": json.dumps(tmpa.CALE).encode(), "pruned-clean.json": json.dumps(tmpa.CLEAN).encode()}
 FILES |= {name: json.dumps(doc).encode() for name, doc in {
     "grads.json": tag.receipt([tag.SWEEP], [{**tag.SLICE, "grads": tag.grad([1.0, -2.0], [1.0, -2.0002])}]),
     "streams.json": tbp.receipt(tbp.SOLOS, tbp.mixed(a={"logprobs": [-1.0] * 4 + [-1.02] + [-1.0] * 7})),
@@ -88,6 +90,11 @@ RUNS = (
     ("ane-binary-point", {"path": "point.json", "--use": "32"}, 2),
     ("hard-strata", {"path": "scores.json"}, 1),
     ("hard-strata", {"path": "scores.json", "--floor": "0.4", "--json": True, "--emit": "out.json"}, 0),
+    ("moe-prune-audit", {"path": "pruned-eval.json"}, 1),
+    ("moe-prune-audit", {"path": "pruned-clean.json", "--loop-max": "0.95", "--drop-min": "90", "--cal-gap": "40",
+                         "--json": True, "--emit": "out.json"}, 0),
+    ("moe-prune-audit", {"path": "rows.json"}, 2),  # that one is not a pruned-MoE eval receipt
+    ("moe-prune-audit", {"--negative-control": True, "--json": True}, 0),
     ("memory-pareto", {"path": "memory.json"}, 1),
     ("memory-pareto", {"path": "memory.json", "--candidate": "compact", "--max-leaks": "1", "--json": True, "--emit": "out.json"}, 0),
     ("quant-pareto", {"path": "quant.json"}, 1),

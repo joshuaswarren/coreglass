@@ -4,6 +4,18 @@
 
 ### Added
 
+- `moe-prune-audit` runs the three pruned-MoE audit checks of Workbook #391 over the
+  per-domain eval counts of a carved cartridge. The OOD `<think>` loop rate counts the
+  prompts of each cell that ended in an unclosed `<think>` loop (the Cale audit's 83%
+  backbone loops) and flags rates above `--loop-max`, naming out-of-domain versus in-domain
+  against the arm's home cell; the off-diagonal domain drop flags a cell more than
+  `--drop-min` points below its arm's home score, names a non-home cell at or below its
+  `chance` as `at-chance`, and refuses to let an unscored domain or a missing home cell pass
+  silently; the raw-vs-calibrated logit offset flags a gain above `--cal-gap` points from
+  `solved_cal`, names calibrated cells with no `calibration` block as `cal-unattributed`, a
+  declared calibration with no calibrated run as `cal-unmeasured`, and an unshipped bias
+  vector as the blocker. Scores come from the counts in exact fractions; missing check data
+  is a named finding, and `--negative-control` replays known-bad and honest receipts.
 - `tools/lean_proof_bench.py` runs the local Lean 4 kernel proof-coding
   benchmark in `proofs/lean/` — arithmetic identities, bit-lane algebra and
   memory-bound proofs — rejects proof shortcuts (`sorry`, `admit`, project

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, mtp_audit, quant_pareto, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, moe_prune_audit, mtp_audit, quant_pareto, requant_audit, stage_repeat
 from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover, vk_decode_xray
 
 
@@ -920,6 +920,39 @@ def _looped_moe_parser(sub):
     lm.add_argument("--json", action="store_true", help="print the JSON receipt")
     lm.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
     lm.set_defaults(fn=lambda a: _emit_report(a, lm, lambda: looped_moe.inspect(a.path), looped_moe.describe))
+
+
+def _moe_prune_audit_parser(sub):
+    """`moe-prune-audit` (Workbook #391 direction)."""
+    mp = sub.add_parser("moe-prune-audit", help="pruned-MoE audit: OOD <think> loop rate, off-diagonal domain drop, "
+                                                "and raw-vs-calibrated logit offset of a carved cartridge's eval "
+                                                "counts; exit 1 on findings")
+    mp.add_argument("path", type=Path, nargs="?", metavar="EVAL.json",
+                    help='{"model": NAME, "domains": [NAME, ...], "arms": [ARM, ...]} with per-domain '
+                         '{"prompts": N, "solved": N, "solved_cal": N, "think_loop": N, "chance": P} cells')
+    mp.add_argument("--loop-max", type=float, default=moe_prune_audit.LOOP_MAX, metavar="SHARE",
+                    help="share of prompts that may end in an unclosed <think> loop (default %(default)s)")
+    mp.add_argument("--drop-min", type=float, default=moe_prune_audit.DROP_MIN, metavar="POINTS",
+                    help="points an off-diagonal cell may fall below the arm's home score (default %(default)s)")
+    mp.add_argument("--cal-gap", type=float, default=moe_prune_audit.CAL_GAP, metavar="POINTS",
+                    help="raw -> calibrated gain that makes a headline calibration-dependent (default %(default)s)")
+    mp.add_argument("--negative-control", action="store_true",
+                    help="run the built-in known-bad and honest receipts; exit 1 if one is misjudged")
+    mp.add_argument("--json", action="store_true", help="print the JSON receipt")
+    mp.add_argument("--emit", type=Path, metavar="RECEIPT.json", help="also write the JSON receipt")
+
+    def run(a):
+        if a.negative_control:
+            report = repeatability.negative_control("moe-prune-audit")
+            print(json.dumps(report, indent=1, allow_nan=False) if a.json else repeatability.text(report))
+            raise SystemExit(0 if report["ok"] else 1)
+        if not a.path:
+            mp.error("give an eval receipt, or --negative-control")
+        _emit_report(a, mp, lambda: moe_prune_audit.inspect(a.path, loop_max=a.loop_max, drop_min=a.drop_min,
+                                                            cal_gap=a.cal_gap),
+                     moe_prune_audit.describe)
+
+    mp.set_defaults(fn=run)
 
 
 def _optimizer_facts_parser(sub):
@@ -2197,6 +2230,7 @@ def build_parser():
     _mem_cliff_parser(sub)
     _rank_timeline_parser(sub)
     _looped_moe_parser(sub)
+    _moe_prune_audit_parser(sub)
     _optimizer_facts_parser(sub)
     _budget_parser(sub)
     _compression_parsers(sub)

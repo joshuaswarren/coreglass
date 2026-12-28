@@ -430,6 +430,20 @@ does a mean score hide a loss on hard reasoning? Compares each stratum of benchm
 | `--json` | flag | - | print the JSON receipt |
 | `--emit` | file | `-` | also write the JSON receipt |
 
+### `moe-prune-audit`
+
+pruned-MoE audit: OOD <think> loop rate, off-diagonal domain drop, and raw-vs-calibrated logit offset of a carved cartridge's eval counts; exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | {"model": NAME, "domains": [NAME, ...], "arms": [ARM, ...]} with per-domain {"prompts": N, "solved": N, "solved_cal": N, "think_loop": N, "chance": P} cells |
+| `--loop-max` | number | `0.5` | share of prompts that may end in an unclosed <think> loop (default 0.5) |
+| `--drop-min` | number | `50.0` | points an off-diagonal cell may fall below the arm's home score (default 50.0) |
+| `--cal-gap` | number | `20.0` | raw -> calibrated gain that makes a headline calibration-dependent (default 20.0) |
+| `--negative-control` | flag | - | run the built-in known-bad and honest receipts; exit 1 if one is misjudged |
+| `--json` | flag | - | print the JSON receipt |
+| `--emit` | file | `-` | also write the JSON receipt |
+
 ### `memory-pareto`
 
 is a memory system worth its tokens? Leaves out the questions that get credit with an empty memory, then compares QA and serialized memory tokens (Workbook #357); exit 1 on findings

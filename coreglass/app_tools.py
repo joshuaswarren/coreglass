@@ -28,7 +28,7 @@ GROUPS = {
     "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "vk-bottleneck", "mem-cliff", "rank-timeline",
                               "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
-    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "memory-pareto", "mas-fault", "looped-moe"),
+    "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "moe-prune-audit", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "quant-pareto", "requant-audit", "train-health", "sharpness", "attn-grad",
                                 "mtp-audit", "tensor-xray"),
     "KV cache and decode": ("attunekv", "kv-cert-probe", "kvqsa-probe", "prefix-cache-probe", "batch-parity", "budget-cdf",
