@@ -464,6 +464,20 @@ occupancy, waves, warps or threads, read as worse. Instruction count, code size 
 judged, because unrolling and larger tiles raise them on purpose. For Honeykrisp, `--diff` also shows changes in
 preamble instructions, native instructions, native immediate loads and texture operations without judging them.
 
+For Vulkan compute shaders, compare the SPIR-V before the driver compiles it:
+
+```bash
+spirv-dis before.spv -o before.spvasm
+spirv-dis after.spv -o after.spvasm
+coreglass xray after.spvasm --json
+coreglass xray --diff before.spvasm after.spvasm --compare
+```
+
+`kernels[].counters` counts `OpControlBarrier` and `OpMemoryBarrier` sites separately. Each compute entry point
+counts each function it calls, directly or indirectly, once. The workgroup and subgroup counts use the execution
+scope, not the memory scope. If a scope depends on a specialization constant, X-Ray omits the split for that entry.
+A change in these counts does not trip the counter gate. The counts tell you where to look, not how long threads waited.
+
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal
   scopes have a shared numeric counter. For example, ptxas registers and SASS-only instruction counts on the same
@@ -515,6 +529,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
+| Vulkan SPIR-V | `spirv-dis` text | static control and memory barrier sites per compute entry point |
 | omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |

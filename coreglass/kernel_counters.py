@@ -47,6 +47,10 @@ COUNTERS = {
     "code_bytes": ("Code size", "B", 0),
     "shared_bytes": ("Shared or threadgroup memory", "B", 0),
     "barriers": ("Barriers", "barriers", 0),
+    "control_barriers": ("OpControlBarrier", "sites", 0),
+    "workgroup_barriers": ("Workgroup control barriers", "sites", 0),
+    "subgroup_barriers": ("Subgroup control barriers", "sites", 0),
+    "memory_barriers": ("OpMemoryBarrier", "sites", 0),
 }
 _COUNTER_ORDER = {key: index for index, key in enumerate(COUNTERS)}
 _KNOWN_COUNTERS = COUNTERS.keys()

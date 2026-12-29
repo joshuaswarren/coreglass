@@ -1875,7 +1875,9 @@ def build_parser():
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT",
+                   help="receipt files, spirv-dis compute disassembly or .litertlm bundles (header only); "
+                        "unrecognized inputs are reported")
     x.add_argument("--drafter-tok-s", type=float, nargs=2, metavar=("OFF", "ON"),
                    help="one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF")
     x.add_argument("--ane-resident-bytes", type=int, metavar="N",

@@ -166,6 +166,8 @@ Compile statistics:
   vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
                        timed by the driver (Honeykrisp on Apple Silicon Linux),
                        with pipeline-cache hit share
+  SPIR-V disassembly   spirv-dis text: static control and memory barrier
+                       sites per compute entry point and execution scope
   shaderdb             the AGX/Xe lines above, summarized per file
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -207,6 +209,7 @@ from coreglass import (
     token_ab,
     vk_decode_xray,
 )
+from coreglass.xray_spirv import _spirv_barriers
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -705,6 +708,8 @@ def _parse(path):
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
     text = path.read_text(errors="replace")
+    if "OpEntryPoint" in text and "OpMemoryModel" in text and text.lstrip().startswith((";", "OpCapability")):
+        return _spirv_barriers(text, path)
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):

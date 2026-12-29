@@ -121,6 +121,7 @@ RECEIPTS = {
                        "the manifest that coreglass guard quant-manifest checks, with \"schema\": \"coreglass/quant-manifest/v1\""),
     "ring-timeline": ("ANE ring timeline", "omarchy-ane ane_timeline"),
     "roofline": ("Roofline", "coreglass roofline --json"),
+    "spirv-barriers": ("Vulkan SPIR-V barriers", "spirv-dis shader.spv -o shader.spvasm"),
     "split-crossover": ("Split crossover", "coreglass split-crossover --json"),
     "safe-kernel": ("Safe kernel receipt", "cuda-xray safe-kernel"),
     "sandwich-norm-bench": ("Sandwich RMSNorm A/B", "omarchy-mlx scripts/rms_norm_sandwich_ab_bench.py --out"),

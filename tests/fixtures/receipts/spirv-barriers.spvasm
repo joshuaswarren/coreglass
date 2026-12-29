@@ -1,0 +1,38 @@
+; Synthetic Vulkan compute module. Assemble with spirv-as --target-env vulkan1.1.
+OpCapability Shader
+OpCapability GroupNonUniform
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %reduce "reduce"
+OpEntryPoint GLCompute %copy "copy"
+OpExecutionMode %reduce LocalSize 64 1 1
+OpExecutionMode %copy LocalSize 32 1 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%workgroup = OpConstant %uint 2
+%subgroup = OpConstant %uint 3
+%none = OpConstant %uint 0
+%acq_rel_wg = OpConstant %uint 264
+%reduce = OpFunction %void None %fn
+%a = OpLabel
+%first = OpFunctionCall %void %sync
+OpControlBarrier %workgroup %workgroup %acq_rel_wg
+%second = OpFunctionCall %void %sync
+OpReturn
+OpFunctionEnd
+%copy = OpFunction %void None %fn
+%b = OpLabel
+%third = OpFunctionCall %void %sync
+OpReturn
+OpFunctionEnd
+%sync = OpFunction %void None %fn
+%c = OpLabel
+OpControlBarrier %subgroup %subgroup %none
+OpMemoryBarrier %workgroup %acq_rel_wg
+OpReturn
+OpFunctionEnd
+%unused = OpFunction %void None %fn
+%d = OpLabel
+OpControlBarrier %workgroup %workgroup %acq_rel_wg
+OpReturn
+OpFunctionEnd
