@@ -15,7 +15,7 @@ from unittest import mock
 from coreglass import app as appmod
 from coreglass import xray
 
-GOOD = Path(__file__).parent / "fixtures" / "xray" / "cuda-analyze.json"
+GOOD = Path(__file__).parent.parent / "fixtures" / "xray" / "cuda-analyze.json"
 
 
 def app_accepts(path):

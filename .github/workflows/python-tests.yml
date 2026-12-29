@@ -108,7 +108,8 @@ jobs:
     # custom marker fails --strict-markers at once, and the CLI/app parity runs of
     # tests/test_app_cli_runs.py (roofline, the receipt checks of Workbooks #332
     # to #335, the context meter of xray) are in the list by name, because their
-    # file name matches none of the globs.
+    # file name matches none of the globs, and the xray package tests/xray/ is in
+    # the list by directory, because the globs stop at the top of tests/.
     name: xray, roofline and receipt tests on macOS (no skips)
     runs-on: macos-15
     timeout-minutes: 15
@@ -130,7 +131,7 @@ jobs:
         shell: bash
         run: |
           .venv/bin/python -m pytest -q --strict-markers -rsxX tests/test_*xray*.py tests/test_*roofline*.py \
-            tests/test_*receipt*.py tests/test_*profile*.py tests/test_app_cli_runs.py | tee pytest.log
+            tests/test_*receipt*.py tests/test_*profile*.py tests/test_app_cli_runs.py tests/xray/test_*.py | tee pytest.log
           if tail -n 1 pytest.log | grep -E 'skipped|xfailed|xpassed'; then
             echo '::error::a test in these modules was skipped or xfailed'
             exit 1
