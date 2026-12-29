@@ -12,6 +12,36 @@ permissions:
   contents: read
 
 jobs:
+  airgap_audit_coreglass:
+    # The egress audit receipt of air-gapped mode (coreglass/airgap.py): every Coreglass entry
+    # point that would leave the machine runs under COREGLASS_AIR_GAPPED=1 in a child process
+    # whose audit hook records each socket event, and one external call fails the job. The
+    # receipt (out/airgap-audit-receipt.json) lists the external calls; coreglass is
+    # standard-library only, so nothing is installed.
+    name: Air-gapped egress audit (zero external calls)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Egress audit receipt (a single external call fails the job)
+        # An empty network namespace, privileges dropped before project code runs: nothing can
+        # leave even if a guard were missing, and --require-isolated-network fails the run when
+        # the namespace did not happen.
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.airgap_audit \
+            --require-isolated-network --out out/airgap-audit-receipt.json
+      - name: publish egress audit receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airgap-audit-receipt-${{ github.sha }}
+          path: out/airgap-audit-receipt.json
+          if-no-files-found: error
+
   local-inference:
     name: Local inference (zero outbound connections)
     runs-on: ubuntu-latest

@@ -50,6 +50,14 @@ fast with a clean message, a redirect to an outbound address is refused the same
 requests it still allows use no proxy, because a proxy is an outbound hop. Loopback stays allowed,
 so the dashboard's own state check and a locally served engine keep working.
 
+`python3 -m tools.ci.airgap_audit --out out/airgap-audit-receipt.json` audits that from the
+outside: every Coreglass entry point that would leave the machine runs under
+`COREGLASS_AIR_GAPPED=1` in a child process whose audit hook records each socket event, and the
+JSON receipt lists the external calls (none, when the guard holds). An external call exits 1, and
+a control run with the guard off — whose three deliberate attempts the hook must record — keeps a
+blind audit from passing. The `airgap_audit_coreglass` CI job runs it inside an empty network
+namespace and publishes the receipt.
+
 ## The app
 
 Launch Coreglass from the app launcher, or run `coreglass` with no arguments.
