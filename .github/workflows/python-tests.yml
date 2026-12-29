@@ -132,12 +132,14 @@ jobs:
       - name: xray, roofline and receipt modules
         shell: bash
         run: |
-          .venv/bin/python -m pytest -q --strict-markers -rsxX tests/xray/ tests/roofline/ tests/receipt/ \
+          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX tests/xray/ tests/roofline/ tests/receipt/ \
             tests/test_*xray*.py tests/test_*profile*.py tests/test_app_cli_runs.py tests/test_suite_is_unittest.py | tee pytest.log
-          if tail -n 1 pytest.log | grep -E 'skipped|xfailed|xpassed'; then
-            echo '::error::a test in these modules was skipped or xfailed'
+          # Plugins can print cleanup messages after the pytest summary.
+          if grep -E '[1-9][0-9]* (skipped|xfailed|xpassed)' pytest.log; then
+            echo '::error::a test in these modules was skipped, xfailed or xpassed'
             exit 1
           fi
+          echo 'G12: 0 skipped'
   coreglass-spec-gate:
     # Every pull request holds to the spec v1 bundle in specs/ (`specs/README.md`):
     # a spec file without its `coreglass/spec-pack/v1` version fails the first
