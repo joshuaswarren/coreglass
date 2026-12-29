@@ -171,8 +171,8 @@ def _mix(out, src, name, sites, values, types):
             tiles[_tile(args, values, types)] += 1
     for op, key in _OPS.items():
         rows.append(_counter("gpu", key, op, counts[op], "sites", src, scope=name))
-    if counts:
-        rows.append(_counter("gpu", "coopmat_mma_pct", "MMA share of KHR sites", 100 * counts[_MMA] / counts.total(),
+    if total := sum(counts[op] for op in _OPS):
+        rows.append(_counter("gpu", "coopmat_mma_pct", "MMA share of KHR sites", 100 * counts[_MMA] / total,
                              "%", src, scope=name, prov="modeled", note="MulAdd / (Load + Store + MulAdd + Length)"))
     if not counts[_MMA]:
         out["flags"].append(f"{name}: no OpCooperativeMatrixMulAddKHR site reachable")
