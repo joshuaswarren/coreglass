@@ -228,6 +228,8 @@ RUNS = (
     ("phases", {"capture": "run.jsonl", "--json": True}, 0),
     ("ingest-lab", {"--root": "model", "--out": "lab.json", "--host-profile": "model", "--gemv": "model", "--ane": "model", "--ane-macos-ms": "5",
                     "--ane-label": "encoder", "--ane-host": "m1", "--ane-id": "ane.encoder.m1"}, 1),
+    # No display, and no screen image: the loop refuses before it reads the OCR.
+    ("action-loop", {"screen": "no-screen.png", "--text": "Apply", "--json": True, "--out": "action.json"}, 2),
     # There is no ledger.toml, so nothing is written to docs/.
     ("ledger run", {"--only": ["x"], "--no-reference": True, "--stack": ["s"], "--late": True}, 1),
     ("ledger run", {"--cells-only": True}, 1),

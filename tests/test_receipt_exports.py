@@ -191,6 +191,7 @@ RUNS = (
     ("mtp-audit", {"path": "mtp.gguf"}, 1),
     ("tco-diff", {"baseline": "old.json", "candidate": "old.json"}, 0),
     ("sharpness", {"model": "none", "texts": "texts.txt"}, 2),  # it needs MLX and a model
+    ("action-loop", {"screen": "no-screen.png", "--text": "Apply"}, 2),  # no image, and no display
 )
 ELSEWHERE = {"eval": "test_eval.py", "guard recompiles": "test_guard_endings.py", "guard ptx": "test_guard_endings.py",
              "fused-pass run": "test_fused_pass.py"}

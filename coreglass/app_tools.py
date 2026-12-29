@@ -24,7 +24,7 @@ from . import roofline
 
 GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
-                          "ingest-lab"),
+                          "ingest-lab", "action-loop"),
     "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "vk-bottleneck", "mem-cliff", "rank-timeline",
                               "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
