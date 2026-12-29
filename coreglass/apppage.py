@@ -312,6 +312,10 @@ function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.f
       return [esc(k.kernel),groups,withUnit(o.pct,'%'),withUnit(o.lane_fill_pct,'%'),
         esc([o.prov,o.basis].filter(Boolean).join(' · ')),esc(memory.filter(Boolean).join(' · ')),
         esc((k.warnings||[]).join(', '))]}))
+    +xTable('shader analysis',['kernel','signal','status','prov','evidence'],
+      shown.flatMap(k=>Object.entries(k.shader_analysis||{}).map(([signal,h])=>[
+        esc(k.kernel),esc(signal.replace(/_/g,' ')),cell(h.status),cell(h.prov),
+        Object.entries(restOf(h,['status','prov'])).map(([key,v])=>`${esc(key.replace(/_/g,' '))}: ${cell(v)}`).join(' · ')])))
     +xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],
       shown.map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))
     +(ks.length>500?`<div class="hx">${ks.length-500} more kernels are not shown. coreglass xray --json has them all</div>`:'')}

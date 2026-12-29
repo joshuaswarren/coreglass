@@ -13,6 +13,7 @@ from typing import TypeGuard
 from coreglass import (
     kernel_counters,
     pipeline_stats,
+    shader_analysis,
     token_ab,
     vulkan_stats,
 )
@@ -574,7 +575,7 @@ def _shader_view(r):
         regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
         regs_note = f"{regs} {unit}" if regs else None
     spill, total = kernel_counters.shader_spill(isa, f)
-    return {"spill": spill or 0, "spill_unit": spill_unit, "spill_known": total is not None,
+    return {"spill": spill, "spill_unit": spill_unit, "spill_known": total is not None,
             "spill_note": note if spill else None, "regs": regs, "regs_unit": unit, "regs_note": regs_note}
 
 # Field keys -> note labels, shared across ISAs. Covers the counters Mesa's
@@ -673,6 +674,7 @@ def _shaderdb(path, rows):
             out["flags"].append(f"{label}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s) — "
                                 "async ops serialize inside a loop")
     for r in dedup.values():
+        out["flags"].extend(shader_analysis.notes(r["stage"], r["resources"]))
         if r["view"]["spill"]:
             scratch = r["fields"].get("scratch")
             extra = f", {scratch} B scratch" if scratch is not None else ""

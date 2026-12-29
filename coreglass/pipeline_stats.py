@@ -53,12 +53,17 @@ KEYS = {
                "Fills from reg": "reg_fills", "Code size": "code_size", "Number of GPRs": "gprs",
                "SLM size": "scratch", "Shared size": "workgroup_memory_size", "Register Count": "gprs"},
 }
+# Optional extra compiler statistics; "Uniforms" counts allocations, not uniform loads.
+SHADER_STATS = {"Subgroup broadcasts": "subgroup_broadcasts", "Uniform loads": "uniform_loads",
+                "Workgroup stride bytes": "workgroup_stride_bytes"}
+for driver_keys in KEYS.values():
+    driver_keys.update(SHADER_STATS)
 # A driver is recognized by one group of names that no other driver in shader_stats.xml uses.
 _SIGNS = (("amd", {"VGPRs", "SGPRs"}), ("intel", {"SENDs"}), ("agx", {"GPRs", "Uniforms"}),
           ("nvidia", {"Number of GPRs"}), ("nvidia", {"Register Count"}))
 _NOT_COUNTERS = {"Driver pipeline hash", "Hash", "Source hash", "Max polygons"}
-_UNSIGNED_COUNTS = {"vgprs", "sgprs", "gprs", "grf", "spilled_vgprs", "spilled_sgprs", "spills", "fills",
-                    "scratch", "lds", "workgroup_memory_size", "threads", "max_waves", "dispatch_width",
+_UNSIGNED_COUNTS = {*SHADER_STATS.values(), "vgprs", "sgprs", "gprs", "grf", "spilled_vgprs", "spilled_sgprs",
+                    "spills", "fills", "scratch", "lds", "workgroup_memory_size", "threads", "max_waves", "dispatch_width",
                     "preamble_inst", "native", "native_ldimm", "texture_operations"}
 
 _GGML_HEAD_PREFIX = "ggml_vulkan: pipeline stats for "
