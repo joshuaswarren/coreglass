@@ -324,7 +324,11 @@ const pct=r=>r.delta_pct===null||r.delta_pct===undefined?'∞':esc(r.delta_pct+'
 const hot=n=>(r,j)=>j===n&&/regression|worse/.test(r[n])?'hot':'';
 // a counter that is a percentage moves by points, and has no percent of its own
 function xCounters(k){if(!k)return'';const share=r=>r.unit==='%',signed=v=>(v>0?'+':'')+v,val=(v,r)=>share(r)&&v!==null&&v!==undefined?esc(v+'%'):cell(v);
-  return `<div class="hx">${esc(k.compared)} kernels compared · ${esc(k.worse)} counters worse · ${esc(k.better)} better${k.in_order?`. ${esc(k.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>
+  const cross=k.cross_backend,side=s=>`${esc(s.backend)}: ${withUnit(s.occupancy_pct,'%')}, ${withUnit(s.registers,' '+s.register_unit)}`;
+  return `${cross?xTable('Vulkan SPIR-V vs Metal AIR · modeled, not gated',
+    ['kernel','before','after','occupancy delta','register pressure delta'],
+    cross.rows.map(r=>[esc(r.kernel),side(r.before),side(r.after),withUnit(r.occupancy_delta_pp,' points'),withUnit(r.regs32_delta,' regs32')])):''}
+  ${cross&&!k.compared?'':`<div class="hx">${esc(k.compared)} kernels compared · ${esc(k.worse)} counters worse · ${esc(k.better)} better${k.in_order?`. ${esc(k.in_order)} kernels share a name with others and were paired in capture order: capture both sides with the same work`:''}</div>`}
   ${k.only_before||k.only_after?`<div class="hx">no counterpart: ${esc(k.only_before)} only before, ${esc(k.only_after)} only after</div>`:''}
   ${k.no_shared_counters?`<div class="hx">not compared: ${esc(k.no_shared_counters)} matched kernel(s) with no shared numeric counters</div>`:''}
   ${xTable('kernel counters',['kernel','counter','before','after','delta','delta %','change'],
@@ -342,7 +346,7 @@ function diffTables(d){const kc=d.kernel_counters,cg=d.counter_gate;
     (d.deltas||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.before),xfmt(r.after),xfmt(r.delta),esc(r.unit||''),pct(r),sharePoints(r.share_delta),dirTag(r.direction),esc(r.prov||''),esc(r.note||'')]),hot(8))}
   ${xTable('new in after',['component','label','value','unit','prov','note'],(d.new||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.after),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
   ${xTable('removed in after',['component','label','value','unit','prov','note'],(d.removed||[]).map(r=>[esc(r.component||''),label(r),xfmt(r.before),esc(r.unit||''),esc(r.prov||''),esc(r.note||'')]))}
-  ${noRows({...d,counters:(kc||{}).rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
+  ${noRows({...d,counters:kc?.cross_backend?.rows||kc?.rows},['deltas','new','removed','counters'],(d.counts||{}).matched?'No value moved between the two receipts.':'Nothing to compare: a diff reads the attribution rows, and neither receipt has one.')}
   ${restView({...d,kernel_counters:kc&&restOf(kc,['compared','worse','better','in_order','only_before','only_after','no_shared_counters','rows'])},['schema','gate','counter_gate','deltas','new','removed','flags'])}`}
 const restOf=(o,shown)=>Object.fromEntries(Object.entries(o).filter(([k])=>!shown.includes(k)));
 RENDER['coreglass/xray-report']=r=>toolTags(r)+reportTables(r);RENDER['coreglass/xray-diff']=diffTables;
