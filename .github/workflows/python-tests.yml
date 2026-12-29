@@ -44,7 +44,7 @@ jobs:
             "$(command -v python3)" -m tools.ci.airgap_audit \
             --guard-off --out out/airgap-audit-guard-off.json || code=$?
           if [ "$code" -ne 1 ]; then
-            echo "::error::the audit did not fail on egress (exit $code)"
+            echo "::error::the audit did not report egress and exit 1 (exit $code; 2 means it was blind or not isolated)"
             exit 1
           fi
           # exit 1 alone is not the evidence: a child that never ran also ends there

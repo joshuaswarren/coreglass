@@ -1,6 +1,8 @@
 """The egress audit receipt: air-gapped mode makes no external call, and an attempt fails the audit."""
 
+import inspect
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +28,8 @@ class Receipt(unittest.TestCase):
         self.assertEqual(receipt["failures"], [])
         self.assertEqual(audit.exit_code(receipt), 0)
         self.assertIn("network namespace is the backstop", receipt["scope"])
+        self.assertIn("external_calls counts the scenarios only", receipt["scope"])
+        self.assertTrue(receipt["detector_control"]["events"], "the control's own trace is not published")
         self.assertEqual([record["name"] for record in receipt["scenarios"]], list(audit.SCENARIOS))
         for record in receipt["scenarios"]:
             self.assertTrue(record["refused"], f"{record['name']}: {record['outcome']} {record['message']}")
@@ -184,6 +188,21 @@ class Hook(unittest.TestCase):
             tracer.hook(event, args)
         self.assertEqual(tracer.external, [])
         self.assertEqual(len(tracer.ip_sockets), 1)  # an unconnected IP socket is not a call
+
+
+class Coverage(unittest.TestCase):
+    def test_every_module_that_guards_an_outbound_call_has_a_scenario(self):
+        # A fetch site that grows a guard, or appears without one, must not slip past the audit:
+        # the receipt only covers what a scenario drives.
+        guarded = {path.stem for path in (ROOT / "coreglass").glob("*.py")
+                   if re.search(r"^\s*airgap\.guard\(", path.read_text(), re.M)}
+        self.assertTrue(guarded)
+        driven = "\n".join(inspect.getsource(scenario) for scenario in audit.SCENARIOS.values())
+        for module in sorted(guarded):
+            self.assertIn(f"from coreglass import {module}", driven,
+                          f"coreglass/{module}.py guards an outbound call that no scenario drives")
+        for module in ("export", "hf_forensics", "mtp_audit", "range_health", "tensor_xray"):
+            self.assertIn(module, guarded)
 
 
 class Job(unittest.TestCase):

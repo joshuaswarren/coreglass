@@ -47,7 +47,8 @@ OUTBOUND_APP = "https://gpu-box.example:8777"
 TEST_NETWORK = "198.51.100.7"  # RFC 5737 documentation range: routable-looking, never a real host
 SCOPE = ("the Python audit hook of each audited process: its socket connects, sends and name "
          "lookups; a socket opened in C is not traced, and a process it spawns is refused, so the "
-         "network namespace is the backstop")
+         "network namespace is the backstop. external_calls counts the scenarios only: the "
+         "control's own deliberate attempts are listed under detector_control")
 
 
 class EgressDetected(RuntimeError):
@@ -329,7 +330,8 @@ def _receipt(scenarios, control, interfaces, require_isolated_network, air_gappe
         "external_calls": len(external),
         "external_call_list": external,
         "scenarios": scenarios,
-        "detector_control": {"attempts": attempted, "detected": detected, "ok": control_ok},
+        "detector_control": {"attempts": attempted, "detected": detected, "ok": control_ok,
+                             "events": control.get("events", [])},
         "verdict": "pass" if not failures else "fail",
         "failures": failures,
     }
