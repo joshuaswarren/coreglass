@@ -533,7 +533,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags; exec time per ANE clock level when the driver prints the `aux` column |
 | linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`, `dvfs_level`, `boost_held`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges, ANE clock level and CPU boost; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
-| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile counters: artifacts, programs, task descriptors, program/constant/scratch bytes, surface bindings and logical/allocated bytes, driver slots. Byte totals require complete counts; bound surfaces can repeat across programs. |
+| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile counters: artifacts, programs, task descriptors, program/constant/scratch bytes, surface bindings and logical/allocated bytes, driver slots. Plans and ANEC manifests also show MIL fusion and SRAM/DMA diagnostics (below). |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
 | coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
 | neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |
@@ -552,6 +552,18 @@ Recognized receipts (sniffed by content, any mix in one call):
 | optbench | `optbench_apple_eval.py --out` / `optbench_v5_eval.py --out` receipt JSONL (`dataset` names an `OptBench*` suite) | solve count and rate, per-tier token spend and wall time, the failed-task share of a run's tokens as headroom, and a flag for parity-exact candidates that missed the speed floor |
 | any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
 | omarchy-mlx | stderr capture with `SDPA-ONEDISP refuse=` lines (`MLX_OMARCHY_SDPA_ONEDISP=1` + `MLX_OMARCHY_SDPA_ONEDISP_DEBUG=1`) | per-clause refusal census for the one-dispatch decode-SDPA gate, with the gate-value signature behind each veto |
+
+**Apple ANE MIL fusion and spills.** `coreglass xray plan.json manifest.json` groups programs by
+`operation`. In a chain, `tasks` counts descriptors, not source ops: one tiled matmul can have several.
+`fused` lists consumer **result names**. If an enriched receipt also gives `fusedOps` (an ordered list
+of operation names per program), xray shows the sequence. Missing fusion data does not mean zero fusion.
+
+- A tensor written by one program and read by another is a candidate for fusion. The DMA estimate
+  counts `logicalBytes` once per write and read binding, including fan-out. Padded `allocationBytes`
+  are separate. Neither these sizes nor scratch workspace prove a spill.
+- Optional `sramBytes` above a positive `sramBudgetBytes` (program override or receipt default)
+  flags **risk**. Only `dmaSpillBytes` reports a spill. It is not added to `dmaReadBytes` or
+  `dmaWriteBytes`. Each byte total requires complete counts; xray assumes no chip-specific budget.
 
 **Apple GPU counters (M5 Neural Accelerators, register pressure, occupancy).** Instruments records
 nothing unless a counter set is chosen: in Recording Options pick *Performance Limiters*, save it as a

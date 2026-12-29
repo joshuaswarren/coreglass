@@ -181,6 +181,7 @@ class DispatchCounters(unittest.TestCase):
         fused = counters(rec, "program 0 (chain)")["ane_fused_results"]
         self.assertEqual((fused["value"], fused["unit"], fused["note"]), (2, "results", "bias_out, y"))
         self.assertNotIn("ane_fused_ops", {r.get("counter") for r in rec["attribution"]})
+        self.assertFalse(rec["evidence"]["unknowns"])
         self.assertIn("bias_out, y", xray.markdown(xray.build_report([rec], [])))
 
         # The dry-run writer keeps the tasks but drops the fused result names.
@@ -201,6 +202,17 @@ class DispatchCounters(unittest.TestCase):
         self.assertEqual((ops["value"], ops["unit"], ops["note"]), (3, "ops", "conv → add → relu"))
         top = self.parse({"schema": "mil-hwxc.h13-anec-package.v2", **fused})
         self.assertEqual(counters(top, "program 0 (conv)")["ane_fused_ops"]["note"], ops["note"])
+        self.assertFalse(top["evidence"]["unknowns"])
+
+    def test_mil_chain_requires_a_complete_indexed_descriptor_map(self):
+        p = dict(operation="chain", encoder="test", taskDescriptors=1, fusedOps=[])
+        for tasks in ([], None, [{"index": 1, "operation": "add"}], [{"index": 0, "operation": " "}]):
+            with self.subTest(tasks=tasks):
+                rec = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "schedule": "chain",
+                                  "programs": [p], "tasks": tasks})
+                self.assertNotIn("ane_chain_tasks", {r.get("counter") for r in rec["attribution"]})
+                self.assertEqual(counters(rec, "program 0 (chain)")["ane_fused_ops"]["value"], 0)
+                self.assertEqual([u["values"] for u in rec["evidence"]["unknowns"]], [["tasks"]])
 
     def test_mil_invalid_fusion_or_partial_task_map_never_becomes_an_op_count(self):
         for bad in (None, "add", ["add", " "], [True], [[]]):
@@ -213,6 +225,123 @@ class DispatchCounters(unittest.TestCase):
                 self.assertFalse(counters(rec, "MIL conv"))
                 self.assertIn("fusedOps", str(rec["evidence"]["unknowns"]))
                 self.assertIn("tasks", str(rec["evidence"]["unknowns"]))
+
+    def test_mil_sram_pressure_is_per_program_and_not_a_measured_dma_spill(self):
+        first = dict(operation="conv", encoder="test", taskDescriptors=1, sramBytes=1024,
+                     dmaReadBytes=100, dmaWriteBytes=200, dmaSpillBytes=0)
+        second = dict(first, operation="pool", sramBudgetBytes=768, dmaReadBytes=150, dmaWriteBytes=0)
+        rec = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "sramBudgetBytes": 1024,
+                          "programs": [first, second]})
+        self.assertEqual(counters(rec, "program 0 (conv)")["ane_sram_bytes"]["value"], 1024)
+        self.assertNotIn("ane_sram_over_budget_bytes", counters(rec, "program 0 (conv)"))
+        excess = counters(rec, "program 1 (pool)")["ane_sram_over_budget_bytes"]
+        self.assertEqual((excess["value"], excess["prov"], excess["unit"]), (256, "modeled", "B"))
+        self.assertEqual([counters(rec)[key]["value"] for key in
+                          ("ane_dma_read_bytes", "ane_dma_write_bytes", "ane_dma_spill_bytes")], [250, 200, 0])
+        (flag,) = rec["flags"]
+        self.assertIn("program 1 (pool)", flag)
+        self.assertIn("SRAM", flag)
+        self.assertIn("spill risk", flag)
+        report = xray.build_report([rec], [])
+        self.assertFalse(xray_schema.has_errors(xray_schema.report_findings(report)))
+        self.assertEqual(report["evidence"]["inferences"][0]["value"], 256)
+
+    def test_mil_invalid_program_fields_do_not_hide_valid_chain_counters(self):
+        p = dict(operation="chain", encoder="test", taskDescriptors=1, sramBytes=128)
+        package = {"schema": "mil-hwxc.h13-anec-package.v2", "sramBudgetBytes": 64, "schedule": "chain",
+                   "scratch": {"bytes": 48}}
+        self.assertFalse(self.parse(package)["attribution"])
+        for bad in (None, True, -1, "48"):
+            with self.subTest(bad=bad):
+                rec = self.parse(dict(package, programs=[dict(p, sramBudgetBytes=bad, scratchBytes=bad)]))
+                self.assertEqual(counters(rec)["ane_scratch_bytes"]["value"], 48)
+                self.assertEqual(counters(rec, "program 0 (chain)")["ane_sram_over_budget_bytes"]["value"], 64)
+        zero = self.parse(dict(package, programs=[dict(p, scratchBytes=0, sramBudgetBytes=0)]))
+        self.assertEqual(counters(zero)["ane_scratch_bytes"]["value"], 0)
+        self.assertIn("spill risk", zero["flags"][0])
+
+    def test_mil_dma_spill_is_explicit_and_not_added_to_read_or_write_bytes(self):
+        p = dict(operation="add", encoder="test", taskDescriptors=1, dmaSpillBytes=512, dmaReadBytes=800,
+                 dmaWriteBytes=700, sramBytes=128)
+        rec = self.parse({"schema": "mil-hwxc.h14-anec-package.v1", "programs": [p], **p})
+        self.assertEqual([counters(rec)[key]["value"] for key in
+                          ("ane_dma_spill_bytes", "ane_dma_read_bytes", "ane_dma_write_bytes")], [512, 800, 700])
+        self.assertEqual(rec["flags"], ["program 0 (add): 512 B reported DMA spill"])
+        self.assertIn("512 B reported DMA spill", xray.markdown(xray.build_report([rec], [])))
+
+    def test_mil_invalid_or_missing_bytes_do_not_complete_a_total_or_set_a_budget(self):
+        p = dict(operation="add", encoder="test", taskDescriptors=1, dmaSpillBytes=16, dmaReadBytes=64,
+                 dmaWriteBytes=0, sramBytes=64)
+        for bad in (None, -1, 1.5, True, "10", 2**64):
+            with self.subTest(bad=bad):
+                other = dict(p, sramBytes=bad, dmaSpillBytes=bad, dmaWriteBytes=bad)
+                rec = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "sramBudgetBytes": bad,
+                                  "programs": [p, other]})
+                self.assertNotIn("ane_dma_spill_bytes", counters(rec))
+                self.assertNotIn("ane_dma_write_bytes", counters(rec))
+                self.assertEqual(counters(rec)["ane_dma_read_bytes"]["value"], 128)
+                self.assertNotIn("ane_sram_bytes", counters(rec, "program 1 (add)"))
+                self.assertEqual(rec["flags"], ["program 0 (add): 16 B reported DMA spill"])
+
+    def test_mil_chain_scratch_is_workspace_not_evidence_of_a_spill(self):
+        p = dict(operation="chain", encoder="composed-chain", taskDescriptors=1)
+        for schema in ("mil-hwxc.h13-linux-plan.v1", "mil-hwxc.h14-anec-package.v1"):
+            with self.subTest(schema=schema):
+                rec = self.parse({"schema": schema, "schedule": "chain", "programs": [p],
+                                  "scratch": {"bytes": 512, "regions": {}}})
+                self.assertEqual(counters(rec)["ane_scratch_bytes"]["value"], 512)
+                self.assertNotIn("ane_dma_spill_bytes", counters(rec))
+                self.assertIn("scratch workspace", rec["flags"][0])
+                self.assertNotIn("spill", rec["flags"][0])
+
+    def test_mil_chain_workspace_fallback_does_not_double_count_or_leak_to_per_op(self):
+        p = dict(operation="chain", encoder="test", taskDescriptors=1)
+        package = {"schema": "mil-hwxc.h13-anec-package.v2", "scratch": {"bytes": 48}}
+        self.assertNotIn("ane_scratch_bytes", counters(self.parse(dict(package, programs=[p]))))
+        chain = dict(package, schedule="chain")
+        self.assertNotIn("ane_scratch_bytes", counters(self.parse(dict(chain, programs=[p, p]))))
+        both = self.parse(dict(chain, programs=[dict(p, scratchBytes=48)]))
+        self.assertEqual(counters(both)["ane_scratch_bytes"]["value"], 48)
+        top = self.parse({**chain, **p})
+        self.assertEqual(counters(top)["ane_scratch_bytes"]["value"], 48)
+
+    def test_mil_in_place_name_is_not_a_cross_program_transfer(self):
+        b = {"name": "state", "logicalBytes": 8}
+        p = dict(operation="update", encoder="test", taskDescriptors=1, inputs=[b], outputs=[b])
+        package = {"schema": "mil-hwxc.h13-anec-package.v1", "programs": [p, dict(p, inputs=[], outputs=[])]}
+        rec = self.parse(package)
+        self.assertNotIn("ane_intermediate_dma_bytes", counters(rec))
+        self.assertFalse(rec["flags"])
+        package["programs"][1]["inputs"] = [b]
+        shared = self.parse(package)
+        self.assertNotIn("ane_intermediate_binding_bytes", counters(shared))
+        self.assertIn("ane_intermediate_dma_bytes", counters(shared))
+
+    def test_mil_intermediate_traffic_counts_each_binding_not_each_producer_consumer_pair(self):
+        def binding(name, size):
+            return {"name": name, "logicalBytes": size, "allocationBytes": 4096}
+
+        p = dict(operation="add", encoder="test", taskDescriptors=1, inputs=[binding("x", 24)],
+                 outputs=[binding("sum", 32)])
+        q = dict(p, inputs=[binding("sum", 32)], outputs=[binding("y", 16)])
+        rec = self.parse({"schema": "mil-hwxc.h13-anec-package.v1", "programs": [p, q, dict(q, outputs=[])]})
+        traffic = counters(rec)["ane_intermediate_dma_bytes"]
+        self.assertEqual((traffic["value"], traffic["prov"]), (96, "modeled"))
+        self.assertEqual(counters(rec)["ane_intermediate_binding_bytes"]["value"], 3 * 4096)
+        self.assertNotIn("ane_dma_spill_bytes", counters(rec))
+        self.assertIn("sum", rec["flags"][0])
+        self.assertIn("possible DMA", rec["flags"][0])
+
+        # Dry-run plans have tensor names and padded allocations, not logical bytes.
+        p["outputs"] = q["inputs"] = [{"tensor": "sum", "allocationBytes": 1024}]
+        plan = {"schema": "mil-hwxc.h13-linux-plan.v1", "programs": [p, q]}
+        rec = self.parse(plan)
+        self.assertEqual(counters(rec)["ane_intermediate_binding_bytes"]["value"], 2048)
+        self.assertNotIn("ane_intermediate_dma_bytes", counters(rec))
+        for invalid in (None, [None], [{"name": []}], [{"tensor": "not_sum"}]):
+            with self.subTest(invalid=invalid):
+                malformed = dict(plan, programs=[p, dict(q, inputs=invalid)])
+                self.assertFalse(self.parse(malformed)["flags"])
 
     def test_vulkan_waits_cover_only_their_union_inside_each_marker(self):
         def span(track, name, start, end):

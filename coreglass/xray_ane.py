@@ -252,7 +252,16 @@ def _bindings(programs):
 def _programs(d):
     """Keep a missing entry unknown in totals instead of silently summing the other programs."""
     rows = d.get("programs")
-    return [p if isinstance(p, dict) else {} for p in rows] if isinstance(rows, list) else []
+    programs = [p if isinstance(p, dict) else {} for p in rows] if isinstance(rows, list) else []
+    # A single-program ANEC manifest can mirror the program at top level or omit the list.
+    if not programs and d.get("operation") and _ANEC_SCHEMA.fullmatch(d.get("schema", "")):
+        programs = [d]
+    # Dry-run and some ANEC writers put workspace on the chain, not its sole program.
+    scratch = d.get("scratch")
+    if d.get("schedule") == "chain" and len(programs) == 1 and isinstance(scratch, dict):
+        if _count(programs[0].get("scratchBytes")) is None:
+            programs[0] = {**programs[0], "scratchBytes": scratch.get("bytes")}
+    return programs
 
 def _compile_stats(programs, src):
     """Comparable compile counters. Only include a dimension reported across the entire pack."""
@@ -263,6 +272,9 @@ def _compile_stats(programs, src):
         "program_bytes": (_total(programs, "bytes"), "program images", "B"),
         "constant_bytes": (_total(programs, "constantBytes"), "constants", "B"),
         "scratch_bytes": (_total(programs, "scratchBytes"), "scratch workspace", "B"),
+        "dma_read_bytes": (_total(programs, "dmaReadBytes"), "DMA reads", "B"),
+        "dma_write_bytes": (_total(programs, "dmaWriteBytes"), "DMA writes", "B"),
+        "dma_spill_bytes": (_total(programs, "dmaSpillBytes"), "reported DMA spill", "B"),
     }
     if surfaces is not None:
         stats.update({
@@ -297,9 +309,8 @@ def _chain_tasks(tasks, descriptors):
         counts[task["operation"]] += 1
     return counts
 
-def _fusion(p, i, rows, unknowns, src):
+def _fusion(p, i, scope, rows, unknowns, src):
     # mil-hwxc's `fused` names consumer results, not the operations that produced them.
-    scope = f"program {i} ({p.get('operation', '?')})"
     for key, unit, sep in (("fused", "results", ", "), ("fusedOps", "ops", " → ")):
         if key not in p:
             continue
@@ -312,24 +323,81 @@ def _fusion(p, i, rows, unknowns, src):
     if p.get("operation") == "chain" and "fused" not in p and "fusedOps" not in p:
         unknowns.append({"what": "MIL fusion not reported", "program": i, "values": ["fused", "fusedOps"]})
 
-def _mil_breakdown(d, programs, rows, unknowns, src):
-    groups = {}
+def _spill_diagnostics(p, budget, scope, out, src):
+    if spill := _count(p.get("dmaSpillBytes")):
+        out["flags"].append(f"{scope}: {spill} B reported DMA spill")
+    used = _count(p.get("sramBytes"))
+    if used is None:
+        return
+    limit = _count(p.get("sramBudgetBytes")) or _count(budget)
+    out["attribution"].append(_counter("ane", "ane_sram_bytes", "SRAM working set", used, "B", src,
+                                       scope=scope, note=f"budget {limit} B" if limit else None))
+    if limit and used > limit:
+        out["attribution"].append(_counter("ane", "ane_sram_over_budget_bytes", "SRAM over budget",
+                                           used - limit, "B", src, scope=scope, prov="modeled"))
+        out["flags"].append(f"{scope}: {used} B SRAM exceeds {limit} B budget; DMA spill risk")
+
+def _bound_intermediates(programs):
+    """Match ANEC `name` or plan `tensor` across programs, retaining each binding once even with fan-out."""
+    inputs, outputs = {}, {}
     for i, p in enumerate(programs):
-        if _name(p.get("operation")):
-            groups.setdefault(p["operation"], []).append(p)
-        _fusion(p, i, rows, unknowns, src)
+        for key, bindings in (("inputs", inputs), ("outputs", outputs)):
+            for b in p[key]:
+                name = b.get("tensor", b.get("name"))
+                if not _name(name):
+                    return {}
+                bindings.setdefault(name, []).append((i, b))
+    shared = {}
+    for name, writes in outputs.items():
+        reads = inputs.get(name)
+        if reads and len({i for i, _ in writes + reads}) > 1:
+            shared[name] = [b for _, b in writes + reads]
+    return shared
+
+def _intermediate_dma(programs, out, src):
+    shared = _bound_intermediates(programs)
+    if not shared:
+        return
+    names = ", ".join(list(shared)[:6])
+    out["flags"].append(f"inter-program tensors ({len(shared)}): {names}; possible DMA traffic; check MIL fusion")
+    bindings = [b for group in shared.values() for b in group]
+    if (size := _total(bindings, "allocationBytes")) is not None:
+        out["attribution"].append(_counter("ane", "ane_intermediate_binding_bytes", "intermediate bindings",
+                                           size, "B", src, note="Padded allocations per binding, not DMA traffic"))
+    if (size := _total(bindings, "logicalBytes")) is not None:
+        out["attribution"].append(_counter("ane", "ane_intermediate_dma_bytes", "potential intermediate DMA",
+                                           size, "B", src, prov="modeled",
+                                           note="One logical transfer per write/read binding, not measured spills"))
+
+def _mil_counts(groups, d, stats, rows, unknowns, src):
     for op, group in groups.items():
         tds = _total(group, "taskDescriptors")
         rows.append(_counter("ane", "ane_op_programs", "programs", len(group), "programs", src,
                              scope=f"MIL {op}", note=f"{tds} TDs" if tds is not None else None))
-    if d.get("schedule") == "chain":
-        tds = _total(programs, "taskDescriptors")
-        tasks = _chain_tasks(d.get("tasks"), tds) if len(programs) == 1 else None
-        if tasks is None:
-            unknowns.append({"what": "incomplete MIL chain task map", "values": ["tasks"]})
-        else:
-            for op, count in tasks.items():
-                rows.append(_counter("ane", "ane_chain_tasks", "chain tasks", count, "TDs", src, scope=f"MIL {op}"))
+    if d.get("schedule") != "chain":
+        return
+    tasks = _chain_tasks(d.get("tasks"), stats["task_descriptors"]) if stats["programs"] == 1 else None
+    if tasks is None:
+        unknowns.append({"what": "incomplete MIL chain task map", "values": ["tasks"]})
+        return
+    for op, count in tasks.items():
+        rows.append(_counter("ane", "ane_chain_tasks", "chain tasks", count, "TDs", src, scope=f"MIL {op}"))
+
+def _mil_breakdown(d, programs, out, stats, unknowns, src):
+    rows = out["attribution"]
+    groups = {}
+    for i, p in enumerate(programs):
+        if _name(p.get("operation")):
+            groups.setdefault(p["operation"], []).append(p)
+        scope = f"program {i} ({p.get('operation', '?')})"
+        _fusion(p, i, scope, rows, unknowns, src)
+        _spill_diagnostics(p, d.get("sramBudgetBytes"), scope, out, src)
+    if scratch := stats["scratch_bytes"]:
+        count = sum(bool(p["scratchBytes"]) for p in programs)
+        out["flags"].append(f"{count} of {len(programs)} programs carry scratch workspace ({scratch} B)")
+    if stats.get("surface_bindings"):
+        _intermediate_dma(programs, out, src)
+    _mil_counts(groups, d, stats, rows, unknowns, src)
 
 def _hwxc_plan(d, path):
     """mil-hwxc dispatch plan (`--dry-run`): what the compiler produced for each MIL operation."""
@@ -358,7 +426,7 @@ def _hwxc_plan(d, path):
         if missing:
             unknowns.append({"what": "plan program fields absent",
                              "program": i, "values": missing})
-    _mil_breakdown(d, programs, counters, unknowns, src)
+    _mil_breakdown(d, programs, out, stats, unknowns, src)
     if observations or unknowns:
         out["evidence"] = {"observations": observations,
                            "unknowns": unknowns,
@@ -378,19 +446,14 @@ def _anec_package(d, path):
     """An ANEC program-pack manifest: per-program op/TD/byte counters plus the
     package's dispatch plan and fused-chain intermediates."""
     src = _src(path)
-    # v2 manifests mirror the single program's fields at top level; v1 packs
-    # list programs only. Never double-count the mirror.
-    programs = _programs(d) or ([d] if d.get("operation") else [])
+    programs = _programs(d)
     out = {"tool": "mil-hwxc", "kind": "anec-package", "attribution": [], "headroom": [],
            "flags": [], "meta": {}, "timeline": [], "compile": []}
     out["attribution"], stats = _compile_stats(programs, src)
     const_bytes, scratch_bytes = stats["constant_bytes"], stats["scratch_bytes"]
     alloc_bytes, logical_bytes = stats.get("surface_allocation_bytes"), stats.get("surface_logical_bytes")
-    scratchy = 0
     observations, unknowns = [], []
     for i, p in enumerate(programs):
-        if _count(p.get("scratchBytes")):
-            scratchy += 1
         sizes = [f"{size} B {label}" for key, label in (("bytes", "program"), ("constantBytes", "constants"),
                                                        ("scratchBytes", "scratch"))
                  if (size := _count(p.get(key))) is not None]
@@ -405,16 +468,13 @@ def _anec_package(d, path):
         missing = [f for f in ("operation", "encoder", "taskDescriptors") if p.get(f) is None]
         if missing:
             unknowns.append({"what": "package program fields absent", "program": i, "values": missing})
-    _mil_breakdown(d, programs, out["attribution"], unknowns, src)
+    _mil_breakdown(d, programs, out, stats, unknowns, src)
     # v1 lists intermediate names; v2 marks tensors role=intermediate.
     tensors = d.get("tensors")
     tensor_map = tensors.values() if isinstance(tensors, dict) else _dicts(tensors)
     intermediates = max(
         sum(1 for t in tensor_map if isinstance(t, dict) and t.get("role") == "intermediate"),
         len(d.get("intermediates") or []))
-    if scratchy and scratch_bytes is not None:
-        out["flags"].append(f"{scratchy} of {len(programs)} programs carry scratch workspace "
-                            f"({scratch_bytes} B SRAM-resident spill space)")
     package_bytes = _count(d.get("bytes"))
     if package_bytes is None:
         package_bytes = stats["program_bytes"]
