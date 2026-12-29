@@ -430,7 +430,7 @@ def _xray_cmd(args, parser):
             # exit-code parity with the app ingest endpoint, which refuses a receipt that
             # judges to no row; a report is not written for it. Everything skipped still
             # ends with 2 at the bottom, as the app's tools runner does.
-            raise SystemExit(f"not a parseable xray receipt: {reasons or ', '.join(map(str, args.paths))}")
+            raise SystemExit(f"not a parseable xray receipt: {reasons or ', '.join(ingest_paths)}")
         if args.bundle:
             Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
         if args.summary:

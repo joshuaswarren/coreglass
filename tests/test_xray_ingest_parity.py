@@ -77,6 +77,11 @@ class IngestExitCodeParity(unittest.TestCase):
         self.assertIn("not a parseable xray receipt", shell.stderr)
         self.assertEqual(shell.stdout, "")
 
+    def test_empty_receipt_error_names_the_facts_input(self):
+        shell = self.shell("--facts", self.empty)
+        self.assertEqual(shell.returncode, 1, shell.stderr)
+        self.assertIn(self.empty.name, shell.stderr)
+
     def test_receipt_warning_counts_even_with_device(self):
         path = self.folder / "warning.json"
         path.write_text(json.dumps({"schema": "cuda-xray-profile/1", "warnings": ["No GPU activity captured"]}))
