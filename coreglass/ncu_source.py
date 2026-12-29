@@ -143,7 +143,7 @@ def parse(text):
 def flags(scopes):
     for i, scope in enumerate(scopes, 1):
         if scope.duplicate_pcs:
-            yield f"{scope.name} [source {i}]: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
+            yield f"{scope.label(i)}: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
         if points := scope.hotspots.get((_EXCESS, "sectors")):
             count, neg_pc, _ = max(points)
             yield (f"{scope.label(i)}: {-neg_pc:#x} has {count} excessive theoretical L2 sectors; "

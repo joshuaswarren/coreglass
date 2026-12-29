@@ -73,7 +73,8 @@ class SourcePage(unittest.TestCase):
 0x20,"LDL R0, [R1]",-,-,-,8
 0x30,"ld.global.u32 %r0, [%rd2];",123,123,123,123
 "Kernel Name","gather"
-"Address","Source","derived__memory_l2_theoretical_sectors_global_excessive"
+"CC","9.0"
+"Address","Source","DERIVED__MEMORY_L2_THEORETICAL_SECTORS_GLOBAL_EXCESSIVE"
 0x10,"@P0 LDG.E R0, [R2]",28
 0x10,"@P0 LDG.E R0, [R2]",33
 '''
@@ -83,10 +84,10 @@ class SourcePage(unittest.TestCase):
             "gather [source 1] · L2 Theoretical Sectors Global": 32,
             "gather [source 1] · L2 Theoretical Sectors Global Ideal": 4,
             "gather [source 1] · L2 Theoretical Sectors Local": 8,
-            "gather [source 2] · L2 Theoretical Sectors Global Excessive": 28,
+            "gather sm_90 [source 2] · L2 Theoretical Sectors Global Excessive": 28,
         })
         self.assertEqual(len(record["flags"]), 2)
-        self.assertTrue(all("source 2" in f for f in record["flags"]))
+        self.assertTrue(all("gather sm_90 [source 2]" in f for f in record["flags"]))
 
     def test_invalid_counts_cannot_create_hotspots_or_inflate_diff_totals(self):
         text = 'Address,Source,L2 Theoretical Sectors Global Excessive\n'
