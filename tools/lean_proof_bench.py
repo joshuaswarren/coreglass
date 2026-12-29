@@ -7,6 +7,9 @@ must print at least one kernel axiom report, and must not use a proof shortcut
 axioms reported by the kernel, such as propext, are recorded but are not proof
 holes. The JSON output is ``coreglass/spec-evidence/v1`` and can be judged with
 ``python3 -m coreglass check-specs --specs specs OUT.json``.
+
+``--manifest`` pins the suite: a kernel spec proof the manifest lists that is
+missing or whose source has changed since the manifest was written fails the run.
 """
 
 from __future__ import annotations
@@ -150,6 +153,31 @@ def suite_files(suite):
     if len(files) < MIN_PROOFS:
         raise BenchmarkError(f"{suite}: need at least {MIN_PROOFS} .lean proof files, found {len(files)}")
     return files
+
+
+def manifest_problems(suite, manifest):
+    """Kernel spec proofs the manifest requires that are missing or changed since it was written."""
+    suite = Path(suite).resolve()
+    proofs = json.loads(Path(manifest).read_text(encoding="utf-8"))["proofs"]
+    problems = []
+    for name, digest in sorted(proofs.items()):
+        path = suite / name
+        if not path.is_file():
+            problems.append(f"missing kernel spec proof: {name}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            problems.append(f"stale kernel spec proof: {name}")
+    return problems
+
+
+def write_manifest(suite, out):
+    """Pin the current suite: every proof file with the sha256 of its source."""
+    suite = Path(suite).resolve()
+    proofs = {path.relative_to(suite).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in sorted(suite.rglob("*.lean")) if path.is_file()}
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"proofs": proofs}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return path
 
 
 def find_lean(explicit=None):
@@ -304,14 +332,27 @@ def main(argv=None):
     parser.add_argument("--lean", help="Lean 4 executable (or set COREGLASS_LEAN)")
     parser.add_argument("--timeout", type=float, default=20.0,
                         help="per-file Lean timeout in seconds (default: 20)")
+    parser.add_argument("--manifest", type=Path,
+                        help="committed proof manifest; a listed proof that is missing or stale fails the run")
+    parser.add_argument("--write-manifest", type=Path,
+                        help="write the current suite's proof digests to PATH and exit")
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error("--timeout must be above 0")
 
     try:
+        if args.write_manifest:
+            print(f"lean-proof-bench: manifest: {write_manifest(args.suite, args.write_manifest)}", file=sys.stderr)
+            return 0
+        if args.manifest:
+            problems = manifest_problems(args.suite, args.manifest)
+            for problem in problems:
+                print(f"lean-proof-bench: {problem}", file=sys.stderr)
+            if problems:
+                return 1
         lean = find_lean(args.lean)
         evidence = run_suite(args.suite, lean, args.timeout)
-    except (BenchmarkError, OSError, UnicodeDecodeError) as exc:
+    except (BenchmarkError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(f"lean-proof-bench: {exc}", file=sys.stderr)
         return 2
 

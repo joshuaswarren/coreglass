@@ -122,6 +122,49 @@ print("'proof' does not depend on any axioms")
         with self.assertRaisesRegex(bench.BenchmarkError, "at least 3"):
             bench.run_suite(suite, str(self.fake_lean(folder)), 5)
 
+    def test_a_committed_manifest_accepts_the_current_suite(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        assert bench.manifest_problems(suite, manifest) == []
+
+    def test_a_missing_kernel_spec_proof_is_reported(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        (suite / "03_three.lean").unlink()
+        assert bench.manifest_problems(suite, manifest) == ["missing kernel spec proof: 03_three.lean"]
+
+    def test_a_stale_kernel_spec_proof_is_reported(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        path = suite / "01_one.lean"
+        path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        assert bench.manifest_problems(suite, manifest) == ["stale kernel spec proof: 01_one.lean"]
+
+    def test_the_runner_exits_nonzero_on_a_stale_proof_before_it_looks_for_lean(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        (suite / "02_two.lean").unlink()
+        assert bench.main(["--suite", str(suite), "--manifest", str(manifest),
+                           "--lean", str(folder / "no-such-lean"), "--out", str(folder / "evidence.json")]) == 1
+
+    def test_the_committed_manifest_matches_the_checked_in_proofs(self):
+        assert bench.manifest_problems(ROOT / "proofs" / "lean", ROOT / "proofs" / "lean" / "manifest.json") == []
+
+    def test_the_spec_gate_job_runs_the_bench_and_fails_on_a_missing_or_stale_proof(self):
+        workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
+        gate = workflow.split("  coreglass-spec-gate:", 1)[1]
+        run = ("python3 tools/lean_proof_bench.py --manifest proofs/lean/manifest.json "
+               "--out out/lean-proof-evidence.json")
+        judge = "python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json"
+        assert "lean-4.5.0-linux.tar.zst" in gate
+        assert "54d43593431452809096b24d3588b222feb20c1f77367fb69a7ed3a34569affb" in gate
+        assert run in gate
+        assert gate.index(run) < gate.index(judge)
+
     def test_ci_installs_the_pinned_lean_and_judges_the_generated_evidence(self):
         workflow = (ROOT / ".github" / "workflows" / "lean-proof-bench.yml").read_text(encoding="utf-8")
         archive = "lean-4.5.0-linux.tar.zst"

@@ -1,0 +1,7 @@
+{
+  "proofs": {
+    "01_kernel_arithmetic.lean": "32efd9c49bc94bd87f3b2e90bcc4d70066e309648d2031c43a01c7ab7512ebe6",
+    "02_bit_lanes.lean": "2a658fb5154d11734f8f0a26e2e450513b4b75de7303cc1cdcd042d9ad4e6ab6",
+    "03_memory_bounds.lean": "e4e1068062b899aa8dc40c82a507499ccfc86eaf94b57a73c31feeb35cdc614f"
+  }
+}

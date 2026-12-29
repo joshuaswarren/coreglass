@@ -4,6 +4,12 @@
 
 ### Added
 
+- The `coreglass-spec-gate` CI job now installs the pinned Lean 4.5.0 toolchain
+  and runs the local kernel proof-coding benchmark on every pull request, then
+  judges the evidence against the `proof-coding` pack. `proofs/lean/manifest.json`
+  pins each kernel spec proof by source SHA-256, so a proof that is missing or
+  stale fails the job; refresh it with
+  `python3 tools/lean_proof_bench.py --write-manifest proofs/lean/manifest.json`.
 - `moe-prune-audit` flags unclosed reasoning loops, accuracy drops outside a
   pruned model's home domain, and gains that depend on logit calibration.
   Run `--negative-control` to exercise each check.

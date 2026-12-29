@@ -102,6 +102,15 @@ python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json
 The runner exits 0 only when every proof file passes. Per-file pass/fail, the kernel axiom report and the aggregate
 `PROOF-LEAN4-KERNEL-PASS` values are in the evidence JSON.
 
+The `coreglass-spec-gate` job runs the same benchmark on every pull request against the committed
+`proofs/lean/manifest.json`, which pins each kernel spec proof by the SHA-256 of its source: a listed proof that is
+missing, or whose source has changed since the manifest was written, fails the job. Refresh the manifest in the commit
+that changes the proofs:
+
+```sh
+python3 tools/lean_proof_bench.py --write-manifest proofs/lean/manifest.json
+```
+
 For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
 with top-level `prov` set to `measured` and `source_sha256` set to the lowercase SHA-256 of the source bytes.
 Include `NUM-ULP-ACCURACY` (output against reference) and `NUM-BIT-DETERMINISM` (two runs on the same input).
