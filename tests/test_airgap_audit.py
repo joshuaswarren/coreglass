@@ -131,6 +131,9 @@ class Job(unittest.TestCase):
         self.assertIn("-m tools.ci.airgap_audit", workflow)
         self.assertIn("--require-isolated-network", workflow)
         self.assertIn("out/airgap-audit-receipt.json", workflow)
+        # the negative control: the same audit with the guard off has to fail the job
+        self.assertIn("--guard-off", workflow)
+        self.assertIn('if [ "$code" -ne 1 ]', workflow)
 
 
 if __name__ == "__main__":

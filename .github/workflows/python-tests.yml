@@ -34,12 +34,27 @@ jobs:
           sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
             "$(command -v python3)" -m tools.ci.airgap_audit \
             --require-isolated-network --out out/airgap-audit-receipt.json
+      - name: "Negative control: with the guard off, the same audit must fail"
+        # The audit is only evidence if it can see egress: with COREGLASS_AIR_GAPPED unset every
+        # scenario reaches for the network, the hook records and aborts each attempt, and the run
+        # has to exit 1. A green audit here means the receipt proves nothing.
+        run: |
+          code=0
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.airgap_audit \
+            --guard-off --out out/airgap-audit-guard-off.json || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the audit did not fail on egress (exit $code)"
+            exit 1
+          fi
       - name: publish egress audit receipt
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: airgap-audit-receipt-${{ github.sha }}
-          path: out/airgap-audit-receipt.json
+          path: |
+            out/airgap-audit-receipt.json
+            out/airgap-audit-guard-off.json
           if-no-files-found: error
 
   local-inference:
