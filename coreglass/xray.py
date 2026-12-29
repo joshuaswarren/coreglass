@@ -896,6 +896,13 @@ def _record_device(rec):
             return device
     return None
 
+def judges_to_a_row(report):
+    """True when a parsed report has at least one row a gate can judge.
+    This is the row set `App.xray_ingest` accepts; keep both ends of the
+    xray receipt ingest (shell subcommand and app endpoint) on it."""
+    return any(report.get(rows) for rows in
+               ("attribution", "headroom", "compile", "kernels", "timeline", "flags"))
+
 def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
