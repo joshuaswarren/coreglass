@@ -57,7 +57,11 @@ jobs:
 
   xray-macos:
     # tests/test_xray_term.py asks a real Metal device for its memory limit, and
-    # skips on Linux. Here nothing in these modules may skip or xfail.
+    # skips on Linux. Here nothing in these modules may skip or xfail, a stray
+    # custom marker fails --strict-markers at once, and the CLI/app parity runs of
+    # tests/test_app_cli_runs.py (roofline, the receipt checks of Workbooks #332
+    # to #335, the context meter of xray) are in the list by name, because their
+    # file name matches none of the globs.
     name: xray, roofline and receipt tests on macOS (no skips)
     runs-on: macos-15
     timeout-minutes: 15
@@ -66,6 +70,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        # tests/test_app_xray_cost.py renders the page of the app with node; a
+        # runner without it would skip those tests, and a skip fails this job.
+        with:
+          node-version: 24
       - name: project venv with test deps
         run: |
           python3 -m venv .venv
@@ -73,8 +82,8 @@ jobs:
       - name: xray, roofline and receipt modules
         shell: bash
         run: |
-          .venv/bin/python -m pytest -q -rsxX tests/test_*xray*.py tests/test_*roofline*.py \
-            tests/test_*receipt*.py tests/test_*profile*.py | tee pytest.log
+          .venv/bin/python -m pytest -q --strict-markers -rsxX tests/test_*xray*.py tests/test_*roofline*.py \
+            tests/test_*receipt*.py tests/test_*profile*.py tests/test_app_cli_runs.py | tee pytest.log
           if tail -n 1 pytest.log | grep -E 'skipped|xfailed|xpassed'; then
             echo '::error::a test in these modules was skipped or xfailed'
             exit 1
