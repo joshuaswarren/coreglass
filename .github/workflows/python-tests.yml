@@ -138,6 +138,28 @@ jobs:
             echo '::error::a test in these modules was skipped or xfailed'
             exit 1
           fi
+
+  ane-safety-spec:
+    # The ANE safety spec (specs/ane-safety.json): timeouts, recovery, watchdog, power gate and forbidden accesses.
+    # The tests try both sides of every bound, so a loosened bound, a deleted invariant or a checker that lets an
+    # unsafe value pass fails this job, and so does a violation in any submitted evidence file. This runs without a
+    # Neural Engine: it holds the spec and the evidence, not a driver. Standard library only, nothing is installed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # check_spec_evidence compares with the original examples.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ANE safety spec tests
+        run: python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
+      - name: submitted spec evidence (one ANE safety violation fails the job)
+        if: always()
+        run: python3 -m tools.ci.check_spec_evidence
+
   coreglass-spec-gate:
     # Every pull request holds to the spec v1 bundle in specs/ (`specs/README.md`):
     # a spec file without its `coreglass/spec-pack/v1` version fails the first
