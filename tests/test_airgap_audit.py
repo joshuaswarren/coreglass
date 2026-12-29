@@ -25,11 +25,13 @@ class Receipt(unittest.TestCase):
         self.assertEqual(receipt["verdict"], "pass")
         self.assertEqual(receipt["failures"], [])
         self.assertEqual(audit.exit_code(receipt), 0)
+        self.assertIn("network namespace is the backstop", receipt["scope"])
         self.assertEqual([record["name"] for record in receipt["scenarios"]], list(audit.SCENARIOS))
         for record in receipt["scenarios"]:
             self.assertTrue(record["refused"], f"{record['name']}: {record['outcome']} {record['message']}")
             self.assertIn("air-gapped", record["message"])
             self.assertEqual(record["external_calls"], [])
+            self.assertEqual(record["untraceable"], [])
             self.assertEqual(record["events"], [], f"{record['name']} opened a socket")
 
     def test_the_control_proves_the_audit_can_see_egress(self):
@@ -55,16 +57,18 @@ class Receipt(unittest.TestCase):
 
 class Judge(unittest.TestCase):
     @staticmethod
-    def record(name, refused=True, external=()):
+    def record(name, refused=True, external=(), untraceable=(), interfaces=("lo",)):
         return {"name": name, "refused": refused, "outcome": "refused" if refused else "not-refused",
                 "message": "outbound HTTP request refused in air-gapped mode", "detail": {},
-                "external_calls": list(external), "ip_sockets_opened": 0, "events": []}
+                "external_calls": list(external), "ip_sockets_opened": 0, "events": [],
+                "untraceable": list(untraceable), "interfaces": list(interfaces)}
 
     @staticmethod
-    def control(detected=("connect", "getaddrinfo", "urlopen")):
+    def control(detected=("connect", "getaddrinfo", "urlopen"), outcome="returned", interfaces=("lo",)):
         attempts = ["connect", "getaddrinfo", "urlopen"]
-        return {"name": audit.CONTROL, "detail": {"attempts": attempts, "detected": list(detected)},
-                "external_calls": [], "events": []}
+        return {"name": audit.CONTROL, "outcome": outcome,
+                "detail": {"attempts": attempts, "detected": list(detected)},
+                "external_calls": [], "events": [], "untraceable": [], "interfaces": list(interfaces)}
 
     def test_a_clean_run_passes(self):
         receipt = audit._receipt([self.record("a")], self.control(), ["lo"], False, True)
@@ -98,6 +102,46 @@ class Judge(unittest.TestCase):
         self.assertFalse(receipt["isolation"]["only_loopback"])
         self.assertEqual(audit.exit_code(receipt), 2)
 
+    def test_a_child_that_left_the_namespace_fails_the_required_isolation(self):
+        receipt = audit._receipt([self.record("a", interfaces=["eth0", "lo"])], self.control(), ["lo"], True, True)
+        self.assertEqual(receipt["verdict"], "fail")
+        self.assertFalse(receipt["isolation"]["children_only_loopback"])
+        self.assertEqual(audit.exit_code(receipt), 2)
+
+    def test_a_control_without_evidence_is_not_a_pass(self):
+        # A control child that died before its attempts, or that saw none, proves nothing.
+        for control in (self.control(detected=(), outcome="child-failed"),
+                        {"name": audit.CONTROL, "outcome": "returned", "detail": {},
+                         "external_calls": [], "events": [], "untraceable": [], "interfaces": ["lo"]}):
+            receipt = audit._receipt([self.record("a")], control, ["lo"], False, True)
+            self.assertEqual(receipt["verdict"], "fail")
+            self.assertFalse(receipt["detector_control"]["ok"])
+            self.assertEqual(audit.exit_code(receipt), 2)
+
+    def test_a_blind_detector_outranks_the_egress_it_saw(self):
+        # The receipt proves nothing when it cannot see egress, whatever else it recorded.
+        entry = {"event": "socket.getaddrinfo", "target": "huggingface.co", "external": True}
+        receipt = audit._receipt([self.record("a", external=[entry])], self.control(detected=["connect"]),
+                                 ["lo"], False, True)
+        self.assertEqual(receipt["external_calls"], 1)
+        self.assertEqual(audit.exit_code(receipt), 2)
+
+    def test_a_process_the_audit_cannot_trace_fails_the_scenario(self):
+        spawn = {"event": "subprocess.Popen", "target": "ssh"}
+        receipt = audit._receipt([self.record("a", untraceable=[spawn])], self.control(), ["lo"], False, True)
+        self.assertEqual(receipt["verdict"], "fail")
+        self.assertIn("cannot trace", receipt["failures"][0])
+        self.assertEqual(audit.exit_code(receipt), 1)
+
+    def test_a_child_that_wrote_no_record_is_a_failed_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = audit._spawn("no such scenario", Path(tmp) / "missing.json", air_gapped=True)
+        self.assertEqual(record["outcome"], "child-failed")
+        self.assertFalse(record["refused"])
+        receipt = audit._receipt([record], self.control(), ["lo"], False, True)
+        self.assertEqual(receipt["verdict"], "fail")
+        self.assertEqual(audit.exit_code(receipt), 1)
+
 
 class Hook(unittest.TestCase):
     def test_an_external_address_is_recorded_and_aborted(self):
@@ -110,6 +154,24 @@ class Hook(unittest.TestCase):
                 tracer.hook(event, args)
         self.assertEqual(len(tracer.external), 4)
         self.assertTrue(all(entry["external"] for entry in tracer.events))
+
+    def test_bytes_hosts_and_sendmsg_are_read_too(self):
+        tracer = audit.Tracer()
+        for event, args in (("socket.connect", (None, (b"198.51.100.7", 80))),
+                            ("socket.sendmsg", (None, ("198.51.100.7", 80))),
+                            ("socket.getaddrinfo", (b"huggingface.co", 443, 0, 0, 0)),
+                            ("socket.gethostbyname", (b"gpu-box.example",))):
+            with self.assertRaises(audit.EgressDetected):
+                tracer.hook(event, args)
+        self.assertEqual([entry["target"] for entry in tracer.external],
+                         ["198.51.100.7", "198.51.100.7", "huggingface.co", "gpu-box.example"])
+
+    def test_a_process_a_scenario_spawns_is_refused_and_recorded(self):
+        tracer = audit.Tracer()
+        with self.assertRaises(audit.Untraceable):
+            tracer.hook("subprocess.Popen", ("ssh", ["ssh", "gpu-box"], None, None))
+        self.assertEqual(tracer.untraceable, [{"event": "subprocess.Popen", "target": "ssh"}])
+        self.assertEqual(tracer.external, [])
 
     def test_loopback_and_unix_addresses_are_not_external_calls(self):
         tracer = audit.Tracer()
@@ -134,6 +196,8 @@ class Job(unittest.TestCase):
         # the negative control: the same audit with the guard off has to fail the job
         self.assertIn("--guard-off", workflow)
         self.assertIn('if [ "$code" -ne 1 ]', workflow)
+        # exit 1 alone is not evidence: a child that never ran ends there too
+        self.assertIn('sys.exit("the guard-off receipt lists no external call"', workflow)
 
 
 if __name__ == "__main__":

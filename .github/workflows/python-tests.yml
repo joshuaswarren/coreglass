@@ -47,6 +47,8 @@ jobs:
             echo "::error::the audit did not fail on egress (exit $code)"
             exit 1
           fi
+          # exit 1 alone is not the evidence: a child that never ran also ends there
+          python3 -c 'import json, sys; r = json.load(open("out/airgap-audit-guard-off.json")); sys.exit("the guard-off receipt lists no external call" if not r["external_calls"] else 0)'
       - name: publish egress audit receipt
         if: always()
         uses: actions/upload-artifact@v4

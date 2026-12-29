@@ -10,9 +10,11 @@
   mtp-audit probes, an export from a remote app URL, the tensor inspector and
   the `xray --audit-hf` / `--audit-range` CLI paths) runs under
   `COREGLASS_AIR_GAPPED=1` in a child process whose audit hook records every
-  socket event, so the receipt lists 0 external calls and any attempt fails the
-  job. A control run with the guard off, whose three deliberate attempts the
-  hook must record, keeps a blind audit from passing. Run it locally with
+  socket connect, send and name lookup, so the receipt lists 0 external calls
+  and any attempt fails the job. A control run with the guard off, whose three
+  deliberate attempts the hook must record, keeps a blind audit from passing
+  (exit 2), and a process a scenario spawns is refused and recorded because it
+  would not carry the hook. Run it locally with
   `python3 -m tools.ci.airgap_audit --out out/airgap-audit-receipt.json`
   (`--guard-off` is the negative control of the audit itself).
 

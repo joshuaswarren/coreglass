@@ -10,10 +10,15 @@ that cannot see egress proves nothing.
 
     python3 -m tools.ci.airgap_audit --out out/airgap-audit-receipt.json
 
-Exit status: 0 when the receipt lists no external call, 1 when Coreglass attempted one or a
-scenario was not refused, 2 when the audit could not see egress or ran without the network
-isolation `--require-isolated-network` asks for. The CI job `airgap_audit_coreglass` runs it
-inside an empty network namespace and publishes the receipt.
+Scope: the hook sees the Python socket and process events of the audited process itself. A socket
+opened in C and a process spawned by a scenario are not traced — a spawn is recorded and refused
+instead, so it cannot hide — which is why the CI job also runs inside an empty network namespace
+and passes `--require-isolated-network`.
+
+Exit status: 0 when the receipt lists no external call, 2 when the audit could not see egress or
+ran without the network isolation `--require-isolated-network` asks for (a receipt that proves
+nothing must not read as a pass), 1 when Coreglass attempted an external call or a scenario was
+not refused. The CI job `airgap_audit_coreglass` publishes the receipt.
 """
 
 from __future__ import annotations
@@ -40,10 +45,17 @@ OUTBOUND_API = "https://huggingface.co/api/models/org/model"
 OUTBOUND_WEIGHTS = "https://huggingface.co/org/model/resolve/main/model.safetensors"
 OUTBOUND_APP = "https://gpu-box.example:8777"
 TEST_NETWORK = "198.51.100.7"  # RFC 5737 documentation range: routable-looking, never a real host
+SCOPE = ("the Python audit hook of each audited process: its socket connects, sends and name "
+         "lookups; a socket opened in C is not traced, and a process it spawns is refused, so the "
+         "network namespace is the backstop")
 
 
 class EgressDetected(RuntimeError):
     """Raised by the audit hook in place of an external call, so no byte leaves the machine."""
+
+
+class Untraceable(RuntimeError):
+    """Raised by the audit hook when a scenario starts a process the audit cannot watch."""
 
 
 class Refused(Exception):
@@ -54,10 +66,19 @@ class NotRefused(Exception):
     """The CLI exited without an air-gap refusal, so the scenario is not evidence of anything."""
 
 
+def _text(value):
+    """A host as text, or None when it is not a name or an address."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    return None
+
+
 def _host(address):
     """The host of a socket address, or None when it is not an (host, port) pair."""
-    if isinstance(address, tuple) and address and isinstance(address[0], str):
-        return address[0]
+    if isinstance(address, tuple) and address:
+        return _text(address[0])
     return None  # an AF_UNIX path, a connected socket, or something this audit does not read
 
 
@@ -71,23 +92,35 @@ def _is_loopback(host):
         return False
 
 
+def _interfaces():
+    return sorted(name for _, name in socket.if_nameindex())
+
+
 class Tracer:
     """Records every socket event of the process; an external one is aborted in place."""
 
+    ADDRESS_EVENTS = ("socket.connect", "socket.sendto", "socket.sendmsg")
     RESOLVERS = ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr")
+    # A child process would not carry the hook, so its sockets would go unseen: refuse the spawn.
+    SPAWNS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty")
 
     def __init__(self):
         self.events = []
+        self.untraceable = []
 
     def hook(self, event, args):
+        if event in self.SPAWNS:
+            entry = {"event": event, "target": _text(args[0] if args else None)}
+            self.untraceable.append(entry)
+            raise Untraceable(f"{event} {entry['target']}")
         if not event.startswith("socket."):
             return
         entry = {"event": event, "target": None, "external": False}
-        if event in ("socket.connect", "socket.sendto"):
+        if event in self.ADDRESS_EVENTS:
             entry["target"] = _host(args[1] if len(args) > 1 else None)
             entry["external"] = entry["target"] is not None and not _is_loopback(entry["target"])
         elif event in self.RESOLVERS:
-            entry["target"] = args[0] if args and isinstance(args[0], str) else None
+            entry["target"] = _text(args[0]) if args else None
             entry["external"] = entry["target"] is not None and not _is_loopback(entry["target"])
         elif event == "socket.__new__":
             family = args[1] if len(args) > 1 else None
@@ -211,30 +244,38 @@ def scenario_control():
 CONTROL = "detector_control"
 
 
+def _record(name):
+    return {"name": name, "refused": False, "outcome": "returned", "message": None, "detail": {},
+            "external_calls": [], "ip_sockets_opened": 0, "untraceable": [], "events": [],
+            "interfaces": _interfaces()}
+
+
 def run_child(name, record_path):
     """One scenario in this process, under the audit hook; the record is written either way."""
     from coreglass import airgap
 
     tracer = Tracer()
     tracer.install()
-    record = {"name": name, "refused": False, "outcome": "returned", "message": None, "detail": {}}
+    record = _record(name)
     try:
         detail = (scenario_control if name == CONTROL else SCENARIOS[name])()
         record["detail"] = detail or {}
     except (airgap.AirGapBlocked, Refused) as exc:
         record.update(refused=True, outcome="refused", message=str(exc))
-    except (EgressDetected, NotRefused) as exc:
+    except (EgressDetected, NotRefused, Untraceable) as exc:
         record.update(outcome="not-refused", message=str(exc))
     except Exception as exc:  # a scenario that fails another way is not evidence of a refusal
         record.update(outcome="error", message=f"{type(exc).__name__}: {exc}")
     record["external_calls"] = tracer.external
     record["ip_sockets_opened"] = len(tracer.ip_sockets)
+    record["untraceable"] = tracer.untraceable
     record["events"] = tracer.events
     Path(record_path).write_text(json.dumps(record, indent=1))
     return record
 
 
 def _spawn(name, record_path, air_gapped):
+    """Run one scenario in a child process; a child that wrote no record is a failed scenario."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH")]))
     if air_gapped:
@@ -245,47 +286,63 @@ def _spawn(name, record_path, air_gapped):
         [sys.executable, "-m", "tools.ci.airgap_audit", "--scenario", name, "--record", str(record_path)],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=180, check=False)
     if not Path(record_path).exists():
-        raise SystemExit(f"{name}: the audit child wrote no record (exit {proc.returncode}):\n{proc.stderr}")
+        record = _record(name)
+        record.update(outcome="child-failed",
+                      message=f"the audit child wrote no record (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
+        return record
     return json.loads(Path(record_path).read_text())
 
 
 def _receipt(scenarios, control, interfaces, require_isolated_network, air_gapped):
     """Judge the scenario records: any external call, or any scenario the guard let through, fails."""
     only_loopback = interfaces == ["lo"]
+    children = [record.get("interfaces", []) for record in [*scenarios, control]]
+    children_only_loopback = all(names == ["lo"] for names in children)
     external = [{"scenario": record["name"], **entry} for record in scenarios for entry in record["external_calls"]]
-    detected = control["detail"].get("detected", [])
     attempted = control["detail"].get("attempts", [])
+    detected = control["detail"].get("detected", [])
+    control_ok = (control.get("outcome") == "returned" and bool(attempted)
+                  and sorted(detected) == sorted(attempted))
     failures = []
     for record in scenarios:
         if record["external_calls"]:
             failures.append(f"{record['name']}: {len(record['external_calls'])} external call(s)")
+        if record["untraceable"]:
+            failures.append(f"{record['name']}: started a process the audit cannot trace ({record['untraceable']})")
         if not record["refused"]:
             failures.append(f"{record['name']}: not refused in air-gapped mode ({record['outcome']}: {record['message']})")
-    if sorted(detected) != sorted(attempted):
-        failures.append(f"the audit saw only {detected or 'none'} of the control attempts {attempted}")
-    if require_isolated_network and not only_loopback:
-        failures.append(f"network isolation required, but the interfaces are {interfaces}")
+    if not control_ok:
+        failures.append(f"the audit saw only {detected or 'none'} of the control attempts {attempted or 'none'}")
+    if require_isolated_network and not (only_loopback and children_only_loopback):
+        failures.append(f"network isolation required, but the interfaces are {interfaces} "
+                        f"and the children saw {children}")
     return {
         "schema": SCHEMA,
         "job": JOB,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "python": platform.python_version(),
         "air_gapped": {ENV: "1" if air_gapped else None},
+        "scope": SCOPE,
         "isolation": {"interfaces": interfaces, "only_loopback": only_loopback,
+                      "children_only_loopback": children_only_loopback,
                       "required": require_isolated_network},
         "external_calls": len(external),
         "external_call_list": external,
         "scenarios": scenarios,
-        "detector_control": {"attempts": attempted, "detected": detected,
-                             "ok": sorted(detected) == sorted(attempted) and bool(attempted)},
+        "detector_control": {"attempts": attempted, "detected": detected, "ok": control_ok},
         "verdict": "pass" if not failures else "fail",
         "failures": failures,
     }
 
 
 def exit_code(receipt):
-    """0 for a receipt with no external call; 1 when Coreglass attempted one or was not refused; else 2."""
-    if receipt["external_calls"] or any(not record["refused"] for record in receipt["scenarios"]):
+    """0 for a receipt with no external call; 2 when the audit proves nothing; 1 on egress or no refusal."""
+    isolation = receipt["isolation"]
+    if not receipt["detector_control"]["ok"] or (isolation["required"] and not (
+            isolation["only_loopback"] and isolation["children_only_loopback"])):
+        return 2
+    if receipt["external_calls"] or any(not record["refused"] or record.get("untraceable")
+                                        for record in receipt["scenarios"]):
         return 1
     return 0 if receipt["verdict"] == "pass" else 2
 
@@ -300,8 +357,7 @@ def audit(out=DEFAULT_OUT, require_isolated_network=False, air_gapped=True):
         for name in SCENARIOS:
             scenarios.append(_spawn(name, Path(tmp) / f"{name.replace(' ', '_')}.json", air_gapped=air_gapped))
         control = _spawn(CONTROL, Path(tmp) / "control.json", air_gapped=False)
-    receipt = _receipt(scenarios, control, sorted(name for _, name in socket.if_nameindex()),
-                       require_isolated_network, air_gapped)
+    receipt = _receipt(scenarios, control, _interfaces(), require_isolated_network, air_gapped)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(receipt, indent=1) + "\n")
