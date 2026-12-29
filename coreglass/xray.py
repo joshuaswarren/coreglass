@@ -166,6 +166,8 @@ Compile statistics:
   vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
                        timed by the driver (Honeykrisp on Apple Silicon Linux),
                        with pipeline-cache hit share
+  Vulkan coopmat       SPIR-V binary (.spv) or spirv-dis text: static KHR
+                       cooperative matrix sites and MxNxK tiles per compute entry
   shaderdb             the AGX/Xe lines above, summarized per file
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -206,6 +208,7 @@ from coreglass import (
     tco,
     token_ab,
     vk_decode_xray,
+    xray_coopmat,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -704,7 +707,11 @@ def _parse(path):
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
+    if path.suffix.lower() == ".spv":
+        return xray_coopmat.parse(path.read_bytes(), path)
     text = path.read_text(errors="replace")
+    if "OpTypeCooperativeMatrixKHR" in text and re.search(r"(?m)^[ \t]*OpEntryPoint\s+GLCompute\b", text):
+        return xray_coopmat.parse(text, path)
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
@@ -906,7 +913,7 @@ def judges_to_a_row(report):
     return (any(report.get(rows) for rows in ("attribution", "headroom", "compile", "kernels", "timeline"))
             or any(flag != _NO_TCO_ROWS for flag in report.get("flags", ())))
 
-def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None, matrix_shape=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -926,6 +933,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, liter
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
+    if matrix_shape is not None:
+        if skipped or len(records) != 1 or records[0]["kind"] != "spirv-coopmat":
+            raise ValueError("--matrix-shape requires one cooperative matrix SPIR-V shader")
+        xray_coopmat.add_utilization(records[0], matrix_shape)
     return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_gap=None):

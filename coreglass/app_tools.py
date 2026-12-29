@@ -129,6 +129,7 @@ RECEIPTS = {
     "shader-profile-ab": ("Shader profile A/B", "coreglass shader-profile --emit"),
     "sme2-latency": ("ARM64 SME2 load latency", "Arm C1 membench CSV with CME counters"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
+    "spirv-coopmat": ("Vulkan cooperative matrices", "SPIR-V .spv or spirv-dis text with VK_KHR_cooperative_matrix"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
     "stream-xray": ("Metal stream report", "metal-xray stream-xray"),
