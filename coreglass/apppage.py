@@ -57,6 +57,7 @@ table{width:100%;border-collapse:collapse;font:13px 'JetBrains Mono',monospace;m
 td,th{padding:7px 10px;border-bottom:1px solid var(--edge);text-align:right}td:first-child,th:first-child{text-align:left}
 th{color:var(--dim);font-weight:600}td.hot{color:var(--sun-top);text-shadow:0 0 10px color-mix(in srgb,var(--sun-mid) 50%,transparent)}
 .tw{overflow-x:auto;margin-bottom:22px}.tw table{margin:0;white-space:nowrap}
+.layer-detail{white-space:normal;overflow-wrap:anywhere;min-width:16ch;text-align:left;line-height:1.4}
 .results{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin:0 0 22px}
 .res{background:color-mix(in srgb,var(--panel) 82%,transparent);border:1px solid var(--edge);border-radius:12px;padding:12px 16px}
 .res b{display:block;font-size:28px;font-weight:800;color:var(--gpu);text-shadow:0 0 14px color-mix(in srgb,var(--gpu) 45%,transparent)}
@@ -286,11 +287,16 @@ const nothingIn=j=>factTable('',Object.entries(j).filter(([,v])=>v&&typeof v==='
 function plainResult(j){return j&&typeof j==='object'&&!Array.isArray(j)?anyView(restOf(j,['schema','prov']),'')+nothingIn(j)+restView(j,Object.keys(j).filter(k=>k!=='schema'&&k!=='prov')):anyView(j,'result')||'<div class="hx">an empty result</div>'}
 function resultView(j){const f=RENDER[String((j&&j.schema)||'').replace(/\/v?\d+$/,'')];return f?f(j):plainResult(j)}
 const noRows=(r,parts,why)=>parts.some(p=>(r[p]||[]).length)?'':`<div class="hx">${why}</div>`;
-function reportTables(r){return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
+function reportTables(r){
+  const detail=(row,text)=>row.tool_kind==='coreglass:apple-layers'?`<div class="layer-detail">${esc(text)}</div>`:esc(text);
+  return `${(r.flags||[]).map(f=>`<div class="why">${esc(f)}</div>`).join('')}
   ${xTable('attribution',['component','label','value','unit','share','prov','note','source'],
-    (r.attribution||[]).map(a=>[esc(a.component||''),esc(a.label),xfmt(a.value),esc(a.unit||''),a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),esc(a.prov||''),esc(a.note||''),srcCell(a.src)]))}
+    (r.attribution||[]).map(a=>[esc(a.component||''),detail(a,a.label),xfmt(a.value),esc(a.unit||''),
+      a.share===null||a.share===undefined?'–':esc((a.share*100).toFixed(1)+'%'),
+      esc(a.prov||'')+(a.model?.prov?`<br>model: ${esc(a.model.prov)}`:''),detail(a,a.note||''),srcCell(a.src)]))}
   ${xTable('headroom',['label','value','ceiling','unit','factor','headroom','prov','note','source'],
-    (r.headroom||[]).map(h=>[esc(h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),withUnit(h.factor,'x'),withUnit(h.headroom_pct,'%'),esc(h.prov||''),esc(h.note||''),srcCell(h.src)]))}
+    (r.headroom||[]).map(h=>[detail(h,h.label),xfmt(h.value),xfmt(h.ceiling),esc(h.unit||''),withUnit(h.factor,'x'),
+      withUnit(h.headroom_pct,'%'),esc(h.prov||''),detail(h,h.note||''),srcCell(h.src)]))}
   ${xTable('compile',['target','label','value','unit','prov','note','tool','source'],
     (r.compile||[]).map(c=>[esc(c.target||''),esc(c.label),xfmt(c.value),esc(c.unit||''),esc(c.prov||''),esc(c.note||''),esc(c.tool||''),srcCell(c.src)]))}
   ${kernelTable(r.kernels)}

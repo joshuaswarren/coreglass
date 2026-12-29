@@ -307,6 +307,25 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Compare Apple Silicon dispatches by layer.**
+
+Run `coreglass xray tests/fixtures/receipts/apple-layers.json` for a synthetic example. Add `--json` for the numbers.
+Use [the example](tests/fixtures/receipts/apple-layers.json) as a template for `coreglass/apple-layers/v1`.
+
+Use one `device`, `workload` and `prov` (`measured`, `replay` or `demo`) per file. Give each layer a unique `name`.
+For each `metal`, `vulkan` or `ane` entry, supply a `source` and a positive `dispatch_us` for the same work.
+Use device execution time for one dispatch, with the same timing statistic across backends. Exclude host and transfer
+time. Omit unmatched backends. X-Ray compares only entries in the same layer. A GPU/ANE ratio of 1.5 means
+the GPU took 50% longer. The signed difference is GPU time minus ANE time.
+
+- Compare `sram_bytes` with `sram_limit_bytes` at the same scope, such as one GPU threadgroup or one ANE tile.
+  On the GPU, compare `registers_per_thread` with `register_limit_per_thread`. Limits indicate risk.
+  Supply `spill_bytes` only when a counter reports it. Scratch allocation alone cannot establish a spill.
+- Supply off-chip `dram_bytes` for that dispatch and the backend's sustained `dram_gbps` in decimal GB/s.
+  X-Ray divides bytes by microseconds and 1,000 for achieved GB/s. The transfer floor in microseconds is
+  bytes divided by sustained GB/s and 1,000. A missing limit leaves the rate without a ceiling.
+  A measured zero byte count gives a zero rate. Omit traffic when the profiler did not capture it.
+
 **Offline Vulkan decode comparison.** Run
 `python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
 7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;

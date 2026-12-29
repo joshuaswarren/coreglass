@@ -206,6 +206,7 @@ from coreglass import (
     tco,
     token_ab,
     vk_decode_xray,
+    xray_apple,
 )
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
@@ -528,6 +529,8 @@ def _detect_json(d):
     schema = d.get("schema")
     if schema == litertlm.SCHEMA:
         return "litertlm-bundle"
+    if schema == xray_apple.SCHEMA:
+        return "apple-layers"
     if schema == metal_nax.SCHEMA:
         return "metal-nax"
     if schema == "cuda-xray-analyze/1":
@@ -742,6 +745,7 @@ def _parse(path):
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "anec-package": _anec_package, "anep-package": _anep_package,
                       "litertlm-bundle": _litertlm,
+                      "apple-layers": xray_apple.analyze,
                       "metal-nax": _metal_nax,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
@@ -1798,7 +1802,7 @@ def to_bundle(report):
         if not h.get("ceiling"):
             continue
         metrics.append({"id": f"xray.{i}.{re.sub(r'[^a-z0-9]+', '.', h['label'].lower()).strip('.')}",
-                        "component": "gpu", "label": h["label"],
+                        "component": h.get("component", "gpu"), "label": h["label"],
                         "value": h["value"], "ceiling": h["ceiling"], "unit": h["unit"],
                         "prov": h["prov"], "src": h["src"]})
     return {"schema": BUNDLE_SCHEMA,

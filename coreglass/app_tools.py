@@ -64,6 +64,7 @@ RECEIPTS = {
     "anep-package": ("ANE package for H18G", "mil-hwxc h18g-anep-package manifest"),
     "litertlm-bundle": ("LiteRT-LM / Core AI", ".litertlm header or coreglass/litertlm/v1 JSON"),
     "app-wall-receipt": ("CUDA app wall time", "cuda-xray app wall receipt"),
+    "apple-layers": ("Apple Silicon layer comparison", "Metal, Vulkan and ANE dispatches (coreglass/apple-layers/v1)"),
     "attune-handoff": ("AttuneKV handoff events", "neuralsplice KV handoff records"),
     "attunekv": ("AttuneKV report", "coreglass attunekv --emit"),
     "benchmark": ("Kernel benchmark", "metal-xray benchmark JSON"),
