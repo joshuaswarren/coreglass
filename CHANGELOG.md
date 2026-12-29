@@ -5,8 +5,8 @@
 ### Added
 
 - The `airgap_audit_coreglass` CI job audits air-gapped mode from the outside and
-  publishes a JSON receipt of the external calls Coreglass made: each entry point
-  that would leave the machine (the HF forensics audit, the range-health and
+  publishes a JSON receipt of the external calls Coreglass made: each Coreglass-side
+  entry point that `coreglass.airgap` guards (the HF forensics audit, the range-health and
   mtp-audit probes, an export from a remote app URL, the tensor inspector and
   the `xray --audit-hf` / `--audit-range` CLI paths) runs under
   `COREGLASS_AIR_GAPPED=1` in a child process whose audit hook records every

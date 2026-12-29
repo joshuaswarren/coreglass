@@ -45,10 +45,12 @@ OUTBOUND_API = "https://huggingface.co/api/models/org/model"
 OUTBOUND_WEIGHTS = "https://huggingface.co/org/model/resolve/main/model.safetensors"
 OUTBOUND_APP = "https://gpu-box.example:8777"
 TEST_NETWORK = "198.51.100.7"  # RFC 5737 documentation range: routable-looking, never a real host
-SCOPE = ("the Python audit hook of each audited process: its socket connects, sends and name "
-         "lookups; a socket opened in C is not traced, and a process it spawns is refused, so the "
-         "network namespace is the backstop. external_calls counts the scenarios only: the "
-         "control's own deliberate attempts are listed under detector_control")
+SCOPE = ("the Coreglass-side entry points that coreglass.airgap guards, each in a child process "
+         "whose Python audit hook sees its socket connects, sends and name lookups; a socket "
+         "opened in C is not traced and a process it spawns is refused, so the network namespace "
+         "is the backstop, and servestep runs on the target as its own process and is out of "
+         "scope. external_calls counts the scenarios only: the control's own deliberate attempts "
+         "are listed under detector_control")
 
 
 class EgressDetected(RuntimeError):
@@ -101,6 +103,8 @@ class Tracer:
     """Records every socket event of the process; an external one is aborted in place."""
 
     ADDRESS_EVENTS = ("socket.connect", "socket.sendto", "socket.sendmsg")
+    # the address of a reverse lookup is its only argument; the forward ones take the host first
+    REVERSE = "socket.getnameinfo"
     RESOLVERS = ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr")
     # A child process would not carry the hook, so its sockets would go unseen: refuse the spawn.
     SPAWNS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty")
@@ -119,6 +123,9 @@ class Tracer:
         entry = {"event": event, "target": None, "external": False}
         if event in self.ADDRESS_EVENTS:
             entry["target"] = _host(args[1] if len(args) > 1 else None)
+            entry["external"] = entry["target"] is not None and not _is_loopback(entry["target"])
+        elif event == self.REVERSE:
+            entry["target"] = _host(args[0] if args else None)
             entry["external"] = entry["target"] is not None and not _is_loopback(entry["target"])
         elif event in self.RESOLVERS:
             entry["target"] = _text(args[0]) if args else None
@@ -283,9 +290,15 @@ def _spawn(name, record_path, air_gapped):
         env[ENV] = "1"
     else:
         env.pop(ENV, None)
-    proc = subprocess.run(
-        [sys.executable, "-m", "tools.ci.airgap_audit", "--scenario", name, "--record", str(record_path)],
-        cwd=REPO, env=env, capture_output=True, text=True, timeout=180, check=False)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "tools.ci.airgap_audit", "--scenario", name, "--record", str(record_path)],
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=180, check=False)
+    except subprocess.TimeoutExpired:
+        # a hung child is a failed scenario, and the receipt is still written
+        record = _record(name)
+        record.update(outcome="child-failed", message="the audit child did not finish in 180 s")
+        return record
     if not Path(record_path).exists():
         record = _record(name)
         record.update(outcome="child-failed",

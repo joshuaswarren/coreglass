@@ -1,11 +1,12 @@
 """The egress audit receipt: air-gapped mode makes no external call, and an attempt fails the audit."""
 
+import ast
 import inspect
 import json
-import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.ci import airgap_audit as audit
 
@@ -137,6 +138,16 @@ class Judge(unittest.TestCase):
         self.assertIn("cannot trace", receipt["failures"][0])
         self.assertEqual(audit.exit_code(receipt), 1)
 
+    def test_a_child_that_hangs_is_a_failed_scenario_and_the_receipt_is_still_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(audit.subprocess, "run", side_effect=audit.subprocess.TimeoutExpired("py", 180)):
+                record = audit._spawn("hf_forensics.audit", Path(tmp) / "hung.json", air_gapped=True)
+        self.assertEqual(record["outcome"], "child-failed")
+        self.assertIn("180 s", record["message"])
+        receipt = audit._receipt([record], self.control(), ["lo"], False, True)
+        self.assertEqual(receipt["verdict"], "fail")
+        self.assertEqual(audit.exit_code(receipt), 1)
+
     def test_a_child_that_wrote_no_record_is_a_failed_scenario(self):
         with tempfile.TemporaryDirectory() as tmp:
             record = audit._spawn("no such scenario", Path(tmp) / "missing.json", air_gapped=True)
@@ -170,6 +181,13 @@ class Hook(unittest.TestCase):
         self.assertEqual([entry["target"] for entry in tracer.external],
                          ["198.51.100.7", "198.51.100.7", "huggingface.co", "gpu-box.example"])
 
+    def test_a_reverse_lookup_is_an_external_call_too(self):
+        tracer = audit.Tracer()
+        with self.assertRaises(audit.EgressDetected):
+            tracer.hook("socket.getnameinfo", (("198.51.100.7", 80),))
+        tracer.hook("socket.getnameinfo", (("127.0.0.1", 8777),))
+        self.assertEqual([entry["target"] for entry in tracer.external], ["198.51.100.7"])
+
     def test_a_process_a_scenario_spawns_is_refused_and_recorded(self):
         tracer = audit.Tracer()
         with self.assertRaises(audit.Untraceable):
@@ -191,18 +209,45 @@ class Hook(unittest.TestCase):
 
 
 class Coverage(unittest.TestCase):
+    @staticmethod
+    def guarded_modules():
+        """Every coreglass module that calls airgap.guard, however it imported the module."""
+        modules = set()
+        for path in sorted((ROOT / "coreglass").rglob("*.py")):
+            tree = ast.parse(path.read_text())
+            aliases = set()
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [alias for alias in node.names if alias.name.split(".")[-1] == "airgap"]
+                    aliases |= {alias.asname or alias.name.split(".")[-1] for alias in names}
+                elif isinstance(node, ast.ImportFrom):
+                    names = [alias for alias in node.names if alias.name == "airgap"]
+                    aliases |= {alias.asname or "airgap" for alias in names}
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "guard"):
+                    continue
+                parts = []
+                value = node.func.value
+                while isinstance(value, ast.Attribute):
+                    parts.append(value.attr)
+                    value = value.value
+                if isinstance(value, ast.Name):
+                    parts.append(value.id)
+                if parts and parts[0] in aliases:
+                    modules.add(path.stem)
+        return modules
+
     def test_every_module_that_guards_an_outbound_call_has_a_scenario(self):
         # A fetch site that grows a guard, or appears without one, must not slip past the audit:
         # the receipt only covers what a scenario drives.
-        guarded = {path.stem for path in (ROOT / "coreglass").glob("*.py")
-                   if re.search(r"^\s*airgap\.guard\(", path.read_text(), re.M)}
-        self.assertTrue(guarded)
+        guarded = self.guarded_modules()
+        self.assertEqual(guarded, {"export", "hf_forensics", "mtp_audit", "range_health", "tensor_xray"})
         driven = "\n".join(inspect.getsource(scenario) for scenario in audit.SCENARIOS.values())
         for module in sorted(guarded):
             self.assertIn(f"from coreglass import {module}", driven,
                           f"coreglass/{module}.py guards an outbound call that no scenario drives")
-        for module in ("export", "hf_forensics", "mtp_audit", "range_health", "tensor_xray"):
-            self.assertIn(module, guarded)
 
 
 class Job(unittest.TestCase):

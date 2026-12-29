@@ -51,14 +51,16 @@ requests it still allows use no proxy, because a proxy is an outbound hop. Loopb
 so the dashboard's own state check and a locally served engine keep working.
 
 `python3 -m tools.ci.airgap_audit --out out/airgap-audit-receipt.json` audits that from the
-outside: every Coreglass entry point that would leave the machine runs under
+outside: every Coreglass-side entry point that `coreglass.airgap` guards runs under
 `COREGLASS_AIR_GAPPED=1` in a child process whose audit hook records each socket connect, send
 and name lookup, and the JSON receipt lists the external calls (none, when the guard holds). An
 external call exits 1; a control run with the guard off, whose three deliberate attempts the hook
 must record, keeps a blind audit from passing (exit 2). The hook watches the audited process
 itself: a process a scenario spawns is refused and recorded, and a socket opened in C is not
 traced, which is why the `airgap_audit_coreglass` CI job runs the audit inside an empty network
-namespace (`--require-isolated-network`) and publishes the receipt.
+namespace (`--require-isolated-network`) and publishes the receipt. `servestep.py` is out of
+scope: it runs on the target as its own process, and its live endpoint is a `hosts.toml` choice,
+not a Coreglass call.
 
 ## The app
 
