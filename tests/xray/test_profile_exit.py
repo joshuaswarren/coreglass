@@ -2,8 +2,8 @@
 and of `coreglass roofline`.
 
 xray has no `profile` or `roofline` subcommand. It takes files, and the receipt itself says which kind it is. Each case below
-runs twice for each kind: as its own process, and from the form of the app. tests/test_xray_receipt_exit.py has the same for
-a receipt of any kind that is empty or cut off, and tests/test_xray_roofline_cli.py for each way to break roofline data.
+runs twice for each kind: as its own process, and from the form of the app. tests/xray/test_receipt_exit.py has the same for
+a receipt of any kind that is empty or cut off, and tests/roofline/test_xray_roofline_cli.py for each way to break roofline data.
 """
 import json
 import tempfile
@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 
 import test_gui_parity as gui
-from test_xray_receipt_exit import cli
+from xray.test_receipt_exit import cli
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).parent.parent / "fixtures"
 PROFILE = FIXTURES / "xray" / "cuda-profile.json"
 ROOFLINE = FIXTURES / "receipts" / "roofline.json"
 MODEL_ROOFLINE = FIXTURES / "receipts" / "model-roofline.json"

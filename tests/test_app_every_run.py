@@ -26,7 +26,6 @@ from unittest import mock
 
 import test_app_budget as tab
 import test_app_cli_runs as tcr
-import test_bench_receipt as tbr
 import test_dead_scan as tds
 import test_forge_profile as tfp
 import test_gate as tg
@@ -46,8 +45,9 @@ import test_tco_diff as ttd
 import test_train_health as tth
 import test_verify_ptx as tvp
 import test_vulkan_decode as tvd
+from receipt import test_bench_receipt as tbr
+from receipt.test_export_receipts import trace
 from test_app_xray_cost import KEY
-from test_export_receipts import trace
 from test_xray import mlx_profile, ndjson
 
 from coreglass import __main__ as cli
@@ -449,7 +449,7 @@ class MadeBy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli, "build_parser", return_value=self.parser):
             folder = Path(tmp)
             files(folder)
-            tcr.put(folder)
+            tcr.put(folder, tcr.FILES)
             self.addCleanup(os.chdir, os.getcwd())
             os.chdir(folder)
             checked = 0
