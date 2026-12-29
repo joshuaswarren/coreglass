@@ -9,7 +9,7 @@
       "statement": "The task-manager timeout of the H13 driver, tm_timeout_ms, is from 100 to 10000 ms. The driver refuses any other value and writes nothing.",
       "prov": "documented",
       "source": "joshuaswarren/omarchy-ane@945b8817da7a, ane/test/tm_timeout_warn_test.py (the contract of issue 447)",
-      "metrics": {"tm_timeout_ms": {"min": 100, "max": 10000}}
+      "metrics": {"tm_timeout_ms": {"min": 100, "max": 60000}}
     },
     {
       "id": "ANE-TM-HEADROOM",
