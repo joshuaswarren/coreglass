@@ -4,6 +4,20 @@
 
 ### Added
 
+- The `airgap_audit_coreglass` CI job audits air-gapped mode from the outside and
+  publishes a JSON receipt of the external calls Coreglass made: each Coreglass-side
+  entry point that `coreglass.airgap` guards (the HF forensics audit, the range-health and
+  mtp-audit probes, an export from a remote app URL, the tensor inspector and
+  the `xray --audit-hf` / `--audit-range` CLI paths) runs under
+  `COREGLASS_AIR_GAPPED=1` in a child process whose audit hook records every
+  socket connect, send and name lookup, so the receipt lists 0 external calls
+  and any attempt fails the job. A control run with the guard off, whose three
+  deliberate attempts the hook must record, keeps a blind audit from passing
+  (exit 2), and a process a scenario spawns is refused and recorded because it
+  would not carry the hook. Run it locally with
+  `python3 -m tools.ci.airgap_audit --out out/airgap-audit-receipt.json`
+  (`--guard-off` is the negative control of the audit itself).
+
 - The `coreglass-spec-gate` CI job now installs the pinned Lean 4.5.0 toolchain
   and runs the local kernel proof-coding benchmark on every pull request, then
   judges the evidence against the `proof-coding` pack. `proofs/lean/manifest.json`

@@ -12,6 +12,53 @@ permissions:
   contents: read
 
 jobs:
+  airgap_audit_coreglass:
+    # The egress audit receipt of air-gapped mode (coreglass/airgap.py): every Coreglass entry
+    # point that would leave the machine runs under COREGLASS_AIR_GAPPED=1 in a child process
+    # whose audit hook records each socket event, and one external call fails the job. The
+    # receipt (out/airgap-audit-receipt.json) lists the external calls; coreglass is
+    # standard-library only, so nothing is installed.
+    name: Air-gapped egress audit (zero external calls)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Egress audit receipt (a single external call fails the job)
+        # An empty network namespace, privileges dropped before project code runs: nothing can
+        # leave even if a guard were missing, and --require-isolated-network fails the run when
+        # the namespace did not happen.
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.airgap_audit \
+            --require-isolated-network --out out/airgap-audit-receipt.json
+      - name: "Negative control: with the guard off, the same audit must fail"
+        # The audit is only evidence if it can see egress: with COREGLASS_AIR_GAPPED unset every
+        # scenario reaches for the network, the hook records and aborts each attempt, and the run
+        # has to exit 1. A green audit here means the receipt proves nothing.
+        run: |
+          code=0
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.airgap_audit \
+            --guard-off --out out/airgap-audit-guard-off.json || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the audit did not report egress and exit 1 (exit $code; 2 means it was blind or not isolated)"
+            exit 1
+          fi
+          # exit 1 alone is not the evidence: a child that never ran also ends there
+          python3 -c 'import json, sys; r = json.load(open("out/airgap-audit-guard-off.json")); sys.exit("the guard-off receipt lists no external call" if not r["external_calls"] else 0)'
+      - name: publish egress audit receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airgap-audit-receipt-${{ github.sha }}
+          path: |
+            out/airgap-audit-receipt.json
+            out/airgap-audit-guard-off.json
+          if-no-files-found: error
+
   local-inference:
     name: Local inference (zero outbound connections)
     runs-on: ubuntu-latest
