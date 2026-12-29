@@ -19,7 +19,6 @@ import test_app_checks as tac
 import test_attn_grad as tag
 import test_b_sweep as tbs
 import test_batch_parity as tbp
-import test_gui_forms as forms
 import test_gui_parity as gui
 import test_hard_strata as ths
 import test_mas_fault as tmf
@@ -145,7 +144,7 @@ class FarApart(Ending):
         only = tbs.receipt([{"b": 1, "out": [-1.7e308]}, {"b": 2, "out": [1.7e308] * 2}])
         self.assertIsNone(b_sweep.check(only)["cases"][0]["sizes"][0]["max_abs_change"])
 
-    @forms.needs_node
+    # No guard for a machine without node: nothing in this directory may skip, so there this test fails.
     def test_the_page_names_a_change_that_is_not_finite(self):
         report = tac.json_copy(b_sweep.check(tbs.receipt([{"b": 1, "out": [-1.7e308]}, {"b": 2, "out": [1.7e308] * 2}])))
         (page,) = gui.rendered([report])

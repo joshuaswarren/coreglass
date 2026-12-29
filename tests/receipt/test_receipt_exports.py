@@ -31,7 +31,7 @@ import test_repeatability as tre
 import test_tco_diff as ttd
 import test_train_health as tth
 from test_model_stats import make_gguf
-from test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
+from receipt.test_receipt_endings import ODD, RECEIPTS, changed, no_constant, places
 from test_tensor_xray import mock_safetensors_range, safetensors
 
 from coreglass import __main__ as cli
@@ -39,10 +39,10 @@ from coreglass import ane_binary_point, app_tools, fused_pass, mem_cliff as mc, 
 
 WRITERS = ("--emit", "--out", "--save")
 RACE = tre.doc(*[tre.pairs(12, 0)] * 4, metric="tok_s")
-PHYSICAL = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
-VK_DECODE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "vk-decode-xray.json").read_text(encoding="utf-8"))
-KERNEL_ROOFLINE = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
-RANKS = json.loads((Path(__file__).parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
+PHYSICAL = json.loads((Path(__file__).parent.parent / "fixtures" / "receipts" / "physical-bounds.json").read_text(encoding="utf-8"))
+VK_DECODE = json.loads((Path(__file__).parent.parent / "fixtures" / "receipts" / "vk-decode-xray.json").read_text(encoding="utf-8"))
+KERNEL_ROOFLINE = json.loads((Path(__file__).parent.parent / "fixtures" / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
+RANKS = json.loads((Path(__file__).parent.parent / "fixtures" / "receipts" / "rank-trace.json").read_text(encoding="utf-8"))
 FILES = {
     "kernel-roofline.json": KERNEL_ROOFLINE,
     "clean.gguf": make_gguf({}, [("token_embd.weight", (64, 8), 8), ("output.weight", (64, 8), 8)]),

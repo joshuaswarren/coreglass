@@ -17,8 +17,8 @@ from pathlib import Path
 
 import test_gui_parity as gui
 
-ROOT = Path(__file__).resolve().parent.parent
-FIXTURE = Path(__file__).parent / "fixtures" / "xray" / "cpu-xray.json"
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = Path(__file__).parent.parent / "fixtures" / "xray" / "cpu-xray.json"
 
 
 def cli(*argv, cwd):
