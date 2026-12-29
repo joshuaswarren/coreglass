@@ -1,4 +1,4 @@
-"""Distinguish PC samples, shared traffic, and explicit register-bank events."""
+"""Distinguish PC samples, theoretical sectors, shared traffic and register-bank events."""
 
 import json
 import tempfile
@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from coreglass import ncu_source, xray, xray_schema
-
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SOURCE = FIXTURES / "receipts" / "ncu-source-hgt.csv"
@@ -17,7 +16,9 @@ def read_text(text, suffix):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / ("input" + suffix)
         path.write_text(text, encoding="utf-8")
-        return xray.parse(path)
+        record = xray.parse(path)
+        assert record is not None
+        return record
 
 
 class SourcePage(unittest.TestCase):
@@ -34,7 +35,90 @@ class SourcePage(unittest.TestCase):
         self.assertTrue(rows["Warp samples (all cycles) @ 0x7fc48541d900"]["note"].startswith("IMAD.MOV.U32 R1"))
         self.assertEqual(rows["Shared-memory excessive wavefronts"]["value"], 0)
         self.assertNotIn("Register-file bank conflicts", rows)
-        self.assertTrue(all(row["prov"] == "measured" and "share" not in row for row in rows.values()))
+        sectors = {name: row["value"] for name, row in rows.items() if row["unit"] == "sectors"}
+        self.assertEqual(sectors, {"L2 Theoretical Sectors Global": 0, "L2 Theoretical Sectors Global Ideal": 0,
+                                   "L2 Theoretical Sectors Global Excessive": 0})
+        self.assertEqual(report["flags"], [])
+        for row in rows.values():
+            self.assertNotIn("share", row)
+            self.assertEqual(row["prov"], "modeled" if row["unit"] == "sectors" else "measured")
+
+    def test_excessive_sectors_point_to_gather_not_largest_load_or_waiter(self):
+        # Representative source export: the widest load is coalesced; the gather is not.
+        report = xray.ingest([FIXTURES / "ncu-source-gather.csv"])
+        self.assertEqual(xray_schema.report_findings(report), [])
+        rows = {row["label"].split(" · ", 1)[1]: row for row in report["attribution"]}
+        self.assertEqual(rows["L2 Theoretical Sectors Global"]["value"], 10880)
+        self.assertEqual(rows["L2 Theoretical Sectors Global Ideal"]["value"], 8960)
+        self.assertEqual(rows["L2 Theoretical Sectors Local @ 0x40"]["value"], 128)
+        excess = "L2 Theoretical Sectors Global Excessive"
+        self.assertEqual(rows[excess]["value"], 1920)
+        self.assertEqual([r["value"] for k, r in rows.items() if k.startswith(excess + " @")], [1792, 128])
+        pc = rows[excess + " @ 0x20"]
+        self.assertEqual((pc["unit"], pc["prov"], pc["note"]), ("sectors", "modeled", "@!P0 LDG.E R12, [R4.64]"))
+        self.assertEqual(pc["counter"], "derived__memory_l2_theoretical_sectors_global_excessive")
+        self.assertEqual(rows["Warp samples (all cycles): long_scoreboard @ 0x30"]["value"], 21)
+        hint, = xray.summarize(report, top=1)["caveats"]
+        self.assertIn("sm_80 [source 1]", hint)
+        self.assertIn("0x20", hint)
+        self.assertIn("1792", hint)
+        self.assertIn("coalescing", hint)
+        self.assertIn("not DRAM", xray.markdown(report))
+        self.assertEqual(report["headroom"], [])
+
+    def test_raw_sector_aliases_count_once_and_missing_columns_stay_unknown(self):
+        text = '''"Kernel Name","gather"
+"Address","Source","memory_l2_theoretical_sectors_global","L2 Theoretical Sectors Global","memory_l2_theoretical_sectors_global_ideal","memory_l2_theoretical_sectors_local"
+0x10,"LDG.E R0, [R2]",32,32,4,-
+0x20,"LDL R0, [R1]",-,-,-,8
+0x30,"ld.global.u32 %r0, [%rd2];",123,123,123,123
+"Kernel Name","gather"
+"Address","Source","derived__memory_l2_theoretical_sectors_global_excessive"
+0x10,"@P0 LDG.E R0, [R2]",28
+0x10,"@P0 LDG.E R0, [R2]",33
+'''
+        record = read_text(text, ".csv")
+        totals = {r["label"]: r["value"] for r in record["attribution"] if " @ " not in r["label"]}
+        self.assertEqual(totals, {
+            "gather [source 1] · L2 Theoretical Sectors Global": 32,
+            "gather [source 1] · L2 Theoretical Sectors Global Ideal": 4,
+            "gather [source 1] · L2 Theoretical Sectors Local": 8,
+            "gather [source 2] · L2 Theoretical Sectors Global Excessive": 28,
+        })
+        self.assertEqual(len(record["flags"]), 2)
+        self.assertTrue(all("source 2" in f for f in record["flags"]))
+
+    def test_invalid_counts_cannot_create_hotspots_or_inflate_diff_totals(self):
+        text = 'Address,Source,L2 Theoretical Sectors Global Excessive\n'
+        for pc, bad in enumerate(("-", "-1", "1.5", "NaN", '"1,2"', "18446744073709551616")):
+            text += f'0x{pc},"LDG.E R0, [R2]",{bad}\n'
+        before = read_text(text + '0x10,"LDG.E R0, [R2]",0\n', ".csv")
+        after = read_text(text + '0x10,"LDG.E R0, [R2]",7\n', ".csv")
+        self.assertEqual(before["flags"], [])
+        self.assertEqual([r["value"] for r in before["attribution"]], [0])
+        diff = xray.diff(before, after)
+        delta, = diff["deltas"]
+        self.assertEqual((delta["delta"], delta["direction"]), (7, "changed"))
+        self.assertNotIn("sectors", diff["value_totals"])
+        self.assertIsNone(diff["gate_worst"])
+
+    def test_partial_export_keeps_observed_pcs_and_breaks_ties_by_address(self):
+        record = read_text('''"Kernel Name","gather"
+
+"Architecture","sm_90a"
+"CC","N/A"
+"Address","File","L2 Theoretical Sectors Global Excessive"
+0x80,"LDG.E R0, [R2]",512
+"Address","Source","L2 Theoretical Sectors Global Excessive","stall_long_sb"
+12,"LDG.E R0, [R2]",512,8
+0x30,"LDG.E R4, [R6]",1,2
+0x20,"LDG.E R0, [R2]",1
+0x10,"LDG.E R8, [R10]"
+0x40
+''', ".csv")
+        self.assertEqual([r["value"] for r in record["attribution"] if r["unit"] == "sectors"], [2, 1, 1])
+        hint, = record["flags"]
+        self.assertIn("gather sm_90a [source 1]: 0x20", hint)
 
     def test_same_pc_on_two_targets_and_ptx_source_cannot_merge(self):
         text = '''"Kernel Name","gemm"

@@ -17,6 +17,7 @@ from coreglass import (
 from coreglass.xray_common import (
     _att,
     _comp,
+    _counter,
     _dicts,
     _finite,
     _g,
@@ -416,12 +417,11 @@ def _ncu_source_csv(text, path):
     if not scopes:
         return None
     src = _src(path)
-    flags = [f"{scope.name} [source {i}]: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
-             for i, scope in enumerate(scopes, 1) if scope.duplicate_pcs]
     return {"tool": "nsight-compute", "kind": "ncu-source-counters",
-            "attribution": [_att("gpu", label, value, unit, src, note=note)
-                            for label, value, unit, note in ncu_source.rows(scopes)],
-            "headroom": [], "flags": flags,
+            "attribution": [_counter("gpu", counter, label, value, unit, src, prov="modeled", note=note)
+                            if counter else _att("gpu", label, value, unit, src, note=note)
+                            for label, value, unit, note, counter in ncu_source.rows(scopes)],
+            "headroom": [], "flags": list(ncu_source.flags(scopes)),
             "evidence": {"limitations": [
                 "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
                 "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",

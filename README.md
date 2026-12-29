@@ -428,6 +428,12 @@ X-Ray shows the sum over exported PCs and the top five SASS PCs **per counter an
 All-cycle warp samples and samples from cycles with no issue overlap; do not add them or interpret
 them as cycles or wall time. The sampled PC may be a waiter rather than the instruction that created
 the dependency. PTX/source lines and virtual registers are not hardware PC or bank assignments.
+
+When the Source export includes [theoretical L2 sectors](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#source-metrics),
+X-Ray ranks global, ideal global, excessive global and local sectors separately. `--summary` points to the
+SASS PC with the most reported excess so you can check coalescing and alignment. These are modeled sectors,
+not DRAM bytes or proof of bandwidth saturation. Missing columns stay unknown.
+
 The Nsight Details view keeps shared-memory load/store conflicts separate; the Source view keeps
 excess shared wavefronts and supported LDSM/STSM/LDGSTS conflict counters separate. It reports register-file
 bank conflicts only when the producer exports an explicit `register_file_bank_conflicts` count, not from
