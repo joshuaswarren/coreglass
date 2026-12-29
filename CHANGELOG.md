@@ -4,6 +4,14 @@
 
 ### Added
 
+- `coreglass action-loop SCREEN.png --text LABEL` (G26): the deterministic desktop action
+  loop. Local tesseract reads the screen image, the highest-confidence word group matching
+  LABEL becomes one click at its centre through xdotool, and the command prints a
+  `coreglass/action-loop/v1` receipt timing each stage (ocr / decide / click) against a 1 s
+  budget — exit 1 when the round trip misses it, or when the display does not acknowledge
+  the pointer at the click point. No network, no model. `.github/workflows/action-loop.yml`
+  runs it on an Xvfb desktop and gates on the receipt.
+
 - The `airgap_audit_coreglass` CI job audits air-gapped mode from the outside and
   publishes a JSON receipt of the external calls Coreglass made: each Coreglass-side
   entry point that `coreglass.airgap` guards (the HF forensics audit, the range-health and

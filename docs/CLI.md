@@ -156,6 +156,17 @@ parse lab-notebook artifacts into a measured bundle
 | `--ane-host` | text | `?` | machine that made the --ane run, as the record names it (default ?) |
 | `--ane-id` | text | `-` | record id; reuse a fixture id (e.g. ane.encoder.m2max) to replace that replay |
 
+### `action-loop`
+
+G26 deterministic desktop action loop: read a screen image with local tesseract, click the OCR match with xdotool, and print a coreglass/action-loop/v1 latency receipt (exit 1 when the loop misses its sub-second budget). No network.
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``screen` (argument)` | text | `-` | screen capture to read |
+| `--text` | text | `-` | label to find and click (case-insensitive) |
+| `--json` | flag | - | print the coreglass/action-loop/v1 receipt instead of the table |
+| `--out` | text | `-` | write the receipt to a file instead of stdout |
+
 ## Receipts and counters
 
 ### `xray`

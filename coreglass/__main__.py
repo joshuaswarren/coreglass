@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
-from . import abba_stats, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
+from . import abba_stats, action_loop, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
 from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, moe_prune_audit, mtp_audit, quant_pareto, requant_audit, stage_repeat
 from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover, vk_decode_xray
 
@@ -1601,6 +1601,25 @@ def _forge_profile_cmd(args):
     print(out if args.json else text)
 
 
+def _action_loop_cmd(args, parser):
+    """coreglass action-loop SCREEN.png --text TEXT — local OCR in, one desktop click out."""
+    try:
+        action_loop.require_binaries()
+        receipt = action_loop.run_action_loop(args.screen, args.text)
+    except action_loop.ActionLoopError as exc:
+        parser.error(f"action-loop: {exc}")
+    out = json.dumps(receipt, indent=1) if args.json else action_loop.markdown(receipt)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(out + "\n")
+        print(f"{args.out}: {receipt['total_ms']} ms "
+              f"({'under' if receipt['ok'] else 'over'} the {receipt['budget_ms']:.0f} ms budget)")
+    else:
+        print(out)
+    if not receipt["ok"]:
+        raise SystemExit(1)
+
+
 def _tco_diff_cmd(args, parser):
     """coreglass tco-diff BASELINE CANDIDATE — throughput-per-dollar regression diff."""
     if args.fail_on_regression is not None and (
@@ -2825,6 +2844,17 @@ def build_parser():
                                          "one message per line, read-only (Workbook #319)")
     grp.add_argument("capture", type=Path, metavar="CAPTURE.jsonl", help="capture whose GPU readings to serve")
     grp.set_defaults(fn=_gpu_rpc_cmd, parser=grp)
+
+    al = sub.add_parser("action-loop", help="G26 deterministic desktop action loop: read a "
+                        "screen image with local tesseract, click the OCR match with xdotool, "
+                        "and print a coreglass/action-loop/v1 latency receipt (exit 1 when the "
+                        "loop misses its sub-second budget). No network.")
+    al.add_argument("screen", metavar="SCREEN.png", help="screen capture to read")
+    al.add_argument("--text", required=True, help="label to find and click (case-insensitive)")
+    al.add_argument("--json", action="store_true",
+                    help="print the coreglass/action-loop/v1 receipt instead of the table")
+    al.add_argument("-o", "--out", help="write the receipt to a file instead of stdout")
+    al.set_defaults(fn=lambda a: _action_loop_cmd(a, al))
 
     return ap
 
