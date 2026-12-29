@@ -105,16 +105,15 @@ def cuda_resources(text):
 
     for number, line in enumerate(text.splitlines(), 1):
         ll = line.lower()
+        if ("arch" in ll or "compiling" in ll or "function" in ll) and structural(line, number):
+            continue  # a structural token shares the line: it wins
         if "/*" in line and (m := _CU_SASS_LINE.match(line)):
-            if "arch" in ll or "compiling" in ll or "function" in ll:
-                if structural(line, number):
-                    continue  # a structural token shares the line: it wins
             if cur is None:
                 continue
             k = kernels[cur]
             op = m.group(1)
             k["sass_instrs"] += 1
-            if op.startswith("LDL") or op.startswith("STL"):
+            if op.startswith(("LDL", "STL")):
                 k["sass_local_ops"] += 1
             elif op.startswith("BAR"):
                 k["sass_barriers"] += 1
@@ -129,9 +128,6 @@ def cuda_resources(text):
             if "used" in ll or "bytes" in ll or "compile" in ll:
                 counters(k, line)
             continue
-        if "arch" in ll or "compiling" in ll or "function" in ll:
-            if structural(line, number):
-                continue
         if cur is None:
             continue
         if "used" in ll or "bytes" in ll or "compile" in ll:
@@ -239,15 +235,14 @@ def _cuda_ptxas_sass_text(text, path):
         if not k["sass_instrs"]:
             unknowns.append({"what": "SASS instruction mix",
                              "kernel": label,
-                             "values": ["analysis not run — no dump-sass "
-                                        "section for this kernel"]})
+                             "values": ["analysis not run — no dump-sass section for this kernel"]})
         if k.get("registers") is None:
             # A dump-sass section alone carries no register count. Say so
             # rather than let the absent key read as a measured zero.
             unknowns.append({"what": "register count",
                              "kernel": label,
-                             "values": ["unmeasured — no ptxas -v block or "
-                                        "cuobjdump resource table for this kernel"]})
+                             "values": [("unmeasured — no ptxas -v block or "
+                                         "cuobjdump resource table for this kernel")]})
     if unknowns or limitations:
         limitations.append("opcode model reads LDL/STL and BAR only; every "
                            "other SASS mnemonic is recorded verbatim under "
@@ -472,11 +467,7 @@ def _cuda_width_total(inst, key):
     """The `total` of a width-bucketed counter (`global_loads`, `shared_stores`, ...) or None."""
     if not isinstance(inst, dict):
         return None
-    bucket = inst.get(key)
-    if not isinstance(bucket, dict):
-        return None
-    v = bucket.get("total")
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
+    return _cuda_inst_count(inst.get(key), "total")
 
 def _cuda_analyze(d, path):
     """cuda-xray `analyze --out` (`cuda-xray-analyze/1`): per-kernel resources, the SASS instruction
@@ -1137,8 +1128,7 @@ def _cuda_tile_ir(d, path):
                                            k["sass_instrs"], "instrs", src, share=None))
         else:
             unknowns.append({"what": "SASS instruction mix", "kernel": label,
-                             "values": ["analysis not run — no dump-sass section "
-                                        "for this kernel"]})
+                             "values": ["analysis not run — no dump-sass section for this kernel"]})
     if kernels:
         out["headroom"].append(_head(
             "Tile IR provenance share", tile_ir_count, len(kernels), "kernels", src,
@@ -1150,8 +1140,8 @@ def _cuda_tile_ir(d, path):
         out["flags"].append("tile-ir receipt lists no kernels — cubin visibility unavailable")
     if unknowns:
         out["evidence"] = {"unknowns": unknowns,
-                           "limitations": ["opcode mix is not dumped per kernel; only "
-                                           "SASS instruction and local-op counts are carried"]}
+                           "limitations": [("opcode mix is not dumped per kernel; only "
+                                            "SASS instruction and local-op counts are carried")]}
     if d.get("compile_ms"):
         out["compile"] = [_comp("gpu", "Tile IR compile time", d["compile_ms"], "ms", src)]
     return out

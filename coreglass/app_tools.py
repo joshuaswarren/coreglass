@@ -502,7 +502,7 @@ def _hears_interrupt():
 def _family(pid):
     """`pid` and every process below it. Commands such as abab start a benchmark in a session of its own, so a signal to
     their process group misses it, and a benchmark that keeps running spoils the next measurement."""
-    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False).stdout.split()
     below = {}
     for child, parent in zip(map(int, rows[::2]), map(int, rows[1::2])):
         below.setdefault(parent, []).append(child)
