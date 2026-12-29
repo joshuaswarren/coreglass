@@ -1,0 +1,25 @@
+; SPIR-V
+OpCapability Shader
+OpCapability GroupNonUniform
+OpCapability GroupNonUniformArithmetic
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "reduce" %index
+OpExecutionMode %main LocalSize 24 2 1
+OpDecorate %index BuiltIn LocalInvocationIndex
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%input = OpTypePointer Input %uint
+%index = OpVariable %input Input
+%wg = OpConstant %uint 2
+%sg = OpConstant %uint 3
+%sem = OpConstant %uint 264
+%main = OpFunction %void None %fn
+%block = OpLabel
+%i = OpLoad %uint %index
+%sum = OpGroupNonUniformIAdd %uint %sg Reduce %i
+OpControlBarrier %wg %wg %sem
+%result = OpIAdd %uint %sum %i
+OpMemoryBarrier %wg %sem
+OpReturn
+OpFunctionEnd

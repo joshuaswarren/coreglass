@@ -47,6 +47,11 @@ COUNTERS = {
     "code_bytes": ("Code size", "B", 0),
     "shared_bytes": ("Shared or threadgroup memory", "B", 0),
     "barriers": ("Barriers", "barriers", 0),
+    "control_barriers": ("Control barriers", "barriers", 0),
+    "memory_barriers": ("Memory barriers", "barriers", 0),
+    "workgroup_barriers": ("Workgroup control barriers", "barriers", 0),
+    "subgroup_barriers": ("Subgroup control barriers", "barriers", 0),
+    "subgroup_ops": ("Subgroup operations", "ops", 0),
 }
 _COUNTER_ORDER = {key: index for index, key in enumerate(COUNTERS)}
 _KNOWN_COUNTERS = COUNTERS.keys()
@@ -65,6 +70,15 @@ def total(*values):
     """The sum of the values that are there, or None when none is."""
     present = [v for v in map(_number, values) if v is not None]
     return sum(present) if present else None
+
+
+def subgroups(threads, width):
+    """Lane fill describes one workgroup, not the fraction of resident SIMD groups."""
+    if not threads or not width:
+        return {}
+    groups = (threads + width - 1) // width
+    return {"wave_size": width, "threads_per_workgroup": threads, "subgroups_per_workgroup": groups,
+            "lane_fill_pct": round(100 * threads / (groups * width), 1)}
 
 
 def resources(occupancy, space, size, spill, *, prov="measured", limit=None):
