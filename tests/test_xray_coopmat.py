@@ -127,6 +127,11 @@ class Coopmat(unittest.TestCase):
         extra = '''
 %other = OpFunction %void None %fn
 %l = OpLabel
+%call = OpFunctionCall %void %empty
+OpReturn
+OpFunctionEnd
+%empty = OpFunction %void None %fn
+%el = OpLabel
 OpReturn
 OpFunctionEnd
 %helper = OpFunction %void None %fn
@@ -144,6 +149,7 @@ OpFunctionEnd
         asm = 'OpEntryPoint GLCompute %other "no mma"\n' + ASM.replace(MMA, calls + MMA) + extra
         report = self.report(asm)
         self.assertEqual(self.rows(report)["coopmat_length"]["value"], 2)
+        self.assertAlmostEqual(self.rows(report)["coopmat_mma_pct"]["value"], 100 / 6)
         self.assertEqual(self.rows(report, "no mma")["coopmat_mul_add"]["value"], 0)
         self.assertNotIn("coopmat_mma_pct", self.rows(report, "no mma"))
         self.assertIn("no mma", " ".join(report["flags"]))
