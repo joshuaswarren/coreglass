@@ -108,6 +108,10 @@ class AneSafetySpecTest(unittest.TestCase):
         job = workflow.split("\n  ane-safety-spec:\n", 1)[1].split("\n  coreglass-spec-gate:\n", 1)[0]
         self.assertIn("run: python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack\n", job)
         self.assertNotIn("continue-on-error", job)
+        # `if: false` on the job or on a step would turn it off; only the evidence step has a condition
+        conditions = [line.strip() for line in job.splitlines() if line.strip().removeprefix("- ").startswith("if:")]
+        self.assertEqual(conditions, ["if: always()"])
+        self.assertLess(job.index("tests.test_ane_safety_spec"), job.index("if: always()"))
 
 
 if __name__ == "__main__":

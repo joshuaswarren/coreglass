@@ -91,8 +91,10 @@ The first file contains synthetic controls, not hardware measurements. The secon
 suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add` before checking locally.
 
 The `ane-safety-spec` job runs the ANE safety tests by themselves, and the second command above. It fails when an unsafe
-value passes, when a bound of `ane-safety.json` changes, and when an invariant is deleted. `tests/test_ane_safety_spec.py`
-holds each bound a second time, so change both files together. The job has no Neural Engine and does not test a driver.
+value passes, when a bound of `ane-safety.json` is loosened by a whole unit, and when an invariant is deleted. It does not
+read the statement and source texts. The bounds are held a second time in `tests/test_ane_safety_spec.py` and in `CASES` of
+`tests/test_spec_pack.py`, and `specs/evidence/ci.json` has an observation of each invariant: change them together. The job
+has no Neural Engine and does not test a driver.
 
 ```sh
 python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
