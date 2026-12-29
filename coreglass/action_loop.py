@@ -90,19 +90,19 @@ def locate(words, text):
     if current:
         groups.append(current)
 
-    for group in groups:
-        joined = " ".join(w["text"] for w in group).lower()
-        if needle and needle not in joined:
-            continue
-        x = min(w["box"][0] for w in group)
-        y = min(w["box"][1] for w in group)
-        x2 = max(w["box"][0] + w["box"][2] for w in group)
-        y2 = max(w["box"][1] + w["box"][3] for w in group)
-        return {"text": " ".join(w["text"] for w in group),
-                "conf": round(max(w["conf"] for w in group), 1),
-                "box": [x, y, x2 - x, y2 - y],
-                "point": [(x + x2) // 2, (y + y2) // 2]}
-    raise ActionLoopError(f"no OCR word matches {text!r}")
+    matches = [g for g in groups if needle and needle in " ".join(w["text"] for w in g).lower()]
+    if not matches:
+        raise ActionLoopError(f"no OCR word matches {text!r}")
+    # The most confident group wins, not the first one: a page repeats its labels.
+    group = max(matches, key=lambda g: max(w["conf"] for w in g))
+    x = min(w["box"][0] for w in group)
+    y = min(w["box"][1] for w in group)
+    x2 = max(w["box"][0] + w["box"][2] for w in group)
+    y2 = max(w["box"][1] + w["box"][3] for w in group)
+    return {"text": " ".join(w["text"] for w in group),
+            "conf": round(max(w["conf"] for w in group), 1),
+            "box": [x, y, x2 - x, y2 - y],
+            "point": [(x + x2) // 2, (y + y2) // 2]}
 
 
 def click(x, y):

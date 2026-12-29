@@ -48,6 +48,11 @@ class Locate(unittest.TestCase):
         self.assertEqual(got["box"], [64, 73, 237 + 115 - 64, 33])
         self.assertEqual(got["point"][0], (64 + 352) // 2)
 
+    def test_the_most_confident_repeat_wins_over_the_first(self):
+        words = [{"text": "Apply", "conf": 61.0, "box": [10, 10, 60, 20]},
+                 {"text": "Apply", "conf": 95.0, "box": [10, 300, 60, 20]}]
+        self.assertEqual(action_loop.locate(words, "Apply")["point"], [40, 310])
+
     def test_no_match_raises(self):
         with self.assertRaisesRegex(action_loop.ActionLoopError, "no OCR word matches"):
             action_loop.locate(self.WORDS, "Cancel")
