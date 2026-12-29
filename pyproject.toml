@@ -17,3 +17,6 @@ packages = ["coreglass"]
 
 [tool.setuptools.package-data]
 coreglass = ["fonts/*", "fixtures/*.json", "profiles/*.json", "Proofline-LICENSE.txt", "icon.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
