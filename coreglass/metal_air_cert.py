@@ -40,11 +40,13 @@ FORBIDDEN_FN_ATTRS = (
     '"approx-func-fp-math"="true"')
 FORBIDDEN_INTRINSIC_PREFIXES = ("air.fast_", "llvm.fmuladd.")
 
-_DEFINE_NAME_RE = re.compile(r"@(\"[^\"]+\"|[\w.$-]+)\(")
-_RESULT_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*(.*)$")
-_CALLEE_RE = re.compile(r"\bcall\b[^@]*@([\w.$-]+)\(")
+_NAME = r'("[^"]+"|[\w.$-]+)'
+_DEFINE_NAME_RE = re.compile(r"@" + _NAME + r"\(")
+_RESULT_RE = re.compile(r"^\s*%" + _NAME + r"\s*=\s*(.*)$")
+_CALLEE_RE = re.compile(r"\b(?:call|invoke|callbr)\b[^@;]*@" + _NAME + r"\(")
+_KERNEL_RE = re.compile(r"!\{\s*(?:ptr|void)\b[^@;]*@" + _NAME + r"(?=\s*[,}])")
 _ATTR_GROUP_RE = re.compile(r"^attributes #(\d+) = \{(.*)\}\s*$")
-_META_RE = re.compile(r"^!([\w.]+) = (.*)$")
+_META_RE = re.compile(r"^\s*!([\w.]+)\s*=\s*(.*)$")
 _FMF_SET = frozenset(FORBIDDEN_FMF)
 
 # NAX `mpp::tensor_ops::matmul2d`: relaxed_precision is encoded in the
@@ -61,8 +63,7 @@ _MANGLED_RE = re.compile(
     r"ELb([01])ELNS\w+?4modeE(\d+)")
 
 
-def _fmf_of(rhs, opcode_pos):
-    toks = rhs.split()
+def _fmf_of(toks, opcode_pos):
     fmf, j = [], opcode_pos + 1
     while j < len(toks) and toks[j] in _FMF_SET:
         fmf.append(toks[j])
@@ -70,76 +71,102 @@ def _fmf_of(rhs, opcode_pos):
     return fmf
 
 
-def parse_air(text):
-    """AIR/LLVM-IR text -> functions' instructions, attr groups, metadata.
+def _metadata_value(value, source, idx):
+    """Join a wrapped tuple without consuming the next definition if it is truncated."""
+    if not value.startswith("!{") or "}" in value:
+        return value
+    parts = [value]
+    while idx < len(source) and not _META_RE.match(source[idx]):
+        parts.append(source[idx].strip())
+        if "}" in source[idx]:
+            return " ".join(parts)
+        idx += 1
+    return ""
 
-    Line-oriented like the upstream parser: `define` opens a function until
-    its closing `}`; `declare` names are collected; `attributes #N = {...}`
-    and `!meta` lines are kept for the attr-group and compile-option checks.
-    """
-    functions = {}           # name -> {"line", "attr_groups", "instrs"}
-    declares, attr_groups = [], {}
-    meta, named_meta = {}, {}
-    cur = None
-    for idx, raw in enumerate(text.splitlines(), start=1):
-        if cur is None:
-            if raw.startswith("define "):
-                m = _DEFINE_NAME_RE.search(raw)
-                name = m.group(1).strip('"') if m else f"<anon{idx}>"
-                groups = tuple(re.findall(r"#(\d+)", raw.rsplit(")", 1)[-1]))
-                cur = {"name": name, "line": idx,
-                       "attr_groups": groups, "instrs": []}
-                functions[name] = cur
-                continue
-            if raw.startswith("declare "):
-                m = _DEFINE_NAME_RE.search(raw)
-                if m:
-                    declares.append((idx, m.group(1).strip('"')))
-                continue
-            am = _ATTR_GROUP_RE.match(raw)
-            if am:
-                attr_groups[am.group(1)] = am.group(2).strip()
-            mm = _META_RE.match(raw)
-            if mm:
-                (meta if mm.group(1)[0].isdigit()
-                 else named_meta)[mm.group(1)] = mm.group(2)
-            continue
-        if raw.startswith("}"):
-            cur = None
-            continue
-        if not raw.strip() or raw.lstrip().startswith(";"):
-            continue
-        if _BLOCK_RE.match(raw):
-            continue  # basic-block label
-        s = raw.strip()
-        m = _RESULT_RE.match(raw)
-        result, rhs = (m.group(1), m.group(2)) if m else (None, s)
-        toks = rhs.split()
-        k = 0
-        while k < len(toks) and toks[k] in ("tail", "musttail", "notail"):
-            k += 1
-        opcode = toks[k] if k < len(toks) else ""
-        fmf = _fmf_of(rhs, k) if opcode in FP_OPCODES else []
-        callee = None
-        if opcode == "call":
-            cm = _CALLEE_RE.search(rhs)
-            callee = cm.group(1) if cm else None
-        cur["instrs"].append({"line": idx, "text": s[:220], "opcode": opcode,
-                              "fmf": tuple(fmf), "callee": callee})
-    kernels = []
-    for ref in re.findall(r"!(\d+)", named_meta.get("air.kernel", "")):
-        m = re.search(r"@([\w.$-]+)", meta.get(ref, ""))
-        if m:
-            kernels.append(m.group(1))
+
+def _compile_options(meta):
     options = []
-    for ref in re.findall(r"!(\d+)", named_meta.get("air.compile_options", "")):
+    for ref in re.findall(r"!(\d+)", meta.get("air.compile_options", "")):
         options += re.findall(r"!\"([^\"]+)\"", meta.get(ref, ""))
-    return {"lines": text.splitlines(), "functions": functions,
-            "declares": declares, "attr_groups": attr_groups,
-            "kernels": kernels, "compile_options": options}
+    return options
+
+
+def _kernel_names(declaration, meta):
+    """A partial !air.kernel list would silently omit entries from the mix."""
+    declaration = declaration.partition(";")[0].strip()
+    if not re.fullmatch(r"!\{\s*!\d+(?:\s*,\s*!\d+)*\s*\}", declaration):
+        return []
+    kernels = []
+    for ref in re.findall(r"!(\d+)", declaration):
+        m = _KERNEL_RE.match(meta.get(ref, ""))
+        if not m:
+            return []
+        kernels.append(m.group(1).strip('"'))
+    return kernels if len(set(kernels)) == len(kernels) else []
 
 
 _BLOCK_RE = re.compile(r"^([\w.$-]+):(?:\s|$)")
+
+
+def _instruction(idx, raw):
+    m = _RESULT_RE.match(raw)
+    rhs = m.group(2) if m else raw
+    toks = rhs.split()
+    k = 0
+    while k < len(toks) and toks[k] in ("tail", "musttail", "notail"):
+        k += 1
+    opcode = toks[k] if k < len(toks) else ""
+    fmf = _fmf_of(toks, k) if opcode in FP_OPCODES else []
+    cm = _CALLEE_RE.search(rhs) if opcode in ("call", "invoke", "callbr") else None
+    return {"line": idx, "text": raw.strip()[:220], "opcode": opcode,
+            "fmf": tuple(fmf), "callee": cm.group(1).strip('"') if cm else None}
+
+
+def _definition(idx, header, lines):
+    m = _DEFINE_NAME_RE.search(header)
+    name = m.group(1).strip('"') if m else f"<anon{idx}>"
+    groups = tuple(re.findall(r"#(\d+)", header.rsplit(")", 1)[-1]))
+    fn = {"name": name, "line": idx, "attr_groups": groups, "instrs": []}
+    valid = m is not None
+    for line, raw in lines:
+        if raw.startswith("}"):
+            return fn, valid and bool(fn["instrs"])
+        if raw.startswith("define "):
+            valid = False
+        if not raw.strip() or raw.lstrip().startswith(";") or _BLOCK_RE.match(raw):
+            continue
+        fn["instrs"].append(_instruction(line, raw))
+    return fn, False
+
+
+def parse_air(text):
+    """AIR/LLVM-IR text -> functions' instructions, attr groups, metadata.
+
+    Keep partial instructions for certification diagnostics, but never use an
+    incomplete set of definitions to infer zero sites for a kernel.
+    """
+    functions, attr_groups, meta = {}, {}, {}
+    declares = []
+    complete = True
+    source = text.splitlines()
+    lines = enumerate(source, start=1)
+    for idx, raw in lines:
+        if raw.startswith("define "):
+            fn, valid = _definition(idx, raw, lines)
+            if not valid or fn["name"] in functions:
+                complete = False
+            functions[fn["name"]] = fn
+        elif raw.startswith("declare "):
+            if m := _DEFINE_NAME_RE.search(raw):
+                declares.append((idx, m.group(1).strip('"')))
+        elif am := _ATTR_GROUP_RE.match(raw):
+            attr_groups[am.group(1)] = am.group(2).strip()
+        elif mm := _META_RE.match(raw):
+            meta[mm.group(1)] = _metadata_value(mm.group(2), source, idx)
+    return {"lines": source, "functions": functions, "complete": complete,
+            "declares": declares, "attr_groups": attr_groups,
+            "kernels": _kernel_names(meta.get("air.kernel", ""), meta),
+            "compile_options": _compile_options(meta)}
 
 
 def _diag(rule, fn, line, instr, detail):

@@ -10,7 +10,9 @@ from operator import itemgetter
 
 from coreglass import (
     kernel_counters,
+    metal_air_cert,
     metal_counters,
+    metal_nax,
     shader_profile,
     vulkan_stats,
 )
@@ -73,6 +75,60 @@ def _metal_group_note(occ):
         return ""
     return (f"{occ['subgroups_per_workgroup']} subgroups/workgroup (SIMD{occ['wave_size']}, "
             f"{occ['lane_fill_pct']:g}% lane fill)")
+
+
+def _air_instructions(functions, entry):
+    """Visit a helper's definition once, even if multiple call sites reach it."""
+    pending, seen = [entry], set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for ins in functions[name]["instrs"]:
+            if ins["callee"] in functions:
+                pending.append(ins["callee"])
+            yield ins
+
+
+def _air_mix(functions, entry):
+    counts = {"air_simd_mma": 0, "air_matmul2d": 0, "air_multiply_adds": 0,
+              "air_fp_ops": 0, "air_loads": 0, "air_stores": 0}
+    for ins in _air_instructions(functions, entry):
+        op, callee = ins["opcode"], ins["callee"]
+        if op == "load":
+            counts["air_loads"] += 1
+        elif op == "store":
+            counts["air_stores"] += 1
+        elif op in ("fneg", "fadd", "fsub", "fmul", "fdiv", "frem"):
+            counts["air_fp_ops"] += 1
+        elif callee:
+            if callee.startswith(("llvm.fma.", "llvm.fmuladd.", "air.fma.", "air.fast_fma.")):
+                counts["air_multiply_adds"] += 1
+            elif callee.startswith("air.simdgroup_matrix_8x8_multiply_accumulate."):
+                counts["air_simd_mma"] += 1
+            elif metal_nax.MATMUL2D_RUN.fullmatch(callee):
+                counts["air_matmul2d"] += 1
+    return counts
+
+
+def _metal_air_mix(text, path):
+    mod = metal_air_cert.parse_air(text)
+    if not mod["complete"] or not mod["kernels"] or not set(mod["kernels"]) <= mod["functions"].keys():
+        return None
+    src = _src(path)
+    kernels, rows = [], []
+    for name in mod["kernels"]:
+        counts = _air_mix(mod["functions"], name)
+        kernels.extend(kernel_counters.kernel(name, src, **counts))
+        for key, value in counts.items():
+            label = kernel_counters.COUNTERS[key][0]
+            rows.append(_comp("shader", f"{name}: {label}", value, "site" if value == 1 else "sites", src, prov="modeled"))
+    return {"tool": "metal", "kind": "air-mix", "compile": rows, "kernels": kernels,
+            "attribution": [], "headroom": [],
+            "flags": [("Static AIR sites, not GPU executions. Follow direct calls within the module; "
+                       "count each function once per kernel.")]}
+
 
 def _metal_nax(d, path):
     """Counts overlap across signatures. Read the scanner's module totals, never sum runs."""

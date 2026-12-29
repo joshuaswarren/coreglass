@@ -37,6 +37,7 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        --out`): the safe-kernel gate — zero-spill cubin plus
                        cuBLASLt output parity, verdict and perf share of the
                        cuBLASLt reference
+  Metal AIR text       `metal -S -emit-llvm`: static instruction mix per kernel
   metal-nax            `metal-nax --emit` static AIR module counts, including
                        matmul2d with one or two FP8 inputs (not GPU dispatches)
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
@@ -397,6 +398,7 @@ from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing call
     TG_RESIDENCY_TIERS,
     _gpudebug_profiles,
     _hk_anatomy,
+    _metal_air_mix,
     _metal_alarm,
     _metal_analyze,
     _metal_byte_count,
@@ -707,6 +709,8 @@ def _parse(path):
     text = path.read_text(errors="replace")
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "!air.kernel" in text and (mix := _metal_air_mix(text, path)):
+        return mix
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
         return cme
     if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):

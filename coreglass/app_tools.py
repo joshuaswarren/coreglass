@@ -58,6 +58,7 @@ RECEIPTS = {
     "agx-counters": ("Apple GPU driver counters", "statistics file of the AGX driver"),
     "agx/xe-stats": ("Mesa shader statistics", "AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs or RADV_DEBUG=shaderstats"),
     "air-census": ("Metal AIR module counts", "coreglass metal-nax --emit"),
+    "air-mix": ("Metal AIR instruction mix", "xcrun metal -std=metal4.0 -S -emit-llvm shader.metal -o shader.ll"),
     "analyze": ("Kernel analysis", "cuda-xray analyze or metal-xray analyze"),
     "ane-counters": ("ANE driver counters", "statistics file of the Neural Engine driver"),
     "anec-package": ("ANE package", "mil-hwxc package manifest"),
