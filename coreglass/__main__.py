@@ -425,6 +425,12 @@ def _xray_cmd(args, parser):
                 report = xray.ingest(ingest_paths, litertlm_metrics=metrics, **options)
         except ValueError as exc:
             parser.error(str(exc))
+        if len(report["skipped"]) != len(ingest_paths) and not xray.judges_to_a_row(report):
+            reasons = "; ".join(f"{s['src']}: {s['error']}" for s in report["skipped"])
+            # exit-code parity with the app ingest endpoint, which refuses a receipt that
+            # judges to no row; a report is not written for it. Everything skipped still
+            # ends with 2 at the bottom, as the app's tools runner does.
+            raise SystemExit(f"not a parseable xray receipt: {reasons or ', '.join(ingest_paths)}")
         if args.bundle:
             Path(args.bundle).write_text(json.dumps(xray.to_bundle(report), indent=1))
         if args.summary:

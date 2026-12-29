@@ -271,7 +271,7 @@ class App:
             raise
         except (ValueError, KeyError, OSError) as e:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
-        if not any(rep.get(rows) for rows in ("attribution", "headroom", "compile", "kernels", "timeline", "flags")):
+        if not xray.judges_to_a_row(rep):
             raise SystemExit(f"not a parseable xray receipt: {src}")
         if rep.get("litertlm") and xray.litertlm.is_bundle(p):
             # Keep only the portable header receipt, not a copy of the model.

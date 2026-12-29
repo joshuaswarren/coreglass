@@ -390,6 +390,12 @@
 
 ### Fixed
 
+- `xray` receipt ingest ends with 1 when the receipts judge to no row (an empty
+  or otherwise unjudgeable receipt), before writing any report, ending with the
+  same verdict as the app ingest endpoint, which refuses such a receipt; a mix
+  stays accepted while at least one receipt judges to a row. Everything-skipped
+  still ends with 2 on both the shell and the app's tools runner.
+
 - The `kl` check of `coreglass gate` counts probability that moves between the
   reference's top-k tokens and the others. It compared the two sides inside the
   top-k only, each scaled to 1, so a kernel that put nearly everything on a
