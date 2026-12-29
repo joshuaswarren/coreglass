@@ -170,6 +170,50 @@ class DispatchCounters(unittest.TestCase):
         self.assertNotIn("ane_task_descriptors", counters(plan))
         self.assertNotIn("ane_surface_allocation_bytes", counters(plan))
 
+    def test_mil_chain_separates_task_counts_from_fused_consumer_results(self):
+        program = dict(operation="chain", encoder="composed-chain", taskDescriptors=3, fused=["bias_out", "y"])
+        chain = {"schedule": "chain", "programs": [program], "tasks": [
+            {"index": i, "operation": op} for i, op in enumerate(("matmul", "matmul", "add"))]}
+        rec = self.parse({"schema": "mil-hwxc.h14-anec-package.v1", **chain, **program})
+        self.assertEqual(counters(rec, "MIL chain")["ane_op_programs"]["value"], 1)
+        self.assertEqual(counters(rec, "MIL matmul")["ane_chain_tasks"]["value"], 2)
+        self.assertEqual(counters(rec, "MIL add")["ane_chain_tasks"]["value"], 1)
+        fused = counters(rec, "program 0 (chain)")["ane_fused_results"]
+        self.assertEqual((fused["value"], fused["unit"], fused["note"]), (2, "results", "bias_out, y"))
+        self.assertNotIn("ane_fused_ops", {r.get("counter") for r in rec["attribution"]})
+        self.assertIn("bias_out, y", xray.markdown(xray.build_report([rec], [])))
+
+        # The dry-run writer keeps the tasks but drops the fused result names.
+        del program["fused"]
+        plan = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", **chain})
+        self.assertEqual(counters(plan, "MIL matmul")["ane_chain_tasks"]["value"], 2)
+        self.assertNotIn("ane_fused_results", counters(plan, "program 0 (chain)"))
+        self.assertIn("fusion", str(plan["evidence"]["unknowns"]))
+
+    def test_mil_breakdown_groups_programs_but_keeps_each_fusion_order(self):
+        conv = dict(operation="conv", encoder="test", taskDescriptors=4)
+        fused = dict(conv, fusedOps=["conv", "add", "relu"])
+        rec = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "programs": [conv, fused]})
+        count = counters(rec, "MIL conv")["ane_op_programs"]
+        self.assertEqual((count["value"], count["note"]), (2, "8 TDs"))
+        self.assertNotIn("ane_fused_ops", counters(rec, "program 0 (conv)"))
+        ops = counters(rec, "program 1 (conv)")["ane_fused_ops"]
+        self.assertEqual((ops["value"], ops["unit"], ops["note"]), (3, "ops", "conv → add → relu"))
+        top = self.parse({"schema": "mil-hwxc.h13-anec-package.v2", **fused})
+        self.assertEqual(counters(top, "program 0 (conv)")["ane_fused_ops"]["note"], ops["note"])
+
+    def test_mil_invalid_fusion_or_partial_task_map_never_becomes_an_op_count(self):
+        for bad in (None, "add", ["add", " "], [True], [[]]):
+            with self.subTest(bad=bad):
+                rec = self.parse({"schema": "mil-hwxc.h13-linux-plan.v1", "schedule": "chain",
+                                  "programs": [dict(operation="chain", taskDescriptors=2, encoder="test",
+                                                    fused=bad, fusedOps=bad)],
+                                  "tasks": [{"index": 0, "operation": "conv"}, bad]})
+                self.assertFalse(counters(rec, "program 0 (chain)"))
+                self.assertFalse(counters(rec, "MIL conv"))
+                self.assertIn("fusedOps", str(rec["evidence"]["unknowns"]))
+                self.assertIn("tasks", str(rec["evidence"]["unknowns"]))
+
     def test_vulkan_waits_cover_only_their_union_inside_each_marker(self):
         def span(track, name, start, end):
             return dict(track=track, name=name, ts_ns=start * 1_000_000, dur_ns=(end - start) * 1_000_000)

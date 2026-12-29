@@ -7,6 +7,7 @@ entry points."""
 import math
 import re
 import statistics
+from collections import Counter
 
 from coreglass import (
     guards,
@@ -282,6 +283,54 @@ def _surface_note(p):
     size_text = f"{size} B surfaces" if size is not None else "surface size unknown"
     return f"{len(p['inputs'])} in / {len(p['outputs'])} out, {size_text}"
 
+def _name(value):
+    return isinstance(value, str) and bool(value.strip())
+
+def _chain_tasks(tasks, descriptors):
+    """A task is a descriptor, not a source op: a tiled op can occur many times."""
+    if not isinstance(tasks, list) or len(tasks) != descriptors:
+        return None
+    counts = Counter()
+    for i, task in enumerate(tasks):
+        if not isinstance(task, dict) or _count(task.get("index")) != i or not _name(task.get("operation")):
+            return None
+        counts[task["operation"]] += 1
+    return counts
+
+def _fusion(p, i, rows, unknowns, src):
+    # mil-hwxc's `fused` names consumer results, not the operations that produced them.
+    scope = f"program {i} ({p.get('operation', '?')})"
+    for key, unit, sep in (("fused", "results", ", "), ("fusedOps", "ops", " → ")):
+        if key not in p:
+            continue
+        names = p[key]
+        if isinstance(names, list) and all(map(_name, names)):
+            rows.append(_counter("ane", f"ane_fused_{unit}", f"MIL fused {unit}", len(names), unit, src,
+                                 scope=scope, note=sep.join(names)))
+        else:
+            unknowns.append({"what": "invalid MIL fusion", "program": i, "values": [key]})
+    if p.get("operation") == "chain" and "fused" not in p and "fusedOps" not in p:
+        unknowns.append({"what": "MIL fusion not reported", "program": i, "values": ["fused", "fusedOps"]})
+
+def _mil_breakdown(d, programs, rows, unknowns, src):
+    groups = {}
+    for i, p in enumerate(programs):
+        if _name(p.get("operation")):
+            groups.setdefault(p["operation"], []).append(p)
+        _fusion(p, i, rows, unknowns, src)
+    for op, group in groups.items():
+        tds = _total(group, "taskDescriptors")
+        rows.append(_counter("ane", "ane_op_programs", "programs", len(group), "programs", src,
+                             scope=f"MIL {op}", note=f"{tds} TDs" if tds is not None else None))
+    if d.get("schedule") == "chain":
+        tds = _total(programs, "taskDescriptors")
+        tasks = _chain_tasks(d.get("tasks"), tds) if len(programs) == 1 else None
+        if tasks is None:
+            unknowns.append({"what": "incomplete MIL chain task map", "values": ["tasks"]})
+        else:
+            for op, count in tasks.items():
+                rows.append(_counter("ane", "ane_chain_tasks", "chain tasks", count, "TDs", src, scope=f"MIL {op}"))
+
 def _hwxc_plan(d, path):
     """mil-hwxc dispatch plan (`--dry-run`): what the compiler produced for each MIL operation."""
     src = _src(path)
@@ -309,6 +358,7 @@ def _hwxc_plan(d, path):
         if missing:
             unknowns.append({"what": "plan program fields absent",
                              "program": i, "values": missing})
+    _mil_breakdown(d, programs, counters, unknowns, src)
     if observations or unknowns:
         out["evidence"] = {"observations": observations,
                            "unknowns": unknowns,
@@ -355,6 +405,7 @@ def _anec_package(d, path):
         missing = [f for f in ("operation", "encoder", "taskDescriptors") if p.get(f) is None]
         if missing:
             unknowns.append({"what": "package program fields absent", "program": i, "values": missing})
+    _mil_breakdown(d, programs, out["attribution"], unknowns, src)
     # v1 lists intermediate names; v2 marks tensors role=intermediate.
     tensors = d.get("tensors")
     tensor_map = tensors.values() if isinstance(tensors, dict) else _dicts(tensors)
