@@ -10,16 +10,19 @@ No model, no network, no cloud.
      "screen": "screen.png", "text": "Apply",
      "match": {"text": "Apply", "conf": 96.8, "box": [330, 310, 144, 50]},
      "click": {"x": 402, "y": 335, "verified": [402, 335]},
-     "stages_ms": {"ocr": 190.4, "decide": 0.02, "click": 18.9},
+     "stages_ms": {"ocr": 190.4, "decide": 0.1, "click": 18.9},
      "total_ms": 209.4, "budget_ms": 1000, "ok": true}
 
 `total_ms` is wall time from the first read of the image to the click acknowledgement.
 `ok` is the sub-second gate: the CI receipt is the proof the loop stayed under budget.
-A click the display does not acknowledge at the requested point is an error, not a receipt.
+A click the display does not acknowledge at the requested point is an error, not a receipt,
+and so is an xdotool exit status that is not 0 — a click that was never sent must not read
+as one that landed at the right place.
 """
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import time
@@ -37,11 +40,15 @@ class ActionLoopError(RuntimeError):
 
 def _run(cmd, timeout, stage):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError:
         raise ActionLoopError(f"{cmd[0]} not found on PATH (stage {stage})") from None
     except subprocess.TimeoutExpired:
         raise ActionLoopError(f"{cmd[0]} timed out after {timeout}s (stage {stage})") from None
+    if proc.returncode != 0:
+        raise ActionLoopError(f"{' '.join(cmd)} exited {proc.returncode} (stage {stage}): "
+                              f"{proc.stderr.strip()}")
+    return proc
 
 
 def ocr(image):
@@ -49,29 +56,39 @@ def ocr(image):
     if not Path(image).is_file():
         raise ActionLoopError(f"no such screen image: {image}")
     proc = _run(["tesseract", str(image), "-", "--psm", "11", "tsv"], OCR_TIMEOUT_S, "ocr")
-    if proc.returncode != 0:
-        raise ActionLoopError(f"tesseract failed on {image}: {proc.stderr.strip() or proc.returncode}")
     words = []
     for line in proc.stdout.splitlines()[1:]:  # first line is the TSV header
         cols = line.split("\t")
         if len(cols) < 12 or not cols[11].strip():
             continue
         try:
-            conf = float(cols[10])
+            conf, box = float(cols[10]), [int(c) for c in cols[6:10]]
         except ValueError:
-            continue  # tesseract writes -1 for a container row with no text
-        if conf < 0:
             continue
-        words.append({"text": cols[11], "conf": conf,
-                      "box": [int(cols[6]), int(cols[7]), int(cols[8]), int(cols[9])]})
+        # A container row carries no text and a -1 confidence; a box with no area has no centre.
+        if conf < 0 or box[2] <= 0 or box[3] <= 0:
+            continue
+        words.append({"text": cols[11], "conf": conf, "box": box})
     return words
 
 
+def _tokens(text):
+    """Words of `text`, punctuation trimmed from each end: OCR reads a label as "[APPLY".
+    Only the ends are trimmed, so "App" still never matches "Applies"."""
+    return [t for t in (re.sub(r"^\W+|\W+$", "", word) for word in text.lower().split()) if t]
+
+
+def _has_run(tokens, want):
+    """True when `want` appears in `tokens` as consecutive items."""
+    return any(tokens[i:i + len(want)] == want for i in range(len(tokens) - len(want) + 1))
+
+
 def locate(words, text):
-    """The highest-confidence word group matching `text`, plus the centre of its box.
+    """The highest-confidence word group holding `text` as a whole word, plus its box centre.
 
     Groups are adjacent words on one baseline, so a two-word label ("Run Bench") matches
-    however tesseract split it.
+    however tesseract split it, punctuation at a word's ends is ignored ("[APPLY" is "APPLY"),
+    and "App" never matches "Applies".
     """
     needle = text.strip().lower()
     groups = []
@@ -90,7 +107,10 @@ def locate(words, text):
     if current:
         groups.append(current)
 
-    matches = [g for g in groups if needle and needle in " ".join(w["text"] for w in g).lower()]
+    # Whole words only: --text App must not click "Apple" or "Applies".
+    want = _tokens(needle)
+    matches = [g for g in groups
+               if want and _has_run(_tokens(" ".join(w["text"] for w in g)), want)]
     if not matches:
         raise ActionLoopError(f"no OCR word matches {text!r}")
     # The most confident group wins, not the first one: a page repeats its labels.
@@ -110,9 +130,10 @@ def click(x, y):
     _run(["xdotool", "mousemove", str(x), str(y), "click", "1"], CLICK_TIMEOUT_S, "click")
     proc = _run(["xdotool", "getmouselocation", "--shell"], CLICK_TIMEOUT_S, "click")
     got = dict(line.split("=", 1) for line in proc.stdout.split() if "=" in line)
-    if "X" not in got or "Y" not in got:
-        raise ActionLoopError(f"xdotool did not report the pointer: {proc.stdout.strip()!r}")
-    at = [int(got["X"]), int(got["Y"])]
+    try:
+        at = [int(got["X"]), int(got["Y"])]
+    except (KeyError, ValueError):
+        raise ActionLoopError(f"xdotool did not report the pointer: {proc.stdout.strip()!r}") from None
     if at != [x, y]:
         # An unmapped display takes the motion and drops it: the click went nowhere.
         raise ActionLoopError(f"click did not land: asked ({x}, {y}), pointer at {tuple(at)}")
@@ -134,7 +155,7 @@ def run_action_loop(image, text, click_fn=click):
     stages = {"ocr": round((t_ocr - start) * 1000, 1),
               "decide": round((t_decide - t_ocr) * 1000, 1),
               "click": round((t_click - t_decide) * 1000, 1)}
-    total = round((t_click - start) * 1000, 1)
+    elapsed_ms = (t_click - start) * 1000  # the gate runs on the real time, not the rounded print
     return {
         "schema": ACTION_LOOP_SCHEMA,
         "prov": "measured",
@@ -143,9 +164,9 @@ def run_action_loop(image, text, click_fn=click):
         "match": {k: match[k] for k in ("text", "conf", "box")},
         "click": {"x": match["point"][0], "y": match["point"][1], "verified": at},
         "stages_ms": stages,
-        "total_ms": total,
+        "total_ms": round(elapsed_ms, 1),
         "budget_ms": DEFAULT_BUDGET_MS,
-        "ok": total < DEFAULT_BUDGET_MS,
+        "ok": elapsed_ms < DEFAULT_BUDGET_MS,
     }
 
 

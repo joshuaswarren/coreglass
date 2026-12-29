@@ -48,6 +48,30 @@ class Locate(unittest.TestCase):
         self.assertEqual(got["box"], [64, 73, 237 + 115 - 64, 33])
         self.assertEqual(got["point"][0], (64 + 352) // 2)
 
+    def test_a_label_matches_whole_words_only(self):
+        words = [{"text": "Applies", "conf": 99.0, "box": [10, 10, 60, 20]},
+                 {"text": "Apply", "conf": 90.0, "box": [10, 100, 50, 20]}]
+        self.assertEqual(action_loop.locate(words, "Apply")["text"], "Apply")
+        with self.assertRaises(action_loop.ActionLoopError):   # "Applies" is not "App"
+            action_loop.locate([words[0]], "App")
+
+    def test_a_label_with_punctuation_matches_as_tokens(self):
+        words = [{"text": "+", "conf": 90.0, "box": [10, 10, 12, 20]},
+                 {"text": "Add", "conf": 92.0, "box": [26, 10, 40, 20]}]
+        self.assertEqual(action_loop.locate(words, "+ Add")["text"], "+ Add")
+
+    def test_punctuation_at_a_words_end_is_trimmed(self):
+        # tesseract reads this desktop's label as "[APPLY"; the CLI takes "--text APPLY".
+        words = [{"text": "[APPLY", "conf": 83.9, "box": [63, 50, 34, 9]},
+                 {"text": "NOW", "conf": 90.0, "box": [104, 50, 30, 20]}]
+        self.assertEqual(action_loop.locate(words, "APPLY")["text"], "[APPLY NOW")
+        self.assertEqual(action_loop.locate(words, "apply now")["text"], "[APPLY NOW")
+
+    def test_an_empty_label_matches_nothing(self):
+        for empty in ("", "   "):
+            with self.assertRaises(action_loop.ActionLoopError):
+                action_loop.locate(self.WORDS, empty)
+
     def test_the_most_confident_repeat_wins_over_the_first(self):
         words = [{"text": "Apply", "conf": 61.0, "box": [10, 10, 60, 20]},
                  {"text": "Apply", "conf": 95.0, "box": [10, 300, 60, 20]}]
@@ -67,6 +91,67 @@ class Binaries(unittest.TestCase):
     def test_both_present_passes(self):
         with mock.patch.object(action_loop.shutil, "which", return_value="/usr/bin/tool"):
             action_loop.require_binaries()
+
+
+class OcrRows(unittest.TestCase):
+    """tesseract's TSV as text, so a malformed row is covered without a tesseract binary."""
+
+    def words(self, rows):
+        proc = mock.Mock(returncode=0, stdout="level\tpage\n" + rows, stderr="")
+        with mock.patch.object(action_loop.subprocess, "run", return_value=proc), \
+                mock.patch.object(action_loop.Path, "is_file", return_value=True):
+            return action_loop.ocr("screen.png")
+
+    def test_a_degenerate_or_container_row_is_dropped(self):
+        got = self.words("1\t1\t0\t0\t0\t0\t5\t5\t0\t9\t-1\t\n"   # container row
+                         "1\t1\t1\t1\t1\t1\t10\t10\t0\t20\t90.0\tZero\n"   # no width
+                         "1\t1\t1\t1\t1\t1\t10\t10\t40\t20\t88.0\tReal\n")
+        self.assertEqual([w["text"] for w in got], ["Real"])
+
+    def test_a_row_with_an_unreadable_confidence_is_dropped(self):
+        got = self.words("1\t1\t1\t1\t1\t1\t10\t10\t40\t20\tNaN-ish\tBad\n")
+        self.assertEqual(got, [])
+
+    def test_a_failed_tesseract_is_named(self):
+        proc = mock.Mock(returncode=1, stdout="", stderr="Error, cannot read input file")
+        with mock.patch.object(action_loop.subprocess, "run", return_value=proc), \
+                mock.patch.object(action_loop.Path, "is_file", return_value=True), \
+                self.assertRaisesRegex(action_loop.ActionLoopError, "cannot read input file"):
+            action_loop.ocr("screen.png")
+
+
+class Click(unittest.TestCase):
+    def run_click(self, pointers):
+        replies = [mock.Mock(returncode=0, stdout="", stderr=""), *pointers]
+        with mock.patch.object(action_loop.subprocess, "run", side_effect=replies) as run:
+            try:
+                return action_loop.click(402, 335), run
+            except action_loop.ActionLoopError as exc:
+                return exc, run
+
+    def test_a_click_that_reports_success_and_lands_is_acknowledged(self):
+        got, run = self.run_click([mock.Mock(returncode=0, stdout="X=402\nY=335\n", stderr="")])
+        self.assertEqual(got, [402, 335])
+        self.assertEqual(run.call_args_list[0].args[0],
+                         ["xdotool", "mousemove", "402", "335", "click", "1"])
+
+    def test_a_click_the_display_drops_is_an_error(self):
+        got, _ = self.run_click([mock.Mock(returncode=0, stdout="X=450\nY=300\n", stderr="")])
+        self.assertIsInstance(got, action_loop.ActionLoopError)
+        self.assertIn("did not land", str(got))
+
+    def test_a_failed_mousemove_is_an_error_even_when_the_pointer_is_already_there(self):
+        # The pointer already sits on the target, so a silent no-op would look like a landed click.
+        failed = mock.Mock(returncode=1, stdout="", stderr="XGetInputFocus returned an error")
+        replies = [failed, mock.Mock(returncode=0, stdout="X=402\nY=335\n", stderr="")]
+        with mock.patch.object(action_loop.subprocess, "run", side_effect=replies), \
+                self.assertRaisesRegex(action_loop.ActionLoopError, "exited 1"):
+            action_loop.click(402, 335)
+
+    def test_an_unreadable_pointer_reply_is_an_error(self):
+        got, _ = self.run_click([mock.Mock(returncode=0, stdout="X=nope\nY=335\n", stderr="")])
+        self.assertIsInstance(got, action_loop.ActionLoopError)
+        self.assertIn("did not report the pointer", str(got))
 
 
 class Loop(unittest.TestCase):

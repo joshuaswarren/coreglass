@@ -22,19 +22,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - name: local loop dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb x11-utils xdotool scrot tesseract-ocr xfonts-base
-          python3 -m pip install -q -e .
+          python3 -m pip install -q -e . pytest
+      # The unit tests first: they cover the branches the live loop cannot be made to take
+      # (a failed xdotool, a dropped click, a malformed OCR row) without a broken display.
+      - name: action loop unit tests
+        run: python3 -m pytest -q tests/test_action_loop.py
       - name: OCR reads the desktop, the click lands, the loop receipts its latency
         run: |
           set -e
           Xvfb :99 -screen 0 900x600x24 &
           export DISPLAY=:99
+          # Fail here, not at the OCR, when the display never comes up or no window is mapped:
+          # a bare Xvfb silently drops pointer motion, so an unmapped desktop would still
+          # capture and still let the loop "succeed" at a click that never moved.
           for _ in $(seq 1 25); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.2; done
+          xdpyinfo >/dev/null
           xmessage -geometry 700x200+60+120 -buttons '' 'APPLY NOW' &
-          sleep 1
+          for _ in $(seq 1 25); do xdotool search --onlyvisible --class xmessage >/dev/null 2>&1 && break; sleep 0.2; done
+          xdotool search --onlyvisible --class xmessage >/dev/null
+          sleep 0.5
           scrot -o "$RUNNER_TEMP/screen.png"
           coreglass action-loop "$RUNNER_TEMP/screen.png" --text APPLY \
             --json -o "$RUNNER_TEMP/action-loop.json"
