@@ -4,6 +4,11 @@
 
 ### Added
 
+- The `ane-safety-spec` CI job (G14) runs the ANE safety spec tests on every pull request and
+  push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
+  `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
+  `check-specs` alone passed an invariant that was deleted together with its evidence.
+
 - `coreglass action-loop SCREEN.png --text LABEL` (G26): the deterministic desktop action
   loop. Local tesseract reads the screen image, the highest-confidence word group matching
   LABEL becomes one click at its centre through xdotool, and the command prints a
