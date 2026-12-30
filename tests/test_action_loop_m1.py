@@ -129,6 +129,31 @@ class Trace(unittest.TestCase):
         trace = desktop_trace(external=[external_connect(address="not-an-address", result=" = 0")])
         self.assertEqual(len(m1.analyze_trace(trace)["external_calls"]), 1)
 
+    def test_a_connect_split_over_unfinished_and_resumed_lines_is_still_counted(self):
+        # strace splits an interrupted syscall in two; the address sits on the resumed half.
+        trace = desktop_trace(external=[
+            "35 connect(7, <unfinished ...>\n",
+            '35 <... connect resumed> {sa_family=AF_INET, sin_port=htons(443), '
+            'sin_addr=inet_addr("198.51.100.7")}, 16) = 0\n',
+            "36 execve(\"/usr/bin/Xvfb\", [\"Xvfb\"] <unfinished ...>\n",
+            "36 <... execve resumed>) = 0\n",
+            "36 +++ exited with 0 +++\n",
+        ])
+        analysis = m1.analyze_trace(trace)
+        self.assertEqual(analysis["external_calls"],
+                         [{"pid": 35, "syscall": "connect", "targets": ["198.51.100.7"]}])
+        self.assertEqual(analysis["programs"], sorted(DESKTOP))
+
+    def test_an_ip_socket_open_is_counted_even_without_a_connect(self):
+        trace = desktop_trace(external=["37 socket(AF_INET, SOCK_STREAM, 0) = 7\n",
+                                        "37 +++ exited with 0 +++\n"])
+        analysis = m1.analyze_trace(trace)
+        self.assertEqual((analysis["socket_opens"], analysis["inet_socket_opens"],
+                          analysis["nonlocal_socket_opens"], analysis["external_calls"]), (2, 1, 1, []))
+        trace6 = desktop_trace(external=["37 socket(AF_INET6, SOCK_DGRAM, 0) = 7\n",
+                                         "37 +++ exited with 0 +++\n"])
+        self.assertEqual(m1.analyze_trace(trace6)["inet_socket_opens"], 1)
+
     def test_blind_or_incomplete_traces_are_rejected(self):
         for trace in (
             "",
@@ -235,6 +260,18 @@ class Run(unittest.TestCase):
         self.assertEqual(receipt["external_network_calls"], 1)
         self.assertFalse(receipt["ok"])
         self.assertTrue(receipt["gate"]["ok"])  # the p95 and RAM gate alone was fine
+
+    def test_an_unconnected_ip_socket_open_is_evidence_not_an_attempt(self):
+        # xdpyinfo's libc address-family probe opens AF_INET sockets without connecting: it is
+        # recorded in the audit, and with no connect or send the run still holds.
+        with self.traced(doc=run_doc(),
+                         external=["37 socket(AF_INET, SOCK_STREAM, 0) = 7\n",
+                                   "37 +++ exited with 0 +++\n"]):
+            self.assertEqual(m1.run(self.out, smoke=True), 0)
+        receipt = self.receipt()
+        self.assertEqual((receipt["external_network_calls"],
+                          receipt["network_audit"]["inet_socket_opens"]), (0, 1))
+        self.assertTrue(receipt["ok"])
 
     def test_a_broken_run_keeps_the_trace_and_writes_no_receipt(self):
         with self.traced(rc=2):

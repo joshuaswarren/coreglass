@@ -11,8 +11,12 @@ adds the two gates a hosted container cannot make:
                is smaller than the configured memory and proves nothing
   the network  zero outbound connect or send attempts by the display and every desktop child:
                `strace -f` watches socket, connect, sendto, sendmsg and sendmmsg of the whole
-               tree, and the tool refuses to run with any interface but loopback, so the run
-               itself is offline and the trace proves the desktop tried nothing else
+               tree (glibc `send()` is the `sendto` syscall on Linux) and joins strace's
+               `<unfinished ...>`/`<... resumed>` halves so an address on either half is read;
+               the tool also refuses to run with any interface but loopback, so the run itself
+               is offline and the trace proves the desktop tried nothing else. Socket opens are
+               recorded, not gated: xdpyinfo opens AF_INET sockets for glibc's address-family
+               probe without connecting, and an unconnected socket cannot leave a namespace
 
 Exit codes follow the budget harness: 0 under every gate, 1 when a gate is broken, 2 when the
 run could not happen or the audit proves nothing. `--control` is the audit's negative control:
@@ -111,6 +115,10 @@ def m1_vm(cpuinfo=Path("/proc/cpuinfo"), tree=Path("/sys/firmware/devicetree/bas
 EXECV = re.compile(r"^(\d+)\s+execve\(\"([^\"]+)\"", re.M)
 SOCKET = re.compile(r"^(\d+)\s+socket\(", re.M)
 FAMILY = re.compile(r"\bsocket\(([^,\s]+)")
+# strace splits a syscall into `<unfinished ...>` and `<... resumed>` lines when it is
+# interrupted, and the address may land on either half: join the two halves first.
+UNFINISHED = re.compile(r"^(\d+)\s+([a-z_0-9]+)\((.*)<unfinished \.\.\.>$")
+RESUMED = re.compile(r"^(\d+)\s+<\.\.\. ([a-z_0-9]+) resumed>(.*)$")
 # A helper that exits cleanly can still be missing from a truncated trace: every PID that
 # did work must also be seen finishing, by exit status or by the signal that killed it.
 DONE = re.compile(r"^(\d+)\s+(?:\+\+\+ exited with \d+ \+\+\+|\+\+\+ killed by SIG\w+ \+\+\+)", re.M)
@@ -129,31 +137,56 @@ def _loopback(host):
         return False
 
 
+def _logical_lines(trace):
+    """One line per syscall, with strace's `<unfinished ...>`/`<... resumed>` halves joined."""
+    pending = {}
+    for line in trace.splitlines():
+        started = UNFINISHED.match(line)
+        if started:
+            pending[started.group(1)] = (started.group(2), started.group(3))
+            continue
+        resumed = RESUMED.match(line)
+        if resumed:
+            held = pending.pop(resumed.group(1), None)
+            if held and held[0] == resumed.group(2):
+                yield f"{resumed.group(1)} {held[0]}({held[1]}{resumed.group(3)}"
+                continue
+        yield line
+    for pid, (name, first) in pending.items():
+        yield f"{pid} {name}({first}"
+
+
 def analyze_trace(trace, required=DESKTOP_PROGRAMS, display_socket=True):
     """Programs, socket activity and outbound connect/send attempts in the strace of the tree."""
-    execs = EXECV.findall(trace)
+    lines = list(_logical_lines(trace))
+    joined = "\n".join(lines) + "\n"
+    execs = EXECV.findall(joined)
     programs = {Path(path).name for _, path in execs}
     missing = [pattern for pattern in required
                if not any(fnmatch.fnmatch(name, pattern) for name in programs)]
-    started = {pid for pid, _ in execs} | set(SOCKET.findall(trace))
-    finished = set(DONE.findall(trace))
+    started = {pid for pid, _ in execs} | set(SOCKET.findall(joined))
+    finished = set(DONE.findall(joined))
     if missing or not started or not started <= finished:
         raise ValueError(f"missing desktop process trace or completion: {', '.join(missing)}")
-    opens = FAMILY.findall(trace)
+    opens = FAMILY.findall(joined)
     if display_socket and not any("AF_UNIX" in family for family in opens):
         raise ValueError("no display socket in trace")
     external = []
-    for line in trace.splitlines():
+    for line in lines:
         call = CALL.match(line)
         if not call:
             continue
         targets = [host for pair in TARGET.findall(line) for host in pair if host]
         if targets and any(not _loopback(host) for host in targets):
             external.append({"pid": int(call.group(1)), "syscall": call.group(2), "targets": targets})
+    # Socket opens are evidence only: xdpyinfo's libc address-family probe opens AF_INET
+    # sockets without ever connecting, and a socket that is never connected or sent on cannot
+    # carry anything out of a loopback-only namespace. An attempt to connect or send does gate.
     return {
         "programs": sorted(programs),
         "socket_opens": len(opens),
         "nonlocal_socket_opens": sum(family not in LOCAL_FAMILIES for family in opens),
+        "inet_socket_opens": sum(family.startswith("AF_INET") for family in opens),
         "external_calls": external,
     }
 
@@ -166,6 +199,7 @@ def network_audit(analysis, interfaces):
         "interfaces": sorted(interfaces),
         "socket_calls": analysis["socket_opens"],
         "nonlocal_socket_opens": analysis["nonlocal_socket_opens"],
+        "inet_socket_opens": analysis["inet_socket_opens"],
         "execve": analysis["programs"],
     }
 
@@ -251,7 +285,8 @@ def run(out, turns=DEFAULT_TURNS, smoke=False, control=False):
         (out / RECEIPT_NAME).write_text(json.dumps(receipt, indent=1) + "\n")
     print(action_loop.markdown_run(report))
     print(f"outbound network calls: {receipt['external_network_calls']} "
-          f"(strace of the whole desktop tree, interfaces {', '.join(live)})")
+          f"(strace of the whole desktop tree, interfaces {', '.join(live)}, "
+          f"{receipt['network_audit']['inet_socket_opens']} IP sockets opened)")
     return 0 if receipt["ok"] else 1
 
 

@@ -11,9 +11,12 @@
   -m 8G) — never MemTotal, which is smaller than the configured memory and proves nothing. The
   network gate runs the measurement under `unshare --net` (loopback only) with `strace -f` on
   the whole desktop tree — the harness, its tkinter target, Xvfb and the capture, OCR and click
-  children — and counts every outbound connect or send attempt, even a failed one; loopback and
-  unaddressed sends are not counted, an unparseable address counts as outbound, and a trace
-  missing any program or any PID's completion is rejected rather than read as zero. The
+  children — and counts every outbound connect or send attempt, even a failed one; strace's
+  `<unfinished ...>`/`<... resumed>` halves are joined so an address on either is read, loopback
+  and unaddressed sends are not counted, an unparseable address counts as outbound, and a trace
+  missing any program or any PID's completion is rejected rather than read as zero. Socket
+  opens (including xdpyinfo's AF_INET address-family probe) are recorded as evidence but only
+  an attempt gates. The
   `coreglass/action-loop-run/v1` receipt keeps its p95 and peak RAM gate (`analyze_run`) and
   gains `vm`, `target`, `external_network_calls`, `network_audit` and `gate` fields; it passes
   only when the p95 is under 1 s, peak RAM under 2 GiB, every click landed, and the trace
