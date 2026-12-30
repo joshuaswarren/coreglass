@@ -145,6 +145,17 @@ class Trace(unittest.TestCase):
                                     required=("python*",), display_socket=False)
         self.assertEqual(analysis["programs"], ["python3.11"])
 
+    def test_a_process_the_harness_terminates_is_killed_in_the_trace(self):
+        # The harness terminates its tkinter window and Xvfb: only the killed line shows them
+        # finishing, and the kernel's SIGCHLD lines in between must not confuse the count.
+        lines = [f'{10 + i} execve("/usr/bin/{p}", [...]) = 0' for i, p in enumerate(DESKTOP)]
+        lines.append("11 socket(AF_UNIX, SOCK_STREAM, 0) = 4")
+        lines += [f"{10 + i} +++ exited with 0 +++" for i in range(len(DESKTOP) - 1)]
+        lines.append(f"{10 + len(DESKTOP) - 1} +++ killed by SIGTERM +++")
+        lines.append("12 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED} ---")
+        analysis = m1.analyze_trace("\n".join(lines) + "\n")
+        self.assertEqual((analysis["external_calls"], analysis["socket_opens"]), ([], 1))
+
 
 class Run(unittest.TestCase):
     """run() composes the harness receipt, the trace audit and the run gate."""
@@ -230,6 +241,17 @@ class Run(unittest.TestCase):
             self.assertEqual(m1.run(self.out, smoke=True), 2)
         self.assertFalse((self.out / m1.RECEIPT_NAME).exists())
         self.assertTrue((self.out / m1.TRACE_NAME).is_file())
+
+    def test_a_blind_trace_keeps_the_evidence_and_writes_no_receipt(self):
+        with self.assertRaisesRegex(ValueError, "trace"), \
+                self.traced(doc=run_doc(), programs=("python3",)):
+            m1.run(self.out, smoke=True)
+        self.assertTrue((self.out / m1.TRACE_NAME).is_file())
+        self.assertFalse((self.out / m1.RECEIPT_NAME).exists())
+
+    def test_the_smoke_passes_its_machine_budget_to_the_harness_too(self):
+        self.assertIn("--cpus", m1.budget_child(30, Path("run.json"), Path("screen.png"), smoke=True))
+        self.assertNotIn("--cpus", m1.budget_child(30, Path("run.json"), Path("screen.png")))
 
     def test_an_unexpected_exit_or_a_missing_receipt_is_not_a_gate_verdict(self):
         with self.assertRaisesRegex(ValueError, "exited 3"), self.traced(rc=3):

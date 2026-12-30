@@ -55,6 +55,9 @@ SMOKE_BUDGETS = {"cpus": 64.0, "memory_bytes": 64 * 1024**3}
 # capture, OCR and click children. "python*" matches python3, python3.12 and friends.
 DESKTOP_PROGRAMS = ("python*", "Xvfb", "xdotool", "scrot", "tesseract", "xdpyinfo")
 TRACE_SYSCALLS = "trace=socket,connect,sendto,sendmsg,sendmmsg,execve"
+# The harness's own gate the wrapper passes on: on the smoke the host is bigger, so the
+# machine budget is relaxed there exactly as in the wrapper's re-gate.
+SMOKE_CHILD_BUDGETS = ["--cpus", "64", "--memory-bytes", str(64 * 1024**3)]
 # The control connect goes to the RFC 5737 documentation range: routable-looking, never a
 # real host, so even without a namespace nothing is reached and nothing answers.
 CONTROL_TARGET = "198.51.100.7"
@@ -177,9 +180,11 @@ def loopback_only():
 
 def _trace_cmd(trace, child):
     # --seccomp-bpf keeps the traced syscalls from costing a round trip each; the -e filters
-    # keep the trace to the network evidence and the programs, so nothing else is lost.
+    # keep the trace to the network evidence and the programs. Signals are NOT suppressed:
+    # a process the harness terminates (its window, Xvfb) only shows `+++ killed by SIGTERM +++`
+    # in the trace, and that line is how the completion check sees it finish.
     return ["strace", "-f", "--seccomp-bpf", "-q", "-e", TRACE_SYSCALLS, "-s", "200",
-            "-e", "signal=none", "-o", str(trace), *child]
+            "-o", str(trace), *child]
 
 
 def _keep(out, trace):
@@ -195,10 +200,12 @@ def _run_traced(trace, child, timeout):
                           stdin=subprocess.DEVNULL, check=False, timeout=timeout)
 
 
-def budget_child(turns, run_json, image):
+def budget_child(turns, run_json, image, smoke=False):
     """The measured run: the budget harness on its own display, receipt to a file."""
+    budgets = SMOKE_CHILD_BUDGETS if smoke else []
     return [sys.executable, "-m", "tools.ci.action_loop_budget", "--text", "Apply",
-            "--turns", str(turns), "--warmup", "2", "--image", str(image), "--out", str(run_json)]
+            "--turns", str(turns), "--warmup", "2", "--image", str(image), "--out", str(run_json),
+            *budgets]
 
 
 def run(out, turns=DEFAULT_TURNS, smoke=False, control=False):
@@ -212,7 +219,7 @@ def run(out, turns=DEFAULT_TURNS, smoke=False, control=False):
     with tempfile.TemporaryDirectory() as tmp:
         run_json, trace = Path(tmp) / "run.json", Path(tmp) / TRACE_NAME
         try:
-            proc = _run_traced(trace, budget_child(turns, run_json, out.resolve() / "screen.png"),
+            proc = _run_traced(trace, budget_child(turns, run_json, out.resolve() / "screen.png", smoke),
                                timeout=120 + 30 * turns)
         except subprocess.SubprocessError:
             _keep(out, trace)
@@ -224,9 +231,13 @@ def run(out, turns=DEFAULT_TURNS, smoke=False, control=False):
         if proc.returncode not in (0, 1):
             _keep(out, trace)
             raise ValueError(f"the measured run exited {proc.returncode}")
-        receipt = json.loads(run_json.read_text())
-        receipt["screen"] = Path(receipt["screen"]).name  # no private paths in the receipt
-        analysis = analyze_trace(trace.read_text())
+        try:
+            receipt = json.loads(run_json.read_text())
+            receipt["screen"] = Path(receipt["screen"]).name  # no private paths in the receipt
+            analysis = analyze_trace(trace.read_text())
+        except Exception:
+            _keep(out, trace)  # a blind trace is diagnosed from the trace, not from nothing
+            raise
         receipt["external_network_calls"] = len(analysis["external_calls"])
         receipt["network_audit"] = network_audit(analysis, live)
         receipt["vm"] = machine
@@ -254,13 +265,12 @@ def control_run(out, live):
         except subprocess.SubprocessError:
             _keep(out, trace)
             raise
-        text = trace.read_text()
         _keep(out, trace)
         if proc.returncode == 3:
             raise ValueError("the control connect succeeded: the network is not isolated")
         if proc.returncode != 0:
             raise ValueError(f"the control child exited {proc.returncode}")
-        analysis = analyze_trace(text, required=("python*",), display_socket=False)
+        analysis = analyze_trace(trace.read_text(), required=("python*",), display_socket=False)
         detected = bool(analysis["external_calls"])
         receipt = {
             "schema": CONTROL_SCHEMA, "prov": "measured",
