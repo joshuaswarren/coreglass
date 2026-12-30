@@ -17,12 +17,26 @@ jobs:
     # point that would leave the machine runs under COREGLASS_AIR_GAPPED=1 in a child process
     # whose audit hook records each socket event, and one external call fails the job. The
     # receipt (out/airgap-audit-receipt.json) lists the external calls; coreglass is
-    # standard-library only, so nothing is installed.
+    # standard-library only, so nothing is installed for this part.
+    #
+    # Then SelfForge, NeuralSplice, Remnic, Darkhorse and this checkout of Coreglass run together
+    # in one network namespace with no way out (SelfForge's tools/airgap_stack_smoke.py), and
+    # tools/ci/airgap_stack_receipt.py writes out/airgap-stack-receipt.json. The job fails when a
+    # project's egress receipt is missing or counts a call, or when there is no stack-wide receipt.
+    #
+    # Darkhorse is private. DARKHORSE_DEPLOY_KEY is a read-only deploy key of that repository.
+    # Without it (also on a pull request from a fork) the other four run and the job fails, because
+    # Darkhorse's receipt is missing. This repository is public, so what the shared run prints stays
+    # on the runner: a failed Darkhorse step can quote its source.
     name: Air-gapped egress audit (zero external calls)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    env:
+      HAVE_DARKHORSE: ${{ secrets.DARKHORSE_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -57,6 +71,105 @@ jobs:
           path: |
             out/airgap-audit-receipt.json
             out/airgap-audit-guard-off.json
+          if-no-files-found: error
+
+      # The other four projects are pinned: a change in one of them must not fail a pull request here.
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/SelfForge-Toolkit
+          ref: b1f72d705c316045d4a3e71ad545725e6ce63e66
+          path: stack/selfforge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/remnic
+          ref: 1a9b878da2c674c876808a89cbc2ba31212f2cbc
+          path: stack/remnic
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/neuralsplice
+          ref: 31a059411272fbc7c98b1dee4b01050ab9439029
+          path: stack/neuralsplice
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: env.HAVE_DARKHORSE == 'true'
+        with:
+          repository: joshuaswarren/darkhorse
+          ref: 5dc355e68a0ef0923846ad7b1e3aa5c1361eb16e
+          path: stack/darkhorse
+          ssh-key: ${{ secrets.DARKHORSE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Everything that needs the network happens before the shared run.
+      - name: install SelfForge's inference packages, and Darkhorse
+        run: |
+          python3 -m venv "$RUNNER_TEMP/stack-venv"
+          pip="$RUNNER_TEMP/stack-venv/bin/pip"
+          "$pip" install -q --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6'
+          "$pip" install -q 'transformers>=5.27.1'
+          if [ "$HAVE_DARKHORSE" = true ]; then "$pip" install -q ./stack/darkhorse; fi
+      # As Remnic's Dockerfile builds it: type declarations take minutes and nothing here reads them.
+      - name: build Remnic's server
+        working-directory: stack/remnic
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          REMNIC_DOCKER_RUNTIME_BUILD=1 pnpm --filter @remnic/core build
+          pnpm --filter @remnic/server exec tsup src/index.ts --format esm --target es2022 --platform node --outDir dist
+      - name: build NeuralSplice's native door with its pinned zig
+        run: |
+          curl -fsSL https://ziglang.org/download/index.json -o "$RUNNER_TEMP/zig.json"
+          release=$(jq -ce '."0.17.1"."x86_64-linux"' "$RUNNER_TEMP/zig.json")
+          curl -fsSL "$(jq -r .tarball <<< "$release")" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$(jq -r .shasum <<< "$release")  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/zig"
+          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xf "$RUNNER_TEMP/zig.tar.xz"
+          cd stack/neuralsplice
+          PATH="$RUNNER_TEMP/zig:$PATH" PYTHONPATH=composer/src \
+            python3 -c 'from hccomposer.cli import _engine_door; print(_engine_door())'
+      - name: allow unprivileged network namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Five projects in one air-gapped namespace (one outbound call fails the job)
+        # The receipt step judges a failed run too, and says which project failed.
+        run: |
+          if [ "$HAVE_DARKHORSE" = true ]; then darkhorse=(--repo darkhorse=stack/darkhorse); else darkhorse=(--without-darkhorse); fi
+          code=0
+          "$RUNNER_TEMP/stack-venv/bin/python" stack/selfforge/tools/airgap_stack_smoke.py \
+            --receipt "$RUNNER_TEMP/airgap-stack-run.json" "${darkhorse[@]}" \
+            --repo remnic=stack/remnic --repo neuralsplice=stack/neuralsplice --repo coreglass=. \
+            > "$RUNNER_TEMP/airgap-stack.log" 2>&1 || code=$?
+          echo "shared run: exit $code"
+          python3 -m tools.ci.airgap_stack_receipt "$RUNNER_TEMP/airgap-stack-run.json" \
+            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-receipt.json
+          exit "$code"
+      - name: "Negative control: one planted outbound call must fail the stack receipt"
+        # Also after a failed run: exit 1 means that a call was counted, 2 that something is missing.
+        if: ${{ !cancelled() && hashFiles('out/airgap-stack-receipt.json') != '' }}
+        run: |
+          if [ "$HAVE_DARKHORSE" = true ]; then darkhorse=(--repo darkhorse=stack/darkhorse); else darkhorse=(--without-darkhorse); fi
+          "$RUNNER_TEMP/stack-venv/bin/python" stack/selfforge/tools/airgap_stack_smoke.py --plant-outbound \
+            --receipt "$RUNNER_TEMP/airgap-stack-planted-run.json" "${darkhorse[@]}" \
+            --repo remnic=stack/remnic --repo neuralsplice=stack/neuralsplice --repo coreglass=. \
+            > "$RUNNER_TEMP/airgap-stack.log" 2>&1 || true
+          code=0
+          set -o pipefail  # the exit code of the receipt, not of sed
+          # Its error lines are expected here, so they must not become annotations.
+          python3 -m tools.ci.airgap_stack_receipt "$RUNNER_TEMP/airgap-stack-planted-run.json" \
+            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-planted.json | sed 's/^::error:://' || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the planted outbound call was not counted (exit $code)"
+            exit 1
+          fi
+      - name: publish stack-wide egress receipt
+        # On its own, so that a missing stack-wide receipt fails the job.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airgap-stack-receipt-${{ github.sha }}
+          path: out/airgap-stack-receipt.json
           if-no-files-found: error
 
   local-inference:

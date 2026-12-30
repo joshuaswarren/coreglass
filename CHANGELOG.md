@@ -4,6 +4,13 @@
 
 ### Added
 
+- The `airgap_audit_coreglass` CI job (G16) also runs SelfForge, Remnic, Darkhorse, Coreglass and
+  NeuralSplice together in one network namespace with no way out, and publishes one stack-wide
+  receipt, `out/airgap-stack-receipt.json`. `tools/ci/airgap_stack_receipt.py` fails the job when a
+  project's egress receipt is missing, has no count, counts a call or did not pass, and when the
+  shared run left no receipt; a planted outbound call must fail it. Darkhorse is private, so the
+  job needs its read-only deploy key in the `DARKHORSE_DEPLOY_KEY` secret and fails without it.
+
 - The `pytest` CI job (G12) fails on a skip that `tests/declared_skips.json` does not name with its
   reason, on an xfail, and on an exception in a thread or a finalizer. Before, it passed with 10
   skipped tests and printed no reason. Seven of them now run there, with Tesseract and MLX
