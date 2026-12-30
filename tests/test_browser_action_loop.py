@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from coreglass import action_loop
+from coreglass import action_footprint, action_loop
 from tools import browser_action_loop as loop
 
 WORDS = [{"text": "Apply", "conf": 96.0, "box": [280, 80, 100, 40]}]
@@ -93,6 +93,50 @@ class BrowserLoop(unittest.TestCase):
         self.assertAlmostEqual(receipt["total_ms"], sum(receipt["stages_ms"].values()), delta=0.5)
         self.assertTrue(receipt["ok"])
         self.assertEqual(receipt["screen"], "region.png")  # no path of this machine
+
+    def test_footprint_brackets_each_capture_and_confirmation(self):
+        events = []
+
+        @contextlib.contextmanager
+        def meter(root):
+            self.assertEqual(root, self.root)
+            events.append("start")
+            stats = {}
+            yield stats
+            events.append("stop")
+            stats["samples"] = 4
+
+        original = loop.Browser.call
+
+        def track(browser, method, **params):
+            if method == "Page.captureScreenshot":
+                events.append("capture")
+            result = original(browser, method, **params)
+            if params.get("expression") == "window.clicks":
+                events.append("confirmed")
+            return result
+
+        with mock.patch.object(action_footprint, "own_scope", return_value=self.root), \
+                mock.patch.object(action_footprint, "measure", meter), \
+                mock.patch.object(loop.Browser, "call", track):
+            code, out, err = self.main(extra=["--steps", "2", "--footprint"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(events, ["start", "capture", "confirmed", "stop"] * 2)
+        for step in json.loads(out)["steps"]:
+            self.assertEqual(step["footprint"], {"samples": 4})
+
+    def test_missing_counters_or_lost_click_cannot_produce_a_footprint(self):
+        path = self.root / "footprint.json"
+        with mock.patch.object(action_footprint, "own_scope", return_value=self.root), \
+                mock.patch.object(action_footprint, "machine", return_value={}):
+            for mode, error in (("ok", "cpu.stat"), ("drop", "click did not land")):
+                if mode == "drop":
+                    (self.root / "cpu.stat").write_text("usage_usec 200\n")
+                    (self.root / "memory.current").write_text("100")
+                code, out, err = self.main(mode, extra=["--footprint", "-o", str(path)])
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(error, err)
+                self.assertFalse(path.exists())
 
     def test_three_steps_in_one_tab(self):
         path = self.root / "task.json"
