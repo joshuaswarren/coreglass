@@ -130,6 +130,7 @@ RECEIPTS = {
     "sme2-latency": ("ARM64 SME2 load latency", "Arm C1 membench CSV with CME counters"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
     "spirv": ("Vulkan compute shader", "SPIR-V assembly or .spv with spirv-dis on PATH"),
+    "spirv-coopmat": ("Vulkan cooperative matrices", "SPIR-V .spv or spirv-dis text with VK_KHR_cooperative_matrix"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
     "stream-xray": ("Metal stream report", "metal-xray stream-xray"),

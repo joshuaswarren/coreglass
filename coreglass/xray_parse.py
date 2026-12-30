@@ -166,6 +166,8 @@ Compile statistics:
                        with pipeline-cache hit share and optional inline `spirv`
   SPIR-V compute       spirv-dis assembly or .spv with spirv-dis on PATH:
                        subgroup lane fill, barriers and live SSA pressure
+  Vulkan coopmat       SPIR-V binary (.spv) or spirv-dis text: static KHR
+                       cooperative matrix sites and MxNxK tiles per compute entry
   shaderdb             the AGX/Xe lines above, summarized per file
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -174,12 +176,13 @@ are `measured`.
 """
 
 import json
+import re
 from pathlib import Path
 
 from coreglass import (
     attunekv, gate, ggml_timings, kernel_roofline, litertlm, locate_error, looped_moe, mem_cliff, metal_counters,
     metal_nax, optimizer_facts, physical_bounds, pipeline_stats, rank_timeline, roofline, shader_profile,
-    spirv, split_crossover, token_ab, vk_decode_xray,
+    spirv, split_crossover, token_ab, vk_decode_xray, xray_coopmat,
 )
 from coreglass.xray_ane import (
     _ANEC_SCHEMA, _ane_calls, _ane_islands, _ane_raw, _ane_text, _anec_package, _anep_package, _hwxc_benchmark,
@@ -395,6 +398,15 @@ def _scrub_huge(node):
     return node
 
 
+def _coopmat(data, path):
+    """The op mix of a compute shader with KHR cooperative matrices, or None. It reads a binary without spirv-dis."""
+    if isinstance(data, bytes):
+        found = data.startswith((b"\x03\x02\x23\x07", b"\x07\x23\x02\x03"))
+    else:
+        found = "OpTypeCooperativeMatrixKHR" in data and re.search(r"(?m)^[ \t]*OpEntryPoint\s+GLCompute\b", data)
+    return xray_coopmat.parse(data, path) if found else None
+
+
 def _parse(path):
     path = Path(path)
     if litertlm.is_bundle(path):
@@ -402,9 +414,14 @@ def _parse(path):
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
-    if path.suffix.lower() == ".spv" and (assembly := spirv.disassemble(path)) is not None:
-        return _spirv(assembly, path)
+    if path.suffix.lower() == ".spv":
+        if coopmat := _coopmat(path.read_bytes(), path):
+            return coopmat
+        if (assembly := spirv.disassemble(path)) is not None:
+            return _spirv(assembly, path)
     text = path.read_text(errors="replace")
+    if coopmat := _coopmat(text, path):
+        return coopmat
     if "OpEntryPoint" in text and (shader := _spirv(text, path)):
         return shader
     if metal_counters.is_xcode_csv(text):
