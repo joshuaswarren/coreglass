@@ -20,6 +20,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -35,6 +36,7 @@ def read_text(path):
         return ""
 
 
+DECOY = "CANCEL"  # the label the loop must not click
 CGROUP = Path("/sys/fs/cgroup")
 UNLIMITED = 1 << 62  # cgroup v1 writes a sentinel near 2^63 when a group has no limit
 
@@ -83,9 +85,33 @@ def wait_for(check, what, timeout=30.0):
     raise action_loop.ActionLoopError(f"{what} was not ready after {timeout:.0f} s")
 
 
+def target(text, ready, width, height):
+    """Draw the label and a decoy on the desktop and keep the window; the harness waits for `ready`.
+
+    Tk draws with Xft and fontconfig, which a bare container has once a font package is installed; an
+    X core font tool can come up with nothing to draw.
+    """
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.geometry(f"{width}x{height}+0+0")
+    root.title("coreglass action loop target")
+    canvas = tk.Canvas(root, width=width, height=height, bg="white", highlightthickness=0)
+    canvas.pack()
+    box_w, box_h, top = (width - 160) // 2, height // 3, height // 4
+    for i, label in enumerate((DECOY, text)):
+        left = 60 + i * (box_w + 40)
+        canvas.create_rectangle(left, top, left + box_w, top + box_h, fill="#e8eef7", outline="black")
+        canvas.create_text(left + box_w // 2, top + box_h // 2, text=label,
+                           font=("DejaVu Sans", max(14, height // 12)), fill="black")
+    root.update()
+    Path(ready).write_text("ready", encoding="utf-8")
+    root.mainloop()
+
+
 def desktop(display, text, width, height):
-    """Start Xvfb on `display` and map one window holding `text`; return the Popen of each."""
-    for binary in ("Xvfb", "xdpyinfo", "xmessage", "xdotool", "scrot", "tesseract"):
+    """Start Xvfb on `display` and map the target window; return the Popen of each."""
+    for binary in ("Xvfb", "xdpyinfo", "xdotool", "scrot", "tesseract"):
         if not shutil.which(binary):
             raise action_loop.ActionLoopError(f"{binary} is not installed: the loop needs a local display and OCR")
     server = subprocess.Popen(["Xvfb", display, "-screen", "0", f"{width}x{height}x24", "-nolisten", "tcp"],
@@ -93,13 +119,31 @@ def desktop(display, text, width, height):
     env = dict(os.environ, DISPLAY=display)
     wait_for(lambda: subprocess.run(["xdpyinfo"], env=env, capture_output=True, check=False).returncode == 0,
              f"Xvfb on {display}")
-    window = subprocess.Popen(["xmessage", "-geometry", f"{width - 200}x{height // 3}+60+{height // 4}",
-                               "-buttons", "", text], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ready = Path(tempfile.mkdtemp(prefix="coreglass-action-loop-")) / "ready"
+    window = subprocess.Popen([sys.executable, __file__, "--target", "--text", text, "--ready", str(ready),
+                               "--width", str(width), "--height", str(height)], env=env)
     # A bare Xvfb takes the pointer motion and drops it, so an unmapped window would let the loop
-    # "succeed" at a click that never moved. Wait for the window itself.
-    wait_for(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "xmessage"], env=env,
-                                    capture_output=True, check=False).returncode == 0, "the window with the label")
+    # "succeed" at a click that never moved. Wait for the window itself, and for it to stay up.
+    wait_for(lambda: ready.exists() or window.poll() is not None, "the target window")
+    if window.poll() is not None:
+        raise action_loop.ActionLoopError(f"the target window exited with {window.returncode} before it was ready")
     return server, window
+
+
+def readable(image, text, display, attempts=6):
+    """Wait until OCR reads `text` on the desktop: a desktop with no readable label fails here, once."""
+    words = []
+    for _ in range(attempts):
+        action_loop.scrot(image, display)
+        words = action_loop.ocr(image)
+        try:
+            action_loop.locate(words, text)
+            return
+        except action_loop.ActionLoopError:
+            time.sleep(0.5)  # the first draw reaches the screen a moment after the window is mapped
+    raise action_loop.ActionLoopError(
+        f"OCR read {[w['text'] for w in words][:20]} on the desktop and none of it matches {text!r}; "
+        f"the capture is {image}")
 
 
 def run(args):
@@ -107,8 +151,8 @@ def run(args):
     server, window = desktop(display, args.text, args.width, args.height)
     try:
         os.environ["DISPLAY"] = display  # xdotool clicks the display of this process
-        time.sleep(0.5)  # the first draw reaches the framebuffer a moment after the window is mapped
         image = Path(args.image)
+        readable(image, args.text, display)
         receipt = action_loop.measure(args.text, turns=args.turns, warmup=args.warmup, image=str(image),
                                       capture_fn=lambda path: action_loop.scrot(path, display),
                                       click_fn=lambda x, y: action_loop.click(x, y))
@@ -137,7 +181,7 @@ def run(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="action-loop-budget", description=__doc__.splitlines()[0])
-    parser.add_argument("--text", default="APPLY NOW", help="label the loop finds and clicks (default APPLY NOW)")
+    parser.add_argument("--text", default="APPLY", help="label the loop finds and clicks (default APPLY)")
     parser.add_argument("--turns", type=int, default=30, help="turns to measure after the warm-up (default 30)")
     parser.add_argument("--warmup", type=int, default=2,
                         help="turns to run and leave out of the receipt, so the first load of the OCR model is not "
@@ -158,7 +202,11 @@ def main(argv=None):
                         help="fewest turns before a p95 means anything (default 20)")
     parser.add_argument("-o", "--out", help="write the JSON receipt here as well")
     parser.add_argument("--json", action="store_true", help="print the JSON receipt as well")
+    parser.add_argument("--target", action="store_true", help="draw the target window instead of measuring (internal)")
+    parser.add_argument("--ready", help="with --target: the file to write once the buttons are drawn")
     args = parser.parse_args(argv)
+    if args.target:
+        return target(args.text, args.ready, args.width, args.height)
     if args.turns < 1 or args.warmup < 0:
         parser.error("--turns must be 1 or more and --warmup 0 or more")
     try:
