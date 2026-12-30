@@ -4,6 +4,11 @@
 
 ### Added
 
+- The `pytest` CI job (G12) fails on a skip that `tests/declared_skips.json` does not name with its
+  reason, on an xfail, and on an exception in a thread or a finalizer. Before, it passed with 10
+  skipped tests and printed no reason. Seven of them now run there, with Tesseract and MLX
+  installed; three stay declared.
+
 - The `ane-safety-spec` CI job (G14) runs the ANE safety spec tests on every pull request and
   push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;

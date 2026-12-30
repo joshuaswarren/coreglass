@@ -43,13 +43,7 @@ def _metal_spill_total(air):
         return _metal_byte_count(stores + loads)
     return None
 
-def _metal_groups(threads, width):
-    """Lane fill describes one workgroup, not the fraction of resident SIMD groups."""
-    if not threads or not width:
-        return {}
-    groups = (threads + width - 1) // width
-    return {"wave_size": width, "threads_per_workgroup": threads, "subgroups_per_workgroup": groups,
-            "lane_fill_pct": round(100 * threads / (groups * width), 1)}
+_metal_groups = kernel_counters.subgroups
 
 def _metal_occupancy(workloads):
     """metal-xray models each workload with SIMD32. Keep the limiting workload's geometry."""

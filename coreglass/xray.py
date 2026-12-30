@@ -97,7 +97,7 @@ from coreglass.xray_vulkan import (  # noqa: F401 - re-exported for existing cal
     _RADV_HEADER_NUM, _RADV_KEY, _RADV_NAME, _RADV_OPEN, _SHADER_LINE, _SHADER_NAME, _SHADER_NOTES, _SPILLS_FILLS,
     _brw_fields, _chrome_trace, _count_dispatch, _decode_ab, _decode_dispatch_bounds, _decode_dispatch_ns,
     _decode_rank, _decode_rate, _decode_uint, _decode_window, _decode_work_mismatches, _pipeline_stats, _radv_stage,
-    _shader_view, _shaderdb, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
+    _shader_view, _shaderdb, _spirv, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
     occupancy_agx, occupancy_amd, occupancy_xe, parse_shaderdb_text,
 )
 

@@ -312,6 +312,9 @@ function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.f
       return [esc(k.kernel),groups,withUnit(o.pct,'%'),withUnit(o.lane_fill_pct,'%'),
         esc([o.prov,o.basis].filter(Boolean).join(' · ')),esc(memory.filter(Boolean).join(' · ')),
         esc((k.warnings||[]).join(', '))]}))
+    +xTable('static register pressure',['kernel','peak live IDs','live across control barrier','basis','prov'],
+      shown.filter(k=>k.register_pressure).map(({kernel,register_pressure:p})=>
+        [esc(kernel),cell(p.peak_live_ids),cell(p.live_across_barrier),esc(p.basis),esc(p.prov)]))
     +xTable('kernel counters',['kernel',...cols.map(c=>c.replace(/_/g,' '))],
       shown.map(k=>[esc(k.kernel),...cols.map(c=>cell((k.counters||{})[c]))]))
     +(ks.length>500?`<div class="hx">${ks.length-500} more kernels are not shown. coreglass xray --json has them all</div>`:'')}
