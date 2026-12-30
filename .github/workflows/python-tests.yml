@@ -219,6 +219,31 @@ jobs:
           sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
             "$PWD/.venv/bin/python" -m tools.ci.local_inference_smoke
 
+  ane-vision-decode-receipt:
+    name: ANE vision decode receipt (zero outbound connections)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the syscall tracer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+      - name: Gate the receipt on the ANE path, zero CPU fallback and the latency budget, offline
+        # Disconnect the process tree, dropping privileges before running project code.
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.ane_vision_decode_receipt \
+            --require-isolated-network --out out/ane-vision-decode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ane-vision-decode-verify-receipt
+          path: out/ane-vision-decode/
+          if-no-files-found: error
+
   pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 25

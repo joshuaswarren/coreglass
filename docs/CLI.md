@@ -325,6 +325,16 @@ energy of the Neural Engine, CPU, GPU and DRAM of a Mac from IOReport, read with
 | `--expect-ane` | flag | - | the work was meant for the Neural Engine: no ANE energy is a finding |
 | `--json` | flag | - | print the report as JSON |
 
+### `ane-vision-decode`
+
+gate the ANE-offloaded vision model decode step (G26): on the Apple M1 8 GiB VM, on the ANE path, zero CPU fallback, mean latency strictly below the budget (200 ms by default); exit 1 on findings
+
+| option | kind | default | what it does |
+|---|---|---|---|
+| ``path` (argument)` | file | `-` | a coreglass/ane-vision-decode/v1 receipt |
+| `--budget-ms` | number | `-` | the largest allowed mean latency in ms, exclusive (default: the receipt's budget_ms, else 200) |
+| `--json` | flag | - | print the report as JSON |
+
 ### `gpu-rpc`
 
 serve the GPU readings of a capture as JSON-RPC 2.0 on stdin and stdout, one message per line, read-only (Workbook #319)

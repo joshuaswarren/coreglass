@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import airgap, app, attunekv, build as builder, cgroup, compare, context_meter, doctor, export, forge_profile, fused_pass, gguf_audit, guards, hawkeye, hf_forensics, ingest, ledger, live, parity, range_health, remote, tco_diff, weights_audit, xray, xray_term
 from . import abba_stats, action_loop, agx_mesh, bench_gates, bench_receipt, eval as evaluator, gpu_rpc, tco, float_audit, gate, gguf_inspect, inspect_quant, kernel_attest, kernel_link_audit, kv_cert_probe, kvqsa_probe, locate_error, prefix_cache_probe, dead_scan, metal_nax, mac_thermal, metal_air_cert, model_stats, reg_pressure, repeatability, residual_census, roofline, sharpness, spec_tau, streaming, train_health, verify_ptx, vulkan_stats, weight_axes
-from . import ane_binary_point, ane_energy, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, moe_prune_audit, mtp_audit, quant_pareto, requant_audit, stage_repeat
+from . import ane_binary_point, ane_energy, ane_vision_decode, attn_grad, b_sweep, batch_parity, budget_cdf, cache_place, causal_verify, hard_strata, jitter_race, kernel_roofline, looped_moe, mas_fault, memory_pareto, msl_lint, moe_prune_audit, mtp_audit, quant_pareto, requant_audit, stage_repeat
 from . import honeykrisp_bottleneck, mem_cliff, optimizer_facts, physical_bounds, rank_timeline, shader_profile, split_crossover, vk_decode_xray
 
 
@@ -611,6 +611,10 @@ def _preflight_cmd(args):
                     args.save.write_text(json.dumps(receipt, indent=1) + "\n")
             report = ane_energy.check(receipt, expect_ane=args.expect_ane)
             message = ane_energy.describe(report)
+            status = 0 if report["ok"] else 1
+        elif args.command == "ane-vision-decode":
+            report = ane_vision_decode.inspect(args.path, budget_ms=args.budget_ms)
+            message = ane_vision_decode.describe(report)
             status = 0 if report["ok"] else 1
         elif args.command == "batch-parity":
             report = batch_parity.inspect(args.path, tol=args.tol_nats)
@@ -2847,7 +2851,13 @@ def build_parser():
     abp.add_argument("--max-error", type=float, metavar="E",
                      help="the largest relative error against the double-precision reference that the matmul may have at "
                           "that setting (the compiler's choice when none is given), instead of `max_error` in the receipt")
-    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa, abp):
+    avd = sub.add_parser("ane-vision-decode", help="gate the ANE-offloaded vision model decode step (G26): on the "
+                                                   "Apple M1 8 GiB VM, on the ANE path, zero CPU fallback, mean latency "
+                                                   "strictly below the budget (200 ms by default); exit 1 on findings")
+    avd.add_argument("path", type=Path, metavar="RECEIPT.json", help="a coreglass/ane-vision-decode/v1 receipt")
+    avd.add_argument("--budget-ms", type=float, metavar="MS",
+                     help="the largest allowed mean latency in ms, exclusive (default: the receipt's budget_ms, else 200)")
+    for parser in (ags, cmt, brc, agr, bpy, bsw, ane, rqa, abp, avd):
         parser.add_argument("--json", action="store_true", help="print the report as JSON")
         parser.set_defaults(fn=_preflight_cmd, parser=parser, emit=None)
 

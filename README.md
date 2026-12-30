@@ -1613,6 +1613,49 @@ drop some of those. A sum in the middle of two fp16 numbers may be either: the t
 
 It exits `1` on a finding and `2` on bad input.
 
+## ANE vision decode receipt
+
+`ane-vision-decode` gates the receipt of one vision-model decode step on the M1 8 GiB VM (G26). It reads a
+`coreglass/ane-vision-decode/v1` JSON receipt, runs no model and needs no Mac. It exits `1` on a finding and `2` on
+bad input.
+
+| Gate | Receipt field | Passes when |
+|---|---|---|
+| machine | `machine.chip`, `machine.vm`, `machine.configured_memory_bytes` | an Apple M1 (not Pro, Max or Ultra), a VM, 8 GiB configured |
+| step | `step.name` | the name is a vision decode |
+| path | `execution.path` (or `engine_path`, `backend`, also on `step`) | the ANE path: `ane`, `Apple Neural Engine`, `neural engine` |
+| fallbacks | `execution.cpu_fallbacks`, `fallback_events`, `cpu_fallback_ms` | zero fallbacks, no fallback event, no CPU fallback time |
+| latency | `latency.mean_ms`, `samples_ms` | the mean is strictly below `--budget-ms` (200 by default, else the receipt's `budget_ms`), and so is every sample |
+| provenance | `prov` | `measured` |
+
+```sh
+coreglass ane-vision-decode tests/fixtures/ane/vision-decode-m1-vm.json
+coreglass ane-vision-decode receipt.json --budget-ms 200
+```
+
+```console
+ANE vision decode on Apple M1 (T8103) (M1 8 GiB VM guest (m1-8g-vm runner), 8 GiB): gemma-4-E4B-it-coreai vision encoder / vision-decode
+  path ane: mean 154.78 ms over 20 executions, budget 200 ms, headroom 45.22 ms (22.6%), 0 CPU fallbacks
+  PASS measured
+  PASS m1
+  PASS vm
+  PASS memory_8gib
+  PASS vision_decode
+  PASS ane_path
+  PASS zero_cpu_fallback
+  PASS latency_under_budget
+```
+
+A receipt whose `mean_ms` does not match its `samples_ms`, whose `fallback_events` disagree with `cpu_fallbacks`, or
+whose sample count disagrees with `execution.executions` is refused as bad input. The example above is the fixture the
+tests use; its numbers are an example receipt, not a measurement taken by Coreglass.
+
+The offline check `python3 -m tools.ci.ane_vision_decode_receipt` runs this gate as a child inside an empty network
+namespace (`unshare --net`, whose only interface must be `lo`) under strace, or a Python audit hook when strace is not
+installed, and writes a `coreglass/ane-vision-verify/v1` receipt: the checked receipt's sha256, the interface list,
+the count of outbound socket calls (must be 0) and every gate. The workflow job `ane-vision-decode-receipt` runs it and
+uploads the verdict.
+
 ## GPU telemetry for programs
 
 `gpu-rpc` serves the GPU readings of a capture as [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one message per

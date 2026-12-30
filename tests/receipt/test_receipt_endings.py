@@ -37,6 +37,8 @@ RECEIPTS = {
     "b-sweep": tbs.receipt([{"b": 1, "out": [3]}, {"b": 2, "out": [3, 3]}]),
     "requant-audit": tra.receipt([[0, 3, -5, 7] * 8] * 2),
     "ane-energy": tae.ran(run={"command": "true", "status": 0}, traffic=[{"name": "ANE DCS RD", "unit": "B", "change": 64}]),
+    "ane-vision-decode": json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "ane" /
+                                     "vision-decode-m1-vm.json").read_text(encoding="utf-8")),
     "ane-binary-point": tab.receipt(*tab.means(), use=6, matmul=MATMUL, max_error=0.5),
     "hard-strata": ths.doc(("easy", 90, 88, {"samples": 50, "chance": 10}), ("hard", 50, 49, {"samples": 50})),
     "moe-prune-audit": tmpa.CLEAN,
@@ -179,6 +181,12 @@ class Limits(Ending):
                   (("--max-error=1",), 1))  # the compiler's choice was not run
         self.ends("ane-binary-point", {**doc, "use": 6, "max_error": 0.5}, ((), 0), (("--max-error=0",), 1), (("--use=4",), 1))
         self.ends("ane-binary-point", tab.receipt(*tab.means()), (("--max-error=1",), 2))  # no matmul to compare
+
+    def test_ane_vision_decode_budget(self):
+        doc = RECEIPTS["ane-vision-decode"]
+        self.ends("ane-vision-decode", doc, ((), 0), (("--budget-ms=158",), 0), (("--budget-ms=157",), 1),
+                  (("--budget-ms=154.78",), 1), (("--budget-ms=0",), 2), (("--budget-ms=nan",), 2))
+        self.ends("ane-vision-decode", {**doc, "latency": {**doc["latency"], "budget_ms": 100.0}}, ((), 1), (("--budget-ms=158",), 0))
 
     def test_hard_strata_floor(self):
         doc = ths.doc(("easy", 80, 40), ("hard", 80, 40))

@@ -26,7 +26,7 @@ GROUPS = {
     "Capture and share": ("app", "install", "hosts", "doctor", "probe", "run", "live", "phases", "build", "compare", "export",
                           "ingest-lab", "action-loop"),
     "Receipts and counters": ("xray", "roofline", "split-crossover", "physical-bounds", "vk-bottleneck", "mem-cliff", "rank-timeline",
-                              "agx-stats", "ane-energy", "gpu-rpc", "bench-receipt", "forge-profile",
+                              "agx-stats", "ane-energy", "ane-vision-decode", "gpu-rpc", "bench-receipt", "forge-profile",
                               "hawkeye list", "hawkeye show", "hawkeye validate", "hawkeye check"),
     "Cost and evaluation": ("tco", "tco-diff", "eval", "hard-strata", "moe-prune-audit", "memory-pareto", "mas-fault", "looped-moe"),
     "Models and quantization": ("inspect-gguf", "inspect-quant", "quant-pareto", "requant-audit", "train-health", "sharpness", "attn-grad",
