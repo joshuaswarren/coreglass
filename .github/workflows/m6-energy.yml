@@ -1,0 +1,63 @@
+name: M6 mini energy parity (G42)
+
+# Manual only. Register the two boots of ONE quiet, dedicated mini with the
+# m6-mini label, matching Python 3.11+ and FFmpeg versions. Set M6_RIG_ID
+# (same random 32 hex digits on both), M6_VIDEO and M6_WATTS_CMD locally on
+# each runner. Keep only the mini on the wall meter. Boot the second OS after
+# the first capture job finishes; this workflow never changes boot state.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: m6-mini-energy
+
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos]
+    runs-on: [self-hosted, ARM64, "${{ vars.M6_MINI_RUNNER_LABEL || 'm6-mini' }}", "${{ matrix.os }}"]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Measure idle, 1080p playback and all-core power
+        run: |
+          python3 -m tools.ci.m6_energy run --rig-id "${M6_RIG_ID:?Set the mini/meter ID}" \
+            --video "${M6_VIDEO:?Set the local clip path}" --watts-cmd "${M6_WATTS_CMD:?Set the meter reader}" \
+            --vaapi-device "${M6_VAAPI_DEVICE:-/dev/dri/renderD128}" -o "$RUNNER_TEMP/${{ matrix.os }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m6-energy-${{ matrix.os }}
+          path: ${{ runner.temp }}/${{ matrix.os }}.json
+          if-no-files-found: error
+
+  compare:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: m6-energy-*
+          path: captures
+          merge-multiple: true
+      - name: Require at least 143.6% efficiency in every phase
+        run: |
+          python3 -m tools.ci.m6_energy compare --linux captures/linux.json --macos captures/macos.json \
+            -o "$RUNNER_TEMP/m6-energy.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: m6-energy-receipt
+          path: ${{ runner.temp }}/m6-energy.json
+          if-no-files-found: error
