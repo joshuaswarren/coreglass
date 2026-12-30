@@ -62,6 +62,14 @@ namespace (`--require-isolated-network`) and publishes the receipt. `servestep.p
 scope: it runs on the target as its own process, and its live endpoint is a `hosts.toml` choice,
 not a Coreglass call.
 
+The same CI job then runs SelfForge, Remnic, Darkhorse, Coreglass and NeuralSplice together in one
+network namespace with no way out, with SelfForge's `tools/airgap_stack_smoke.py`, and
+`python3 -m tools.ci.airgap_stack_receipt RUN.json --coreglass-audit out/airgap-audit-receipt.json`
+writes one receipt for the stack, `out/airgap-stack-receipt.json` (`coreglass/airgap-stack-receipt/v1`).
+A counted outbound call exits 1. A project whose receipt is missing, has no count or did not pass
+exits 2, and so does a missing run. Darkhorse is private: the job reads it with a read-only deploy key
+in the `DARKHORSE_DEPLOY_KEY` secret, and without that secret the job fails.
+
 ## The app
 
 Launch Coreglass from the app launcher, or run `coreglass` with no arguments.
