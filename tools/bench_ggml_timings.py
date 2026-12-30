@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from coreglass import ggml_timings, xray
+from coreglass import ggml_timings, xray, xray_parse
 
 BASE = "3bea7a0d641e6df342a25690ccc8e8907e968e0c"
 CAPTURE = ROOT / "tests/fixtures/ggml-vulkan/arc-b60-qwen4-35b-a3b.txt"
@@ -87,14 +87,14 @@ def main():
         path.write_text(text)
 
         def report(module):
-            xray.ggml_timings = module
+            xray_parse.ggml_timings = module
             return xray.ingest([path])
 
         print("X-Ray ingest (file to report)", flush=True)
         try:
             abba(report, modules, args.blocks, args.loops)
         finally:
-            xray.ggml_timings = ggml_timings
+            xray_parse.ggml_timings = ggml_timings
     print("Exact serialized parser and report parity on all arms")
 
 

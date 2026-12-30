@@ -405,6 +405,10 @@
   `xray_vulkan`, `xray_cpu`, `xray_reports`), leaving the parse/ingest/diff
   pipeline in `xray.py` (under 2,000 lines). Every analyzer name is re-exported
   from `coreglass.xray`, so existing callers are unchanged.
+- `coreglass/xray.py` is now only the entry point and the report cache (under
+  400 lines). Receipt sniffing and parsing moved to `xray_parse`, report
+  building to `xray_build`, `--diff` and its gates to `xray_diff`, and markdown
+  to `xray_render`. The moved functions are unchanged and still re-exported.
 
 ### Fixed
 
