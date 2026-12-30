@@ -12,6 +12,24 @@ permissions:
   contents: read
 
 jobs:
+  xray-line-count:
+    # PR #452 split the xray implementation out of coreglass/xray.py. Keep the
+    # 400-line budget visible here as a cheap lint instead of relying only on a
+    # unit test inside the long pytest run.
+    name: xray.py line count (400-line budget)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint xray.py line count
+        run: |
+          lines="$(awk 'END { print NR }' coreglass/xray.py)"
+          echo "coreglass/xray.py has ${lines} lines; budget is under 400 (PR #452)."
+          if [ "$lines" -ge 400 ]; then
+            echo "::error::coreglass/xray.py has ${lines} lines, reaching the 400-line budget set after PR #452"
+            exit 1
+          fi
+
   airgap_audit_coreglass:
     # The egress audit receipt of air-gapped mode (coreglass/airgap.py): every Coreglass entry
     # point that would leave the machine runs under COREGLASS_AIR_GAPPED=1 in a child process
