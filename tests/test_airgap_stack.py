@@ -34,16 +34,21 @@ def audit_receipt():
             "external_call_list": [], "failures": []}
 
 
+DEFAULT = object()
+
+
 class Judged(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.run, self.audit = run_receipt(), audit_receipt()
+        self.stack_run, self.audit = run_receipt(), audit_receipt()
 
-    def judge(self):
+    def judge(self, run_content=DEFAULT, audit_content=DEFAULT):
         """Run the command on the two receipts (None: no file). Returns exit code, receipt, output."""
-        for name, receipt in (("run.json", self.run), ("audit.json", self.audit)):
+        run = self.stack_run if run_content is DEFAULT else run_content
+        audit = self.audit if audit_content is DEFAULT else audit_content
+        for name, receipt in (("run.json", run), ("audit.json", audit)):
             if receipt is not None:
                 (self.dir / name).write_text(receipt if isinstance(receipt, str) else json.dumps(receipt))
         out, printed = self.dir / "out" / "stack.json", io.StringIO()
@@ -66,11 +71,11 @@ class Verdict(Judged):
         for name in stack.COMPONENTS:
             for row in (None, {"verdict": "NOT RUN", "outbound_cloud_calls": None}):
                 with self.subTest(project=name, row=row):
-                    self.run = run_receipt()
+                    self.stack_run = run_receipt()
                     if row is None:
-                        del self.run["components"][name]
+                        del self.stack_run["components"][name]
                     else:
-                        self.run["components"][name] = row
+                        self.stack_run["components"][name] = row
                     code, receipt, _ = self.judge()
                     self.assertEqual(code, 2)
                     self.assertEqual(receipt["not_run"], [name])
@@ -80,8 +85,8 @@ class Verdict(Judged):
     def test_one_call_in_any_project_fails_even_if_the_run_says_pass(self):
         for name in stack.COMPONENTS:
             with self.subTest(project=name):
-                self.run = run_receipt()
-                self.run["components"][name] |= {"outbound_cloud_calls": 1, "calls": [CALL]}
+                self.stack_run = run_receipt()
+                self.stack_run["components"][name] |= {"outbound_cloud_calls": 1, "calls": [CALL]}
                 code, receipt, _ = self.judge()
                 self.assertEqual((code, receipt["verdict"]), (1, "fail"))
                 self.assertEqual(receipt["components"][name]["external_call_list"], [CALL])
@@ -90,21 +95,21 @@ class Verdict(Judged):
     def test_what_is_not_a_count_is_not_zero(self):
         for value in (None, True, False, 0.0, "0", -1):
             with self.subTest(value=value):
-                self.run = run_receipt()
-                self.run["components"]["remnic"]["outbound_cloud_calls"] = value
+                self.stack_run = run_receipt()
+                self.stack_run["components"]["remnic"]["outbound_cloud_calls"] = value
                 code, receipt, _ = self.judge()
                 self.assertEqual(code, 2)
                 self.assertIsNone(receipt["external_calls"])
 
     def test_a_project_that_failed_without_a_call_fails(self):
-        self.run["components"]["neuralsplice"] |= {"verdict": "FAIL", "detail": "the door did not start"}
+        self.stack_run["components"]["neuralsplice"] |= {"verdict": "FAIL", "detail": "the door did not start"}
         code, receipt, _ = self.judge()
         self.assertEqual(code, 2)
         self.assertEqual(receipt["failures"], ["neuralsplice: the smoke did not pass: the door did not start"])
 
     def test_a_call_outside_a_project_fails(self):
-        self.run |= {"verdict": "FAIL", "outbound_cloud_calls": 1}
-        self.run["other_steps"].append({"step": "planted attempt", "verdict": "FAIL", "outbound": [CALL]})
+        self.stack_run |= {"verdict": "FAIL", "outbound_cloud_calls": 1}
+        self.stack_run["other_steps"].append({"step": "planted attempt", "verdict": "FAIL", "outbound": [CALL]})
         code, receipt, _ = self.judge()
         self.assertEqual((code, receipt["external_calls"]), (1, 1))
         self.assertEqual(receipt["other_steps"][1]["external_call_list"], [CALL])
@@ -112,18 +117,17 @@ class Verdict(Judged):
     def test_a_run_without_an_isolated_counted_namespace_fails(self):
         for change in ({"interfaces": ["lo", "eth0"]}, {"network_namespace": None}, {"counter_self_check": None}):
             with self.subTest(change=change):
-                self.run = run_receipt()
-                self.run["isolation"] |= change
+                self.stack_run = run_receipt()
+                self.stack_run["isolation"] |= change
                 self.assertEqual(self.judge()[0], 2)
-        self.run = run_receipt()
-        self.run["isolation"] = None
+        self.stack_run = run_receipt()
+        self.stack_run["isolation"] = None
         self.assertEqual(self.judge()[0], 2)
 
     def test_a_missing_or_broken_run_receipt_fails_and_a_receipt_is_still_written(self):
         for content in (None, "", "[]", "{}", '{"schema": "other/1"}'):
             with self.subTest(content=content):
-                self.run = content
-                code, receipt, _ = self.judge()
+                code, receipt, _ = self.judge(run_content=content)
                 self.assertEqual((code, receipt["verdict"]), (2, "fail"))
                 self.assertEqual(receipt["not_run"], list(stack.COMPONENTS))
                 self.assertTrue(receipt["failures"][0].startswith("stack: the receipt "))
@@ -131,8 +135,7 @@ class Verdict(Judged):
 
 class CoreglassAudit(Judged):
     def test_a_missing_audit_fails(self):
-        self.audit = None
-        code, receipt, _ = self.judge()
+        code, receipt, _ = self.judge(audit_content=None)
         self.assertEqual(code, 2)
         self.assertIsNone(receipt["external_calls"])
         self.assertEqual(receipt["failures"], ["coreglass: its own egress audit: the receipt is missing"])
@@ -144,21 +147,20 @@ class CoreglassAudit(Judged):
         self.assertEqual(receipt["components"]["coreglass"]["external_calls"], 2)
 
     def test_a_call_in_the_audit_still_counts_when_the_shared_run_is_missing(self):
-        self.run = None
         self.audit |= {"verdict": "fail", "external_calls": 1, "external_call_list": [CALL]}
-        self.assertEqual(self.judge()[0], 1)
+        self.assertEqual(self.judge(run_content=None)[0], 1)
 
 
 class Public(Judged):
     def test_the_output_of_a_failed_darkhorse_step_is_not_published(self):
-        self.run["components"]["darkhorse"] |= {"verdict": "FAIL", "detail": "exit 1: File secret_module.py"}
+        self.stack_run["components"]["darkhorse"] |= {"verdict": "FAIL", "detail": "exit 1: File secret_module.py"}
         code, receipt, printed = self.judge()
         self.assertEqual(code, 2)
         self.assertNotIn("secret_module", json.dumps(receipt) + printed)
         self.assertIn("darkhorse: the smoke did not pass: output withheld", printed)
 
     def test_a_failure_is_one_annotation(self):
-        self.run["components"]["remnic"] |= {"verdict": "FAIL", "detail": "exit 1\n::set-env name=A::b"}
+        self.stack_run["components"]["remnic"] |= {"verdict": "FAIL", "detail": "exit 1\n::set-env name=A::b"}
         printed = self.judge()[2]
         self.assertFalse([line for line in printed.splitlines() if line.startswith("::set-env")])
 
@@ -174,6 +176,7 @@ class Job(unittest.TestCase):
             self.assertIn(f"--repo {repo}=", self.job)
         self.assertIn("-m tools.ci.airgap_stack_receipt", self.job)
         self.assertIn("--out out/airgap-stack-receipt.json", self.job)
+        self.assertIn('if [ "$receipt_code" -ne 0 ]; then exit "$receipt_code"; fi', self.job)
         self.assertNotIn("continue-on-error", self.job)
 
     def test_the_job_proves_that_it_can_fail(self):
@@ -184,6 +187,7 @@ class Job(unittest.TestCase):
     def test_the_raw_run_is_not_printed_or_uploaded(self):
         # It can quote Darkhorse, which is private.
         self.assertIn('> "$RUNNER_TEMP/airgap-stack.log" 2>&1', self.job)
+        self.assertIn('"$pip" install -q ./stack/darkhorse > "$RUNNER_TEMP/darkhorse-pip.log" 2>&1', self.job)
         self.assertNotIn("cat ", self.job)
         for upload in self.job.split("actions/upload-artifact@")[1:]:
             self.assertNotIn("RUNNER_TEMP", upload.split("- name:")[0])

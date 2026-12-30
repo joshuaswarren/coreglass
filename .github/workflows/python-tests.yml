@@ -110,7 +110,13 @@ jobs:
           pip="$RUNNER_TEMP/stack-venv/bin/pip"
           "$pip" install -q --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6'
           "$pip" install -q 'transformers>=5.27.1'
-          if [ "$HAVE_DARKHORSE" = true ]; then "$pip" install -q ./stack/darkhorse; fi
+          if [ "$HAVE_DARKHORSE" = true ]; then
+            # pip can quote a private source line when a build fails.
+            if ! "$pip" install -q ./stack/darkhorse > "$RUNNER_TEMP/darkhorse-pip.log" 2>&1; then
+              echo "::error::Darkhorse did not install; pip output withheld because the project is private"
+              exit 1
+            fi
+          fi
       # As Remnic's Dockerfile builds it: type declarations take minutes and nothing here reads them.
       - name: build Remnic's server
         working-directory: stack/remnic
@@ -142,8 +148,10 @@ jobs:
             --repo remnic=stack/remnic --repo neuralsplice=stack/neuralsplice --repo coreglass=. \
             > "$RUNNER_TEMP/airgap-stack.log" 2>&1 || code=$?
           echo "shared run: exit $code"
+          receipt_code=0
           python3 -m tools.ci.airgap_stack_receipt "$RUNNER_TEMP/airgap-stack-run.json" \
-            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-receipt.json
+            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-receipt.json || receipt_code=$?
+          if [ "$receipt_code" -ne 0 ]; then exit "$receipt_code"; fi
           exit "$code"
       - name: "Negative control: one planted outbound call must fail the stack receipt"
         # Also after a failed run: exit 1 means that a call was counted, 2 that something is missing.

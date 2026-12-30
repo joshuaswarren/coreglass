@@ -132,7 +132,12 @@ class Tracer:
             entry["external"] = entry["target"] is not None and not _is_loopback(entry["target"])
         elif event == "socket.__new__":
             family = args[1] if len(args) > 1 else None
-            entry["target"] = {socket.AF_INET: "AF_INET", socket.AF_INET6: "AF_INET6"}.get(family, str(family))
+            if family == socket.AF_INET:
+                entry["target"] = "AF_INET"
+            elif family == socket.AF_INET6:
+                entry["target"] = "AF_INET6"
+            else:
+                entry["target"] = str(family)
             entry["ip_socket"] = family in (socket.AF_INET, socket.AF_INET6)
         else:
             return
@@ -380,7 +385,7 @@ def audit(out=DEFAULT_OUT, require_isolated_network=False, air_gapped=True):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out", default=str(DEFAULT_OUT), metavar="RECEIPT.json",
                         help="where to write the JSON receipt (default: %(default)s)")
     parser.add_argument("--require-isolated-network", action="store_true",

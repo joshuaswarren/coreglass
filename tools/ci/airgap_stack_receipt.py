@@ -153,7 +153,7 @@ def exit_code(receipt):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("stack", metavar="STACK.json", help="receipt of SelfForge's airgap_stack_smoke.py")
     parser.add_argument("--coreglass-audit", required=True, metavar="AUDIT.json",
                         help="receipt of tools.ci.airgap_audit")
