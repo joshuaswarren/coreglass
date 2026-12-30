@@ -59,7 +59,7 @@ jobs:
           PY
 
   # The same loop on a browser, timed from before the screen capture. The script fails the job
-  # itself: exit 1 at 1 s or more, exit 2 when the page did not see exactly one click on target.
+  # itself: exit 1 at 1 s or more on any step, exit 2 for a missing or wrong click.
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -83,4 +83,14 @@ jobs:
         with:
           name: browser-action-loop-receipt
           path: ${{ runner.temp }}/browser-action-loop.json
+          if-no-files-found: ignore
+      - name: capture and click Apply three times in the same tab
+        run: |
+          python3 tools/browser_action_loop.py --browser google-chrome --steps 3 \
+            -o "$RUNNER_TEMP/browser-task-loop.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-task-loop-receipt
+          path: ${{ runner.temp }}/browser-task-loop.json
           if-no-files-found: ignore

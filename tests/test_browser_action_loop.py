@@ -42,7 +42,7 @@ while True:
                 sys.exit("[1:1:x.cc:FATAL:x.cc:9] renderer is gone\\n" + "#0 0x00\\n" * 9)
             result = {{"data": base64.b64encode(json.dumps(p["clip"]).encode()).decode()}}
         elif method == "Input.dispatchMouseEvent" and p["type"] == "mouseReleased":
-            if MODE != "drop":
+            if MODE != "drop" and not (MODE == "drop-second" and len(clicks) == 1):
                 clicks.append({{"target": "apply", "x": p["x"], "y": p["y"], "trusted": True}})
         elif method == "Runtime.evaluate":
             result = {{"result": {{"value": clicks if p["expression"] == "window.clicks" else True}}}}
@@ -94,6 +94,41 @@ class BrowserLoop(unittest.TestCase):
         self.assertTrue(receipt["ok"])
         self.assertEqual(receipt["screen"], "region.png")  # no path of this machine
 
+    def test_three_steps_in_one_tab(self):
+        path = self.root / "task.json"
+        code, out, err = self.main(extra=["--steps", "3", "-o", str(path)])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.count("| capture |"), 3)
+        receipt = json.loads(path.read_text())
+        self.assertEqual(receipt["schema"], "coreglass/browser-task-loop/v1")
+        self.assertTrue(receipt["ok"])
+        self.assertEqual([s["step"] for s in receipt["steps"]], [1, 2, 3])
+        self.assertEqual([s["screen"] for s in receipt["steps"]],
+                         ["region-1.png", "region-2.png", "region-3.png"])
+
+    def test_a_slow_middle_step_fails_the_task_even_if_the_average_is_fast(self):
+        # Five clock reads per step: start, capture, OCR, decision, confirmation.
+        times = [0, .1, .2, .3, .4, 1, 1.1, 1.2, 1.3, 2, 3, 3.1, 3.2, 3.3, 3.4]
+        with mock.patch.object(action_loop.time, "perf_counter", side_effect=times):
+            code, out, _ = self.main(extra=["--steps", "3"])
+        self.assertEqual(code, 1)
+        receipt = json.loads(out)
+        self.assertEqual([s["ok"] for s in receipt["steps"]], [True, False, True])
+        self.assertEqual(receipt["max_ms"], 1000)
+        self.assertFalse(receipt["ok"])
+
+    def test_a_dropped_second_click_is_not_confirmed_by_the_first(self):
+        path = self.root / "task.json"
+        code, out, err = self.main("drop-second", extra=["--steps", "3", "-o", str(path)])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("asked for click 2", err)
+        self.assertFalse(path.exists())
+
+    def test_no_empty_task(self):
+        code, out, err = self.main(extra=["--steps", "0"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("--steps must be positive", err)
+
     def test_over_budget_exits_1_and_still_prints_the_receipt(self):
         with mock.patch.object(action_loop, "DEFAULT_BUDGET_MS", 0.0):
             code, out, _ = self.main()
@@ -127,6 +162,32 @@ class BrowserLoop(unittest.TestCase):
             loop.main(["--browser", str(self.root / "missing")])
         self.assertEqual(caught.exception.code, 2)
         self.assertIn("missing", err.getvalue())
+
+
+class BrowserReceipt(unittest.TestCase):
+    def test_measured_browser_task(self):
+        path = Path(__file__).parent / "fixtures" / "action-loop" / "browser" / "receipt.json"
+        task = json.loads(path.read_text())
+        self.assertEqual((task["surface"], task["prov"]), ("browser", "measured"))
+        self.assertTrue(task["ok"])
+        steps = task["steps"]
+        self.assertGreaterEqual(len(steps), 3)
+        self.assertEqual(task["max_ms"], max(s["total_ms"] for s in steps))
+        self.assertEqual(len({tuple(s["click"]["verified"]) for s in steps[:3]}), 3)
+        for i, step in enumerate(steps, 1):
+            with self.subTest(step=i):
+                self.assertEqual((step["step"], step["prov"], step["text"]), (i, "measured", "Apply"))
+                self.assertEqual(step["match"]["text"], "Apply")
+                x, y, w, h = step["match"]["box"]
+                point = [task["region"][0] + x + w // 2, task["region"][1] + y + h // 2]
+                self.assertEqual(step["click"], {"x": point[0], "y": point[1], "verified": point,
+                                                 "target": "apply", "trusted": True})
+                stages = step["stages_ms"]
+                self.assertEqual(set(stages), {"capture", "ocr", "decide", "click"})
+                self.assertGreater(stages["capture"], 0)
+                self.assertAlmostEqual(step["total_ms"], sum(stages.values()), delta=0.5)
+                self.assertLess(step["total_ms"], 1000)
+                self.assertTrue(step["ok"])
 
 
 class Confirmed(unittest.TestCase):

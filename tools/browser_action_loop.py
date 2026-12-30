@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""G26: screen-to-action latency in a browser — capture a region, click once, print a receipt.
+"""G26: screen-to-action latency in a browser — capture a region, click Apply, print a receipt.
 
     tools/browser_action_loop.py -o out/browser-action-loop.json
+    tools/browser_action_loop.py --steps 3 -o out/browser-task-loop.json
 
 Headless Chrome shows a built-in page. The clock starts, Chrome captures one region of it, and
 `coreglass.action_loop` reads the region with local tesseract, picks the label, and clicks it.
@@ -15,7 +16,11 @@ The receipt is `coreglass/action-loop/v1` with a `capture` stage and three more 
 `match.box` is in region pixels; `click` is in page pixels. A second button with the same label
 sits outside the region, so a wrong region or offset hits the wrong button and is an error.
 
-Exit 0: under the 1 s budget. Exit 1: over it. Exit 2: the loop did not complete, no receipt.
+With --steps N (N > 1), Apply moves after each click in the same tab. Each step starts with a
+fresh capture and ends when the page confirms one new trusted click. The browser-task-loop/v1
+receipt holds the steps in order, without retries. The 1 s budget applies to each step.
+
+Exit 0: all under budget. Exit 1: any over it. Exit 2: the loop did not complete, no receipt.
 """
 
 import argparse
@@ -49,8 +54,12 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>action loop</title>
 <button id="decoy">Apply</button><button id="apply">Apply</button>
 <script>
  window.clicks = [];
- document.addEventListener("click", e => window.clicks.push(
-   {target: e.target.id, x: e.clientX, y: e.clientY, trusted: e.isTrusted}), true);
+ document.addEventListener("click", e => {
+   window.clicks.push({target: e.target.id, x: e.clientX, y: e.clientY, trusted: e.isTrusted});
+   // Move far enough that clicking the previous label's centre misses the button.
+   if (e.target.id === "apply")
+     e.target.style.left = [300, 110, 435][window.clicks.length % 3] + "px";
+ }, true);
 </script>"""
 
 
@@ -87,6 +96,7 @@ class Browser:
         self._buf = b""
         self._id = 0
         self._session = None
+        self.clicks = []
 
     def __enter__(self):
         return self
@@ -170,33 +180,49 @@ class Browser:
         self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
         for kind in ("mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
-        return confirmed(self.evaluate("window.clicks"), x, y)
+        seen = self.evaluate("window.clicks")
+        at = confirmed(seen, x, y, self.clicks)
+        self.clicks = seen
+        return at
 
 
-def confirmed(clicks, x, y):
-    """The page must have seen exactly one real click, on the target button, at (x, y)."""
-    if clicks != [{"target": "apply", "x": x, "y": y, "trusted": True}]:
+def confirmed(clicks, x, y, previous=()):
+    """The page must have seen the entire sequence so far plus exactly one new real click."""
+    if clicks != [*previous, {"target": "apply", "x": x, "y": y, "trusted": True}]:
         raise action_loop.ActionLoopError(
-            f"click did not land: asked for one click on #apply at ({x}, {y}), page saw {clicks}")
+            f"click did not land: asked for click {len(previous) + 1} on #apply at ({x}, {y}), "
+            f"page saw {clicks}")
     return [x, y]
 
 
-def run(binary, extra=()):
+def run(binary, extra=(), steps=1):
+    actions = []
     with tempfile.TemporaryDirectory(prefix="coreglass-browser-", ignore_cleanup_errors=True) as tmp:
         with Browser(binary, tmp, extra) as browser:
             product = browser.call("Browser.getVersion")["product"]
             browser.open(PAGE)
-            screen = Path(tmp) / "region.png"
-            receipt = action_loop.run_action_loop(screen, LABEL, click_fn=browser.click,
-                                                  capture_fn=browser.capture, origin=REGION[:2])
-    # The file name only: the receipt is public, and the temporary folder is gone.
-    return receipt | {"screen": screen.name, "surface": "browser", "browser": product,
-                      "region": list(REGION)}
+            for i in range(1, steps + 1):
+                screen = Path(tmp) / ("region.png" if steps == 1 else f"region-{i}.png")
+                action = action_loop.run_action_loop(screen, LABEL, click_fn=browser.click,
+                                                     capture_fn=browser.capture, origin=REGION[:2])
+                action["screen"] = screen.name  # no private paths in the public receipt
+                if steps > 1:
+                    action["step"] = len(browser.clicks)
+                    action["click"].update(browser.clicks[-1])
+                actions.append(action)
+    surface = {"surface": "browser", "browser": product, "region": list(REGION)}
+    if steps == 1:
+        return actions[0] | surface
+    return {"schema": "coreglass/browser-task-loop/v1", "prov": "measured", **surface,
+            "steps": actions, "budget_ms": action_loop.DEFAULT_BUDGET_MS,
+            "max_ms": max(a["total_ms"] for a in actions), "ok": all(a["ok"] for a in actions)}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-o", "--out", help="write the JSON receipt here instead of stdout")
+    parser.add_argument("--steps", type=int, default=1, metavar="N",
+                        help="consecutive capture-to-Apply clicks in one tab (default: 1)")
     parser.add_argument("--browser", default=build.browser(),
                         help="Chrome or Chromium binary (default: the first one on PATH)")
     parser.add_argument("--browser-arg", action="append", default=[], metavar="ARG",
@@ -204,8 +230,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.browser:
         parser.error("needs Chrome or Chromium on PATH, or --browser")
+    if args.steps < 1:
+        parser.error("--steps must be positive")
     try:
-        receipt = run(args.browser, args.browser_arg)
+        receipt = run(args.browser, args.browser_arg, args.steps)
         text = json.dumps(receipt, indent=1)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +243,11 @@ def main(argv=None):
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         # A traceback exits 1, and here 1 means "over budget": a broken loop must not read as slow.
         parser.error(f"{type(exc).__name__}: {exc}")
-    print(action_loop.markdown(receipt) if args.out else text)
+    if args.out:
+        for action in receipt.get("steps", [receipt]):
+            print(action_loop.markdown(action))
+    else:
+        print(text)
     return 0 if receipt["ok"] else 1
 
 
