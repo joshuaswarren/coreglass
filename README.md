@@ -471,6 +471,12 @@ preamble instructions, native instructions, native immediate loads and texture o
   each gate and lists the counters that moved.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
+- `coreglass xray --diff vulkan.log metal-analyze.json --compare` shows **Vulkan SPIR-V vs Metal AIR** for
+  compiler statistics and a metal-xray AIR profile. After same-tool matches, it pairs unique kernel names, or
+  the only kernel in each report. Occupancy moves in percentage points. Register pressure compares Vulkan
+  allocation with AIR's live-register estimate in 32-bit units (two AGX half-registers, one VGPR or one NVIDIA
+  GPR). Xe GRFs and counts of unknown width stay in native units with no delta. These estimates do not count
+  toward either gate. Omit `--compare` for `kernel_counters.cross_backend` in JSON.
 - Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:
 
   ```bash
@@ -530,6 +536,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
 | omarchy-mlx | decode A/B logs: `decode_steady.py`, or a script that starts it once per arm (`== decode 3 arm f load ...`) | ms, dispatches and submissions per token of each arm; the ratio of the arms by the medians and by the fastest runs. A run more than 2% over the fastest of its arm is flagged as slowed, with the load and chip temperature at its start. When such runs change which arm wins, the report says that there is no winner |
 | Mesa AGX / Xe / RADV | driver stderr: `* shader:` stat lines (`AGX_MESA_DEBUG=shaderdb`; `INTEL_DEBUG=cs` dumps); `RADV_DEBUG=shaderstats` radv_pipeline.c blocks (`<name>:` + `*** SHADER STATS ***` + `Name: value` rows) | per-shader spills and register pressure in each ISA's own terms: AGX gprs, alu, uniforms, threads, preamble; Intel GRF registers, sends, cycles, compacted code size; RADV VGPRs and SGPRs kept apart, spilled registers, LDS, scratch, max waves and the ACO rows (VALU, SALU, VMEM, SMEM, latency, inverse throughput). ALU instruction share in headroom |
+| Vulkan compute | `coreglass xray shader.spvasm` or `.spv` with `spirv-dis` on PATH. A `vulkan-compile-stats/1` pipeline can also carry assembly in `spirv` and its `subgroup_size`. | Static subgroup operations, control vs memory barriers and peak live SSA values per entry point. Lane fill uses the specified subgroup width or shows 32 and 64 as what-if cases. These are not measured occupancy, stalls or allocated registers. |
 | llama.cpp | Vulkan perf logger: stderr with `GGML_VK_PERF_LOGGER=1` | GPU time per op on any Vulkan driver, GFLOP/s of each matmul shape, GB/s of matrix that one-row matmuls read (with the fastest shape next to it), and the most that the fixed cost of a dispatch can be. `--diff` compares the time per dispatch, so the runs can differ in length |
 | llama.cpp, Fossilize | Vulkan pipeline statistics (`VK_KHR_pipeline_executable_properties`): stderr with `GGML_VK_PIPELINE_STATS=<name part>`, or the CSV of `fossilize-replay --enable-pipeline-stats` | the same counters as the row above, per named pipeline, for RADV, Intel, Honeykrisp (including AGX3 wait carriers, control-flow drains, loop CF drains, staging copies, and loop copies) and NVK; the register count for NVIDIA's own driver. A driver that reports no spills is listed as unknown, not as spill-free; other drivers are refused by name |
 | coreglass | `vk-bottleneck` report (`coreglass/vk-bottleneck/v1`, `coreglass vk-bottleneck --emit`) | Honeykrisp / Vulkan Trace-vs-Physical-Bound bottleneck report correlating GPU traces (`MLX_OMARCHY_GPU_PROFILE`, `GGML_VK_PERF_LOGGER`, `HK_FRAME_ANATOMY`) and AGX2/AGX3 shader/pipeline stats against a hardware roof (`m5-max`, etc.): DRAM bandwidth and compute/NAX saturation, GPU busy/host gaps, workgroup grid starvation, and AGX GPR occupancy cliffs |
@@ -546,7 +553,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | omarchy-ane, aurora | `ane_timeline` / `agx_timeline` debugfs ring dump (`sudo sh -c 'cat …'`, lines `seq submit_ns start_ns end_ns tasks rc [tmst [aux]]`, newest first; one device per dump) | three timeline rows per ring: exec (start to end), dispatch (submit to start, the in-driver submit path), and the host gap between calls (end to next submit): busy share of the ring window, median/p99 of each, dispatch share of a call, wrap and rc != 0 flags; exec time per ANE clock level when the driver prints the `aux` column |
 | linux-aurora, omarchy-ane | `agx_stats` / `ane_stats` sysfs dump (the producer-contract `key value` lines: `busy_ns`, `jobs`, `pstate`, `power_mw`, `util1..4`, `dvfs_level`, `boost_held`) | cumulative engine busy + completed jobs, performance state, firmware power and utilization gauges, ANE clock level and CPU boost; an unidentified-engine flag when the shared keys name no device; `--diff` two dumps for the busy delta |
 | mil-hwx-compiler | `h13_run_linux.py --benchmark-json` | ANE submit time against host transfer and readback, per program |
-| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile counters: artifacts, programs, task descriptors, program/constant/scratch bytes, surface bindings and logical/allocated bytes, driver slots. Byte totals require complete counts; bound surfaces can repeat across programs. |
+| mil-hwx-compiler | `--dry-run` plan JSON, `compiled target=…` lines, ANEC and ANEP package manifests | ANE compile counters: artifacts, programs, task descriptors, program/constant/scratch bytes, surface bindings and logical/allocated bytes, driver slots. Plans and ANEC manifests also show MIL fusion and SRAM/DMA diagnostics (below). |
 | coreglass | `hawkeye-check` receipt (`coreglass/hawkeye-check/v1`) | naive vs optimized kernel speedup plus the cell's profiler counters; verdict recomputed from the matrix |
 | coreglass | `attunekv --emit` receipt (`coreglass/attunekv/v1`), or the handoff event itself (`coreglass/attunekv-event/v1`) | AttuneKV handoff: message positions to recompute, KV bytes to keep, output change of the eviction, tokens to forward, and coverage of later attention against the best choice in hindsight |
 | neuralsplice | JSON lines of `tools/attune_hf.py` | measured handoffs against a full prefill: KL, changed and right replies per arm; flags an arm that a random choice matches, missing cases, and a splice that does not give the full prefill |
@@ -565,6 +572,18 @@ Recognized receipts (sniffed by content, any mix in one call):
 | optbench | `optbench_apple_eval.py --out` / `optbench_v5_eval.py --out` receipt JSONL (`dataset` names an `OptBench*` suite) | solve count and rate, per-tier token spend and wall time, the failed-task share of a run's tokens as headroom, and a flag for parity-exact candidates that missed the speed floor |
 | any tracer | per-rank launch list (`coreglass/splitk-trace/v1`) | ordered kernel launches per TP rank; flags a memset-class launch immediately before a split_k>1 GEMM (the autotune injection signature) and whether every rank shows it (TP-consensus) or only some (divergence) |
 | omarchy-mlx | stderr capture with `SDPA-ONEDISP refuse=` lines (`MLX_OMARCHY_SDPA_ONEDISP=1` + `MLX_OMARCHY_SDPA_ONEDISP_DEBUG=1`) | per-clause refusal census for the one-dispatch decode-SDPA gate, with the gate-value signature behind each veto |
+
+**Apple ANE MIL fusion and spills.** `coreglass xray plan.json manifest.json` groups programs by
+`operation`. In a chain, `tasks` counts descriptors, not source ops: one tiled matmul can have several.
+`fused` lists consumer **result names**. If an enriched receipt also gives `fusedOps` (an ordered list
+of operation names per program), xray shows the sequence. Missing fusion data does not mean zero fusion.
+
+- A tensor written by one program and read by another is a candidate for fusion. The DMA estimate
+  counts `logicalBytes` once per write and read binding, including fan-out. Padded `allocationBytes`
+  are separate. Neither these sizes nor scratch workspace prove a spill.
+- Optional `sramBytes` above a positive `sramBudgetBytes` (program override or receipt default)
+  flags **risk**. Only `dmaSpillBytes` reports a spill. It is not added to `dmaReadBytes` or
+  `dmaWriteBytes`. Each byte total requires complete counts; xray assumes no chip-specific budget.
 
 **Apple GPU counters (M5 Neural Accelerators, register pressure, occupancy).** Instruments records
 nothing unless a counter set is chosen: in Recording Options pick *Performance Limiters*, save it as a

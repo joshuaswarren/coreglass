@@ -129,6 +129,7 @@ RECEIPTS = {
     "shader-profile-ab": ("Shader profile A/B", "coreglass shader-profile --emit"),
     "sme2-latency": ("ARM64 SME2 load latency", "Arm C1 membench CSV with CME counters"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
+    "spirv": ("Vulkan compute shader", "SPIR-V assembly or .spv with spirv-dis on PATH"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
     "stream-xray": ("Metal stream report", "metal-xray stream-xray"),
@@ -316,7 +317,7 @@ def _free_port(wanted):
 
 
 def receipts(source):
-    """The receipt types to show: those of open pull requests only when `source`, the text of xray.py, has them."""
+    """The receipt types to show: those of open pull requests only when `source`, the text of xray_parse.py, has them."""
     return [{"kind": kind, "name": name, "made_by": made_by} for kind, (name, made_by) in RECEIPTS.items()
             if kind not in COMING or f'"{kind}"' in source]
 

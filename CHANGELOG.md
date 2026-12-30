@@ -4,6 +4,24 @@
 
 ### Added
 
+- The `pytest` CI job (G12) fails on a skip that `tests/declared_skips.json` does not name with its
+  reason, on an xfail, and on an exception in a thread or a finalizer. Before, it passed with 10
+  skipped tests and printed no reason. Seven of them now run there, with Tesseract and MLX
+  installed; three stay declared.
+
+- The `ane-safety-spec` CI job (G14) runs the ANE safety spec tests on every pull request and
+  push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
+  `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
+  `check-specs` alone passed an invariant that was deleted together with its evidence.
+
+- `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
+  action. It captures one region of a page in headless Chrome, reads it with local tesseract,
+  clicks the match once, and has the page confirm the click. The `coreglass/action-loop/v1`
+  receipt gains a `capture` stage, so `total_ms` runs from before the capture to the confirmed
+  click; exit 1 at 1 s or more. The `browser` job of `.github/workflows/action-loop.yml` runs it
+  and uploads the receipt. Both loops now run tesseract on one OpenMP thread unless
+  `OMP_THREAD_LIMIT` is set, which shortens the slowest reads on a busy machine.
+
 - `coreglass action-loop SCREEN.png --text LABEL` (G26): the deterministic desktop action
   loop. Local tesseract reads the screen image, the highest-confidence word group matching
   LABEL becomes one click at its centre through xdotool, and the command prints a
@@ -387,6 +405,10 @@
   `xray_vulkan`, `xray_cpu`, `xray_reports`), leaving the parse/ingest/diff
   pipeline in `xray.py` (under 2,000 lines). Every analyzer name is re-exported
   from `coreglass.xray`, so existing callers are unchanged.
+- `coreglass/xray.py` is now only the entry point and the report cache (under
+  400 lines). Receipt sniffing and parsing moved to `xray_parse`, report
+  building to `xray_build`, `--diff` and its gates to `xray_diff`, and markdown
+  to `xray_render`. The moved functions are unchanged and still re-exported.
 
 ### Fixed
 

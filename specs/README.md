@@ -90,6 +90,16 @@ The first file contains synthetic controls, not hardware measurements. The secon
 `coreglass/spec-evidence/v1` JSON anywhere in the tree. Put new evidence in `specs/evidence/` or use the
 suffix `.spec-evidence.json` so even malformed files are rejected. Run `git add` before checking locally.
 
+The `ane-safety-spec` job runs the ANE safety tests by themselves, and the second command above. It fails when an unsafe
+value passes, when a bound of `ane-safety.json` is loosened by a whole unit, and when an invariant is deleted. It does not
+read the statement and source texts. The bounds are held a second time in `tests/test_ane_safety_spec.py` and in `CASES` of
+`tests/test_spec_pack.py`, and `specs/evidence/ci.json` has an observation of each invariant: change them together. The job
+has no Neural Engine and does not test a driver.
+
+```sh
+python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
+```
+
 When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
 Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a
 receipt. The same local run is:
