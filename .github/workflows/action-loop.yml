@@ -115,10 +115,11 @@ jobs:
             ca-certificates fonts-dejavu-core git python3 scrot tesseract-ocr x11-utils xdotool xfonts-base xvfb
       - uses: actions/checkout@v4
       - name: 30 turns of capture, OCR and click, gated on p95 and peak RAM
+        # A container job runs steps with sh, which has no pipefail: keep the output in a file.
         run: |
-          set -o pipefail
           status=0
-          python3 tools/ci/action_loop_budget.py --turns 30 -o action-loop-run.json | tee gate.txt || status=$?
+          python3 tools/ci/action_loop_budget.py --turns 30 -o action-loop-run.json > gate.txt 2>&1 || status=$?
+          cat gate.txt
           cat gate.txt >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Keep the receipt
@@ -127,4 +128,5 @@ jobs:
         with:
           name: action-loop-run-receipt
           path: action-loop-run.json
-          if-no-files-found: error
+          # The gate step is the verdict; a run that wrote no receipt has already failed there.
+          if-no-files-found: warn

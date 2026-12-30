@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,16 +23,19 @@ GIB = 1024 ** 3
 TURNS = 20
 
 
-def doc(turns=TURNS, latencies=None, lost=(), cpus=4, memory_bytes=8 * GIB, rss=300_000_000):
+def doc(turns=TURNS, latencies=None, lost=(), failed=(), cpus=4, memory_bytes=8 * GIB, rss=300_000_000):
     """A run that holds every budget: 4 CPUs, 8 GiB, and a click that landed on every turn."""
     rows = []
     for n in range(turns):
-        at = [402, 335]
+        row = {"n": n, "total_ms": latencies[n] if latencies else 500.0 + n,
+               "stages_ms": {"capture": 20.0, "ocr": 400.0, "decide": 0.1, "click": 80.0},
+               "click": {"x": 402, "y": 335, "verified": [402, 335]}, "rss_bytes": rss + n}
         if n in lost:
-            at = [10, 10]  # the pointer is somewhere else: the click did not land
-        rows.append({"n": n, "total_ms": latencies[n] if latencies else 500.0 + n,
-                     "stages_ms": {"capture": 20.0, "ocr": 400.0, "decide": 0.1, "click": 80.0},
-                     "click": {"x": 402, "y": 335, "verified": at}, "rss_bytes": rss + n})
+            row["click"]["verified"] = [10, 10]  # the pointer is somewhere else: the click did not land
+        if n in failed:
+            row |= {"stages_ms": {}, "click": {"x": None, "y": None, "verified": None},
+                    "error": "no OCR word matches 'APPLY NOW'"}  # the turn did not complete
+        rows.append(row)
     return {"schema": action_loop.RUN_SCHEMA, "prov": "measured", "text": "APPLY NOW",
             "machine": {"cpus": cpus, "memory_bytes": memory_bytes, "memory_limit": "cgroup v2 memory.max",
                         "cpu_limit": "cgroup v2 cpu.max"},
@@ -64,14 +68,24 @@ class GateTest(unittest.TestCase):
         self.assertEqual(kinds(report), ["click-not-landed"])
         self.assertEqual(report["lost_clicks"], 1)
         self.assertIn("turn 3", report["findings"][0]["stage"])
+        nowhere = doc()
+        nowhere["turns"][2]["click"]["verified"] = None  # the display acknowledged nothing
+        self.assertEqual(kinds(action_loop.analyze_run(nowhere)), ["click-not-landed"])
+
+    def test_a_turn_that_did_not_complete_is_a_finding(self):
+        report = action_loop.analyze_run(doc(failed={4}))
+        self.assertEqual(kinds(report), ["turn-failed"])
+        self.assertEqual((report["failed_turns"], report["lost_clicks"]), (1, 0))
+        self.assertIn("no OCR word matches", report["findings"][0]["detail"])
 
     def test_the_summary_must_agree_with_the_turns(self):
         wrong = doc()
-        wrong["summary"] = {"turns": TURNS, "p95_ms": 100.0, "peak_rss_bytes": 1.0, "lost_clicks": 0}
-        self.assertEqual(kinds(action_loop.analyze_run(wrong)), ["summary-mismatch", "summary-mismatch"])
+        wrong["summary"] = {"turns": TURNS, "p50_ms": 1.0, "p95_ms": 100.0, "max_ms": 2.0,
+                            "peak_rss_bytes": 1.0, "lost_clicks": 0, "failed_turns": 0}
+        self.assertEqual(kinds(action_loop.analyze_run(wrong)), ["summary-mismatch"] * 4)
         right = doc()
-        right["summary"] = {"turns": TURNS, "p95_ms": 518.0, "peak_rss_bytes": 300_000_000 + TURNS - 1,
-                            "lost_clicks": 0}
+        right["summary"] = {"turns": TURNS, "p50_ms": 509.0, "p95_ms": 518.0, "max_ms": 519.0,
+                            "peak_rss_bytes": 300_000_000 + TURNS - 1, "lost_clicks": 0, "failed_turns": 0}
         self.assertEqual(kinds(action_loop.analyze_run(right)), [])
 
     def test_only_a_measured_run_holds_a_budget(self):
@@ -87,7 +101,10 @@ class GateTest(unittest.TestCase):
                  {**good, "turns": ["a turn"]}, {**good, "turns": [{**good["turns"][0], "total_ms": "slow"}]},
                  {**good, "turns": [{**good["turns"][0], "total_ms": 0.0}]},
                  {**good, "turns": [{**good["turns"][0], "rss_bytes": None}]},
+                 {**good, "turns": [{**good["turns"][0], "rss_bytes": -1}]},
                  {**good, "turns": [{**good["turns"][0], "click": None}]},
+                 {**good, "turns": [{**good["turns"][0], "click": {"x": 1, "y": 2, "verified": "here"}}]},
+                 {**good, "turns": [{**good["turns"][0], "error": 7}]},
                  {**good, "summary": []})
         for bad in cases:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -101,9 +118,13 @@ class GateTest(unittest.TestCase):
         text = action_loop.markdown_run(action_loop.analyze_run(doc()))
         self.assertIn("20 turns on 4 CPUs and 8.00 GiB", text)
         self.assertIn("p95 518.0 ms", text)
-        self.assertIn("20 of 20 clicks landed", text)
+        self.assertIn("20 of 20 turns read their token and clicked it", text)
         self.assertIn("under budget", text)
         self.assertIn("OVER BUDGET", action_loop.markdown_run(action_loop.analyze_run(doc(rss=2 * GIB))))
+
+    def test_a_resident_set_of_zero_is_a_sample(self):
+        report = action_loop.analyze_run(doc(rss=0))
+        self.assertEqual(report["peak_rss_bytes"], TURNS - 1)
 
 
 class MeasureTest(unittest.TestCase):
@@ -123,17 +144,35 @@ class MeasureTest(unittest.TestCase):
             self.assertGreater(row["rss_bytes"], 0)  # this process, at least
             self.assertEqual(set(row["stages_ms"]), {"capture", "ocr", "decide", "click"})
 
+    def test_a_turn_that_cannot_complete_is_recorded_and_the_run_goes_on(self):
+        words = [{"text": "APPLY", "conf": 96.0, "box": [330, 305, 144, 50]}]
+        reads = [words, action_loop.ActionLoopError("no OCR word matches 'APPLY NOW'"), words]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(action_loop, "ocr", side_effect=reads):
+            run = action_loop.measure("APPLY", turns=3, warmup=0, image=Path(tmp, "screen.png"),
+                                      capture_fn=lambda path: Path(path).write_bytes(b"fake screen"),
+                                      click_fn=lambda x, y: [x, y])
+        self.assertEqual([row["n"] for row in run["turns"]], [0, 1, 2])  # the second turn failed; the run went on
+        failed = run["turns"][1]
+        self.assertEqual(failed["click"], {"x": None, "y": None, "verified": None})
+        self.assertIn("no OCR word matches", failed["error"])
+        self.assertGreater(failed["total_ms"], 0)
+        self.assertGreater(failed["rss_bytes"], 0)
+        self.assertNotIn("error", run["turns"][2])
+        report = action_loop.analyze_run({**run, "machine": {"cpus": 4, "memory_bytes": 8 * GIB}})
+        self.assertEqual(kinds(report), ["turn-failed", "too-few-turns"])
+
     def test_the_resident_set_of_a_tree(self):
         self.assertGreater(action_loop.tree_rss_bytes(os.getpid()), 0)
         self.assertEqual(action_loop.tree_rss_bytes(-1), 0)  # a pid that is gone has no resident set
 
-    def test_the_sampler_reads_the_tree_while_it_runs(self):
+    def test_the_sampler_brackets_the_run_and_reads_the_tree_while_it_runs(self):
         with action_loop.TreeSampler(os.getpid(), interval=0.001) as sampler:
-            start = __import__("time").perf_counter()
-            __import__("time").sleep(0.02)
-            peak = sampler.peak_between(start, __import__("time").perf_counter())
+            self.assertEqual(len(sampler.samples), 1)  # one sample when it starts
+            start = time.perf_counter()
+            time.sleep(0.02)
+            peak = sampler.peak_between(start, time.perf_counter())
         self.assertGreater(peak, 0)
-        self.assertTrue(sampler.samples)
+        self.assertGreaterEqual(len(sampler.samples), 3)  # and one when it stops)
 
     def test_a_capture_that_is_not_installed_names_the_binary(self):
         with mock.patch.object(action_loop.subprocess, "run", side_effect=FileNotFoundError):
@@ -147,6 +186,23 @@ class HarnessTest(unittest.TestCase):
         self.assertGreaterEqual(facts["cpus"], 1)
         self.assertGreater(facts["memory_bytes"], 0)
         self.assertTrue(facts["memory_limit"] and facts["cpu_limit"] and facts["kernel"])
+
+    def test_a_cgroup_limit_wins_over_what_the_machine_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, cgroup = Path(tmp, "proc"), Path(tmp, "cgroup")
+            proc.mkdir()
+            cgroup.mkdir()
+            (proc / "meminfo").write_text("MemTotal:       8388608 kB\n")  # 8 GiB
+            (cgroup / "memory.max").write_text("8589934592\n")  # the same 8 GiB as a limit
+            (cgroup / "cpu.max").write_text("400000 100000\n")
+            facts = harness.machine(proc, cgroup)
+            self.assertEqual((facts["memory_bytes"], facts["memory_limit"]), (8 * GIB, "cgroup v2 memory.max"))
+            self.assertEqual((facts["cpus"], facts["cpu_limit"]), (4.0, "cgroup v2 cpu.max"))
+            (cgroup / "memory.max").write_text("max\n")
+            (cgroup / "cpu.max").write_text("max 100000\n")
+            facts = harness.machine(proc, cgroup)
+            self.assertEqual((facts["memory_bytes"], facts["memory_limit"]), (8 * GIB, "MemTotal"))
+            self.assertEqual(facts["cpu_limit"], "affinity")
 
     def test_a_free_display_is_a_number(self):
         with mock.patch.object(harness.Path, "exists", return_value=False):

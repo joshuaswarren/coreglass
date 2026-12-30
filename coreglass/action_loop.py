@@ -24,7 +24,9 @@ the clock starts before the screen is captured, and an `origin`, because it capt
 
 `measure()` repeats the desktop loop and `analyze_run()` gates the run: p95 latency under a
 second and peak RAM under 2 GiB on a 4-core / 8 GiB machine. One fast turn is not a p95, and a
-loop that needs more memory than a small VM has is not a loop that runs on one.
+loop that needs more memory than a small VM has is not a loop that runs on one. The resident set
+of the loop's process tree is sampled every 25 ms, and at the start and the end of the run, so a
+peak shorter than 25 ms can still fall between two samples.
 """
 
 from __future__ import annotations
@@ -268,12 +270,14 @@ class TreeSampler:
             self.samples.append((time.perf_counter(), tree_rss_bytes(self.root)))
 
     def __enter__(self):
+        self.samples.append((time.perf_counter(), tree_rss_bytes(self.root)))  # bracket the first turn
         self._thread.start()
         return self
 
     def __exit__(self, *exc):
         self._stop.set()
         self._thread.join(timeout=10)
+        self.samples.append((time.perf_counter(), tree_rss_bytes(self.root)))  # and the last one
         return False
 
     def peak_between(self, start, end):
@@ -295,10 +299,19 @@ def measure(text, turns=30, warmup=2, image="action-loop-screen.png", capture_fn
     with TreeSampler(root) as sampler:
         for n in range(-warmup, turns):
             start = time.perf_counter()
-            receipt = run_action_loop(image, text, click_fn=click_fn, capture_fn=capture_fn, origin=origin)
-            end = time.perf_counter()
-            row = {"n": n, "total_ms": receipt["total_ms"], "stages_ms": receipt["stages_ms"],
-                   "click": receipt["click"], "rss_bytes": sampler.peak_between(start, end)}
+            try:
+                receipt = run_action_loop(image, text, click_fn=click_fn, capture_fn=capture_fn, origin=origin)
+            except ActionLoopError as exc:
+                # A turn that could not read its token, or whose click did not land, is a broken turn and not
+                # the end of the run: it is recorded, and the gate fails the run on it.
+                end = time.perf_counter()
+                row = {"n": n, "total_ms": round((end - start) * 1000, 1), "stages_ms": {},
+                       "click": {"x": None, "y": None, "verified": None}, "error": str(exc),
+                       "rss_bytes": sampler.peak_between(start, end)}
+            else:
+                end = time.perf_counter()
+                row = {"n": n, "total_ms": receipt["total_ms"], "stages_ms": receipt["stages_ms"],
+                       "click": receipt["click"], "rss_bytes": sampler.peak_between(start, end)}
             (warm if n < 0 else rows).append(row)
     return {"schema": RUN_SCHEMA, "prov": "measured", "text": text, "screen": str(image),
             "warmup_turns": warmup, "turns": rows}
@@ -314,6 +327,13 @@ def _positive(value, where):
     number = _number(value, where)
     if number <= 0:
         raise ValueError(f"{where}: must be more than 0, got {value!r}")
+    return number
+
+
+def _non_negative(value, where):
+    number = _number(value, where)
+    if number < 0:
+        raise ValueError(f"{where}: must be 0 or more, got {value!r}")
     return number
 
 
@@ -345,21 +365,30 @@ def analyze_run(doc, p95_budget_ms=DEFAULT_P95_MS, ram_budget_bytes=DEFAULT_RAM_
     if isinstance(min_turns, bool) or not isinstance(min_turns, int) or min_turns < 1:
         raise ValueError("--min-turns: must be a whole number of 1 or more")
 
-    latencies, resident, findings, lost = [], [], [], 0
+    latencies, resident, findings, lost, failed = [], [], [], 0, 0
     for i, row in enumerate(rows):
         where = f"turns[{i}]"
         if not isinstance(row, dict):
             raise ValueError(f"{where}: expected an object")
         latencies.append(_positive(row.get("total_ms"), f"{where} total_ms"))
-        resident.append(_positive(row.get("rss_bytes"), f"{where} rss_bytes"))
+        resident.append(_non_negative(row.get("rss_bytes"), f"{where} rss_bytes"))
         click_at = row.get("click")
-        if not isinstance(click_at, dict) or not isinstance(click_at.get("verified"), list):
+        if not isinstance(click_at, dict) or "verified" not in click_at:
             raise ValueError(f"{where}: no click: expected the position the display acknowledged")
-        if click_at["verified"] != [click_at.get("x"), click_at.get("y")]:
+        verified = click_at["verified"]
+        if verified is not None and not isinstance(verified, list):
+            raise ValueError(f"{where}: click.verified must be the acknowledged position or null")
+        error = row.get("error")
+        if error is not None and not isinstance(error, str):
+            raise ValueError(f"{where}: error must be a string")
+        if error:
+            failed += 1
+            findings.append({"kind": "turn-failed", "stage": f"turn {row.get('n', i)}", "detail": error})
+        elif verified != [click_at.get("x"), click_at.get("y")]:
             lost += 1
             findings.append({"kind": "click-not-landed", "stage": f"turn {row.get('n', i)}",
                              "detail": f"asked ({click_at.get('x')}, {click_at.get('y')}), "
-                                       f"the pointer was at {tuple(click_at['verified'])}"})
+                                       f"the pointer was at {tuple(verified) if verified is not None else 'nowhere'}"})
 
     p95 = _rank(latencies, 0.95)
     peak = max(resident)
@@ -388,7 +417,9 @@ def analyze_run(doc, p95_budget_ms=DEFAULT_P95_MS, ram_budget_bytes=DEFAULT_RAM_
     if summary is not None:
         if not isinstance(summary, dict):
             raise ValueError('"summary" must be an object')
-        for key, mine in (("turns", len(rows)), ("p95_ms", p95), ("peak_rss_bytes", peak), ("lost_clicks", lost)):
+        for key, mine in (("turns", len(rows)), ("p50_ms", _rank(latencies, 0.50)), ("p95_ms", p95),
+                          ("max_ms", max(latencies)), ("peak_rss_bytes", peak), ("lost_clicks", lost),
+                          ("failed_turns", failed)):
             theirs = summary.get(key)
             if theirs is None:
                 continue
@@ -402,7 +433,8 @@ def analyze_run(doc, p95_budget_ms=DEFAULT_P95_MS, ram_budget_bytes=DEFAULT_RAM_
             "budgets": {"p95_ms": p95_budget, "ram_bytes": ram_budget, "cpus": cpu_budget,
                         "memory_bytes": memory_budget, "min_turns": min_turns},
             "turns": len(rows), "p50_ms": _rank(latencies, 0.50), "p95_ms": p95, "max_ms": max(latencies),
-            "peak_rss_bytes": peak, "lost_clicks": lost, "findings": findings, "ok": not findings}
+            "peak_rss_bytes": peak, "lost_clicks": lost, "failed_turns": failed,
+            "findings": findings, "ok": not findings}
 
 
 def markdown_run(report):
@@ -415,7 +447,8 @@ def markdown_run(report):
               f"(budget: p95 under {budgets['p95_ms']:.0f} ms)"),
              (f"peak RAM {report['peak_rss_bytes'] / 1024 ** 2:.1f} MiB of the loop's process tree "
               f"(budget: under {budgets['ram_bytes'] / 1024 ** 3:.2f} GiB)"),
-             f"{report['turns'] - report['lost_clicks']} of {report['turns']} clicks landed where OCR pointed"]
+             f"{report['turns'] - report['lost_clicks'] - report['failed_turns']} of {report['turns']} turns "
+             f"read their token and clicked it"]
     lines += [f"{f['kind']}{': ' + f['stage'] if f['stage'] else ''}: {f['detail']}" for f in report["findings"]]
     lines.append("under budget" if report["ok"] else "OVER BUDGET")
     return "\n".join(lines)

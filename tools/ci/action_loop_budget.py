@@ -35,22 +35,30 @@ def read_text(path):
         return ""
 
 
-def machine():
-    """The CPUs and the memory the loop may use, and how they were found."""
+CGROUP = Path("/sys/fs/cgroup")
+UNLIMITED = 1 << 62  # cgroup v1 writes a sentinel near 2^63 when a group has no limit
+
+
+def machine(proc=Path("/proc"), cgroup=CGROUP):
+    """The CPUs and the memory the loop may use, and how they were found.
+
+    A cgroup limit is what the loop really runs under, so it wins over what the kernel reports
+    for the whole machine; a limit larger than the machine's memory is the machine's memory.
+    """
     cpus = float(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
     cpu_limit = "affinity"
-    quota = read_text("/sys/fs/cgroup/cpu.max")
+    quota = read_text(cgroup / "cpu.max")
     if quota and not quota.startswith("max"):
         allowed, period = (int(part) for part in quota.split())
         cpus, cpu_limit = min(cpus, allowed / period), "cgroup v2 cpu.max"
-    host_memory = 1024 * int(next(line.split()[1] for line in read_text("/proc/meminfo").splitlines()
+    host_memory = 1024 * int(next(line.split()[1] for line in read_text(proc / "meminfo").splitlines()
                                   if line.startswith("MemTotal:")))
     memory, memory_limit = host_memory, "MemTotal"
-    for path, label in (("/sys/fs/cgroup/memory.max", "cgroup v2 memory.max"),
-                        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "cgroup v1 memory.limit_in_bytes")):
-        text = read_text(path)
-        if text and text != "max" and 0 < int(text) < host_memory:
-            memory, memory_limit = int(text), label
+    for name, label in (("memory.max", "cgroup v2 memory.max"),
+                        ("memory/memory.limit_in_bytes", "cgroup v1 memory.limit_in_bytes")):
+        text = read_text(cgroup / name)
+        if text and text != "max" and 0 < int(text) < UNLIMITED:
+            memory, memory_limit = min(int(text), host_memory), label
             break
     return {"cpus": cpus, "memory_bytes": memory, "memory_limit": memory_limit, "cpu_limit": cpu_limit,
             "host_cpus": os.cpu_count() or 1, "host_memory_bytes": host_memory,
@@ -111,13 +119,16 @@ def run(args):
         server.terminate()
         window.wait(timeout=30)
         server.wait(timeout=30)
-    report = action_loop.analyze_run(receipt, p95_budget_ms=args.p95_budget_ms, ram_budget_bytes=args.ram_budget_bytes,
-                                     cpus=args.cpus, memory_bytes=args.memory_bytes, min_turns=args.min_turns)
+    gate = dict(p95_budget_ms=args.p95_budget_ms, ram_budget_bytes=args.ram_budget_bytes, cpus=args.cpus,
+                memory_bytes=args.memory_bytes, min_turns=args.min_turns)
+    report = action_loop.analyze_run(receipt, **gate)
     receipt["summary"] = {key: report[key] for key in ("turns", "p50_ms", "p95_ms", "max_ms", "peak_rss_bytes",
-                                                       "lost_clicks")}
+                                                       "lost_clicks", "failed_turns")}
     text = json.dumps(receipt, indent=1)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
+    # The verdict is the one of the receipt as written: what CI keeps is what was gated.
+    report = action_loop.analyze_run(json.loads(text), **gate)
     print(action_loop.markdown_run(report))
     if args.json:
         print(text)
