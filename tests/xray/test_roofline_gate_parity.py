@@ -1,9 +1,8 @@
 """G12: the gates and the output forms of `xray` on roofline receipts end with the same exit code in the app as in a shell.
 
-tests/roofline/test_xray_roofline_cli.py and test_xray_roofline_app_side.py have the plain read: 0 for a receipt that is read
-and 2 for one that is not. Here is the third code, 3 for a gate that failed, from --diff and from --bounds-gate, and the two
-plain codes for each form of the output. Each case runs from the form of the app and as its own process, and the text, the
-error and the written file must be the same too.
+tests/xray/test_profile_exit.py has the plain read and one --ci-gate that passes and one that fails. Here are --counter-gate,
+--bounds-gate, a diff that is refused, the file that --out writes, and each form of the output. Each case runs from the form
+of the app and as its own process, and the text, the error and the written file must be the same too.
 """
 import contextlib
 import io
