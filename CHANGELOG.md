@@ -4,6 +4,17 @@
 
 ### Added
 
+- The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
+  the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
+  8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
+  capture -> OCR -> click 30 times on a virtual display, and `coreglass.action_loop.analyze_run`
+  recomputes the numbers from those turns themselves. It gates p95 latency under 1 s
+  (nearest rank, no interpolation) and peak RAM of the loop's whole process tree under 2 GiB,
+  refuses a receipt measured on a machine bigger than the budget, and treats a click that did
+  not land where OCR pointed as a finding rather than a fast turn.
+  `tools/ci/action_loop_budget.py` writes the `coreglass/action-loop-run/v1` receipt and keeps it
+  as an artifact; the single-turn `latency` job and the browser job are unchanged.
+
 - The `airgap_audit_coreglass` CI job (G16) also runs SelfForge, Remnic, Darkhorse, Coreglass and
   NeuralSplice together in one network namespace with no way out, and publishes one stack-wide
   receipt, `out/airgap-stack-receipt.json`. `tools/ci/airgap_stack_receipt.py` fails the job when a
