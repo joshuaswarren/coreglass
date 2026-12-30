@@ -206,15 +206,16 @@ def main(argv=None):
         parser.error("needs Chrome or Chromium on PATH, or --browser")
     try:
         receipt = run(args.browser, args.browser_arg)
+        text = json.dumps(receipt, indent=1)
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(text + "\n")
     except action_loop.ActionLoopError as exc:
         parser.error(str(exc))
-    text = json.dumps(receipt, indent=1)
-    if args.out:
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(text + "\n")
-        print(action_loop.markdown(receipt))
-    else:
-        print(text)
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+        # A traceback exits 1, and here 1 means "over budget": a broken loop must not read as slow.
+        parser.error(f"{type(exc).__name__}: {exc}")
+    print(action_loop.markdown(receipt) if args.out else text)
     return 0 if receipt["ok"] else 1
 
 

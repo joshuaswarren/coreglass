@@ -51,7 +51,7 @@ while True:
             reply = {{"id": m["id"], "error": {{"message": "no surface"}}}}
         # An event first, and the reply in two writes: neither may confuse the reader.
         out = json.dumps({{"method": "Some.event", "params": {{}}}}).encode() + b"\\0"
-        out += json.dumps(reply).encode() + b"\\0"
+        out += (b"not json" if MODE == "garbage" else json.dumps(reply).encode()) + b"\\0"
         os.write(4, out[:-5])
         os.write(4, out[-5:])
 """
@@ -61,7 +61,7 @@ class BrowserLoop(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def main(self, mode="ok", words=WORDS):
+    def main(self, mode="ok", words=WORDS, extra=()):
         fake = self.root / "chrome"
         fake.write_text(FAKE.format(python=sys.executable, mode=mode))
         fake.chmod(0o755)
@@ -75,7 +75,7 @@ class BrowserLoop(unittest.TestCase):
         with mock.patch.object(action_loop, "ocr", ocr), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                code = loop.main(["--browser", str(fake)])
+                code = loop.main(["--browser", str(fake), *extra])
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue(), err.getvalue()
@@ -104,11 +104,22 @@ class BrowserLoop(unittest.TestCase):
         for mode, words, message in (("drop", WORDS, "click did not land"),
                                      ("crash", WORDS, "x.cc:9] renderer is gone"),
                                      ("refuse", WORDS, "Page.captureScreenshot: no surface"),
+                                     ("garbage", WORDS, "JSONDecodeError"),
                                      ("ok", [], "no OCR word matches")):
             with self.subTest(mode=mode, words=len(words)):
                 code, out, err = self.main(mode, words)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn(message, err)
+
+    def test_the_receipt_goes_to_the_file_and_an_unwritable_one_exits_2(self):
+        path = self.root / "new" / "receipt.json"
+        code, out, _ = self.main(extra=["-o", str(path)])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(path.read_text())["ok"])
+        self.assertIn("| capture |", out)
+        code, out, err = self.main(extra=["-o", str(self.root)])  # a folder
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("IsADirectoryError", err)
 
     def test_a_browser_that_cannot_start_exits_2(self):
         err = io.StringIO()
