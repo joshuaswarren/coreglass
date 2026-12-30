@@ -154,6 +154,7 @@ def files(folder):
         (folder / name).write_bytes(content)
     for name in ("roofline.json", "model-roofline.json", "decode-ab.log"):
         (folder / name).write_bytes((FIXTURES / "receipts" / name).read_bytes())
+    (folder / "coopmat.spvasm").write_bytes((FIXTURES / "receipts" / "coopmat.spvasm").read_bytes())
     for name in ("cuda-profile.json", "cuda-ptxas.log", "hk-anatomy.log", "pipeline-stats-llama.log", "metal-analyze.json"):
         (folder / name).write_bytes((FIXTURES / "xray" / name).read_bytes())
     (folder / "gpu.jsonl").write_text(mlx_profile())
@@ -341,6 +342,7 @@ RUNS = (
     # xray
     ("xray", {"paths": ["cuda-profile.json"], "--term": True}, 0),
     ("xray", {"paths": ["synthetic.litertlm"], "--drafter-tok-s": ["20", "27"], "--ane-resident-bytes": "4096", "--json": True}, 0),
+    ("xray", {"paths": ["coopmat.spvasm"], "--matrix-shape": ["9", "17", "5"], "--json": True}, 0),
     ("xray", {"paths": ["gpu.jsonl"], "--mlx-markers": "markers.jsonl", "--mlx-memory": "memory.json"}, 0),
     ("xray", {"paths": ["cuda-profile.json"], "--summary": True, "--top": "2", "--out": "out.json"}, 0),
     ("xray", {"paths": ["roofline.json", "nothing.txt"], "--bundle": "bundle.json", **COST, "--json": True}, 0),

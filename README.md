@@ -315,6 +315,20 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Vulkan cooperative matrices (WMMA).** Pass a `.spv` binary or `spirv-dis` text to count
+`VK_KHR_cooperative_matrix` loads, stores, multiply-adds and length queries. Each compute entry
+counts reachable sites once, even in a loop or a shared helper. The MMA percentage is the share
+of those four kinds of sites, not the share of GPU time.
+
+```sh
+coreglass xray tests/fixtures/receipts/coopmat.spvasm --matrix-shape 9 17 5
+```
+
+`--matrix-shape M N K` supplies the dense GEMM problem, not the instruction tile. For the fixture's
+8×16×4 tile, rounding each axis up gives 16×32×8: 765 useful MACs out of 4,096, or 18.68% tile
+utilization. Each tile shape is modeled separately. Without the problem size, xray only reports
+the static mix, tile shapes and work. Specialization-dependent tiles stay unknown.
+
 **Offline Vulkan decode comparison.** Run
 `python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
 7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
