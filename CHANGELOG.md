@@ -4,6 +4,28 @@
 
 ### Added
 
+- The desktop Apply receipt is now gated on the offline M1 8 GiB VM (G26):
+  `tools/ci/action_loop_m1.py` runs the `action_loop_budget` harness on the target and adds the
+  two gates a hosted container cannot make. The machine gate reads Apple M1 CPU IDs on every
+  vCPU and exactly 8 GiB of guest RAM from the device tree of the QEMU virt guest (-cpu host
+  -m 8G) — never MemTotal, which is smaller than the configured memory and proves nothing. The
+  network gate runs the measurement under `unshare --net` (loopback only) with `strace -f` on
+  the whole desktop tree — the harness, its tkinter target, Xvfb and the capture, OCR and click
+  children — and counts every outbound connect or send attempt, even a failed one; loopback and
+  unaddressed sends are not counted, an unparseable address counts as outbound, and a trace
+  missing any program or any PID's completion is rejected rather than read as zero. The
+  `coreglass/action-loop-run/v1` receipt keeps its p95 and peak RAM gate (`analyze_run`) and
+  gains `vm`, `target`, `external_network_calls`, `network_audit` and `gate` fields; it passes
+  only when the p95 is under 1 s, peak RAM under 2 GiB, every click landed, and the trace
+  counted zero outbound calls. `--control` is the audit's negative control: one deliberate
+  connect to an RFC 5737 address that the namespace must refuse and the trace must record,
+  exiting 1 when counted and 2 when the audit saw nothing. The `m1-desktop` job of
+  `Action loop latency` (dispatch on main only) runs it on a
+  `[self-hosted, Linux, ARM64, m1-8g-vm]` runner and uploads the receipt, screen and trace for
+  30 days; the hosted `m1-smoke` job runs the same wrapper, the control and a `--smoke`
+  measurement (receipt marked `target: smoke`, host machine budget relaxed, p95 and RAM gates
+  kept) so a broken audit fails every PR.
+
 - The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
   the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
   8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
