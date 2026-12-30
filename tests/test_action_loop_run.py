@@ -100,6 +100,8 @@ class GateTest(unittest.TestCase):
                  {k: v for k, v in good.items() if k != "turns"}, {**good, "turns": []},
                  {**good, "turns": ["a turn"]}, {**good, "turns": [{**good["turns"][0], "total_ms": "slow"}]},
                  {**good, "turns": [{**good["turns"][0], "total_ms": 0.0}]},
+                 {**good, "turns": [{**good["turns"][0], "total_ms": float("nan")}]},
+                 {**good, "turns": [{**good["turns"][0], "total_ms": 10 ** 400}]},
                  {**good, "turns": [{**good["turns"][0], "rss_bytes": None}]},
                  {**good, "turns": [{**good["turns"][0], "rss_bytes": -1}]},
                  {**good, "turns": [{**good["turns"][0], "click": None}]},

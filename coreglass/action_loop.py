@@ -318,9 +318,15 @@ def measure(text, turns=30, warmup=2, image="action-loop-screen.png", capture_fn
 
 
 def _number(value, where):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{where}: expected a finite number, got {value!r}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # a JSON integer has no limit
+        raise ValueError(f"{where}: the number is too large") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{where}: expected a finite number, got {value!r}")
+    return number
 
 
 def _positive(value, where):
@@ -447,8 +453,8 @@ def markdown_run(report):
               f"(budget: p95 under {budgets['p95_ms']:.0f} ms)"),
              (f"peak RAM {report['peak_rss_bytes'] / 1024 ** 2:.1f} MiB of the loop's process tree "
               f"(budget: under {budgets['ram_bytes'] / 1024 ** 3:.2f} GiB)"),
-             f"{report['turns'] - report['lost_clicks'] - report['failed_turns']} of {report['turns']} turns "
-             f"read their token and clicked it"]
+             (f"{report['turns'] - report['lost_clicks'] - report['failed_turns']} of {report['turns']} turns "
+              f"read their token and clicked it")]
     lines += [f"{f['kind']}{': ' + f['stage'] if f['stage'] else ''}: {f['detail']}" for f in report["findings"]]
     lines.append("under budget" if report["ok"] else "OVER BUDGET")
     return "\n".join(lines)
