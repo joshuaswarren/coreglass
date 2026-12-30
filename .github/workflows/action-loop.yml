@@ -57,3 +57,28 @@ jobs:
           assert r["click"]["verified"] == [r["click"]["x"], r["click"]["y"]], r["click"]
           print("stages", r["stages_ms"], "total", r["total_ms"], "ms")
           PY
+
+  # The same loop on a browser, timed from before the screen capture. The script fails the job
+  # itself: exit 1 at 1 s or more, exit 2 when the page did not see exactly one click on target.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: local OCR (the runner image has Chrome)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr
+      - name: capture a browser region, click once, receipt the latency
+        run: |
+          python3 tools/browser_action_loop.py -o "$RUNNER_TEMP/browser-action-loop.json"
+          cat "$RUNNER_TEMP/browser-action-loop.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-action-loop-receipt
+          path: ${{ runner.temp }}/browser-action-loop.json
+          if-no-files-found: ignore
