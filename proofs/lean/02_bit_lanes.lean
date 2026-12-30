@@ -28,3 +28,5 @@ theorem bitxor_assoc (a b c : Bit) :
 #print axioms bitxor_self
 #print axioms bitxor_zero
 #print axioms bitxor_assoc
+
+-- negative control: deliberate stale edit
