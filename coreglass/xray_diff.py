@@ -307,7 +307,7 @@ def diff(before, after, top=10, devices=None, tco_kw=None):
     totals = {}
     # GPU counters (rows with a `counter` key) are percentages of different units: a sum means nothing
     b_rows, a_rows = ([r for r in side.get("attribution", []) if not r.get("counter")] for side in (before, after))
-    for unit in {r.get("unit") for r in [*b_rows, *a_rows] if not _is_rate_unit(r.get("unit"))}:  # nor of rates
+    for unit in sorted({r.get("unit") for r in [*b_rows, *a_rows] if not _is_rate_unit(r.get("unit"))}, key=str):  # nor of rates
         bt = sum(_num(r.get("value")) or 0 for r in b_rows if r.get("unit") == unit)
         at = sum(_num(r.get("value")) or 0 for r in a_rows if r.get("unit") == unit)
         totals[str(unit)] = {"before": round(bt, 6), "after": round(at, 6),

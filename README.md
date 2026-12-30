@@ -496,6 +496,19 @@ preamble instructions, native instructions, native immediate loads and texture o
   `fossilize-replay --enable-pipeline-stats stats.csv` lists them all. When two threads compile at once, llama.cpp's
   lines mix. Those pipelines are left out and named, because the log does not say which line belongs to which.
 
+**Metal 4 AIR.** `coreglass xray --metal-air-cert kernel.ll --json` reports `units[].instruction_mix`
+per kernel. It counts each directly reachable function once. SIMD-group matrix multiplies and Metal 4
+`matmul2d` runs are separate fractions of the compute sites (ALU plus both matrix paths).
+ALU/memory divides arithmetic, bitwise, comparison and multiply-add sites by loads, stores and atomics.
+A vector instruction counts once. Matrix loads and stores count as memory, not matrix multiplies.
+
+`coreglass xray analyze.json` uses the counts carried by `metal-xray` instead. Compile statistics show
+matrix and tensor hits per entry-function basic block. These producer counts can include staging
+and fold helpers per call; `mma_ops` already includes tensor hits. The loop ratio divides weighted ALU
+ops (including conversions) by global and threadgroup loop loads and stores. Neither input measures time spent waiting:
+threadgroup barriers mark potential stalls, including sites that may repeat in loops. Missing inputs or
+zero denominators leave ratios unavailable. These metrics do not change the certification verdict.
+
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
 through the per-receipt one, and every finding names its JSON path. Exit is 1 on an error (a missing section, a
