@@ -225,7 +225,7 @@ class App:
             raise
         except (ValueError, KeyError, OSError) as e:
             raise SystemExit(f"not a parseable xray receipt: {e}") from e
-        if not rep.get("attribution"):
+        if not xray.judges_to_a_row(rep):
             raise SystemExit(f"not a parseable xray receipt: {src}")
         dest = DATA / "xray" / p.name
         if p.resolve() != dest.resolve():

@@ -1,0 +1,49 @@
+{
+ "schema": "coreglass/apple-layers/v1",
+ "device": "Demo Apple Silicon",
+ "workload": "FP16 decode, batch 1, context 512",
+ "prov": "demo",
+ "layers": [
+  {
+   "name": "block.0.attn",
+   "metal": {
+    "source": "Metal timestamps",
+    "dispatch_us": 12,
+    "dram_bytes": 600000,
+    "dram_gbps": 100,
+    "sram_bytes": 8192,
+    "sram_limit_bytes": 32768,
+    "registers_per_thread": 72,
+    "register_limit_per_thread": 64,
+    "spill_bytes": 0
+   },
+   "vulkan": {
+    "source": "Vulkan timestamps",
+    "dispatch_us": 4,
+    "dram_bytes": 320000,
+    "dram_gbps": 100,
+    "registers_per_thread": 48,
+    "register_limit_per_thread": 64,
+    "spill_bytes": 128
+   },
+   "ane": {
+    "source": "ANE execution",
+    "dispatch_us": 8,
+    "dram_bytes": 320000,
+    "dram_gbps": 80,
+    "sram_bytes": 1048576,
+    "sram_limit_bytes": 1048576
+   }
+  },
+  {
+   "name": "block.1.attn",
+   "metal": {"source": "Metal timestamps", "dispatch_us": 6},
+   "ane": {
+    "source": "ANE execution",
+    "dispatch_us": 6,
+    "sram_bytes": 2097152,
+    "sram_limit_bytes": 1048576
+   }
+  }
+ ]
+}

@@ -37,6 +37,9 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        --out`): the safe-kernel gate — zero-spill cubin plus
                        cuBLASLt output parity, verdict and perf share of the
                        cuBLASLt reference
+  apple layers         schema "coreglass/apple-layers/v1": Metal, Vulkan and ANE
+                       dispatches of one workload matched by layer — GPU time /
+                       ANE time per layer, SRAM/register spill risk, DRAM roofline
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -140,7 +143,7 @@ import re
 import statistics
 from pathlib import Path
 
-from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline
+from coreglass import bench_gates, gate, guards, locate_error, looped_moe, roofline, xray_apple
 
 REPORT_SCHEMA = "coreglass/xray-report/v2"
 BUNDLE_SCHEMA = "coreglass/v1"
@@ -4427,6 +4430,8 @@ def _detect_json(d):
     if not isinstance(d, dict):
         return None
     schema = d.get("schema")
+    if schema == xray_apple.SCHEMA:
+        return "apple-layers"
     if schema == "cuda-xray-analyze/1":
         return "cuda-analyze"
     if schema in ("cuda-xray-dossier/1",):
@@ -4555,7 +4560,8 @@ def parse(path):
         if isinstance(d, dict):
             kind = _detect_json(d)
             if kind:
-                fn = {"cuda-analyze": _cuda_analyze, "cuda-dossier": _cuda_dossier,
+                fn = {"apple-layers": xray_apple.analyze,
+                      "cuda-analyze": _cuda_analyze, "cuda-dossier": _cuda_dossier,
                       "cuda-verify-sync": _cuda_verify_sync, "cuda-dev-check": _cuda_dev_check,
                       "cuda-world": _cuda_world, "cuda-wall": _cuda_wall,
                       "cuda-profile": _cuda_profile, "cuda-trace": _cuda_trace,
@@ -4634,6 +4640,13 @@ def parse(path):
     if rows:
         return _shaderdb(path, rows)
     return None
+
+
+def judges_to_a_row(report):
+    """True when a parsed report has at least one row a gate can judge.
+    This is the row set `App.xray_ingest` accepts; keep both ends of the
+    xray receipt ingest (shell subcommand and app endpoint) on it."""
+    return any(report.get(rows) for rows in ("attribution", "headroom", "compile", "timeline", "flags"))
 
 
 def ingest(paths):

@@ -76,6 +76,15 @@ jobs:
           github.event_name != 'pull_request' ||
           steps.squeal_gate.outputs.fallback == 'true'
         run: .venv/bin/python -m pytest -q tests
+      - name: G12 xray exit-code parity suite (strict markers, zero skips)
+        run: |
+          .venv/bin/python -m pytest -q --strict-markers -rsxX tests/xray/ | tee pytest-g12.log
+          # Plugins can print cleanup messages after the pytest summary.
+          if grep -E '[1-9][0-9]* (skipped|xfailed|xpassed)' pytest-g12.log; then
+            echo '::error::a test in the G12 parity suite was skipped, xfailed or xpassed'
+            exit 1
+          fi
+          echo 'G12: 0 skipped'
       - name: stop squeal daemon
         if: always() && github.event_name == 'pull_request'
         run: node "$SQUEAL_CLI" stop >/dev/null 2>&1 || true

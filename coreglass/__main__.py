@@ -301,6 +301,16 @@ def _xray_cmd(args, parser):
                   f"{len(report['tools'])} receipts")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    if report is not None and args.paths and len(report["skipped"]) == len(args.paths):
+        # nothing that was given could be judged; 0 would tell a gate that all is well
+        reasons = [f"{s['src']}: {s['error']}" for s in report["skipped"]]
+        more = f" (and {len(reasons) - 1} more)" if len(reasons) > 1 else ""
+        sys.stderr.write(f"coreglass xray: error: nothing to report on. {reasons[0]}{more}\n")
+        raise SystemExit(2)
+    if report is not None and not xray.judges_to_a_row(report):
+        # exit-code parity with the app ingest endpoint, which refuses a receipt that judges to no row
+        reasons = "; ".join(f"{s['src']}: {s['error']}" for s in report["skipped"])
+        raise SystemExit(f"not a parseable xray receipt: {reasons or ', '.join(args.paths)}")
 
 
 def _preflight_cmd(args):
