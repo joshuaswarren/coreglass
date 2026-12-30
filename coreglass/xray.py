@@ -165,7 +165,9 @@ Compile statistics:
                        instr/gpr/spill counters, stream timings
   vulkan compile       schema "vulkan-compile-stats/1": per-pipeline stage compiles
                        timed by the driver (Honeykrisp on Apple Silicon Linux),
-                       with pipeline-cache hit share
+                       with pipeline-cache hit share and optional inline `spirv`
+  SPIR-V compute       spirv-dis assembly or .spv with spirv-dis on PATH:
+                       subgroup lane fill, barriers and live SSA pressure
   shaderdb             the AGX/Xe lines above, summarized per file
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -202,6 +204,7 @@ from coreglass import (
     rank_timeline,
     roofline,
     shader_profile,
+    spirv,
     split_crossover,
     tco,
     token_ab,
@@ -511,6 +514,7 @@ from coreglass.xray_vulkan import (  # noqa: F401 - re-exported for existing cal
     _radv_stage,
     _shader_view,
     _shaderdb,
+    _spirv,
     _vulkan_compile,
     _vulkan_decode_arm,
     _vulkan_decode_compare,
@@ -704,7 +708,11 @@ def _parse(path):
     if metal_counters.is_xctrace_export(path):  # streamed: a few seconds of samples can be gigabytes
         found = metal_counters.parse_xctrace(path)
         return _metal_counters(found, path) if found else None
+    if path.suffix.lower() == ".spv" and (assembly := spirv.disassemble(path)) is not None:
+        return _spirv(assembly, path)
     text = path.read_text(errors="replace")
+    if "OpEntryPoint" in text and (shader := _spirv(text, path)):
+        return shader
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
