@@ -471,6 +471,12 @@ preamble instructions, native instructions, native immediate loads and texture o
   each gate and lists the counters that moved.
 - Kernels are paired by name or source hash. Mesa does not name shaders, so several of the same stage are paired in
   capture order, and only when both captures hold equally many. What could not be paired is listed as not compared.
+- `coreglass xray --diff vulkan.log metal-analyze.json --compare` shows **Vulkan SPIR-V vs Metal AIR** for
+  compiler statistics and a metal-xray AIR profile. After same-tool matches, it pairs unique kernel names, or
+  the only kernel in each report. Occupancy moves in percentage points. Register pressure compares Vulkan
+  allocation with AIR's live-register estimate in 32-bit units (two AGX half-registers, one VGPR or one NVIDIA
+  GPR). Xe GRFs and counts of unknown width stay in native units with no delta. These estimates do not count
+  toward either gate. Omit `--compare` for `kernel_counters.cross_backend` in JSON.
 - Pipeline statistics do have names. For llama.cpp, no driver debug build or flag is needed:
 
   ```bash

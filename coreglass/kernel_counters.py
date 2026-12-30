@@ -61,6 +61,15 @@ def _number(value):
         return None
 
 
+def unsigned_count(value):
+    """A whole, nonnegative count from a compiler receipt, or None."""
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    if type(value) is float and 0 <= value < 2**64 and value.is_integer():
+        return int(value)
+    return None
+
+
 def total(*values):
     """The sum of the values that are there, or None when none is."""
     present = [v for v in map(_number, values) if v is not None]
@@ -219,8 +228,12 @@ def _shared_counters(b, a):
             yield key, old, new
 
 
+def _pair_name(b, a):
+    return b["kernel"] if b["kernel"] == a["kernel"] else f"{b['kernel']} -> {a['kernel']}"
+
+
 def _rows(b, a, how, shared):
-    name = b["kernel"] if b["kernel"] == a["kernel"] else f"{b['kernel']} -> {a['kernel']}"
+    name = _pair_name(b, a)
     for key, old, new in shared:
         if old == new:
             continue
@@ -232,6 +245,70 @@ def _rows(b, a, how, shared):
                "change": "changed" if not bad else "worse" if delta * bad > 0 else "better"}
 
 
+_BACKENDS = {"shaderdb:agx/xe-stats": "Vulkan SPIR-V", "vulkan:pipeline-stats": "Vulkan SPIR-V",
+             "metal-xray:analyze": "Metal AIR"}
+# Per-lane 32-bit equivalents. Xe GRFs are vector registers; older reports lack the ISA.
+_REGISTER_UNITS = {"agx": ("AGX GPR16", 0.5), "amd": ("VGPR", 1), "nvidia": ("NVIDIA GPR", 1),
+                   "intel": ("GRF", None)}
+
+
+def _pressure(k):
+    backend = _BACKENDS[k["tool_kind"]]
+    unit, scale = (("live regs32", 1) if backend == "Metal AIR" else
+                   _REGISTER_UNITS.get(k.get("isa"), ("registers", None)))
+    regs = unsigned_count(k["counters"].get("registers"))
+    occ = k.get("occupancy") or {}
+    pct = _number(occ.get("pct"))
+    if pct is not None and not 0 <= pct <= 100:
+        pct = None
+    return {"backend": backend, "registers": regs, "register_unit": unit,
+            "regs32": regs * scale if regs is not None and scale is not None else None,
+            "occupancy_pct": pct, "occupancy_basis": occ.get("basis") if pct is not None else None}
+
+
+def _cross_row(b, a):
+    old, new = _pressure(b), _pressure(a)
+    if old["backend"] == new["backend"]:
+        return None
+    if all(None in (old[key], new[key]) for key in ("occupancy_pct", "registers")):
+        return None
+
+    def delta(key):
+        return None if None in (old[key], new[key]) else round(new[key] - old[key], 3)
+
+    return {"kernel": _pair_name(b, a), "paired_by": "name" if b["kernel"] == a["kernel"] else "only kernel",
+            "prov": "modeled", "before": old, "after": new,
+            "occupancy_delta_pp": delta("occupancy_pct"), "regs32_delta": delta("regs32")}
+
+
+def _cross_index(kernels, single):
+    """Capture order and identical counter values convey no identity across compilers."""
+    index = {}
+    for i, k in enumerate(kernels):
+        if k.get("tool_kind") in _BACKENDS:
+            name = "" if single else k["kernel"]
+            index[name] = i if name not in index else None
+    return index
+
+
+def _cross_backend(before, after, single, top):
+    b, a = _cross_index(before, single), _cross_index(after, single)
+    used_b, used_a, rows = set(), set(), []
+    for name in sorted(b.keys() & a.keys()):
+        i, j = b[name], a[name]
+        if i is None or j is None:
+            continue
+        if row := _cross_row(before[i], after[j]):
+            used_b.add(i)
+            used_a.add(j)
+            rows.append(row)
+    if not rows:
+        return {}, before, after
+    return ({"cross_backend": {"compared": len(rows), "rows": rows[:top]}},
+            [k for i, k in enumerate(before) if i not in used_b],
+            [k for j, k in enumerate(after) if j not in used_a])
+
+
 def compare(before, after, top=10):
     """The counters that moved between two reports, worst first, or None when neither has any.
     `top` bounds the lists; `gate_worst` and the counts cover every kernel."""
@@ -239,6 +316,7 @@ def compare(before, after, top=10):
     if not b_all and not a_all:
         return None
     pairs, b_rest, a_rest = _pairs(b_all, a_all)
+    cross, b_rest, a_rest = _cross_backend(b_rest, a_rest, len(b_all) == len(a_all) == 1, top)
     rows = []
     still = in_order = no_shared = 0
     for b, a, how in pairs:
@@ -254,7 +332,7 @@ def compare(before, after, top=10):
         in_order += how == "order"
     rows.sort(key=lambda r: ({"worse": 0, "better": 1, "changed": 2}[r["change"]], -(worse_by(r) or 0),
                              r["kernel"]))
-    return {"compared": len(pairs) - no_shared, "unchanged": still,
+    return {**cross, "compared": len(pairs) - no_shared, "unchanged": still,
             "no_shared_counters": no_shared, "in_order": in_order,
             "worse": sum(r["change"] == "worse" for r in rows), "better": sum(r["change"] == "better" for r in rows),
             "moved": len(rows), "rows": rows[:top],
@@ -267,6 +345,35 @@ def _value(value, unit):
     return f"{value:g}%" if unit == "%" else f"{value:,}"
 
 
+def _pressure_text(side):
+    pct, regs = side["occupancy_pct"], side["registers"]
+    occupancy = f"{pct:g}%" if pct is not None else "occupancy not captured"
+    pressure = f"{regs:,} {side['register_unit']}" if regs is not None else "registers not captured"
+    if side["regs32"] is not None and side["regs32"] != regs:
+        pressure += f" ({side['regs32']:g} regs32)"
+    return f"{side['backend']}: {occupancy}, {pressure}"
+
+
+def _cross_markdown(cross):
+    def delta(value, unit):
+        return f"{value:+g} {unit}" if value is not None else "–"
+
+    lines = ["", "### Vulkan SPIR-V vs Metal AIR", "",
+             ("Occupancy is modeled. Vulkan reports allocation; AIR estimates live registers. "
+              "Deltas are after minus before, not regression checks."), "",
+             "| kernel | before | after | occupancy delta | register pressure delta |",
+             "|---|---|---|---|---|"]
+    for row in cross["rows"]:
+        name = row["kernel"].replace("|", "/")
+        if row["paired_by"] == "only kernel":
+            name += " (only kernel on each side)"
+        lines.append(f"| {name} | {_pressure_text(row['before'])} | {_pressure_text(row['after'])} | "
+                     f"{delta(row['occupancy_delta_pp'], 'points')} | {delta(row['regs32_delta'], 'regs32')} |")
+    if more := cross["compared"] - len(cross["rows"]):
+        lines += ["", f"{more} more kernel{'s' if more != 1 else ''} (--top)."]
+    return lines
+
+
 def compare_markdown(block):
     if not block:
         return []
@@ -274,9 +381,11 @@ def compare_markdown(block):
     def count(n, what="kernel"):
         return f"{n} {what}{'' if n == 1 else 's'}"
 
-    lines = ["", "## Kernel counters", "",
-             (f"{count(block['compared'])} compared, {block['unchanged']} unchanged; "
-              f"{count(block['worse'], 'counter')} worse, {block['better']} better.")]
+    lines = ["", "## Kernel counters"]
+    cross = block.get("cross_backend")
+    if not cross or block["compared"]:
+        lines += ["", (f"{count(block['compared'])} compared, {block['unchanged']} unchanged; "
+                       f"{count(block['worse'], 'counter')} worse, {block['better']} better.")]
     if block["rows"]:
         lines += ["", "| kernel | counter | before | after | delta | change |", "|---|---|---|---|---|---|"]
         for r in block["rows"]:
@@ -297,4 +406,6 @@ def compare_markdown(block):
                  for side in ("before", "after") if block["unpaired"][side]]
         lines += ["", (f"Not compared: {count(block['only_before'])} only in before, {block['only_after']} only in "
                        f"after ({'; '.join(names)}).")]
+    if cross:
+        lines += _cross_markdown(cross)
     return lines
