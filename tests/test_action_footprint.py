@@ -39,6 +39,8 @@ class Counters(unittest.TestCase):
             (root / "cpu.stat").write_text("usage_usec 20\n")
             with self.assertRaisesRegex(ValueError, "memory.current"):
                 fp._read(root)
+            (root / "memory.current").write_text("0\n")
+            self.assertEqual(fp._read(root).ram_bytes, 0)
         with self.assertRaisesRegex(ValueError, "non-monotonic"):
             fp._summary([Sample(0, 20, 100, None), Sample(100, 19, 100, None)], cpus=1)
 

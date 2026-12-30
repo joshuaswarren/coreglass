@@ -63,7 +63,7 @@ class Sample(NamedTuple):
 def _read(root):
     ram = cgroup.read_two_rung(root)
     cpu = dict(row.split() for row in (root / "cpu.stat").read_text().splitlines())
-    if not ram["current_bytes"] or "usage_usec" not in cpu:
+    if ram["current_bytes"] is None or "usage_usec" not in cpu:
         raise ValueError("footprint needs cgroup memory.current and cpu.stat usage_usec")
     return Sample(time.monotonic_ns(), int(cpu["usage_usec"]), ram["current_bytes"], ram["peak_bytes"])
 
