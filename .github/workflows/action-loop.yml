@@ -72,9 +72,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq tesseract-ocr
+      # google-chrome by name: the runner also has a bare chromium, which exits at startup.
       - name: capture a browser region, click once, receipt the latency
         run: |
-          python3 tools/browser_action_loop.py -o "$RUNNER_TEMP/browser-action-loop.json"
+          python3 tools/browser_action_loop.py --browser google-chrome \
+            -o "$RUNNER_TEMP/browser-action-loop.json"
           cat "$RUNNER_TEMP/browser-action-loop.json"
       - uses: actions/upload-artifact@v4
         if: always()

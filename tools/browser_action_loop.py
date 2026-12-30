@@ -104,8 +104,10 @@ class Browser:
 
     def _died(self, method):
         self._log.seek(0)
-        tail = self._log.read().decode(errors="replace").strip().splitlines()[-3:]
-        return action_loop.ActionLoopError(f"browser closed during {method}: {' / '.join(tail)}")
+        lines = self._log.read().decode(errors="replace").strip().splitlines()
+        # A crash prints its reason first and a long stack trace after it.
+        why = [line for line in lines if ":FATAL:" in line][:1] or lines[-3:]
+        return action_loop.ActionLoopError(f"browser closed during {method}: {' / '.join(why)}")
 
     def call(self, method, **params):
         """Send one command and return its result; events that arrive meanwhile are dropped."""

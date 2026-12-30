@@ -39,7 +39,7 @@ while True:
             result = {{"sessionId": "s"}}
         elif method == "Page.captureScreenshot":
             if MODE == "crash":
-                sys.exit("renderer is gone")
+                sys.exit("[1:1:x.cc:FATAL:x.cc:9] renderer is gone\\n" + "#0 0x00\\n" * 9)
             result = {{"data": base64.b64encode(json.dumps(p["clip"]).encode()).decode()}}
         elif method == "Input.dispatchMouseEvent" and p["type"] == "mouseReleased":
             if MODE != "drop":
@@ -102,7 +102,7 @@ class BrowserLoop(unittest.TestCase):
 
     def test_a_loop_that_does_not_complete_exits_2_without_a_receipt(self):
         for mode, words, message in (("drop", WORDS, "click did not land"),
-                                     ("crash", WORDS, "browser closed during Page.captureScreenshot: renderer is gone"),
+                                     ("crash", WORDS, "x.cc:9] renderer is gone"),
                                      ("refuse", WORDS, "Page.captureScreenshot: no surface"),
                                      ("ok", [], "no OCR word matches")):
             with self.subTest(mode=mode, words=len(words)):
