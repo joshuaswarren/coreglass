@@ -9,7 +9,7 @@ Read `docs/DESIGN.md` for the bundle schema, frames, sampler fields, and the dri
 ## Commands
 
 Run from the repo root (`python3 -m coreglass …`) or after `uv tool install .` (`coreglass …`).
-Python 3.11+, standard library only. Chrome or Chromium is needed only for `--png`.
+Python 3.11+, standard library only. Chrome or Chromium is needed only for `--png` and `tools/browser_action_loop.py`.
 
 | Goal | Command |
 |---|---|
@@ -36,6 +36,7 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Shareable comparison frame (engines, versions, before/after) | `coreglass compare 'captures/<a>.jsonl#STEP=LABEL' ... --png --anonymize` |
 | Throughput-per-dollar TCO regression diff between two receipts | `coreglass tco-diff baseline.json candidate.json` (`--json`, `--fail-on-regression PCT`); reads price lists and the JSON of `tco`, `eval --device`, `xray --device` |
 | Read a screen image with local OCR, click the match, receipt the round trip | `coreglass action-loop screen.png --text Apply` (`--json`; exit 1 over the 1 s budget) |
+| Browser screen-to-action latency: capture a page region, click once, receipt it | `tools/browser_action_loop.py -o out/browser-action-loop.json` (needs Chrome and tesseract; exit 1 over the 1 s budget) |
 | Did a build use more registers, spill, or lose occupancy (Vulkan, Metal, CUDA) | `coreglass xray --diff before after --compare --counter-gate 5` (exit 3 when worse) |
 | tok/s and tokens per dollar of two runs, also on different devices | `coreglass xray --diff before.json after.json --device BEFORE --device AFTER --compare` |
 | Noise threshold and stability of repeat runs (I-MR chart, Western Electric rules 1-4) | `coreglass spc series.json` (`--baseline N`; exit 1 on findings) |

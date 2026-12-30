@@ -14,6 +14,7 @@ from coreglass import (
     shader_profile,
     vulkan_stats,
 )
+from coreglass.kernel_counters import unsigned_count as _metal_byte_count
 from coreglass.xray_common import (
     _att,
     _comp,
@@ -31,14 +32,6 @@ from coreglass.xray_common import (
 # ---------------------------------------------------------------------------
 # metal-xray
 # ---------------------------------------------------------------------------
-
-def _metal_byte_count(value):
-    """A whole, nonnegative byte count from a compiler receipt, or None."""
-    if type(value) is int and 0 <= value < 2**64:
-        return value
-    if type(value) is float and 0 <= value < 2**64 and value.is_integer():
-        return int(value)
-    return None
 
 def _metal_spill_total(air):
     """An explicit total or two measured components, never a one-sided sum."""

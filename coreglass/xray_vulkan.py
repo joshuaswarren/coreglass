@@ -622,7 +622,7 @@ def _shaderdb(path, rows):
         r["view"] = _shader_view(r)
         r["resources"] = vulkan_stats.shader_resources(r["isa"], r["fields"], r["view"]["spill"])
         r["occupancy"] = r["resources"].get("occupancy")
-    kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
+    kernels = [{"isa": r["isa"], **k} for r in dedup.values() for k in kernel_counters.shader(r, src)]
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)

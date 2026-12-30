@@ -9,6 +9,14 @@
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
   `check-specs` alone passed an invariant that was deleted together with its evidence.
 
+- `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
+  action. It captures one region of a page in headless Chrome, reads it with local tesseract,
+  clicks the match once, and has the page confirm the click. The `coreglass/action-loop/v1`
+  receipt gains a `capture` stage, so `total_ms` runs from before the capture to the confirmed
+  click; exit 1 at 1 s or more. The `browser` job of `.github/workflows/action-loop.yml` runs it
+  and uploads the receipt. Both loops now run tesseract on one OpenMP thread unless
+  `OMP_THREAD_LIMIT` is set, which shortens the slowest reads on a busy machine.
+
 - `coreglass action-loop SCREEN.png --text LABEL` (G26): the deterministic desktop action
   loop. Local tesseract reads the screen image, the highest-confidence word group matching
   LABEL becomes one click at its centre through xdotool, and the command prints a

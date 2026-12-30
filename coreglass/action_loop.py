@@ -18,10 +18,14 @@ No model, no network, no cloud.
 A click the display does not acknowledge at the requested point is an error, not a receipt,
 and so is an xdotool exit status that is not 0 — a click that was never sent must not read
 as one that landed at the right place.
+
+`tools/browser_action_loop.py` runs the same loop on a browser: it passes a `capture_fn`, so
+the clock starts before the screen is captured, and an `origin`, because it captures a region.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -38,9 +42,10 @@ class ActionLoopError(RuntimeError):
     """The loop could not complete: a missing binary, an unreadable image, no match."""
 
 
-def _run(cmd, timeout, stage):
+def _run(cmd, timeout, stage, env=None):
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False,
+                              env=env)
     except FileNotFoundError:
         raise ActionLoopError(f"{cmd[0]} not found on PATH (stage {stage})") from None
     except subprocess.TimeoutExpired:
@@ -55,7 +60,10 @@ def ocr(image):
     """Words from a screen image via local tesseract: [{text, conf, box:[x,y,w,h]}]."""
     if not Path(image).is_file():
         raise ActionLoopError(f"no such screen image: {image}")
-    proc = _run(["tesseract", str(image), "-", "--psm", "11", "tsv"], OCR_TIMEOUT_S, "ocr")
+    # One OpenMP thread unless the caller chose: on a busy machine tesseract's threads wait on
+    # each other, and the slowest of 12 reads of one screen took 2016 ms against 456 ms.
+    proc = _run(["tesseract", str(image), "-", "--psm", "11", "tsv"], OCR_TIMEOUT_S, "ocr",
+                env={"OMP_THREAD_LIMIT": "1", **os.environ})
     words = []
     for line in proc.stdout.splitlines()[1:]:  # first line is the TSV header
         cols = line.split("\t")
@@ -140,21 +148,31 @@ def click(x, y):
     return at
 
 
-def run_action_loop(image, text, click_fn=click):
-    """Read `image`, click the OCR match for `text`, return the timed receipt."""
+def run_action_loop(image, text, click_fn=click, capture_fn=None, origin=(0, 0)):
+    """Read `image`, click the OCR match for `text`, return the timed receipt.
+
+    With `capture_fn`, the loop first calls it to write `image`, and times that as the `capture`
+    stage. `origin` is where the image's top-left corner sits on the surface that is clicked:
+    `match.box` stays in image pixels, `click` is in surface pixels.
+    """
     start = time.perf_counter()
+    if capture_fn:
+        capture_fn(image)
+    t_capture = time.perf_counter()
     words = ocr(image)
     t_ocr = time.perf_counter()
 
     match = locate(words, text)
     t_decide = time.perf_counter()
 
-    at = click_fn(*match["point"])
+    x, y = match["point"][0] + origin[0], match["point"][1] + origin[1]
+    at = click_fn(x, y)
     t_click = time.perf_counter()
 
-    stages = {"ocr": round((t_ocr - start) * 1000, 1),
-              "decide": round((t_decide - t_ocr) * 1000, 1),
-              "click": round((t_click - t_decide) * 1000, 1)}
+    stages = {"capture": round((t_capture - start) * 1000, 1)} if capture_fn else {}
+    stages |= {"ocr": round((t_ocr - t_capture) * 1000, 1),
+               "decide": round((t_decide - t_ocr) * 1000, 1),
+               "click": round((t_click - t_decide) * 1000, 1)}
     elapsed_ms = (t_click - start) * 1000  # the gate runs on the real time, not the rounded print
     return {
         "schema": ACTION_LOOP_SCHEMA,
@@ -162,7 +180,7 @@ def run_action_loop(image, text, click_fn=click):
         "screen": str(image),
         "text": text,
         "match": {k: match[k] for k in ("text", "conf", "box")},
-        "click": {"x": match["point"][0], "y": match["point"][1], "verified": at},
+        "click": {"x": x, "y": y, "verified": at},
         "stages_ms": stages,
         "total_ms": round(elapsed_ms, 1),
         "budget_ms": DEFAULT_BUDGET_MS,
