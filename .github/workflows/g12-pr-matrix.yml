@@ -1,0 +1,64 @@
+name: G12 open xray PRs, gated pytest
+
+# Evidence run, not for main: each open xray PR head of #437-#450 merged into main plus the skip gate.
+on:
+  push:
+    branches: [evidence/g12-pr-matrix]
+
+permissions:
+  contents: read
+
+jobs:
+  gated-pytest:
+    name: "gated pytest #${{ matrix.pr }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {pr: 437, head: 6a23b1fae0b1acecd337be0e29164a9457f797c7}
+          - {pr: 438, head: c1bf741881a67dff6b072a4d50d91d1caa4286c7}
+          - {pr: 442, head: 65b2e02cad16c674b52bbfead4c05f8db9f450f2}
+          - {pr: 444, head: 940b004bb8fd59bc003d87eca381c20e34713423}
+          - {pr: 445, head: 844612be15e4eea59b5b195aceb617e2b2f7667d}
+          - {pr: 446, head: ffdcdf5b45078d08f51a405104ad7bdeba992544}
+          - {pr: 447, head: 307f78e8b148df5e3b80e84b0e290490b7a84d04}
+          - {pr: 448, head: e2e9436d51bcdf1d76d14ea3da5751d113d5fb16}
+          - {pr: 449, head: 16abd002da0d7f06c9c53c2ca4b8b07d0b06a9a7}
+          - {pr: 450, head: 0fa30da53123fae6dfd9501c83e5897d70912d8e}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: merge the pull request head
+        run: |
+          git config user.name g12-evidence
+          git config user.email g12-evidence@users.noreply.github.com
+          git fetch -q origin "refs/pull/${{ matrix.pr }}/head"
+          git merge --no-edit "${{ matrix.head }}"
+          git log --oneline -3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: project venv with test deps
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q pytest 'mlx[cpu]==0.32.5' -e '.[tensor-xray]'
+      - name: Tesseract, so the OCR tests of the action loop run
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr
+      - name: whole tests/ suite
+        run: |
+          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX \
+            -W error::pytest.PytestUnhandledThreadExceptionWarning \
+            -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml=out/pytest.xml tests
+      - name: every skip is declared in tests/declared_skips.json
+        run: python3 -m tools.ci.skip_gate out/pytest.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g12-junit-${{ matrix.pr }}
+          path: out/pytest.xml
