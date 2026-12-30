@@ -211,8 +211,9 @@ from coreglass.xray_reports import (
     _roofline_report, _sandwich_norm_bench, _spill_cliff, _split_crossover_report, _torch_compile_report,
     _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
 )
+from coreglass.xray_spirv import _spirv
 from coreglass.xray_vulkan import (
-    _chrome_trace, _decode_ab, _pipeline_stats, _shaderdb, _spirv, _vulkan_compile, _vulkan_decode_compare, _vulkan_trace,
+    _chrome_trace, _decode_ab, _pipeline_stats, _shaderdb, _vulkan_compile, _vulkan_decode_compare, _vulkan_trace,
     parse_shaderdb_text,
 )
 

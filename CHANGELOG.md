@@ -4,6 +4,9 @@
 
 ### Added
 
+- The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
+  to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
+
 - The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
   the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
   8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
