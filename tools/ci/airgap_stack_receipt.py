@@ -61,8 +61,10 @@ def _count(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def _judge(calls, passed, detail=""):
+def _judge(calls, passed, detail="", entries=()):
     """Why a receipt with this count and verdict fails, or None."""
+    if entries and not calls:
+        return f"{len(entries)} outbound call(s)"
     if calls is None:
         return "the receipt has no count of outbound calls"
     if calls:
@@ -80,9 +82,10 @@ def _component(name, row):
     detail = str(row.get("detail") or "")
     if detail and name in PRIVATE:
         detail = "output withheld, the project is private"
-    problem = _judge(calls, row.get("verdict") == "PASS", detail)
+    entries = _list(row.get("calls"))
+    problem = _judge(calls, row.get("verdict") == "PASS", detail, entries)
     return {"verdict": "fail" if problem else "pass", "external_calls": calls,
-            "external_call_list": _list(row.get("calls")), "commit": row.get("commit"),
+            "external_call_list": entries, "commit": row.get("commit"),
             "modified": row.get("modified"), "evidence": _dict(row.get("evidence")),
             "problems": [problem] if problem else []}
 
@@ -93,8 +96,9 @@ def _add_audit(component, path):
     calls = None
     if audit is not None:
         calls = _count(audit.get("external_calls"))
-        problem = _judge(calls, audit.get("verdict") == "pass", "; ".join(map(str, _list(audit.get("failures")))))
-        component["external_call_list"] += _list(audit.get("external_call_list"))
+        entries = _list(audit.get("external_call_list"))
+        problem = _judge(calls, audit.get("verdict") == "pass", "; ".join(map(str, _list(audit.get("failures")))), entries)
+        component["external_call_list"] += entries
     component["egress_audit"] = {"verdict": "fail" if problem else "pass", "external_calls": calls}
     before = component["external_calls"]
     # A counted call stays visible even when the other half has no count.
@@ -136,7 +140,8 @@ def build(stack_path, audit_path):
         "verdict": "fail" if failures else "pass",
         # null, never 0, when a part of the stack was not counted
         "external_calls": None if None in counts else total + audit_calls,
-        "egress_detected": any(counts) or any(step["external_call_list"] for step in other),
+        "egress_detected": (any(counts) or any(step["external_call_list"] for step in other)
+                            or any(component["external_call_list"] for component in components.values())),
         "not_run": [name for name in COMPONENTS
                     if _dict(rows.get(name)).get("verdict", "NOT RUN") == "NOT RUN"],
         "isolation": isolation,

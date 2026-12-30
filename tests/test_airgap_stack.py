@@ -92,6 +92,12 @@ class Verdict(Judged):
                 self.assertEqual(receipt["components"][name]["external_call_list"], [CALL])
                 self.assertEqual(receipt["failures"], [f"{name}: 1 outbound call(s)"])
 
+    def test_a_listed_call_is_egress_even_when_the_count_is_zero(self):
+        self.stack_run["components"]["remnic"]["calls"] = [CALL]
+        code, receipt, _ = self.judge()
+        self.assertEqual((code, receipt["verdict"]), (1, "fail"))
+        self.assertEqual(receipt["failures"], ["remnic: 1 outbound call(s)"])
+
     def test_what_is_not_a_count_is_not_zero(self):
         for value in (None, True, False, 0.0, "0", -1):
             with self.subTest(value=value):
