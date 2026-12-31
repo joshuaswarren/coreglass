@@ -142,7 +142,7 @@ class Written(unittest.TestCase):
     def test_the_bundle_lives_below_specs_so_the_pack_globs_do_not_see_it(self):
         # check-specs and the workflow's spec-pack version step read specs/*.json, one level deep;
         # a bundle there would be judged as a pack and fail both.
-        self.assertEqual([p.name for p in (ROOT / "specs").glob("*.json")],
+        self.assertEqual(sorted(p.name for p in (ROOT / "specs").glob("*.json")),
                          ["ane-hardware.json", "ane-safety.json", "gpu-registers.json",
                           "numerics.json", "proof-coding.json"])
         self.assertEqual(BUNDLE.parent, ROOT / "specs" / "bundles")
