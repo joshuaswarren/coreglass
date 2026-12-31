@@ -4,6 +4,8 @@
 
 ### Added
 
+- The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
+  to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
 - `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
   dispatches of one workload, named per layer, so the two GPU backends are compared with the same
   ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app
