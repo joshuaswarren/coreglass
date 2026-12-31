@@ -164,11 +164,19 @@ class Browser:
 
     def open(self, html):
         """Show `html` in a new tab, painted at VIEWPORT with one image pixel per page pixel."""
+        self.attach()
+        self.goto("data:text/html;charset=utf-8," + quote(html))
+
+    def attach(self):
+        """Open a new tab of VIEWPORT size; every later command goes to it."""
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self._session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         self.call("Emulation.setDeviceMetricsOverride", width=VIEWPORT[0], height=VIEWPORT[1],
                   deviceScaleFactor=1, mobile=False)
-        self.call("Page.navigate", url="data:text/html;charset=utf-8," + quote(html))
+
+    def goto(self, url):
+        """Load a page that sets `window.clicks`, and wait until it is painted."""
+        self.call("Page.navigate", url=url)
         deadline = time.monotonic() + CDP_TIMEOUT_S
         while not self.evaluate("document.readyState === 'complete' && Array.isArray(window.clicks)"):
             if time.monotonic() > deadline:
@@ -176,8 +184,8 @@ class Browser:
             time.sleep(0.02)
         self.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))")
 
-    def capture(self, path):
-        x, y, width, height = REGION
+    def capture(self, path, region=REGION):
+        x, y, width, height = region
         shot = self.call("Page.captureScreenshot", format="png",
                          clip={"x": x, "y": y, "width": width, "height": height, "scale": 1})
         Path(path).write_bytes(base64.b64decode(shot["data"]))

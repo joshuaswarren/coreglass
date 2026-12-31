@@ -70,6 +70,15 @@
   measurement (receipt marked `target: smoke`, host machine budget relaxed, p95 and RAM gates
   kept) so a broken audit fails every PR.
 
+- `tools/ci/browser_workflow.py` (G26) runs five browser actions in a row — navigate, type, select,
+  click and verify — each from a fresh screen capture through local OCR to an effect that the page
+  confirms, and writes a `coreglass/browser-workflow-run/v1` receipt over 30 rounds. It fails when
+  the p95 of any action, or of all five together, is 1.5 s or more, when the peak RSS of the process
+  tree is 4 GiB or more, when an action fails, on a machine over 4 CPUs or 8 GiB, and when any network
+  interface but loopback is up. The `browser-workflow` job runs it on every pull request in a
+  4-CPU / 8 GiB container without a network; `m1-browser-workflow` (dispatch on main only) runs it
+  on the M1 8 GiB VM.
+
 - The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
   the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
   8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
