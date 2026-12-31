@@ -294,6 +294,54 @@ jobs:
         if: always()
         run: python3 -m tools.ci.check_spec_evidence
 
+  ane-safety-bundle:
+    # The ANE safety spec bundle (specs/bundles/ane-safety.json) is the digest-pinned copy of the ANE
+    # safety spec that omarchy-mlx vendors: the pack name and title, every invariant verbatim, and the
+    # SHA-256 of specs/ane-safety.json it was generated from. A pull request that deletes it, corrupts
+    # it, edits it by hand, or changes the spec without regenerating it fails here, and every failure
+    # names the bundle. Standard library only, nothing is installed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the bundle is present and pins the current ANE safety spec
+        run: python3 -m tools.ci.ane_safety_bundle --check
+      - name: "negative control: without the bundle the check must fail and name it"
+        # A check that also passes without the bundle proves nothing: the same step runs once more
+        # with the bundle moved away, and has to exit 1 naming the missing bundle.
+        run: |
+          mv specs/bundles/ane-safety.json "$RUNNER_TEMP/ane-safety-bundle.json"
+          code=0
+          # Its error line is expected here, so it must not become an annotation.
+          python3 -m tools.ci.ane_safety_bundle --check 2> "$RUNNER_TEMP/bundle-check.log" || code=$?
+          sed 's/^::error:://' "$RUNNER_TEMP/bundle-check.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the check passed without the bundle (exit $code)"
+            exit 1
+          fi
+          grep -q 'the ANE safety spec bundle is missing' "$RUNNER_TEMP/bundle-check.log" || {
+            echo '::error::the failure does not identify the missing bundle'
+            exit 1
+          }
+      - name: "negative control: a corrupted bundle must fail the check"
+        run: |
+          mkdir -p specs/bundles
+          echo '{"schema": "coreglass/ane-safety-bund' > specs/bundles/ane-safety.json
+          code=0
+          python3 -m tools.ci.ane_safety_bundle --check 2> "$RUNNER_TEMP/bundle-corrupt.log" || code=$?
+          sed 's/^::error:://' "$RUNNER_TEMP/bundle-corrupt.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the check passed with a corrupt bundle (exit $code)"
+            exit 1
+          fi
+          grep -q 'specs/bundles/ane-safety.json' "$RUNNER_TEMP/bundle-corrupt.log" || {
+            echo '::error::the failure does not identify the corrupt bundle'
+            exit 1
+          }
+
   coreglass-spec-gate:
     # Every pull request holds to the spec v1 bundle in specs/ (`specs/README.md`):
     # a spec file without its `coreglass/spec-pack/v1` version fails the first

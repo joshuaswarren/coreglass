@@ -21,6 +21,15 @@
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
   `check-specs` alone passed an invariant that was deleted together with its evidence.
 
+- The ANE safety spec bundle (G14): `specs/bundles/ane-safety.json` is the digest-pinned copy of
+  the ANE safety spec that omarchy-mlx vendors — pack name and title, every invariant verbatim,
+  and the SHA-256 of the `ane-safety.json` it was generated from. The `ane-safety-bundle` CI job
+  runs `python3 -m tools.ci.ane_safety_bundle --check`, so a pull request that deletes the
+  bundle, corrupts it, edits it by hand, or changes the spec without regenerating the bundle
+  fails with a message that names the bundle; the job also deletes and corrupts the bundle in
+  the checkout and requires the check to fail naming each. Regenerate after a spec change with
+  `python3 -m tools.ci.ane_safety_bundle --write`.
+
 - `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
   action. It captures one region of a page in headless Chrome, reads it with local tesseract,
   clicks the match once, and has the page confirm the click. The `coreglass/action-loop/v1`

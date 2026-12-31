@@ -100,6 +100,23 @@ has no Neural Engine and does not test a driver.
 python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
 ```
 
+The `ane-safety-bundle` job guards `specs/bundles/ane-safety.json`, the digest-pinned copy of the ANE safety spec that
+`omarchy-mlx` vendors: the pack name and title, every invariant verbatim, and the SHA-256 of the `ane-safety.json` the
+bundle was generated from. A pull request that deletes the bundle, corrupts it, edits it by hand, or changes
+`ane-safety.json` without regenerating the bundle fails the job, and every failure names the bundle. Its negative
+controls delete and corrupt the bundle in the checkout and require the check to exit 1 naming each. Regenerate after a
+spec change, and read the bundle with no flags:
+
+```sh
+python3 -m tools.ci.ane_safety_bundle --write
+python3 -m tools.ci.ane_safety_bundle --check
+```
+
+The bundle lives in `specs/bundles/` so the pack globs stay one level deep: `check-specs` and the workflow's spec-pack
+version step read `specs/*.json` only, and would judge a bundle in `specs/` as a pack. `tests/test_ane_safety_bundle.py`
+holds both sides: the committed bundle is fresh and byte-identical to a regenerated one, and each way of breaking it —
+missing, corrupt, stale, hand-edited, reformatted — is one finding that names the bundle.
+
 When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
 Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a
 receipt. The same local run is:
