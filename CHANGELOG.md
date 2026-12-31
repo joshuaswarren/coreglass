@@ -4,6 +4,9 @@
 
 ### Added
 
+- `tests/xray/test_metal4_air_exit_parity.py` (G12) runs malformed Metal 4 AIR receipts from the app and
+  from a shell. Most are whole JSON that the metal-xray parser takes and fails on. `coreglass xray` ends
+  with 2 and the reason on both sides, and the app's ingest endpoint refuses each of them.
 - `tests/xray/test_roofline_receipt_parity.py` (G12) holds the parser of roofline receipts to its exit
   codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
   malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
