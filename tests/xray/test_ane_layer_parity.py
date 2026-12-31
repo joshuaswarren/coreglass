@@ -83,13 +83,14 @@ REFUSED = {
     "torn.json": "unrecognized receipt format",
     "empty.json": "unrecognized receipt format",
 }
+# every form of the output, on a capture that reads and on one that does not: a refused capture prints its reason whatever
+# the form would have been, and no form may turn a refusal into a report or the other way round
 FORMS = ({}, {"--json": True}, {"--summary": True}, {"--term": True}, {"--json": True, "--out": OUT})
-BAD_FORMS = ({}, {"--json": True}, {"--json": True, "--out": OUT})
 # (what is typed into the form, exit code, part of the error)
 READ_CASES = [
     ({"paths": [name], **form}, 0, "") for form in FORMS for name in READABLE
 ] + [
-    ({"paths": [name], **form}, 2, reason) for form in BAD_FORMS
+    ({"paths": [name], **form}, 2, reason) for form in FORMS
     for name, reason in REFUSED.items()
 ]
 MIXED_CASES = (
