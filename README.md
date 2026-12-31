@@ -315,6 +315,20 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Vulkan cooperative matrices (WMMA).** Pass a `.spv` binary or `spirv-dis` text to count
+`VK_KHR_cooperative_matrix` loads, stores, multiply-adds and length queries. Each compute entry
+counts reachable sites once, even in a loop or a shared helper. The MMA percentage is the share
+of those four kinds of sites, not the share of GPU time.
+
+```sh
+coreglass xray tests/fixtures/receipts/coopmat.spvasm --matrix-shape 9 17 5
+```
+
+`--matrix-shape M N K` supplies the dense GEMM problem, not the instruction tile. For the fixture's
+8×16×4 tile, rounding each axis up gives 16×32×8: 765 useful MACs out of 4,096, or 18.68% tile
+utilization. Each tile shape is modeled separately. Without the problem size, xray only reports
+the static mix, tile shapes and work. Specialization-dependent tiles stay unknown.
+
 **Offline Vulkan decode comparison.** Run
 `python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
 7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
@@ -495,6 +509,19 @@ preamble instructions, native instructions, native immediate loads and texture o
   llama.cpp prints the first executable of a pipeline. Intel's driver can build one per SIMD width;
   `fossilize-replay --enable-pipeline-stats stats.csv` lists them all. When two threads compile at once, llama.cpp's
   lines mix. Those pipelines are left out and named, because the log does not say which line belongs to which.
+
+**Metal 4 AIR.** `coreglass xray --metal-air-cert kernel.ll --json` reports `units[].instruction_mix`
+per kernel. It counts each directly reachable function once. SIMD-group matrix multiplies and Metal 4
+`matmul2d` runs are separate fractions of the compute sites (ALU plus both matrix paths).
+ALU/memory divides arithmetic, bitwise, comparison and multiply-add sites by loads, stores and atomics.
+A vector instruction counts once. Matrix loads and stores count as memory, not matrix multiplies.
+
+`coreglass xray analyze.json` uses the counts carried by `metal-xray` instead. Compile statistics show
+matrix and tensor hits per entry-function basic block. These producer counts can include staging
+and fold helpers per call; `mma_ops` already includes tensor hits. The loop ratio divides weighted ALU
+ops (including conversions) by global and threadgroup loop loads and stores. Neither input measures time spent waiting:
+threadgroup barriers mark potential stalls, including sites that may repeat in loops. Missing inputs or
+zero denominators leave ratios unavailable. These metrics do not change the certification verdict.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt

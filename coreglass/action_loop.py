@@ -182,6 +182,9 @@ def run_action_loop(image, text, click_fn=click, capture_fn=None, origin=(0, 0))
                "decide": round((t_decide - t_ocr) * 1000, 1),
                "click": round((t_click - t_decide) * 1000, 1)}
     elapsed_ms = (t_click - start) * 1000  # the gate runs on the real time, not the rounded print
+    total_ms = round(elapsed_ms, 1)
+    if elapsed_ms < DEFAULT_BUDGET_MS <= total_ms:
+        total_ms = elapsed_ms  # don't print a passing 999.96 ms as a failing 1000.0
     return {
         "schema": ACTION_LOOP_SCHEMA,
         "prov": "measured",
@@ -190,7 +193,7 @@ def run_action_loop(image, text, click_fn=click, capture_fn=None, origin=(0, 0))
         "match": {k: match[k] for k in ("text", "conf", "box")},
         "click": {"x": x, "y": y, "verified": at},
         "stages_ms": stages,
-        "total_ms": round(elapsed_ms, 1),
+        "total_ms": total_ms,
         "budget_ms": DEFAULT_BUDGET_MS,
         "ok": elapsed_ms < DEFAULT_BUDGET_MS,
     }

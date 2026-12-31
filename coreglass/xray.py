@@ -28,7 +28,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from coreglass import litertlm, metal_counters
+from coreglass import litertlm, metal_counters, xray_coopmat
 from coreglass.xray_ane import (  # noqa: F401 - re-exported for existing callers
     _ANEC_SCHEMA, _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw,
     _ane_text, _anec_package, _anep_package, _hwxc_benchmark, _hwxc_plan, _latency_rows,
@@ -105,7 +105,7 @@ from coreglass.xray_vulkan import (  # noqa: F401 - re-exported for existing cal
     occupancy_agx, occupancy_amd, occupancy_xe, parse_shaderdb_text,
 )
 
-def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None, matrix_shape=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -125,6 +125,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, liter
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
+    if matrix_shape is not None:
+        if skipped or len(records) != 1 or records[0]["kind"] != "spirv-coopmat":
+            raise ValueError("--matrix-shape requires one cooperative matrix SPIR-V shader")
+        xray_coopmat.add_utilization(records[0], matrix_shape)
     return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 

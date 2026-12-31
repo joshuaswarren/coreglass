@@ -85,6 +85,40 @@ def _metal_nax(d, path):
             "flags": ["Static AIR module counts can overlap; they do not measure GPU execution."]}
 
 
+def _matrix_densities(blocks, mma, tensor):
+    # metal-xray folds helper hits into the entry, and includes Metal 4 hits in mma_ops.
+    if not blocks or tensor is None:
+        return
+    basis = f"/ {blocks} entry-function blocks; includes staging and helpers folded per call"
+    if mma is not None and tensor <= mma:
+        yield ("simdgroup_matrix density", (mma - tensor) / blocks, "ops/block",
+               f"({mma} MMA - {tensor} tensor hits) {basis}")
+    yield "Metal 4 tensor-op density", tensor / blocks, "ops/block", f"{tensor} tensor hits {basis}"
+
+
+def _air_profile_metrics(air, unknown_fields, loop_mix, access):
+    """Keep whole-kernel intrinsics separate from the producer's weighted loop counts."""
+    def count(key):
+        return None if key in unknown_fields else _metal_byte_count(air.get(key))
+
+    def loop_total(fields):
+        values = [count(key) for key, _ in fields if key.startswith("loop_")]
+        return sum(values) if None not in values else None
+
+    yield from _matrix_densities(count("num_basic_blocks"), count("mma_ops"), count("metal4_tensor_ops"))
+
+    barriers, inner = count("barriers_total"), count("barriers_in_loop")
+    if barriers is not None:
+        loops = f"; {inner} in loops" if inner is not None and inner <= barriers else ""
+        yield ("potential threadgroup barrier stalls", barriers, "sites",
+               f"static workgroup barriers{loops}; not measured wait time")
+
+    alu, memory = loop_total(loop_mix), loop_total(access)
+    if alu is not None and memory:
+        yield ("loop ALU-to-memory ratio", alu / memory, "ops/access",
+               f"{alu} weighted loop ops including conversions / {memory} global + threadgroup loop loads and stores")
+
+
 def _metal_analyze(d, path):
     src = _src(path)
     est = d.get("cost_estimate") or {}
@@ -218,8 +252,7 @@ def _metal_analyze(d, path):
                     "gpu", label, n, "ops", src, share=round(n / total_ops, 4),
                     note=f"{round(100.0 * n / total_ops, 1)}% of counted loop ops; "
                          "rule: op class / loop op total"))
-    # Synchronization and atomics: barriers inside vs outside the loop (a barrier in the
-    # loop stalls every iteration), device-wide barriers, and atomic traffic by space.
+    # A device fence can be part of a workgroup barrier, not a separate stall.
     for key, label in (("barriers_total", "barriers"), ("barriers_in_loop", "barriers in loop"),
                        ("device_barriers", "device barriers"),
                        ("global_atomics", "global atomics"), ("tg_atomics", "threadgroup atomics")):
@@ -300,8 +333,13 @@ def _metal_analyze(d, path):
         out["flags"].append("unspecialized [[function_constant]]s"
                             + (f" ({', '.join(names)})" if names else "")
                             + " — static TG bytes may union-sum mutually exclusive FC tiers")
-    unknown_fields = sorted(k for k, v in (air.get("field_evidence") or {}).items()
+    unknown_fields = sorted(k for k, v in fe.items()
                             if isinstance(v, str) and v.startswith(("unavailable", "unmeasured")))
+    if (air.get("available") is not False and prov.get("compile_succeeded") is not False
+            and air.get("evidence_kind") not in ("source_fallback", "unavailable")):
+        for label, value, unit, note in _air_profile_metrics(air, unknown_fields, loop_mix, access):
+            out.setdefault("compile", []).append(_comp(
+                "shader", f"{kernel or 'kernel'}: {label}", value, unit, src, note=note, prov="modeled"))
     if unknown_fields:
         out["evidence"] = {"unknowns": [{"what": "AIR profile fields unavailable",
                                          "kernel": air.get("function_name"),
