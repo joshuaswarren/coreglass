@@ -258,11 +258,35 @@ jobs:
           compat = Path("/sys/firmware/devicetree/base/compatible")
           if compat.exists():
               compatible = [c.decode("utf-8", "replace") for c in compat.read_bytes().split(b"\0") if c]
-          accel = sorted(
-              glob.glob("/dev/accel/*")
-              + glob.glob("/dev/ane*")
-              + glob.glob("/sys/class/accel/*")
-              + glob.glob("/sys/devices/platform/ane*")
+          def names_under(root, limit=80):
+              found = []
+              base = Path(root)
+              if not base.exists():
+                  return found
+              for dirpath, dirnames, filenames in os.walk(root):
+                  depth = Path(dirpath).relative_to(root).parts
+                  if len(depth) > 4:
+                      dirnames.clear()
+                      continue
+                  for name in list(dirnames) + filenames:
+                      low = name.lower()
+                      if "ane" in low or low.startswith("accel") or "neural" in low:
+                          found.append(str(Path(dirpath) / name))
+                  if len(found) >= limit:
+                      break
+              return found[:limit]
+
+          dt = Path("/sys/firmware/devicetree/base")
+          dt_top = sorted(p.name for p in dt.iterdir()) if dt.is_dir() else []
+          platform_bus = Path("/sys/bus/platform/devices")
+          platform_names = sorted(p.name for p in platform_bus.iterdir()) if platform_bus.is_dir() else []
+          dev_names = sorted(p.name for p in Path("/dev").iterdir()) if Path("/dev").is_dir() else []
+          ane_paths = (
+              names_under("/sys/firmware/devicetree/base")
+              + names_under("/sys/devices")
+              + names_under("/sys/class")
+              + names_under("/sys/bus")
+              + names_under("/dev")
           )
           modules = []
           proc_modules = text("/proc/modules")
@@ -271,21 +295,15 @@ jobs:
                   name = line.split()[0]
                   if "ane" in name.lower() or name.lower().startswith("accel"):
                       modules.append(name)
-          candidates = []
-          needles = ("gemma", "vision", "coreai", "litert", "ane")
-          for root in ("/opt", "/usr/share", "/var/lib", "/home/gha", "/models"):
-              if not os.path.isdir(root):
-                  continue
-              for dirpath, dirnames, filenames in os.walk(root):
-                  depth = Path(dirpath).relative_to(root).parts
-                  if len(depth) > 3:
-                      dirnames.clear()
-                      continue
-                  for name in list(dirnames) + filenames:
-                      if any(needle in name.lower() for needle in needles):
-                          candidates.append(str(Path(dirpath) / name))
-                  if len(candidates) > 40:
-                      break
+          dmesg = ""
+          try:
+              import subprocess
+              dmesg = subprocess.run(
+                  ["dmesg"], check=False, capture_output=True, text=True, timeout=5,
+              ).stdout
+          except (OSError, subprocess.TimeoutExpired):
+              dmesg = ""
+          dmesg_ane = [line for line in dmesg.splitlines() if "ane" in line.lower()][:20]
           report = {
               "hostname": platform.node(),
               "machine": platform.machine(),
@@ -293,15 +311,18 @@ jobs:
               "cpu_parts": parts[:16],
               "n_cpus": len(parts),
               "compatible": compatible,
-              "accel_nodes": accel,
+              "dt_top": dt_top,
+              "platform_devices": platform_names,
+              "dev_names": dev_names,
+              "ane_paths": ane_paths,
               "ane_modules": modules,
-              "model_candidates": candidates[:40],
+              "dmesg_ane": dmesg_ane,
           }
           print("PROBE_JSON_BEGIN")
           print(json.dumps(report, indent=2))
           print("PROBE_JSON_END")
-          if not accel and not modules:
-              raise SystemExit("no ANE device node and no ane module on this guest")
+          if not ane_paths and not modules and not dmesg_ane:
+              raise SystemExit("no ANE device, module, or dmesg line on this guest")
           PY
 
   ane-vision-decode-receipt:
