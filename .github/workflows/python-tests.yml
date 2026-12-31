@@ -219,6 +219,91 @@ jobs:
           sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
             "$PWD/.venv/bin/python" -m tools.ci.local_inference_smoke
 
+  # Read-only identity probe. The fixture gate below does not measure anything;
+  # this job asks the M1 8 GiB guest whether an ANE device and a local vision
+  # runtime are actually present. It does not load a model and does not touch
+  # engine registers. Absence is a failure, not a skip.
+  ane-vision-decode-vm-probe:
+    name: Probe ANE on the offline M1 8 GiB VM
+    runs-on: [self-hosted, Linux, ARM64, m1-8g-vm]
+    timeout-minutes: 10
+    steps:
+      - name: Read identity, ANE device nodes, and local vision runtime
+        run: |
+          python3 - << 'PY'
+          import glob, json, os, platform
+          from pathlib import Path
+
+          def text(path):
+              try:
+                  return Path(path).read_text(errors="replace").strip()
+              except OSError as exc:
+                  return f"ERR {exc}"
+
+          parts = []
+          cpuinfo = text("/proc/cpuinfo")
+          if not cpuinfo.startswith("ERR"):
+              for block in cpuinfo.split("\n\n"):
+                  fields = {}
+                  for line in block.splitlines():
+                      if ":" in line:
+                          key, value = line.split(":", 1)
+                          fields[key.strip()] = value.strip()
+                  if "CPU part" in fields:
+                      parts.append({
+                          "implementer": fields.get("CPU implementer"),
+                          "part": fields.get("CPU part"),
+                      })
+          compatible = []
+          compat = Path("/sys/firmware/devicetree/base/compatible")
+          if compat.exists():
+              compatible = [c.decode("utf-8", "replace") for c in compat.read_bytes().split(b"\0") if c]
+          accel = sorted(
+              glob.glob("/dev/accel/*")
+              + glob.glob("/dev/ane*")
+              + glob.glob("/sys/class/accel/*")
+              + glob.glob("/sys/devices/platform/ane*")
+          )
+          modules = []
+          proc_modules = text("/proc/modules")
+          if not proc_modules.startswith("ERR"):
+              for line in proc_modules.splitlines():
+                  name = line.split()[0]
+                  if "ane" in name.lower() or name.lower().startswith("accel"):
+                      modules.append(name)
+          candidates = []
+          needles = ("gemma", "vision", "coreai", "litert", "ane")
+          for root in ("/opt", "/usr/share", "/var/lib", "/home/gha", "/models"):
+              if not os.path.isdir(root):
+                  continue
+              for dirpath, dirnames, filenames in os.walk(root):
+                  depth = Path(dirpath).relative_to(root).parts
+                  if len(depth) > 3:
+                      dirnames.clear()
+                      continue
+                  for name in list(dirnames) + filenames:
+                      if any(needle in name.lower() for needle in needles):
+                          candidates.append(str(Path(dirpath) / name))
+                  if len(candidates) > 40:
+                      break
+          report = {
+              "hostname": platform.node(),
+              "machine": platform.machine(),
+              "kernel": platform.release(),
+              "cpu_parts": parts[:16],
+              "n_cpus": len(parts),
+              "compatible": compatible,
+              "accel_nodes": accel,
+              "ane_modules": modules,
+              "model_candidates": candidates[:40],
+          }
+          print("PROBE_JSON_BEGIN")
+          print(json.dumps(report, indent=2))
+          print("PROBE_JSON_END")
+          if not accel and not modules:
+              raise SystemExit("no ANE device node and no ane module on this guest")
+          PY
+
   ane-vision-decode-receipt:
     name: ANE vision decode receipt (zero outbound connections)
     runs-on: ubuntu-latest
