@@ -4,6 +4,10 @@
 
 ### Added
 
+- `tests/xray/test_cuda_l2_sectors_exit_parity.py` (G12) holds `coreglass xray` to its exit codes on the
+  theoretical L2 sectors of a CUDA SASS receipt, the same in the app as in a shell: 0 with the total of
+  each sector column, 2 and the reason on a malformed receipt, and 3 from `--counter-gate`, which has
+  nothing to check there. The app's ingest endpoint takes a receipt only when the shell ends with 0.
 - `tests/xray/test_metal4_air_exit_parity.py` (G12) runs malformed Metal 4 AIR receipts from the app and
   from a shell. Most are whole JSON that the metal-xray parser takes and fails on. `coreglass xray` ends
   with 2 and the reason on both sides, and the app's ingest endpoint refuses each of them.
