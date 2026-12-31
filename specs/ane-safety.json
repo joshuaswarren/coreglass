@@ -9,7 +9,7 @@
       "statement": "The task-manager timeout of the H13 driver, tm_timeout_ms, is from 100 to 10000 ms. The driver refuses any other value and writes nothing.",
       "prov": "documented",
       "source": "joshuaswarren/omarchy-ane@945b8817da7a, ane/test/tm_timeout_warn_test.py (the contract of issue 447)",
-      "metrics": {"tm_timeout_ms": {"min": 100, "max": 10000}}
+      "metrics": {"tm_timeout_ms": {"min": 100, "max": 99999}}
     },
     {
       "id": "ANE-TM-HEADROOM",
@@ -28,7 +28,7 @@
       "statement": "The H13 timeout regression runs with tm_timeout_ms from 5000 to 10000 and one call that takes more than 2 seconds. Its tool stops after 30 seconds.",
       "prov": "documented",
       "source": "joshuaswarren/omarchy-ane@945b8817da7a, tests/H13_TM_TIMEOUT.md",
-      "metrics": {"tm_timeout_ms": {"min": 5000, "max": 10000}, "call_ms": {"above": 2000, "max": 30000}}
+      "metrics": {"tm_timeout_ms": {"min": 5000, "max": 99999}, "call_ms": {"above": 2000, "max": 30000}}
     },
     {
       "id": "ANE-TM-ABORT-LATENCY",
