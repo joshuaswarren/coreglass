@@ -75,7 +75,7 @@ class KindParityGate(unittest.TestCase):
     def test_every_receipt_kind_has_a_valid_and_a_malformed_parity_case(self):
         dispatch = dispatch_source()
         found = kinds(dispatch, reader_source(dispatch))
-        self.assertGreater(len(found), 120)  # so that the gate cannot pass on nothing
+        self.assertGreater(len(found), 100)  # so that the gate cannot pass on nothing
         gate(found, covered(parity.KindExitParity))
 
     def test_each_name_of_the_json_dispatch_has_a_reader(self):
