@@ -11,7 +11,8 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, cpu, cuda, metal, mlx, vulkan, and `xray_reports` for coreglass's own schemas
+  xray_<vendor>  the analyzers: ane, cpu, cuda, metal, mlx, spirv, vulkan
+  xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -95,12 +96,15 @@ from coreglass.xray_reports import (  # noqa: F401 - re-exported for existing ca
     _quant_manifest, _rank_timeline_report, _roofline_report, _sandwich_norm_bench, _spill_cliff,
     _split_crossover_report, _torch_compile_report, _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
 )
+from coreglass.xray_spirv import (  # noqa: F401 - re-exported for existing callers
+    _pipeline_shaders, _spirv, _spirv_rows, _spirv_sites,
+)
 from coreglass.xray_vulkan import (  # noqa: F401 - re-exported for existing callers
     _BRW_COMPACT, _BRW_GRF, _BRW_PROMOTED, _DECODE_WORK, _DISPATCH_COUNTERS, _NUM_LABEL, _RADV_CLOSE, _RADV_FIELD,
     _RADV_HEADER_NUM, _RADV_KEY, _RADV_NAME, _RADV_OPEN, _SHADER_LINE, _SHADER_NAME, _SHADER_NOTES, _SPILLS_FILLS,
     _brw_fields, _chrome_trace, _count_dispatch, _decode_ab, _decode_dispatch_bounds, _decode_dispatch_ns,
     _decode_rank, _decode_rate, _decode_uint, _decode_window, _decode_work_mismatches, _pipeline_stats, _radv_stage,
-    _shader_view, _shaderdb, _spirv, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
+    _shader_view, _shaderdb, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
     occupancy_agx, occupancy_amd, occupancy_xe, parse_shaderdb_text,
 )
 
