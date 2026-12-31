@@ -2,7 +2,7 @@
 
 `coreglass xray` reports the mix two ways: `units[].instruction_mix` for textual AIR given to `--metal-air-cert`, and the
 simdgroup_matrix / Metal 4 tensor-op density, barrier-stall and ALU-to-memory rows of a metal-xray profile. The numbers are
-in tests/xray/test_metal_air_metrics.py and tests/xray/test_metal4_air_exit_parity.py. Here every run of both shapes goes
+in tests/xray/test_metal_air_metrics.py and tests/xray/test_metal4_air_parity.py. Here every run of both shapes goes
 out twice — from the form of the app (POST /api/tools/run) and as its own process — and the two must end with the same code,
 the same text, the same error and the same file. The mix itself never decides the code: only a finding, an input that does
 not parse, or a counter a gate reads does.
