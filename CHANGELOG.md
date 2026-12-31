@@ -4,6 +4,10 @@
 
 ### Added
 
+- `tests/test_xray_kind_parity_gate.py` (G12) fails, by name, for a receipt kind that `coreglass xray` reads and
+  that has no exit-code parity case with a valid and a malformed receipt. It reads the kinds from the dispatch
+  in `coreglass/xray_parse.py` and its readers, and a case that skips or fails covers nothing.
+  `tests/xray/test_kind_exit_parity.py` has a case for each kind.
 - `coreglass xray shader.ll` reads textual Metal AIR as a receipt (G12): static loads, stores, FP
   arithmetic, multiply-add calls, SIMD-group 8x8 MMA and Metal 4 `matmul2d` sites per kernel, and
   `--diff before.ll after.ll` compares them. A file that does not name a complete set of defined kernels is

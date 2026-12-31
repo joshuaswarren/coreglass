@@ -108,6 +108,8 @@ still missing.
 - The page shows what the command prints. Give a new receipt type an example in `tests/fixtures/receipts`, and a new view in
   `RENDER` a report in `views` of `tests/test_gui_output.py`. That test finds each field that the text shows and the view
   does not.
+- A new receipt kind needs a `Case` in `tests/xray/test_kind_exit_parity.py`: a valid receipt and a malformed one that end
+  alike in the app and in a shell. `tests/test_xray_kind_parity_gate.py` names each kind without one.
 
 ## Review and merge rule (2026-10-10)
 

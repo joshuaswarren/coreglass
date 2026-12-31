@@ -1,0 +1,142 @@
+"""G12: a receipt kind that `coreglass xray` reads and that has no app/shell exit-code parity case fails here, by its name.
+
+The kinds come from the source of the dispatch, coreglass/xray_parse.py, and of the modules it takes its readers from. A
+kind is covered when a valid and a malformed receipt of it ended alike in the app and in a shell in this run. What counts is
+the check that ran to its end and not the row in the table, so a test that skips, or that fails, covers nothing.
+"""
+import ast
+import unittest
+from pathlib import Path
+
+import test_gui_parity as gui
+from xray import test_kind_exit_parity as parity
+
+from coreglass import xray_parse
+
+PACKAGE = Path(xray_parse.__file__).parent
+ADD = "add a Case to CASES in tests/xray/test_kind_exit_parity.py"
+
+
+def dispatch_source():
+    return Path(xray_parse.__file__).read_text(encoding="utf-8")
+
+
+def reader_source(dispatch):
+    """The source of each module of coreglass that the dispatch imports, and of the dispatch."""
+    modules = set()
+    for node in ast.walk(ast.parse(dispatch)):
+        if isinstance(node, ast.ImportFrom) and node.module == "coreglass":
+            modules |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("coreglass."):
+            modules.add(node.module.removeprefix("coreglass."))
+    return "\n".join([dispatch, *((PACKAGE / f"{name}.py").read_text(encoding="utf-8") for name in sorted(modules))])
+
+
+def json_names(dispatch):
+    """(names that _detect_json gives a receipt, names that have a reader in the table of _parse)."""
+    functions = {node.name: node for node in ast.parse(dispatch).body if isinstance(node, ast.FunctionDef)}
+    given = {node.value for node in ast.walk(functions["_detect_json"]) if isinstance(node, ast.Return)}
+    read = [node.value for node in ast.walk(functions["_parse"]) if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Dict)]
+    if len(read) != 1:
+        raise AssertionError(f"_parse has {len(read)} tables of readers, and this test reads one")
+    # literal_eval raises for a name that is not a plain string, so none can be missed without a word
+    return {ast.literal_eval(value) for value in given if value} - {None}, {ast.literal_eval(key) for key in read[0].keys}
+
+
+def kinds(dispatch, readers):
+    """Every receipt kind: the names of the JSON dispatch, and the `kind` of each record that a reader makes."""
+    records, unread = gui.receipt_types(readers)
+    if unread:
+        raise AssertionError(f"write the kind of these records as a plain string, so that this test can see it: {unread}")
+    return set().union(records, *json_names(dispatch))
+
+
+def covered(suite):
+    """{kind: the shapes of receipt that ended alike} in a run of this parity suite."""
+    class Watched(suite):
+        proved = []
+
+    unittest.defaultTestLoader.loadTestsFromTestCase(Watched).run(unittest.TestResult())
+    found = {}
+    for kind, shape in Watched.proved:
+        found.setdefault(kind, set()).add(shape)
+    return found
+
+
+def gate(kinds, found):
+    """Fail with the name of each kind that has no valid or no malformed receipt in `found`."""
+    lost = [f"{kind}: no parity case with a {shape} receipt that ran and passed" for kind in sorted(kinds)
+            for shape in (parity.VALID, parity.MALFORMED) if shape not in found.get(kind, ())]
+    if lost:
+        raise AssertionError("\n".join([f"{ADD}:", *lost]))
+
+
+class KindParityGate(unittest.TestCase):
+    def test_every_receipt_kind_has_a_valid_and_a_malformed_parity_case(self):
+        dispatch = dispatch_source()
+        found = kinds(dispatch, reader_source(dispatch))
+        self.assertGreater(len(found), 120)  # so that the gate cannot pass on nothing
+        gate(found, covered(parity.KindExitParity))
+
+    def test_each_name_of_the_json_dispatch_has_a_reader(self):
+        given, read = json_names(dispatch_source())
+        self.assertEqual(given, read)
+
+
+class TheGateItself(unittest.TestCase):
+    """The gate must fail for a kind without a case, and for a case that did not run."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dispatch = dispatch_source()
+        cls.readers = reader_source(cls.dispatch)
+        cls.kinds = kinds(cls.dispatch, cls.readers)
+        cls.found = covered(parity.KindExitParity)
+
+    def lost(self, kinds, found):
+        """The (kind, shape) pairs that the gate names."""
+        with self.assertRaises(AssertionError) as failed:
+            gate(kinds, found)
+        head, *lines = str(failed.exception).splitlines()
+        self.assertEqual(head, f"{ADD}:")
+        return {(line.split(":")[0], shape) for line in lines for shape in (parity.VALID, parity.MALFORMED) if f"a {shape} " in line}
+
+    def test_a_fake_kind_in_the_json_dispatch_is_rejected_by_name(self):
+        first = '    schema = d.get("schema")\n'
+        table = '"cuda-analyze": _cuda_analyze,'
+        self.assertEqual((self.dispatch.count(first), self.dispatch.count(table)), (1, 1))
+        fake = self.dispatch.replace(first, f'{first}    if schema == "fake/1":\n        return "fake-json-kind"\n')
+        fake = fake.replace(table, f'{table} "fake-json-kind": _cuda_analyze,')
+        self.assertEqual(self.lost(kinds(fake, self.readers), self.found),
+                         {("fake-json-kind", parity.VALID), ("fake-json-kind", parity.MALFORMED)})
+
+    def test_a_fake_kind_of_a_text_reader_is_rejected_by_name(self):
+        fake = f'{self.readers}\ndef _fake(text, path):\n    return {{"tool": "fake", "kind": "fake-text-kind", "attribution": []}}\n'
+        self.assertEqual(self.lost(kinds(self.dispatch, fake), self.found),
+                         {("fake-text-kind", parity.VALID), ("fake-text-kind", parity.MALFORMED)})
+
+    def test_a_skipped_case_covers_nothing(self):
+        class OneSkips(parity.KindExitParity):
+            def check(self, case, shape, code, reason):
+                if (case.file, shape) == ("roofline.json", parity.MALFORMED):
+                    self.skipTest("a control of the gate")
+                super().check(case, shape, code, reason)
+
+        @unittest.skip("a control of the gate")
+        class AllSkip(parity.KindExitParity):
+            pass
+
+        self.assertEqual(self.lost(self.kinds, covered(OneSkips)), {("roofline", parity.MALFORMED)})
+        self.assertEqual(self.lost(self.kinds, covered(AllSkip)),
+                         {(kind, shape) for kind in self.kinds for shape in (parity.VALID, parity.MALFORMED)})
+
+    def test_a_failed_case_covers_nothing(self):
+        class OneFails(parity.KindExitParity):
+            def check(self, case, shape, code, reason):
+                super().check(case, shape, 3 if (case.file, shape) == ("roofline.json", parity.VALID) else code, reason)
+
+        self.assertEqual(self.lost(self.kinds, covered(OneFails)), {("roofline", parity.VALID)})
+
+
+if __name__ == "__main__":
+    unittest.main()
