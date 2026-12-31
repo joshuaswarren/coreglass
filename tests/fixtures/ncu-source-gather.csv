@@ -1,0 +1,7 @@
+"Kernel Name","void gather_rows<float, 4>(float*, const float*, const int*)"
+"CC","8.0"
+"Address","Source","Address Space","Access Operation","Access Size","L2 Theoretical Sectors Global Excessive","L2 Theoretical Sectors Global","L2 Theoretical Sectors Global Ideal","L2 Theoretical Sectors Local","stall_long_sb"
+"0x10","LDG.E.128 R8, [R2.64]","Global","Load","128","0","8,192","8,192","0","3"
+"0x20","@!P0 LDG.E R12, [R4.64]","Global","Load","32","1,792","2,048","256","0","5"
+"0x30","STG.E [R6.64], R12","Global","Store","32","128","640","512","0","21"
+"0x40","LDL R14, [R1+0x40]","Local","Load","32","0","0","0","128","0"
