@@ -15,6 +15,8 @@ from coreglass import xray_parse
 
 PACKAGE = Path(xray_parse.__file__).parent
 ADD = "add a Case to CASES in tests/xray/test_kind_exit_parity.py"
+# a `kind` in the modules below that names no receipt: a row of the config diff of hf_forensics
+NOT_RECEIPTS = {"config-nested-diff"}
 
 
 def dispatch_source():
@@ -39,14 +41,13 @@ def module_source(name):
 
 
 def reader_source(dispatch, read=module_source):
-    """The source of the dispatch and of each module that it reaches by imports and that can make a record of a receipt."""
+    """The source of the dispatch and of each module that it reaches by imports. None is left out, whatever it looks like."""
     sources, new = {"xray_parse": dispatch}, imported(dispatch)
     while new:
         name = new.pop()
         sources[name] = read(name)
         new |= imported(sources[name]) - sources.keys()
-    # each record has its rows under "attribution", so a module without that word makes none
-    return "\n".join(source for source in sources.values() if "attribution" in source)
+    return "\n".join(sources.values())
 
 
 def json_names(dispatch):
@@ -65,7 +66,9 @@ def kinds(dispatch, readers):
     records, unread = gui.receipt_types(readers)
     if unread:
         raise AssertionError(f"write the kind of these records as a plain string, so that this test can see it: {unread}")
-    return set().union(records, *json_names(dispatch))
+    if NOT_RECEIPTS - records:
+        raise AssertionError(f"no module has these any more, so take them out of NOT_RECEIPTS: {NOT_RECEIPTS - records}")
+    return set().union(records - NOT_RECEIPTS, *json_names(dispatch))
 
 
 def covered(suite):
@@ -144,6 +147,20 @@ class TheGateItself(unittest.TestCase):
                 readers = reader_source(fake, lambda name: modules.get(name) or module_source(name))
                 self.assertEqual(self.lost(kinds(fake, readers), self.found),
                                  {("fake-module-kind", parity.VALID), ("fake-module-kind", parity.MALFORMED)})
+
+    def test_a_fake_kind_is_rejected_however_its_reader_makes_the_record(self):
+        fake = f"{self.dispatch}\nfrom coreglass.fake_reader import read\n"
+        for body in ('return _spans_record("fake", "fake-made-kind", path, [])', 'out = base(text)\n    out["kind"] = "fake-made-kind"',
+                     'out = base(text)\n    out.update(tool="fake", kind="fake-made-kind")'):
+            with self.subTest(body=body):
+                module = f"def read(text, path):\n    {body}\n"
+                readers = reader_source(fake, lambda name, module=module: module if name == "fake_reader" else module_source(name))
+                self.assertEqual(self.lost(kinds(fake, readers), self.found),
+                                 {("fake-made-kind", parity.VALID), ("fake-made-kind", parity.MALFORMED)})
+
+    def test_an_exemption_that_names_nothing_is_rejected(self):
+        with self.assertRaisesRegex(AssertionError, "config-nested-diff"):
+            kinds(self.dispatch, self.readers.replace("config-nested-diff", "renamed"))
 
     def test_the_readers_are_found_when_the_dispatch_imports_them_relatively(self):
         relative = self.dispatch.replace("from coreglass.", "from .").replace("from coreglass import", "from . import")
