@@ -1174,8 +1174,7 @@ class AnecPackage(unittest.TestCase):
         pkg = {**ANEC_PACKAGE_V1,
                "programs": [{**ANEC_PACKAGE_V1["programs"][0], "scratchBytes": 65536}]}
         rec = parsed(pkg)
-        self.assertEqual(rec["flags"],
-                         ["1 of 1 programs carry scratch workspace (65536 B SRAM-resident spill space)"])
+        self.assertEqual(rec["flags"], ["1 of 1 programs carry scratch workspace (65536 B)"])
 
     def test_missing_fields_are_unknowns_not_zeros(self):
         pkg = {**ANEC_PACKAGE_V1,

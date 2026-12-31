@@ -593,7 +593,11 @@ def _collect_inputs(paths):
 
         # 6. Fallback to generic xray.parse for vulkan-trace/1, op-census, vulkan-compile-stats/1
         if not claimed:
-            rec = xray.parse(src)
+            try:
+                rec = xray.parse(src)
+            except ValueError as exc:
+                skipped.append({"src": src, "error": str(exc)})
+                continue
             if rec is not None and rec["kind"] in ("timeline", "op-census", "compile-stats"):
                 claimed = True
                 meta = rec.get("meta") or {}

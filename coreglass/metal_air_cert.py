@@ -23,7 +23,10 @@ import hashlib
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
+
+from coreglass.metal_nax import MATMUL2D_RUN
 
 AUDIT_SCHEMA = "coreglass/metal-air-cert/v1"
 
@@ -335,6 +338,61 @@ def _kernel_functions(mod):
     return sorted(mod["functions"])
 
 
+_ALU = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor",
+        "icmp", "fadd", "fsub", "fmul", "fdiv", "frem", "fneg", "fcmp"}
+_MATRIX = re.compile(r"air\.simdgroup_matrix_(?:\d+x\d+_)?(multiply_accumulate|multiply|load|store)(?:\.|$)")
+
+
+def _site(op, callee):
+    if op in _ALU or callee.startswith(("llvm.fma.", "llvm.fmuladd.", "air.fma.", "air.fast_fma.", "air.dot.")):
+        return "alu"
+    if op in ("load", "store", "atomicrmw", "cmpxchg") or callee.startswith("air.atomic."):
+        return "memory"
+    if callee in ("air.wg.barrier", "air.threadgroup_barrier"):
+        return "barrier"
+    if matrix := _MATRIX.match(callee):
+        return "memory" if matrix[1] in ("load", "store") else "matrix"
+    if MATMUL2D_RUN.fullmatch(callee):
+        return "tensor"
+    return None
+
+
+def reachable_instructions(functions, entry):
+    """Visit each directly reachable definition once, regardless of loop trips or call count.
+
+    A call of a function that the module defines is followed, and is not a site of its own."""
+    pending, seen = [entry], set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for ins in functions[name]["instrs"]:
+            if ins["callee"] in functions:
+                pending.append(ins["callee"])
+            else:
+                yield ins
+
+
+def _kernel_sites(functions, entry):
+    for ins in reachable_instructions(functions, entry):
+        if kind := _site(ins["opcode"], ins["callee"] or ""):
+            yield kind
+
+
+def _instruction_mix(functions, entry):
+    counts = Counter(_kernel_sites(functions, entry))
+    alu, memory = counts["alu"], counts["memory"]
+    matrix, tensor = counts["matrix"], counts["tensor"]
+    compute = alu + matrix + tensor
+    return {"prov": "modeled", "simdgroup_matrix_ops": matrix, "tensor_ops": tensor,
+            "simdgroup_matrix_density": matrix / compute if compute else None,
+            "tensor_op_density": tensor / compute if compute else None,
+            "threadgroup_barrier_stall_sites": counts["barrier"],
+            "alu_ops": alu, "memory_ops": memory,
+            "alu_to_memory_ratio": alu / memory if memory else None}
+
+
 def audit_ir(air_text, source=""):
     """`coreglass/metal-air-cert/v1` over one AIR/LLVM-IR text."""
     mod = parse_air(air_text)
@@ -350,6 +408,8 @@ def audit_ir(air_text, source=""):
             "ok": not findings,
             "air_sha256": hashlib.sha256(air_text.encode()).hexdigest(),
             "kernels": mod["kernels"], "functions_checked": len(fnames),
+            "instruction_mix": {name: _instruction_mix(mod["functions"], name)
+                                for name in mod["kernels"] if mod["complete"] and name in mod["functions"]},
             "fast_math": {k: v for k, v in fm.items() if k != "diagnostics"},
             "nax": {k: v for k, v in nax.items() if k != "diagnostics"},
             "findings": findings}
@@ -378,6 +438,17 @@ def audit(paths):
             "ok": not findings, "units": reports, "findings": findings}
 
 
+def _mix_text(name, mix):
+    def show(key, spec=".1%"):
+        value = mix[key]
+        return format(value, spec) if value is not None else "not captured"
+
+    return (f"    {name} (static): simdgroup_matrix={show('simdgroup_matrix_density')}, "
+            f"tensor={show('tensor_op_density')} of compute sites; "
+            f"{mix['threadgroup_barrier_stall_sites']} potential threadgroup barrier stalls; "
+            f"ALU/memory={show('alu_to_memory_ratio', '.4g')}")
+
+
 def audit_text(report):
     lines = [f"metal air cert: {len(report['files'])} file(s)"]
     for u in report["units"]:
@@ -390,6 +461,7 @@ def audit_text(report):
                      f"fmuladd={fm['fmuladd_calls']} "
                      f"air_fast={fm['air_fast_intrinsic_calls']} "
                      f"compile_opt={fm['compile_option_fast_math']}")
+        lines.extend(_mix_text(name, mix) for name, mix in u.get("instruction_mix", {}).items())
         if nax["descriptors"]:
             lines.append(f"    nax descriptors={len(nax['descriptors'])} "
                          f"relaxed: desc={nax['relaxed_in_descriptor']} "
