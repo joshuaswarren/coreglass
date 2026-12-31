@@ -329,6 +329,26 @@ coreglass xray tests/fixtures/receipts/coopmat.spvasm --matrix-shape 9 17 5
 utilization. Each tile shape is modeled separately. Without the problem size, xray only reports
 the static mix, tile shapes and work. Specialization-dependent tiles stay unknown.
 
+**Compare Apple Silicon dispatches by layer.** Run
+`python3 -m coreglass xray tests/fixtures/receipts/apple-layers.json` for a synthetic example, and add
+`--json` for the numbers. Use [the example](tests/fixtures/receipts/apple-layers.json) as a template for a
+`coreglass/apple-layers/v1` capture.
+
+Use one `device`, `workload` and `prov` (`measured`, `replay` or `demo`) per file, and give each layer a unique
+`name`. Each `metal`, `vulkan` or `ane` entry needs a `source` and a positive `dispatch_us` for the same work:
+device execution time for one dispatch, with the same timing statistic across backends, excluding host and
+transfer time. Omit a backend that did not run. X-Ray compares only entries of the same layer, so a layer where
+Metal wins and the next where Vulkan wins never borrows the other's clock. A GPU/ANE ratio of 1.5 means the GPU
+took 50% longer; the signed difference is GPU time minus ANE time. An unknown field, a duplicate or nameless
+layer, an unknown backend and an empty `layers` list are refused rather than half-reported.
+
+- Compare `sram_bytes` with `sram_limit_bytes` at the same scope, such as one GPU threadgroup or one ANE tile.
+  On the GPU, compare `registers_per_thread` with `register_limit_per_thread`. Limits indicate risk.
+  Supply `spill_bytes` only when a counter reports it: scratch allocation alone cannot establish a spill.
+- Supply off-chip `dram_bytes` for that dispatch and the backend's sustained `dram_gbps` in decimal GB/s.
+  X-Ray divides bytes by microseconds and 1,000 for achieved GB/s. The transfer floor in microseconds is bytes
+  divided by sustained GB/s and 1,000. A missing limit leaves the rate without a ceiling.
+
 **Offline Vulkan decode comparison.** Run
 `python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
 7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
