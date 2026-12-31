@@ -4,7 +4,7 @@
   "title": "Bit parity, ULP tolerances and rounding contracts",
   "source": "specs/numerics.json",
   "source_sha256": "af633aeed295cf457b15b6f4f65eed84336f4fec8a2dc83dd1ebbdf037ab8267",
-  "refreshed": "2026-12-31",
+  "refreshed": "2026-10-01",
   "refresh_days": 90,
   "invariants": [
     {
