@@ -512,6 +512,20 @@ occupancy, waves, warps or threads, read as worse. Instruction count, code size 
 judged, because unrolling and larger tiles raise them on purpose. For Honeykrisp, `--diff` also shows changes in
 preamble instructions, native instructions, native immediate loads and texture operations without judging them.
 
+For Vulkan compute shaders, compare the SPIR-V before the driver compiles it:
+
+```bash
+spirv-dis before.spv -o before.spvasm
+spirv-dis after.spv -o after.spvasm
+coreglass xray after.spvasm --json
+coreglass xray --diff before.spvasm after.spvasm --compare
+```
+
+`kernels[].counters` counts `OpControlBarrier` and `OpMemoryBarrier` sites separately. Each compute entry point
+counts each function it calls, directly or indirectly, once. The workgroup and subgroup counts use the execution
+scope, not the memory scope. If a scope depends on a specialization constant, X-Ray omits the split for that entry.
+A change in these counts does not trip the counter gate. The counts tell you where to look, not how long threads waited.
+
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal
   scopes have a shared numeric counter. For example, ptxas registers and SASS-only instruction counts on the same

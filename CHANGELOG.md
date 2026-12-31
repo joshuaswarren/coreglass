@@ -502,6 +502,10 @@
 
 ### Fixed
 
+- `coreglass xray` refuses a SPIR-V module that has no `OpMemoryModel`, or in which a compute entry point
+  reaches a function without a body (G12). It counted the barrier sites of such a function as 0 and ended
+  with 0; now it ends with 2, the same in the app as in a shell. Inside a `vulkan-compile-stats/1` receipt
+  such a module is flagged and has no counts, and the timings of the receipt are still reported.
 - `xray` receipt ingest ends with 1 when the receipts judge to no row (an empty
   or otherwise unjudgeable receipt), before writing any report, ending with the
   same verdict as the app ingest endpoint, which refuses such a receipt; a mix

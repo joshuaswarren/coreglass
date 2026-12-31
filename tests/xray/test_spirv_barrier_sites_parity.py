@@ -60,6 +60,10 @@ MALFORMED = {
     "no-semantics.spvasm": edited(MEMORY, "OpMemoryBarrier %wg"),
     "helper-barrier.spvasm": edited(HELPER, "OpControlBarrier %sg"),
     "no-helper.spvasm": edited("%helper = OpFunction", "%gone = OpFunction"),
+    # a called function without a block says nothing about its barriers, so it is not a function with 0
+    "declared-helper.spvasm": edited(f"%h = OpLabel\n{HELPER}\nOpReturn\n", "%p = OpFunctionParameter %uint\n"),
+    "no-label.spvasm": edited("%h = OpLabel\n", ""),
+    "no-memory-model.spvasm": edited("OpMemoryModel", "; OpMemoryModel"),
 }
 FILES = {**{name: data for name, (data, _) in VALID.items()}, **MALFORMED,
          "renamed.spvasm": SITES.replace('"reduce"', '"sum"').replace('"copy"', '"move"').encode()}
