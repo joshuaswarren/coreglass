@@ -25,6 +25,7 @@ from coreglass import (
     split_crossover,
     vk_decode_xray,
 )
+from coreglass.shader_analysis import SPILL_CLIFF
 from coreglass.xray_common import (
     _att,
     _comp,
@@ -254,7 +255,6 @@ def _spill_cliff(d, path):
     out = {"tool": "coreglass", "kind": "spill-cliff", "attribution": [], "headroom": [],
            "flags": [], "compile": [],
            "meta": {"platform": d.get("platform"), "kernels": 0}}
-    cliff = 252
     at_cliff = 0
     for k in d.get("kernels") or []:
         name = k.get("name", "?")
@@ -272,11 +272,11 @@ def _spill_cliff(d, path):
                                            note=f"{regs} live regs, "
                                                 f"{_dump_num(k.get('scratch_bytes', 0))} B scratch"
                                                 if regs else None))
-            if spilled and spilled + (regs or 0) >= cliff:
+            if spilled and spilled + (regs or 0) >= SPILL_CLIFF:
                 at_cliff += 1
                 out["flags"].append(
                     f"{name}: {spilled} spilled regs at {regs} live — past the "
-                    "252-reg allocation cliff, spills to memory")
+                    f"{SPILL_CLIFF}-reg allocation cliff, spills to memory")
         elif k.get("spills") is not None:
             # Spill+fill op counts (AGX/Intel dumps): operations, not
             # register-file occupancy — never compared to the 252 cliff.

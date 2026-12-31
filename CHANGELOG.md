@@ -9,6 +9,11 @@
   `--diff before.ll after.ll` compares them. A file that does not name a complete set of defined kernels is
   refused whole, with exit 2. `tests/xray/test_metal_air_mix_exit_parity.py` holds the app and the shell to
   the same exit code on valid and malformed files, for a read, for `--ci-gate` and for `--counter-gate`.
+- `coreglass xray` reports static evidence of subgroup broadcasts, threadgroup bank conflicts and register
+  spills per Metal or Vulkan kernel (G12): `kernels[].shader_analysis`, and `shader_summary` with the count
+  of kernels per status. A prediction is `modeled` and trips no gate.
+  `tests/xray/test_shader_risk_exit_parity.py` holds valid and malformed receipts of the three signals to
+  the same exit code, text, error and written file in the app as in a shell.
 - `tests/xray/test_cuda_l2_sectors_exit_parity.py` (G12) holds `coreglass xray` to its exit codes on the
   theoretical L2 sectors of a CUDA SASS receipt, the same in the app as in a shell: 0 with the total of
   each sector column, 2 and the reason on a malformed receipt, and 3 from `--counter-gate`, which has
@@ -507,6 +512,10 @@
 
 ### Fixed
 
+- `coreglass xray` refuses a SPIR-V module that has no `OpMemoryModel`, or in which a compute entry point
+  reaches a function without a body (G12). It counted the barrier sites of such a function as 0 and ended
+  with 0; now it ends with 2, the same in the app as in a shell. Inside a `vulkan-compile-stats/1` receipt
+  such a module is flagged and has no counts, and the timings of the receipt are still reported.
 - `xray` receipt ingest ends with 1 when the receipts judge to no row (an empty
   or otherwise unjudgeable receipt), before writing any report, ending with the
   same verdict as the app ingest endpoint, which refuses such a receipt; a mix
