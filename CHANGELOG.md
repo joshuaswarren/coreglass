@@ -4,6 +4,20 @@
 
 ### Added
 
+- `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
+  dispatches of one workload, named per layer, so the two GPU backends are compared with the same
+  ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app
+  and as its own process and holds them to the same exit code, text, error and written file: 0 for
+  a comparison, 2 when nothing that was given could be judged — a nonpositive, textual or subnormal
+  `dispatch_us`, an unknown field, a duplicate or nameless layer, an unknown backend, an empty
+  `layers` list or a bad `prov` — and 1 from `--validate` on a saved report with a finding. The
+  app's ingest endpoint takes the receipt only when the shell ends with 0.
+  Comparisons only join entries of one layer, so a layer where Metal wins and the next where Vulkan
+  wins never borrows the other's clock. SRAM and register limits are risk indicators, never proof of
+  a spill; only a `spill_bytes` counter reports one. A DRAM row divides off-chip bytes by the
+  dispatch time against the backend's sustained bandwidth and shows the transfer floor; a missing
+  limit leaves the rate without a ceiling.
+
 - The desktop Apply receipt is now gated on the offline M1 8 GiB VM (G26):
   `tools/ci/action_loop_m1.py` runs the `action_loop_budget` harness on the target and adds the
   two gates a hosted container cannot make. The machine gate reads Apple M1 CPU IDs on every
@@ -56,6 +70,17 @@
   push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
   `check-specs` alone passed an invariant that was deleted together with its evidence.
+
+- The ANE safety spec bundle (G14): `specs/bundles/ane-safety.json` is the digest-pinned copy of
+  the ANE safety spec that omarchy-mlx vendors — pack name and title, every invariant verbatim,
+  and the SHA-256 of the `ane-safety.json` it was generated from. The `ane-safety-bundle` CI job
+  runs `python3 -m tools.ci.ane_safety_bundle --check`, so a pull request that deletes the
+  bundle, corrupts it, edits it by hand, or changes the spec without regenerating the bundle
+  fails with a message that names the bundle; the job also deletes and corrupts the bundle in
+  the checkout and requires the check to fail naming each. Regenerate after a spec change with
+  `python3 -m tools.ci.ane_safety_bundle --write`. The bundle's own SHA-256 is pinned in the
+  Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`, which `--write` does not touch: a
+  loosened bound with a regenerated bundle fails until the pin is changed by hand.
 
 - `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
   action. It captures one region of a page in headless Chrome, reads it with local tesseract,
