@@ -1,8 +1,9 @@
 """G12: the per-kernel Metal 4 AIR instruction mix ends with the same exit code in the app as in a shell.
 
-`coreglass xray` reports the mix two ways: `units[].instruction_mix` for textual AIR given to `--metal-air-cert`, and the
-simdgroup_matrix / Metal 4 tensor-op density, barrier-stall and ALU-to-memory rows of a metal-xray profile. The numbers are
-in tests/xray/test_metal_air_metrics.py and tests/xray/test_metal4_air_parity.py. Here every run of both shapes goes
+`coreglass xray` reports the mix three ways: `units[].instruction_mix` for textual AIR given to `--metal-air-cert`, the sites
+per kernel of textual AIR given as a receipt, and the simdgroup_matrix / Metal 4 tensor-op density, barrier-stall and
+ALU-to-memory rows of a metal-xray profile. The numbers are in tests/xray/test_metal_air_metrics.py,
+tests/xray/test_metal_air.py and tests/xray/test_metal4_air_parity.py. Here every run of each shape goes
 out twice — from the form of the app (POST /api/tools/run) and as its own process — and the two must end with the same code,
 the same text, the same error and the same file. The mix itself never decides the code: only a finding, an input that does
 not parse, or a counter a gate reads does.
@@ -70,6 +71,10 @@ FILES = {
     "twice.ll": (AIR + "define void @tile(ptr %p) {\n  ret void\n}\n").encode(),  # no count of @tile is trusted
     "plain.ll": AIR.replace("!air.kernel = !{!0, !1}\n", "").encode(),
     "empty.ll": b"",
+    # whole functions, and a kernel list that cannot be trusted: a kernel left out must not read as one without sites
+    "gone.ll": AIR.replace("ptr @tile", "ptr @gone").encode(),
+    "list.ll": AIR.replace("!{!0, !1}", "!{!0, null}").encode(),
+    "bytes.ll": b"\xff\xfe!air.kernel\x00\x80",
     # metal-xray analyze: the mix rows a profile carries per kernel
     "simd.json": profile(),
     "flip.json": profile(mma_ops=32, metal4_tensor_ops=0, loop_fp32_ops=200, loop_fp16_bf16_ops=2),
@@ -79,6 +84,9 @@ FILES = {
     "mix-after.json": mix_rows(mma_ops=8, metal4_tensor_ops=8, loop_fp32_ops=400),
     "torn.json": profile()[:900],
 }
+# textual AIR that names no complete set of kernels: as a receipt, each is refused whole
+MALFORMED = ("torn.ll", "twice.ll", "plain.ll", "empty.ll", "gone.ll", "list.ll", "bytes.ll")
+UNREADABLE = "unrecognized receipt format"
 FORMS = ({}, {"--json": True}, {"--term": True}, {"--json": True, "--out": "out.json"})
 
 
@@ -123,8 +131,12 @@ READS = (
     # a read that reports nothing still leaves the empty report in its file
     ({"paths": ["torn.json"]}, 2, "nothing to report on. torn.json: ", True),
     ({"paths": ["missing.json"]}, 2, "nothing to report on. missing.json: ", True),
-    # AIR handed in as a receipt is not one: the mix is read only through --metal-air-cert
-    ({"paths": ["simd.ll"]}, 2, "nothing to report on. simd.ll: ", True),
+    # textual AIR is a receipt too: it is read for its sites, and only --metal-air-cert judges its fast math
+    *(({"paths": [name]}, 0, "", True) for name in ("simd.ll", "tensor.ll", "stalled.ll", "fast.ll")),
+    *(({"paths": [name]}, 2, f"nothing to report on. {name}: {UNREADABLE}", True) for name in MALFORMED),
+    ({"paths": ["missing.ll"]}, 2, "nothing to report on. missing.ll: ", True),
+    ({"paths": ["torn.ll", "simd.ll"]}, 0, "", True),  # one file reads, and the other is named as skipped
+    ({"paths": ["torn.ll", "list.ll"]}, 2, "nothing to report on. ", True),
 )
 GATES = (
     (diff("simd.json", "flip.json", "--ci-gate"), 0, "", True),  # a flipped compute path is no regression
@@ -138,6 +150,13 @@ GATES = (
     (diff("simd.json", "regs.json", "--ci-gate"), 0, "", True),  # a register proxy is no timed row either
     (diff("simd.json", "torn.json", "--ci-gate"), 2, "--diff after: no attribution rows parsed", False),
     ({"--diff": ["missing.json", "simd.json"]}, 2, "--diff: no such file: missing.json", False),
+    # textual AIR: a kernel that moved from SIMD-group MMA to matmul2d has changed, and no gate calls that worse
+    *((diff("simd.ll", "tensor.ll", gate), 0, "", True) for gate in ("--ci-gate", "--counter-gate")),
+    # a side that does not read is refused by either gate, on whichever side it is
+    *((diff("simd.ll", name, gate), 2, f"--diff after: no attribution rows parsed ({UNREADABLE})", False)
+      for name in MALFORMED for gate in ("--ci-gate", "--counter-gate")),
+    (diff("torn.ll", "simd.ll", "--counter-gate"), 2, f"--diff before: no attribution rows parsed ({UNREADABLE})", False),
+    (diff("simd.ll", "missing.ll", "--counter-gate"), 2, "--diff: no such file: missing.ll", False),
 )
 
 
@@ -245,6 +264,29 @@ class MetalAIRMixExitParity(unittest.TestCase):
                 self.assertAlmostEqual(flip[metric], after, places=6)
                 self.assertAlmostEqual(regs[metric], before, places=6)  # a register count moved, the mix did not
 
+    def test_a_textual_air_receipt_reports_the_same_sites_twice(self):
+        # the codes alone would also hold for a reader that takes the file and counts nothing
+        ends = self.alike([({"paths": [name], "--json": True, "--out": "out.json"}, 0, "", True)
+                           for name in ("simd.ll", "tensor.ll")])
+        for end, (mma, tensor) in zip(ends, ((1, 1), (0, 2))):
+            report = json.loads(end[3])
+            self.assertEqual((report["tools"], report["skipped"]), (["metal:air-mix"], []))
+            kernels = {row["kernel"]: row["counters"] for row in report["kernels"]}
+            self.assertEqual(kernels, {
+                "tile": {"air_simd_mma": mma, "air_matmul2d": tensor, "air_multiply_adds": 1, "air_fp_ops": 1,
+                         "air_loads": 1, "air_stores": 1},
+                "copy": dict.fromkeys(("air_simd_mma", "air_matmul2d", "air_multiply_adds", "air_fp_ops", "air_loads",
+                                       "air_stores"), 0)})
+
+    def test_a_malformed_air_receipt_reports_no_kernel_and_names_itself(self):
+        ends = self.alike([({"paths": [name], "--json": True}, 2, f"nothing to report on. {name}: {UNREADABLE}", False)
+                           for name in MALFORMED])
+        for name, end in zip(MALFORMED, ends):
+            with self.subTest(receipt=name):
+                report = json.loads(end[1])
+                self.assertEqual((report["tools"], report["compile"], report.get("kernels") or []), ([], [], []))
+                self.assertEqual([row["src"] for row in report["skipped"]], [name])
+
     def test_the_mix_never_decides_the_code_of_a_gate(self):
         # --term is the other form a gate takes; --json and --summary are refused beside --diff
         ends = self.alike([({**values, **form}, code, reason, out)
@@ -265,7 +307,8 @@ class MetalAIRMixExitParity(unittest.TestCase):
 
     def test_the_ingest_endpoint_takes_a_mix_receipt_only_when_the_shell_ends_with_0(self):
         # the shell's own code is the expectation, so a regression in both sides together still shows
-        names = ("simd.json", "flip.json", "mix-after.json", "torn.json", "missing.json", "simd.ll")
+        names = ("simd.json", "flip.json", "mix-after.json", "torn.json", "missing.json", "simd.ll",
+                 "missing.ll", *MALFORMED)
         with gui.served() as (app, port), tempfile.TemporaryDirectory() as tmp:
             app_runs.put(Path(tmp), FILES)
             codes = {}
@@ -281,10 +324,11 @@ class MetalAIRMixExitParity(unittest.TestCase):
                     self.assertEqual(status, 400 if shell.returncode else 200, answer)
             # the codes are the ones this suite holds the CLI and the app form to, and the mix profiles read
             self.assertEqual(codes, {"simd.json": 0, "flip.json": 0, "mix-after.json": 0,
-                                     "torn.json": 2, "missing.json": 2, "simd.ll": 2})
+                                     "torn.json": 2, "missing.json": 2, "simd.ll": 0, "missing.ll": 2,
+                                     **dict.fromkeys(MALFORMED, 2)})
             # the receipts that read were kept, and no refused file was
             self.assertEqual(sorted(f["name"] for f in app.xray_receipts()["files"]),
-                             ["flip.json", "mix-after.json", "simd.json"])
+                             ["flip.json", "mix-after.json", "simd.json", "simd.ll"])
 
     def test_a_saved_receipt_reads_the_same_mix_in_this_process(self):
         for name in ("simd.json", "mix-before.json"):

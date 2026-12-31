@@ -72,7 +72,7 @@ from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing call
     CODE_SIZE_CLIFF_FLOOR_BYTES, CODE_SIZE_CLIFF_RATIO, CODE_SIZE_LABEL, METAL_SHAPE_LABELS, METAL_TOOL,
     PSO_THREADS_LABEL, SPILL_LABEL, TG_LABELS, TG_RESIDENCY_TIERS, _HKFA_COMPUTE, _HKFA_END, _HKFA_HEADER,
     _HKFA_PRE, _HKFA_PROG, _HKFA_RENDER, _HKFA_SUBMIT, _HKFA_TSNS, _HKFA_UNMODELED, _HKFA_US, _TG_PER_CORE,
-    _gpudebug_profiles, _hk_anatomy, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
+    _gpudebug_profiles, _hk_anatomy, _metal_air_mix, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
     _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_nax, _metal_occupancy, _metal_shader_profile,
     _metal_shape_row, _metal_spill_total, _metal_stream_xray, _shader_profile_ab, _tg_residency_tier,
 )

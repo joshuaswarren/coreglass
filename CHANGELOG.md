@@ -4,6 +4,11 @@
 
 ### Added
 
+- `coreglass xray shader.ll` reads textual Metal AIR as a receipt (G12): static loads, stores, FP
+  arithmetic, multiply-add calls, SIMD-group 8x8 MMA and Metal 4 `matmul2d` sites per kernel, and
+  `--diff before.ll after.ll` compares them. A file that does not name a complete set of defined kernels is
+  refused whole, with exit 2. `tests/xray/test_metal_air_mix_exit_parity.py` holds the app and the shell to
+  the same exit code on valid and malformed files, for a read, for `--ci-gate` and for `--counter-gate`.
 - `coreglass xray` reports static evidence of subgroup broadcasts, threadgroup bank conflicts and register
   spills per Metal or Vulkan kernel (G12): `kernels[].shader_analysis`, and `shader_summary` with the count
   of kernels per status. A prediction is `modeled` and trips no gate.

@@ -37,6 +37,7 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        cuBLASLt reference
   metal-nax            `metal-nax --emit` static AIR module counts, including
                        matmul2d with one or two FP8 inputs (not GPU dispatches)
+  Metal AIR text       `metal -S -emit-llvm`: static instruction mix per kernel
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -202,8 +203,8 @@ from coreglass.xray_cuda import (
     _kernel_roofline_report, _ncu_csv, _ncu_source_csv, _ptx_gate_report, _splitk_trace,
 )
 from coreglass.xray_metal import (
-    _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile, _metal_nax,
-    _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
+    _gpudebug_profiles, _hk_anatomy, _metal_air_mix, _metal_analyze, _metal_counters, _metal_dispatch_profile,
+    _metal_nax, _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
 )
 from coreglass.xray_mlx import (
     _is_mlx_gpu_profile, _is_mlx_wave, _is_optbench_row, _mlx_gpu_profile, _mlx_waves, _omarchy_census,
@@ -431,6 +432,8 @@ def _parse(path):
         return shader
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "!air.kernel" in text and (mix := _metal_air_mix(text, path)):
+        return mix
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
         return cme
     if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):
