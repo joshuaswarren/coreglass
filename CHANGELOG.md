@@ -6,6 +6,19 @@
 
 - The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
   to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
+- `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
+  dispatches of one workload, named per layer, so the two GPU backends are compared with the same
+  ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app
+  and as its own process and holds them to the same exit code, text, error and written file: 0 for
+  a comparison, 2 when nothing that was given could be judged — a nonpositive, textual or subnormal
+  `dispatch_us`, an unknown field, a duplicate or nameless layer, an unknown backend, an empty
+  `layers` list or a bad `prov` — and 1 from `--validate` on a saved report with a finding. The
+  app's ingest endpoint takes the receipt only when the shell ends with 0.
+  Comparisons only join entries of one layer, so a layer where Metal wins and the next where Vulkan
+  wins never borrows the other's clock. SRAM and register limits are risk indicators, never proof of
+  a spill; only a `spill_bytes` counter reports one. A DRAM row divides off-chip bytes by the
+  dispatch time against the backend's sustained bandwidth and shows the transfer floor; a missing
+  limit leaves the rate without a ceiling.
 
 - The desktop Apply receipt is now gated on the offline M1 8 GiB VM (G26):
   `tools/ci/action_loop_m1.py` runs the `action_loop_budget` harness on the target and adds the

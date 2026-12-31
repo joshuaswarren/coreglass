@@ -188,6 +188,8 @@ from coreglass.xray_ane import (
     _ANEC_SCHEMA, _ane_calls, _ane_islands, _ane_raw, _ane_text, _anec_package, _anep_package, _hwxc_benchmark,
     _hwxc_plan,
 )
+from coreglass.xray_apple import SCHEMA as _APPLE_LAYERS_SCHEMA
+from coreglass.xray_apple import analyze as _apple_layers
 from coreglass.xray_common import _finite, _jsonl
 from coreglass.xray_cpu import (
     _cme_latency, _cpu_xray, _cpuxray_pprof_text, _engine_stats, _onedisp_text, _perf_json_rows, _perf_stat,
@@ -229,6 +231,8 @@ def _detect_json(d):
         return "litertlm-bundle"
     if schema == metal_nax.SCHEMA:
         return "metal-nax"
+    if schema == _APPLE_LAYERS_SCHEMA:
+        return "apple-layers"
     if schema == "cuda-xray-analyze/1":
         return "cuda-analyze"
     if schema in ("cuda-xray-dossier/1",):
@@ -462,6 +466,7 @@ def _parse(path):
                       "hwxc-benchmark": _hwxc_benchmark, "hwxc-plan": _hwxc_plan,
                       "anec-package": _anec_package, "anep-package": _anep_package,
                       "litertlm-bundle": _litertlm,
+                      "apple-layers": _apple_layers,
                       "metal-nax": _metal_nax,
                       "metal-analyze": _metal_analyze, "cpu-xray": _cpu_xray,
                       "omarchy-census": _omarchy_census,
