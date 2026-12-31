@@ -27,6 +27,7 @@ from coreglass import (
     xray_parse,
     xray_render,
     xray_reports,
+    xray_spirv,
     xray_vulkan,
 )
 
@@ -38,6 +39,7 @@ MODULES = {
     "ane": xray_ane,
     "cuda": xray_cuda,
     "metal": xray_metal,
+    "spirv": xray_spirv,
     "vulkan": xray_vulkan,
     "cpu": xray_cpu,
     "reports": xray_reports,
@@ -57,6 +59,7 @@ SAMPLE = {
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
+    "spirv": ("_spirv", "_spirv_rows", "_spirv_sites", "_pipeline_shaders"),
     "vulkan": ("parse_shaderdb_text", "occupancy_amd", "occupancy_xe", "occupancy_agx",
                "_vulkan_compile", "_decode_ab", "_vulkan_decode_compare"),
     "cpu": ("_cpu_xray", "_perf_stat_text", "_ring_timeline", "_engine_stats"),
@@ -201,6 +204,14 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual(xray_metal._metal_byte_count(1024.0), 1024)
         self.assertEqual(xray_metal._tg_residency_tier(8192), 4)
         self.assertIsNone(xray_metal._tg_residency_tier(-1))
+
+    def test_spirv_kernel_rows_and_text_that_is_no_shader(self):
+        text = (Path(__file__).with_name("fixtures") / "receipts" / "reduce.spvasm").read_text()
+        record = xray_spirv._spirv(text, "shader.spvasm")
+        self.assertEqual((record["tool"], record["kind"]), ("vulkan", "spirv"))
+        self.assertTrue(record["kernels"])
+        self.assertIsNone(xray_spirv._spirv("OpEntryPoint in prose", "notes.txt"))
+        self.assertIsNone(xray_spirv._spirv(None, "shader.spvasm"))
 
     def test_vulkan_occupancy_estimates(self):
         self.assertEqual(xray_vulkan.occupancy_amd({"fields": {"max_waves": 4, "wave": 32}})["pct"],
