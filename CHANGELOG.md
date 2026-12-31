@@ -4,6 +4,12 @@
 
 ### Added
 
+- The `ANE vision decode` workflow (G26) measures one text-line decode, pixels to text, on the
+  offline M1 8 GiB VM and records the median and p95. The recogniser (PP-OCRv5 English) runs on
+  the ANE of the M1 that hosts the VM, over vsock, because the VM has no ANE;
+  `tools/ci/ane_vision_host.py` serves that one pinned program and stops after the first failed
+  submit. The gate fails a pull request when the receipt is missing, is from another commit or CI
+  run, is older than 24 hours, or does not show the ANE for every decode.
 - `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
   dispatches of one workload, named per layer, so the two GPU backends are compared with the same
   ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app

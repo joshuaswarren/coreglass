@@ -1,0 +1,16 @@
+# User unit for the M1 that hosts the CI guest. The guest needs a vsock device with this CID:
+#   -device vhost-vsock-pci,guest-cid=26
+# After a failed submit the service refuses every request until ane-vision.latch is removed. Read
+# the kernel log first: a wedged ANE needs a reboot, and another submit does not bring it back.
+[Unit]
+Description=Pinned vision program on the ANE for the M1 8 GiB CI guest (vsock)
+
+[Service]
+WorkingDirectory=%h/.local/share/coreglass-ane-vision
+ExecStart=/usr/bin/python3 -m tools.ci.ane_vision_host --program ocr.anec --guest-cid 26 --latch ane-vision.latch
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
