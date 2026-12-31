@@ -73,6 +73,11 @@
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
   `check-specs` alone passed an invariant that was deleted together with its evidence.
 
+- The `coreglass-numeric-spec` CI job (G14) fails a pull request when the numerics and rounding
+  spec bundle, `specs/bundles/numerics.json`, is missing or stale. It is stale when
+  `specs/numerics.json` changed without it, and when its last refresh is more than 90 days ago.
+  Refresh it with `python3 -m tools.ci.numeric_spec_bundle --write`.
+
 - The ANE safety spec bundle (G14): `specs/bundles/ane-safety.json` is the digest-pinned copy of
   the ANE safety spec that omarchy-mlx vendors — pack name and title, every invariant verbatim,
   and the SHA-256 of the `ane-safety.json` it was generated from. The `ane-safety-bundle` CI job

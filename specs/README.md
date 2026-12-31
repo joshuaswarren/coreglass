@@ -122,6 +122,20 @@ version step read `specs/*.json` only, and would judge a bundle in `specs/` as a
 holds both sides: the committed bundle is fresh and byte-identical to a regenerated one, and each way of breaking it —
 missing, corrupt, stale, hand-edited, reformatted — is one finding that names the bundle.
 
+The `coreglass-numeric-spec` job guards `specs/bundles/numerics.json`, the dated copy of the numerics and rounding spec:
+every invariant of `numerics.json` verbatim, its SHA-256, and the day of the last refresh. The job fails when the bundle
+is missing, when `numerics.json` changed without it, when it was edited by hand, and when the last refresh is more than
+90 days ago. After that day every pull request fails until one refreshes the bundle; a warning starts 14 days before.
+Refresh it after a change of the spec, or after you have read the spec again and it still holds:
+
+```sh
+python3 -m tools.ci.numeric_spec_bundle --write
+python3 -m tools.ci.numeric_spec_bundle --check
+```
+
+`--write` dates the bundle today (UTC). It stops with exit code 2 when a rounding vector is wrong or a bound differs from
+the constant in the code. The window is `REFRESH_DAYS` in `tools/ci/numeric_spec_bundle.py`.
+
 When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
 Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a
 receipt. The same local run is:
