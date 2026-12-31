@@ -23,7 +23,10 @@ import hashlib
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
+
+from coreglass.metal_nax import MATMUL2D_RUN
 
 AUDIT_SCHEMA = "coreglass/metal-air-cert/v1"
 
@@ -40,9 +43,11 @@ FORBIDDEN_FN_ATTRS = (
     '"approx-func-fp-math"="true"')
 FORBIDDEN_INTRINSIC_PREFIXES = ("air.fast_", "llvm.fmuladd.")
 
-_DEFINE_NAME_RE = re.compile(r"@(\"[^\"]+\"|[\w.$-]+)\(")
-_RESULT_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*(.*)$")
-_CALLEE_RE = re.compile(r"\bcall\b[^@]*@([\w.$-]+)\(")
+_NAME = r'("[^"]+"|[\w.$-]+)'
+_DEFINE_NAME_RE = re.compile(r"@" + _NAME + r"\(")
+_RESULT_RE = re.compile(r"^\s*%" + _NAME + r"\s*=\s*(.*)$")
+_CALLEE_RE = re.compile(r"\bcall\b[^@;]*@" + _NAME + r"\(")
+_KERNEL_RE = re.compile(r"!\{\s*(?:ptr|void)\b[^@;]*@" + _NAME + r"(?=\s*[,}])")
 _ATTR_GROUP_RE = re.compile(r"^attributes #(\d+) = \{(.*)\}\s*$")
 _META_RE = re.compile(r"^!([\w.]+) = (.*)$")
 _FMF_SET = frozenset(FORBIDDEN_FMF)
@@ -81,6 +86,7 @@ def parse_air(text):
     declares, attr_groups = [], {}
     meta, named_meta = {}, {}
     cur = None
+    complete = True
     for idx, raw in enumerate(text.splitlines(), start=1):
         if cur is None:
             if raw.startswith("define "):
@@ -89,6 +95,8 @@ def parse_air(text):
                 groups = tuple(re.findall(r"#(\d+)", raw.rsplit(")", 1)[-1]))
                 cur = {"name": name, "line": idx,
                        "attr_groups": groups, "instrs": []}
+                if name in functions:
+                    complete = False
                 functions[name] = cur
                 continue
             if raw.startswith("declare "):
@@ -104,7 +112,11 @@ def parse_air(text):
                 (meta if mm.group(1)[0].isdigit()
                  else named_meta)[mm.group(1)] = mm.group(2)
             continue
+        if raw.startswith("define "):
+            complete = False  # Missing closing brace; retain instructions for certification diagnostics.
         if raw.startswith("}"):
+            if not cur["instrs"]:
+                complete = False
             cur = None
             continue
         if not raw.strip() or raw.lstrip().startswith(";"):
@@ -113,7 +125,7 @@ def parse_air(text):
             continue  # basic-block label
         s = raw.strip()
         m = _RESULT_RE.match(raw)
-        result, rhs = (m.group(1), m.group(2)) if m else (None, s)
+        rhs = m.group(2) if m else s
         toks = rhs.split()
         k = 0
         while k < len(toks) and toks[k] in ("tail", "musttail", "notail"):
@@ -123,18 +135,18 @@ def parse_air(text):
         callee = None
         if opcode == "call":
             cm = _CALLEE_RE.search(rhs)
-            callee = cm.group(1) if cm else None
+            callee = cm.group(1).strip('"') if cm else None
         cur["instrs"].append({"line": idx, "text": s[:220], "opcode": opcode,
                               "fmf": tuple(fmf), "callee": callee})
     kernels = []
     for ref in re.findall(r"!(\d+)", named_meta.get("air.kernel", "")):
-        m = re.search(r"@([\w.$-]+)", meta.get(ref, ""))
+        m = _KERNEL_RE.match(meta.get(ref, ""))
         if m:
-            kernels.append(m.group(1))
+            kernels.append(m.group(1).strip('"'))
     options = []
     for ref in re.findall(r"!(\d+)", named_meta.get("air.compile_options", "")):
         options += re.findall(r"!\"([^\"]+)\"", meta.get(ref, ""))
-    return {"lines": text.splitlines(), "functions": functions,
+    return {"lines": text.splitlines(), "functions": functions, "complete": complete and cur is None,
             "declares": declares, "attr_groups": attr_groups,
             "kernels": kernels, "compile_options": options}
 
@@ -308,6 +320,54 @@ def _kernel_functions(mod):
     return sorted(mod["functions"])
 
 
+_ALU = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor",
+        "icmp", "fadd", "fsub", "fmul", "fdiv", "frem", "fneg", "fcmp"}
+_MATRIX = re.compile(r"air\.simdgroup_matrix_(?:\d+x\d+_)?(multiply_accumulate|multiply|load|store)(?:\.|$)")
+
+
+def _site(op, callee):
+    if op in _ALU or callee.startswith(("llvm.fma.", "llvm.fmuladd.", "air.fma.", "air.fast_fma.", "air.dot.")):
+        return "alu"
+    if op in ("load", "store", "atomicrmw", "cmpxchg") or callee.startswith("air.atomic."):
+        return "memory"
+    if callee in ("air.wg.barrier", "air.threadgroup_barrier"):
+        return "barrier"
+    if matrix := _MATRIX.match(callee):
+        return "memory" if matrix[1] in ("load", "store") else "matrix"
+    if MATMUL2D_RUN.fullmatch(callee):
+        return "tensor"
+    return None
+
+
+def _kernel_sites(functions, entry):
+    """Visit each directly reachable definition once, regardless of loop trips or call count."""
+    pending, seen = [entry], set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for ins in functions[name]["instrs"]:
+            callee = ins["callee"] or ""
+            if callee in functions:
+                pending.append(callee)
+            elif kind := _site(ins["opcode"], callee):
+                yield kind
+
+
+def _instruction_mix(functions, entry):
+    counts = Counter(_kernel_sites(functions, entry))
+    alu, memory = counts["alu"], counts["memory"]
+    matrix, tensor = counts["matrix"], counts["tensor"]
+    compute = alu + matrix + tensor
+    return {"prov": "modeled", "simdgroup_matrix_ops": matrix, "tensor_ops": tensor,
+            "simdgroup_matrix_density": matrix / compute if compute else None,
+            "tensor_op_density": tensor / compute if compute else None,
+            "threadgroup_barrier_stall_sites": counts["barrier"],
+            "alu_ops": alu, "memory_ops": memory,
+            "alu_to_memory_ratio": alu / memory if memory else None}
+
+
 def audit_ir(air_text, source=""):
     """`coreglass/metal-air-cert/v1` over one AIR/LLVM-IR text."""
     mod = parse_air(air_text)
@@ -323,6 +383,8 @@ def audit_ir(air_text, source=""):
             "ok": not findings,
             "air_sha256": hashlib.sha256(air_text.encode()).hexdigest(),
             "kernels": mod["kernels"], "functions_checked": len(fnames),
+            "instruction_mix": {name: _instruction_mix(mod["functions"], name)
+                                for name in mod["kernels"] if mod["complete"] and name in mod["functions"]},
             "fast_math": {k: v for k, v in fm.items() if k != "diagnostics"},
             "nax": {k: v for k, v in nax.items() if k != "diagnostics"},
             "findings": findings}
@@ -351,6 +413,17 @@ def audit(paths):
             "ok": not findings, "units": reports, "findings": findings}
 
 
+def _mix_text(name, mix):
+    def show(key, spec=".1%"):
+        value = mix[key]
+        return format(value, spec) if value is not None else "not captured"
+
+    return (f"    {name} (static): simdgroup_matrix={show('simdgroup_matrix_density')}, "
+            f"tensor={show('tensor_op_density')} of compute sites; "
+            f"{mix['threadgroup_barrier_stall_sites']} potential threadgroup barrier stalls; "
+            f"ALU/memory={show('alu_to_memory_ratio', '.4g')}")
+
+
 def audit_text(report):
     lines = [f"metal air cert: {len(report['files'])} file(s)"]
     for u in report["units"]:
@@ -363,6 +436,7 @@ def audit_text(report):
                      f"fmuladd={fm['fmuladd_calls']} "
                      f"air_fast={fm['air_fast_intrinsic_calls']} "
                      f"compile_opt={fm['compile_option_fast_math']}")
+        lines.extend(_mix_text(name, mix) for name, mix in u.get("instruction_mix", {}).items())
         if nax["descriptors"]:
             lines.append(f"    nax descriptors={len(nax['descriptors'])} "
                          f"relaxed: desc={nax['relaxed_in_descriptor']} "

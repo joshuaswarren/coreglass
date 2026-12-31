@@ -6,7 +6,7 @@ from pathlib import Path
 from coreglass import kernel_roofline, xray
 
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 DEMO = json.loads((FIXTURES / "receipts" / "kernel-roofline.json").read_text(encoding="utf-8"))
 
 

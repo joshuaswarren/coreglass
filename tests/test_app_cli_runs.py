@@ -105,9 +105,9 @@ RUNS = (
 )
 
 
-def put(folder):
+def put(folder, files):
     folder.mkdir(parents=True, exist_ok=True)
-    for name, content in FILES.items():
+    for name, content in files.items():
         (folder / name).write_bytes(content)
     (folder / "out.json").unlink(missing_ok=True)
 
@@ -126,31 +126,37 @@ def emitted(folder):
     return path.read_text() if path.exists() else None
 
 
+def both(app, port, parser, folder, files, command, values):
+    """The same run from the app and from a shell, each in its own folder with `files`. For each of the two: (exit code,
+    standard output, standard error, the file it wrote)."""
+    for place in (app.tools.folder, folder):
+        put(place, files)
+    status, job = gui.call(port, "/api/tools/run", {"command": command, "values": values}, {KEY: app.key})
+    if status != 200:
+        raise AssertionError(f"the app did not start {command}: {status} {job}")
+    line = [sys.executable, "-m", "coreglass", *app_tools.argv(parser, command, values)]
+    shell = subprocess.run(line, cwd=folder, env={**os.environ, "PYTHONPATH": str(ROOT)}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120, check=False)
+    until = time.monotonic() + 120
+    while (done := app.tools.status(job["id"]))["running"]:
+        if time.monotonic() > until:
+            raise AssertionError(f"{command} did not end in the app: {done}")
+        time.sleep(0.05)
+    return ((done["code"], app.tools.jobs[job["id"]]["out"].read_text(), done["errors"], emitted(app.tools.folder)),
+            (shell.returncode, shell.stdout, shell.stderr, emitted(folder)))
+
+
 class Runs(unittest.TestCase):
     def test_a_run_from_the_app_ends_like_the_same_run_from_a_shell(self):
         parser = build_parser()
         with tempfile.TemporaryDirectory() as tools, fake_ssh(Path(tools)), gui.served() as (app, port), \
                 tempfile.TemporaryDirectory() as tmp:
-            env = {**os.environ, "PYTHONPATH": str(ROOT)}
             for command, values, code in RUNS:
                 with self.subTest(command=command, values=values):
-                    put(app.tools.folder)
-                    put(Path(tmp))
-                    status, job = gui.call(port, "/api/tools/run", {"command": command, "values": values}, {KEY: app.key})
-                    self.assertEqual(status, 200, job)
-                    line = [sys.executable, "-m", "coreglass", *app_tools.argv(parser, command, values)]
-                    shell = subprocess.run(line, cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                           timeout=120, check=False)
-                    for _ in range(2400):
-                        done = app.tools.status(job["id"])
-                        if not done["running"]:
-                            break
-                        time.sleep(0.05)
-                    out = app.tools.jobs[job["id"]]["out"].read_text()
-                    self.assertEqual((done["code"], out, done["errors"], emitted(app.tools.folder)),
-                                     (shell.returncode, shell.stdout, shell.stderr, emitted(Path(tmp))))
-                    self.assertEqual(done["code"], code, done["errors"])
-                    self.assertEqual(emitted(Path(tmp)) is not None, code != 2 and bool({"--emit", "--save"} & set(values)))
+                    in_app, in_shell = both(app, port, parser, Path(tmp), FILES, command, values)
+                    self.assertEqual(in_app, in_shell)
+                    self.assertEqual(in_app[0], code, in_app[2])
+                    self.assertEqual(in_shell[3] is not None, code != 2 and bool({"--emit", "--save"} & set(values)))
 
     def test_the_runs_use_every_option(self):
         commands = dict(gui.cli(build_parser()))

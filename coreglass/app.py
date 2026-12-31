@@ -24,7 +24,21 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import airgap, app_screens, app_tools, apppage, build, compare, export, hawkeye, livepage, remote, theme, xray
+from . import (
+    airgap,
+    app_screens,
+    app_tools,
+    apppage,
+    build,
+    compare,
+    export,
+    hawkeye,
+    livepage,
+    remote,
+    theme,
+    xray,
+    xray_parse,
+)
 from .live import LiveHandler, Session
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "coreglass"
@@ -235,7 +249,7 @@ class App:
         menu = app_tools.catalog(self.tools.parser)
         files = [p for d in ("xray", "captures", "tools") for p in (DATA / d).glob("*") if p.is_file()]
         return {"groups": menu, "screens": app_screens.screens({c["command"] for g in menu for c in g["commands"]}),
-                "receipts": app_tools.receipts(Path(xray.__file__).read_text()),
+                "receipts": app_tools.receipts(Path(xray_parse.__file__).read_text()),
                 "files": [str(p) for p in sorted(files)], "folder": str(self.tools.folder),
                 # a command that a signal ended has the number of the signal as its exit code, below zero
                 "signals": {str(int(s)): s.name for s in signal.Signals}}

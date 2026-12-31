@@ -1,112 +1,77 @@
-"""Static barrier sites per GLCompute entry point in spirv-dis output."""
+"""SPIR-V analyzer for `coreglass xray`: static compute shader rows from a `.spv` binary, `spirv-dis` text, or the
+assembly inside a Vulkan compile receipt.
 
-import re
-from collections import Counter
+``coreglass.spirv`` reads the assembly; this module makes the report rows. ``coreglass.xray`` re-exports the
+entry points."""
 
-from coreglass import kernel_counters
-from coreglass.xray_common import _comp, _src
-
-# OpSource and OpString can contain newlines, semicolons and even whole instructions.
-_TOKEN = re.compile(r';[^\n]*|"(?:[^"\\]++|\\.)*+"|[^\s;"]+|\n|"', re.DOTALL)
-_EXECUTION_SCOPE = {"2": "workgroup_barriers", "3": "subgroup_barriers"}
+from coreglass import kernel_counters, spirv
+from coreglass.xray_common import _comp, _plural, _src
 
 
-def _instructions(text):
-    words = []
-    for match in _TOKEN.finditer(text):
-        token = match[0]
-        if token == '"':
-            raise ValueError("unterminated SPIR-V string")
-        if token == "\n":
-            if words:
-                yield words
-                words = []
-        elif not token.startswith(";"):
-            words.append(token)
-    if words:
-        yield words
+def _spirv_sites(row, counters):
+    scope = (f"{counters['workgroup_barriers']} workgroup, {counters['subgroup_barriers']} subgroup"
+             if "workgroup_barriers" in counters else "execution scope not resolved")
+    for label, key in (("subgroup ops", "subgroup_ops"), (f"control barriers ({scope})", "control_barriers"),
+                       ("memory barriers", "memory_barriers")):
+        row(label, counters[key], "site" if counters[key] == 1 else "sites")
 
 
-def _scan(text):
-    entries, scopes, functions = [], {}, {}
-    has_memory_model = False
-    function = None
-    for words in _instructions(text):
-        result = None
-        if len(words) >= 3 and words[1] == "=":
-            result = words[0]
-            words = words[2:]
-        op = words[0]
-        if op == "OpMemoryModel" and len(words) == 3:
-            has_memory_model = True
-        elif op == "OpEntryPoint" and len(words) > 1 and words[1] == "GLCompute":
-            if len(words) < 4 or not words[3].startswith('"'):
-                raise ValueError("incomplete SPIR-V compute entry point")
-            name = re.sub(r"\\(.)", r"\1", words[3][1:-1])
-            entries.append((words[2], name or words[2]))
-        elif op == "OpConstant" and len(words) == 3 and words[2] in _EXECUTION_SCOPE:
-            # Never fold an OpSpecConstant default: the pipeline can override it.
-            scopes[result] = _EXECUTION_SCOPE[words[2]]
-        elif op == "OpFunction":
-            if function is not None or not result or result in functions:
-                raise ValueError("invalid SPIR-V function boundary")
-            function = result
-        elif op == "OpLabel" and function is not None and function not in functions:
-            # A declaration without a body cannot prove zero barriers.
-            functions[function] = set(), Counter()
-        elif op == "OpFunctionEnd":
-            function = None
-        elif op in ("OpFunctionCall", "OpControlBarrier", "OpMemoryBarrier"):
-            if function not in functions:
-                raise ValueError(f"SPIR-V {op} outside a function body")
-            callees, counts = functions[function]
-            if op == "OpFunctionCall" and len(words) >= 3:
-                callees.add(words[2])
-            elif op == "OpMemoryBarrier" and len(words) == 3:
-                counts["memory_barriers"] += 1
-            elif op == "OpControlBarrier" and len(words) == 4:
-                counts["control_barriers"] += 1
-                counts[scopes.get(words[1], "unresolved")] += 1
-            else:
-                raise ValueError(f"invalid SPIR-V {op} operands")
-    if function is not None:
-        raise ValueError("missing SPIR-V OpFunctionEnd")
-    return entries if has_memory_model else [], functions
+def _spirv_rows(out, src, name, occ, counters, pressure):
+    def row(label, value, unit, note=None):
+        out["compile"].append(_comp(name, label, value, unit, src, note=note, prov="modeled"))
+
+    resources = {"register_pressure": pressure}
+    warnings = []
+    if occ:
+        resources["occupancy"] = occ
+        dims = "×".join(map(str, occ["local_size"]))
+        row(f"workgroup {dims}", occ["threads_per_workgroup"], "threads")
+        for model in occ.get("scenarios", [occ]):
+            width = model["wave_size"]
+            what = "if subgroup size" if "scenarios" in occ else "subgroup size"
+            groups = _plural(model["subgroups_per_workgroup"], "subgroup")
+            row(f"lane fill ({what} {width}, {groups}/workgroup)", model["lane_fill_pct"], "%")
+        if "wave_size" in occ and occ["threads_per_workgroup"] % occ["wave_size"]:
+            warnings.append("partial-subgroup")
+            out["flags"].append(f"{name}: partial subgroup — check the workgroup size against the subgroup width")
+    else:
+        out["flags"].append(f"{name}: fixed workgroup size not captured; lane fill needs the specialized dimensions")
+
+    _spirv_sites(row, counters)
+    row("register pressure proxy", pressure["peak_live_ids"], "peak live IDs", pressure["basis"])
+    across = pressure["live_across_barrier"]
+    if across:
+        warnings.append("live-across-barrier")
+        out["flags"].append(f"{name}: linear estimate of values live across a control barrier: {across}. "
+                            "Check whether shorter live ranges reduce register pressure.")
+    if warnings:
+        resources["warnings"] = warnings
+    out["kernels"].extend(kernel_counters.kernel(name, src, resources=resources, **counters))
 
 
-def _sites(entry, functions):
-    pending, seen, totals = [entry], set(), Counter()
-    while pending:
-        function = pending.pop()
-        if function in seen:
-            continue
-        if function not in functions:
-            raise ValueError(f"missing SPIR-V function body for {function}")
-        seen.add(function)
-        callees, counts = functions[function]
-        pending.extend(callees)
-        totals.update(counts)
-    return totals
-
-
-def _spirv_barriers(text, path):
-    entries, functions = _scan(text)
-    if not entries:
+def _spirv(text, path, module="", width=None):
+    """Standalone assembly or inline compiler evidence. Never open a file named by a receipt."""
+    if not isinstance(text, str) or "OpEntryPoint" not in text:
         return None
-    src = _src(path)
-    flags = ["Static SPIR-V sites count each reachable function once per compute entry, not runtime executions or stalls."]
-    compiled, kernels = [], []
-    for entry, name in entries:
-        totals = _sites(entry, functions)
-        counters = {key: totals[key] for key in ("control_barriers", "memory_barriers")}
-        if totals["unresolved"]:
-            flags.append(f"{name}: unresolved OpControlBarrier execution scope; no workgroup/subgroup split.")
-        else:
-            counters.update((key, totals[key]) for key in _EXECUTION_SCOPE.values())
-        kernels.extend(kernel_counters.kernel(name, src, **counters))
-        for key, count in counters.items():
-            label = kernel_counters.COUNTERS[key][0]
-            unit = "site" if count == 1 else "sites"
-            compiled.append(_comp("gpu", f"{name}: {label}", count, unit, src, prov="modeled"))
-    return {"tool": "vulkan", "kind": "spirv-barriers", "attribution": [], "headroom": [],
-            "flags": flags, "compile": compiled, "kernels": kernels}
+    out = {"tool": "vulkan", "kind": "spirv", "attribution": [], "headroom": [], "compile": [], "kernels": [],
+           "flags": ["Static SPIR-V: lane fill is not measured occupancy. Sites are not stall counts. "
+                     "The live-ID estimate ignores control flow and does not count hardware registers."]}
+    try:
+        for name, occ, counters, pressure in spirv.analyze(text, width):
+            _spirv_rows(out, _src(path), f"{module}: {name}" if module else name, occ, counters, pressure)
+    except ValueError:
+        return None
+    return out if out["kernels"] else None
+
+
+def _pipeline_shaders(out, path, rows):
+    for _, p in rows:
+        if "spirv" not in p:
+            continue
+        module = p.get("module") or "pipeline"
+        shader = _spirv(p["spirv"], path, module, p.get("subgroup_size"))
+        if not shader:
+            out["flags"].append(f"{module}: no complete SPIR-V compute entry point; static analysis skipped")
+            continue
+        for key in ("compile", "kernels", "flags"):
+            out.setdefault(key, []).extend(shader[key])

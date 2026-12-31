@@ -4,6 +4,114 @@
 
 ### Added
 
+- `tests/xray/test_cuda_l2_sectors_exit_parity.py` (G12) holds `coreglass xray` to its exit codes on the
+  theoretical L2 sectors of a CUDA SASS receipt, the same in the app as in a shell: 0 with the total of
+  each sector column, 2 and the reason on a malformed receipt, and 3 from `--counter-gate`, which has
+  nothing to check there. The app's ingest endpoint takes a receipt only when the shell ends with 0.
+- `tests/xray/test_spirv_barrier_sites_parity.py` (G12) holds `coreglass xray` to its exit codes on the
+  barrier sites of a SPIR-V module with two entry points and a shared helper, the same in the app as in a
+  shell: 0 with the sites of each entry point, 2 on a barrier that cannot be read, and 3 from
+  `--counter-gate` when no entry point is on both sides. A change in the number of sites trips no gate.
+- `tests/xray/test_metal4_air_exit_parity.py` (G12) runs malformed Metal 4 AIR receipts from the app and
+  from a shell. Most are whole JSON that the metal-xray parser takes and fails on. `coreglass xray` ends
+  with 2 and the reason on both sides, and the app's ingest endpoint refuses each of them.
+- `tests/xray/test_roofline_receipt_parity.py` (G12) holds the parser of roofline receipts to its exit
+  codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
+  malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
+  bundled roofline receipt with its FLOP count written as text.
+- The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
+  to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
+- `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
+  dispatches of one workload, named per layer, so the two GPU backends are compared with the same
+  ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app
+  and as its own process and holds them to the same exit code, text, error and written file: 0 for
+  a comparison, 2 when nothing that was given could be judged — a nonpositive, textual or subnormal
+  `dispatch_us`, an unknown field, a duplicate or nameless layer, an unknown backend, an empty
+  `layers` list or a bad `prov` — and 1 from `--validate` on a saved report with a finding. The
+  app's ingest endpoint takes the receipt only when the shell ends with 0.
+  Comparisons only join entries of one layer, so a layer where Metal wins and the next where Vulkan
+  wins never borrows the other's clock. SRAM and register limits are risk indicators, never proof of
+  a spill; only a `spill_bytes` counter reports one. A DRAM row divides off-chip bytes by the
+  dispatch time against the backend's sustained bandwidth and shows the transfer floor; a missing
+  limit leaves the rate without a ceiling.
+
+- The desktop Apply receipt is now gated on the offline M1 8 GiB VM (G26):
+  `tools/ci/action_loop_m1.py` runs the `action_loop_budget` harness on the target and adds the
+  two gates a hosted container cannot make. The machine gate reads Apple M1 CPU IDs on every
+  vCPU and exactly 8 GiB of guest RAM from the device tree of the QEMU virt guest (-cpu host
+  -m 8G) — never MemTotal, which is smaller than the configured memory and proves nothing. The
+  network gate runs the measurement under `unshare --net` (loopback only) with `strace -f` on
+  the whole desktop tree — the harness, its tkinter target, Xvfb and the capture, OCR and click
+  children — and counts every outbound connect or send attempt, even a failed one; strace's
+  `<unfinished ...>`/`<... resumed>` halves are joined so an address on either is read, loopback
+  and unaddressed sends are not counted, an unparseable address counts as outbound, and a trace
+  missing any program or any PID's completion is rejected rather than read as zero. Socket
+  opens (including xdpyinfo's AF_INET address-family probe) are recorded as evidence but only
+  an attempt gates. The
+  `coreglass/action-loop-run/v1` receipt keeps its p95 and peak RAM gate (`analyze_run`) and
+  gains `vm`, `target`, `external_network_calls`, `network_audit` and `gate` fields; it passes
+  only when the p95 is under 1 s, peak RAM under 2 GiB, every click landed, and the trace
+  counted zero outbound calls. `--control` is the audit's negative control: one deliberate
+  connect to an RFC 5737 address that the namespace must refuse and the trace must record,
+  exiting 1 when counted and 2 when the audit saw nothing. The `m1-desktop` job of
+  `Action loop latency` (dispatch on main only) runs it on a
+  `[self-hosted, Linux, ARM64, m1-8g-vm]` runner and uploads the receipt, screen and trace for
+  30 days; the hosted `m1-smoke` job runs the same wrapper, the control and a `--smoke`
+  measurement (receipt marked `target: smoke`, host machine budget relaxed, p95 and RAM gates
+  kept) so a broken audit fails every PR.
+
+- The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
+  the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
+  8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
+  capture -> OCR -> click 30 times on a virtual display, and `coreglass.action_loop.analyze_run`
+  recomputes the numbers from those turns themselves. It gates p95 latency under 1 s
+  (nearest rank, no interpolation) and peak RAM of the loop's whole process tree under 2 GiB,
+  refuses a receipt measured on a machine bigger than the budget, and treats a click that did
+  not land where OCR pointed as a finding rather than a fast turn.
+  `tools/ci/action_loop_budget.py` writes the `coreglass/action-loop-run/v1` receipt and keeps it
+  as an artifact; the single-turn `latency` job and the browser job are unchanged.
+
+- The `airgap_audit_coreglass` CI job (G16) also runs SelfForge, Remnic, Darkhorse, Coreglass and
+  NeuralSplice together in one network namespace with no way out, and publishes one stack-wide
+  receipt, `out/airgap-stack-receipt.json`. `tools/ci/airgap_stack_receipt.py` fails the job when a
+  project's egress receipt is missing, has no count, counts a call or did not pass, and when the
+  shared run left no receipt; a planted outbound call must fail it. Darkhorse is private, so the
+  job needs its read-only deploy key in the `DARKHORSE_DEPLOY_KEY` secret and fails without it.
+
+- The `pytest` CI job (G12) fails on a skip that `tests/declared_skips.json` does not name with its
+  reason, on an xfail, and on an exception in a thread or a finalizer. Before, it passed with 10
+  skipped tests and printed no reason. Seven of them now run there, with Tesseract and MLX
+  installed; three stay declared.
+
+- The `ane-safety-spec` CI job (G14) runs the ANE safety spec tests on every pull request and
+  push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
+  `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
+  `check-specs` alone passed an invariant that was deleted together with its evidence.
+
+- The `coreglass-numeric-spec` CI job (G14) fails a pull request when the numerics and rounding
+  spec bundle, `specs/bundles/numerics.json`, is missing or stale. It is stale when
+  `specs/numerics.json` changed without it, and when its last refresh is more than 90 days ago.
+  Refresh it with `python3 -m tools.ci.numeric_spec_bundle --write`.
+
+- The ANE safety spec bundle (G14): `specs/bundles/ane-safety.json` is the digest-pinned copy of
+  the ANE safety spec that omarchy-mlx vendors — pack name and title, every invariant verbatim,
+  and the SHA-256 of the `ane-safety.json` it was generated from. The `ane-safety-bundle` CI job
+  runs `python3 -m tools.ci.ane_safety_bundle --check`, so a pull request that deletes the
+  bundle, corrupts it, edits it by hand, or changes the spec without regenerating the bundle
+  fails with a message that names the bundle; the job also deletes and corrupts the bundle in
+  the checkout and requires the check to fail naming each. Regenerate after a spec change with
+  `python3 -m tools.ci.ane_safety_bundle --write`. The bundle's own SHA-256 is pinned in the
+  Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`, which `--write` does not touch: a
+  loosened bound with a regenerated bundle fails until the pin is changed by hand.
+
+- `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
+  action. It captures one region of a page in headless Chrome, reads it with local tesseract,
+  clicks the match once, and has the page confirm the click. The `coreglass/action-loop/v1`
+  receipt gains a `capture` stage, so `total_ms` runs from before the capture to the confirmed
+  click; exit 1 at 1 s or more. The `browser` job of `.github/workflows/action-loop.yml` runs it
+  and uploads the receipt. Both loops now run tesseract on one OpenMP thread unless
+  `OMP_THREAD_LIMIT` is set, which shortens the slowest reads on a busy machine.
+
 - `coreglass action-loop SCREEN.png --text LABEL` (G26): the deterministic desktop action
   loop. Local tesseract reads the screen image, the highest-confidence word group matching
   LABEL becomes one click at its centre through xdotool, and the command prints a
@@ -387,9 +495,16 @@
   `xray_vulkan`, `xray_cpu`, `xray_reports`), leaving the parse/ingest/diff
   pipeline in `xray.py` (under 2,000 lines). Every analyzer name is re-exported
   from `coreglass.xray`, so existing callers are unchanged.
+- `coreglass/xray.py` is now only the entry point and the report cache (under
+  400 lines). Receipt sniffing and parsing moved to `xray_parse`, report
+  building to `xray_build`, `--diff` and its gates to `xray_diff`, and markdown
+  to `xray_render`. The moved functions are unchanged and still re-exported.
 
 ### Fixed
 
+- `coreglass xray` refuses a SPIR-V module that has no `OpMemoryModel`, or in which a compute entry point
+  reaches a function without a body (G12). It counted the barrier sites of such a function as 0 and ended
+  with 0; now it ends with 2, the same in the app as in a shell.
 - `xray` receipt ingest ends with 1 when the receipts judge to no row (an empty
   or otherwise unjudgeable receipt), before writing any report, ending with the
   same verdict as the app ingest endpoint, which refuses such a receipt; a mix

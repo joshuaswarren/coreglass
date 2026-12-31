@@ -18,7 +18,7 @@ from test_model_stats import QWEN_MD, make_gguf
 
 from coreglass import fused_pass, model_stats, roofline, xray
 
-RECEIPTS = Path(__file__).parent / "fixtures" / "xray"
+RECEIPTS = Path(__file__).parent.parent / "fixtures" / "xray"
 # what the lab's profilers write on Apple Silicon: Vulkan under Linux, Metal under macOS, and the ANE
 PROFILER_RECEIPTS = ("gpu-profile.ndjson", "omarchy-census.json", "shaderdb-agx.log", "hk-anatomy.log",
                      "metal-analyze.json", "metal-timeline.ndjson", "metal-counters-gpudebug.json",

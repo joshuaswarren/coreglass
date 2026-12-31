@@ -131,6 +131,9 @@ def _vulkan_decode_cmd(args, parser):
 def _xray_cmd(args, parser):
     metrics = {"drafter_tok_s": args.drafter_tok_s, "ane_resident_bytes": args.ane_resident_bytes}
     metrics = {key: value for key, value in metrics.items() if value is not None}
+    if args.matrix_shape and (len(args.paths) != 1 or args.diff or args.validate or args.mlx_markers or
+                              args.vulkan_decode or args.facts or metrics):
+        parser.error("--matrix-shape requires one cooperative matrix SPIR-V shader")
     if metrics and (len(args.paths) != 1 or args.diff or args.validate or args.mlx_markers or args.vulkan_decode):
         parser.error("--drafter-tok-s and --ane-resident-bytes require one .litertlm file")
     if args.vulkan_decode:
@@ -422,7 +425,7 @@ def _xray_cmd(args, parser):
             if args.mlx_markers:
                 report = xray.ingest_mlx_phases(args.paths[0], args.mlx_markers, args.mlx_memory, **options)
             else:
-                report = xray.ingest(ingest_paths, litertlm_metrics=metrics, **options)
+                report = xray.ingest(ingest_paths, litertlm_metrics=metrics, matrix_shape=args.matrix_shape, **options)
         except ValueError as exc:
             parser.error(str(exc))
         if len(report["skipped"]) != len(ingest_paths) and not xray.judges_to_a_row(report):
@@ -1875,9 +1878,9 @@ def build_parser():
                                     "dumps, omarchy-mlx census and GPU profile streams, Chrome traces, Vulkan "
                                     "timeline/compile-stat receipts, Vulkan pipeline statistics from llama.cpp "
                                     "or Fossilize, ane-run timings, mil-hwxc plans and benchmarks)")
-    x.add_argument("paths", nargs="*", metavar="RECEIPT",
-                   help="receipt files, spirv-dis compute disassembly or .litertlm bundles (header only); "
-                        "unrecognized inputs are reported")
+    x.add_argument("paths", nargs="*", metavar="RECEIPT", help="receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported")
+    x.add_argument("--matrix-shape", type=_positive_int, nargs=3, metavar=("M", "N", "K"),
+                   help="one SPIR-V .spv or spirv-dis input: model dense GEMM tile utilization for VK_KHR_cooperative_matrix")
     x.add_argument("--drafter-tok-s", type=float, nargs=2, metavar=("OFF", "ON"),
                    help="one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF")
     x.add_argument("--ane-resident-bytes", type=int, metavar="N",

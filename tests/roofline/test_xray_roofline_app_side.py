@@ -5,7 +5,7 @@
 row of attribution) must end 0 from both callers, and one that it can only skip must end 2 from both. stderr is compared
 too: the reason a gate prints must be the reason the app shows.
 
-tests/test_xray_roofline_cli.py pins the codes of each kind of bad roofline receipt in the shell. Here each case runs
+tests/roofline/test_xray_roofline_cli.py pins the codes of each kind of bad roofline receipt in the shell. Here each case runs
 through the app's form and as its own process, and the two statuses must be the same number.
 """
 import json
@@ -22,10 +22,10 @@ import test_gui_parity as gui
 from coreglass import app_tools, xray
 from coreglass.__main__ import build_parser
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 KEY = "X-Coreglass-Key"
 # A receipt `coreglass roofline` wrote: the app and the shell both read its floor row.
-VALID = (Path(__file__).parent / "fixtures" / "receipts" / "roofline.json").read_text()
+VALID = (Path(__file__).parent.parent / "fixtures" / "receipts" / "roofline.json").read_text()
 # The schema and no inputs at all: the roofline parser refuses it, so the file can only be skipped.
 EMPTY = json.dumps({"schema": "coreglass/roofline/v1"}) + "\n"
 

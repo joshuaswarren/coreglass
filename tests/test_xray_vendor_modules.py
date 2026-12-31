@@ -1,8 +1,8 @@
-"""G14: `coreglass.xray` vendor analyzers live in separate, directly tested modules.
+"""G12, G14: `coreglass.xray` vendor analyzers live in separate, directly tested modules.
 
-`coreglass/xray.py` keeps the parse/ingest/diff pipeline and must stay under
-2,000 lines; each analyzer family sits in `coreglass/xray_<name>.py` and is
-re-exported from `xray`, so `from coreglass import xray` and every existing
+`coreglass/xray.py` keeps the entry point and the report cache and must stay under
+400 lines; parsing, report building, diffing and rendering, and each analyzer family,
+sit in `coreglass/xray_<name>.py` and are re-exported from `xray`, so `from coreglass import xray` and every existing
 caller keeps working unchanged. These tests pin the module boundaries, the
 re-export identity and one direct call per module, on top of the end-to-end
 `xray.parse` coverage in the other `tests/test_xray_*.py` files.
@@ -17,12 +17,17 @@ from pathlib import Path
 from coreglass import (
     xray,
     xray_ane,
+    xray_build,
     xray_common,
     xray_cpu,
     xray_cuda,
+    xray_diff,
     xray_metal,
     xray_mlx,
+    xray_parse,
+    xray_render,
     xray_reports,
+    xray_spirv,
     xray_vulkan,
 )
 
@@ -34,9 +39,14 @@ MODULES = {
     "ane": xray_ane,
     "cuda": xray_cuda,
     "metal": xray_metal,
+    "spirv": xray_spirv,
     "vulkan": xray_vulkan,
     "cpu": xray_cpu,
     "reports": xray_reports,
+    "parse": xray_parse,
+    "build": xray_build,
+    "diff": xray_diff,
+    "render": xray_render,
 }
 
 # Representative analyzer entry points per module. Each name must be defined in
@@ -49,11 +59,16 @@ SAMPLE = {
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
+    "spirv": ("_spirv", "_spirv_rows", "_spirv_sites", "_pipeline_shaders"),
     "vulkan": ("parse_shaderdb_text", "occupancy_amd", "occupancy_xe", "occupancy_agx",
                "_vulkan_compile", "_decode_ab", "_vulkan_decode_compare"),
     "cpu": ("_cpu_xray", "_perf_stat_text", "_ring_timeline", "_engine_stats"),
     "reports": ("_ggml_timings", "_attunekv_report", "_roofline_report", "_hawkeye_check",
                 "_vk_bottleneck_report", "_litertlm"),
+    "parse": ("parse", "_parse", "_detect_json"),
+    "build": ("build_report", "summarize", "judges_to_a_row"),
+    "diff": ("diff", "diff_gate", "counter_gate", "diff_markdown"),
+    "render": ("markdown", "to_bundle", "_fmt"),
 }
 
 
@@ -91,9 +106,14 @@ def _module_deps(key):
 
 
 class ModuleBoundaries(unittest.TestCase):
-    def test_xray_py_stays_under_the_2000_line_budget(self):
+    def test_xray_py_stays_under_the_400_line_budget(self):
         lines = (PKG / "xray.py").read_text().splitlines()
-        self.assertLess(len(lines), 2000, f"coreglass/xray.py is {len(lines)} lines")
+        self.assertLess(len(lines), 400, f"coreglass/xray.py is {len(lines)} lines")
+
+    def test_xray_py_defines_only_the_entry_point_and_the_report_cache(self):
+        tree = ast.parse((PKG / "xray.py").read_text())
+        self.assertEqual({n.name for n in tree.body if hasattr(n, "name")},
+                         {"ingest", "load_report", "reading", "_cached_load", "_parser_stamp", "_prune_cache"})
 
     def test_each_analyzer_module_is_its_own_file(self):
         for key, mod in MODULES.items():
@@ -184,6 +204,14 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual(xray_metal._metal_byte_count(1024.0), 1024)
         self.assertEqual(xray_metal._tg_residency_tier(8192), 4)
         self.assertIsNone(xray_metal._tg_residency_tier(-1))
+
+    def test_spirv_kernel_rows_and_text_that_is_no_shader(self):
+        text = (Path(__file__).with_name("fixtures") / "receipts" / "reduce.spvasm").read_text()
+        record = xray_spirv._spirv(text, "shader.spvasm")
+        self.assertEqual((record["tool"], record["kind"]), ("vulkan", "spirv"))
+        self.assertTrue(record["kernels"])
+        self.assertIsNone(xray_spirv._spirv("OpEntryPoint in prose", "notes.txt"))
+        self.assertIsNone(xray_spirv._spirv(None, "shader.spvasm"))
 
     def test_vulkan_occupancy_estimates(self):
         self.assertEqual(xray_vulkan.occupancy_amd({"fields": {"max_waves": 4, "wave": 32}})["pct"],

@@ -32,6 +32,7 @@ from coreglass.xray_common import (
     _src,
     _union,
 )
+from coreglass.xray_spirv import _pipeline_shaders
 
 
 def _chrome_trace(events, path):
@@ -298,6 +299,7 @@ def _vulkan_decode_compare(d, path):
     _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, derived)
     return out
 
+
 def _vulkan_compile(d, path):
     """Vulkan compile statistics (schema "vulkan-compile-stats/1"): per-pipeline stage compiles as timed by the
     driver (Honeykrisp shader compile, cache hit/miss via VK_EXT_pipeline_creation_cache_control)."""
@@ -319,6 +321,21 @@ def _vulkan_compile(d, path):
     time_key = itemgetter(0)
     total_ms = sum(map(time_key, rows))
     rows.sort(key=time_key, reverse=True)
+    _compile_stages(out, src, rows, total_ms)
+    _pipeline_shaders(out, path, rows)
+    if rows:
+        out["headroom"].append(_head("pipeline cache hit share", round(100.0 * hits / len(rows), 1), 100.0, "%", src,
+                                     prov="modeled", note="share of pipeline compiles served from the cache"))
+    else:
+        out["flags"].append("no pipeline rows in the receipt")
+    if bad_ms:
+        out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
+    out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
+                   "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
+    return out
+
+
+def _compile_stages(out, src, rows, total_ms):
     per_stage = {}
     attribution = out["attribution"]
     for ms, p in rows:
@@ -335,16 +352,6 @@ def _vulkan_compile(d, path):
                 note="cache hit" if p.get("cache_hit") else None))
     out["compile"] = [_comp("gpu", f"{stage} compiles", n, "pipelines", src, note=f"{round(ms, 3)} ms total")
                       for stage, (ms, n) in sorted(per_stage.items(), key=lambda kv: -kv[1][0])]
-    if rows:
-        out["headroom"].append(_head("pipeline cache hit share", round(100.0 * hits / len(rows), 1), 100.0, "%", src,
-                                     prov="modeled", note="share of pipeline compiles served from the cache"))
-    else:
-        out["flags"].append("no pipeline rows in the receipt")
-    if bad_ms:
-        out["flags"].append(f"{bad_ms} pipeline row(s) with an unreadable compile_ms counted as 0")
-    out["meta"] = {"device": d.get("device"), "pipelines": len(rows),
-                   "total_compile_ms": round(total_ms, 3), "cache_hits": hits}
-    return out
 
 # ---------------------------------------------------------------------------
 # AGX / Xe shaderdb stderr text
@@ -622,7 +629,7 @@ def _shaderdb(path, rows):
         r["view"] = _shader_view(r)
         r["resources"] = vulkan_stats.shader_resources(r["isa"], r["fields"], r["view"]["spill"])
         r["occupancy"] = r["resources"].get("occupancy")
-    kernels = [k for r in dedup.values() for k in kernel_counters.shader(r, src)]  # all of them, in capture order
+    kernels = [{"isa": r["isa"], **k} for r in dedup.values() for k in kernel_counters.shader(r, src)]
     rows = sorted(dedup.values(), key=lambda r: -(r["view"]["spill"] or r["view"]["regs"]
                                                   or r["fields"].get("instructions", r["fields"].get("instrs", 0))))
     unique = len(rows)

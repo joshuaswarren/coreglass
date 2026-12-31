@@ -18,6 +18,11 @@ from coreglass import app_tools
 from coreglass.__main__ import build_parser
 
 
+def blank_control(value):
+    """True when a control of any arity holds nothing."""
+    return value in (False, "", []) or isinstance(value, list) and all(part in ("", False) for part in value)
+
+
 class Rows(HTMLParser):
     """The rows of the forms in a page: {option: its mark, help text, hint, choices and what is filled in}."""
 
@@ -160,7 +165,7 @@ class Reopened(unittest.TestCase):
 
     def test_a_new_form_asks_for_json_and_holds_nothing_else(self):
         for command, form in opened().items():
-            filled = {name: form.value(name) for name in form.rows if form.value(name) not in (False, "", [], ["", ""])}
+            filled = {name: form.value(name) for name in form.rows if not blank_control(form.value(name))}
             with self.subTest(command):
                 self.assertEqual(filled, {"--json": True} if "--json" in form.rows else {})
 

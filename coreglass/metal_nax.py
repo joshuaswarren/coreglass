@@ -74,6 +74,8 @@ _OPERAND = rb"(?:(?:dv|tg|th)_)?(fp8e4m3|fp8e5m2|fp4e2m1|b16|f16|f32|ui8|ui4|ui2
 _RUN = (b"__tensorops_impl_matmul2d_op_run_",
         re.compile(rb"(cooperative_)?(?:single_thread_)?"
                    + _OPERAND + rb"_" + _OPERAND + rb"_" + _OPERAND))
+# Textual AIR delimits the entire symbol, unlike a metallib string table.
+MATMUL2D_RUN = re.compile((_RUN[0] + _RUN[1].pattern).decode() + r"(?:_v\d+)?")
 # matmul2d_descriptor{M, N, K, ...} as a mangled template argument
 _DESCRIPTOR = (b"matmul2d_descriptorELi", re.compile(rb"(\d+)ELi(\d+)ELi(\d+)E"))
 _MATRIX = (b"air.simdgroup_matrix_8x8_", re.compile(rb"[a-z_]+\.(v\d+[a-z0-9]+\.?)+"))

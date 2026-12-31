@@ -17,7 +17,7 @@ import test_gui_parity as gui
 from coreglass import xray
 from coreglass.__main__ import main
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).parent.parent / "fixtures"
 ROOFLINE = FIXTURES / "receipts" / "roofline.json"
 MODEL_ROOFLINE = FIXTURES / "receipts" / "model-roofline.json"
 GLM_CONFIG = FIXTURES / "hf-configs" / "GLM-5.4.json"

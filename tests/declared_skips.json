@@ -1,0 +1,14 @@
+{
+  "tests.test_ledger_commit.TestLedgerCommit::test_changed_docs_commit_and_push": {
+    "reason": "commit-ledger.sh is not installed on this host",
+    "why": "the script belongs to the ledger host and is not in this repository; no CI job runs this test"
+  },
+  "tests.test_ledger_commit.TestLedgerCommit::test_clean_tree_is_success": {
+    "reason": "commit-ledger.sh is not installed on this host",
+    "why": "the script belongs to the ledger host and is not in this repository; no CI job runs this test"
+  },
+  "tests.test_xray_term.ContextMeter::test_real_metal_limit_is_below_ram": {
+    "reason": "needs macOS",
+    "why": "asks a real Metal device; the g12/xray-macos-no-skips job runs it and fails when it skips"
+  }
+}

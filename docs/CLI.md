@@ -175,7 +175,8 @@ unified cross-vendor profiler ingest: one summary of GPU/CPU/ANE bottleneck attr
 
 | option | kind | default | what it does |
 |---|---|---|---|
-| ``paths` (argument)` | file | `-` | receipt files, spirv-dis compute disassembly or .litertlm bundles (header only); unrecognized inputs are reported |
+| ``paths` (argument)` | file | `-` | receipt file(s) or .litertlm bundles (header only); unrecognized ones are reported |
+| `--matrix-shape` | number | `-` | one SPIR-V .spv or spirv-dis input: model dense GEMM tile utilization for VK_KHR_cooperative_matrix |
 | `--drafter-tok-s` | number | `-` | one .litertlm: matched decode tok/s without and with the drafter; report ON / OFF |
 | `--ane-resident-bytes` | number | `-` | one .litertlm: measured ANE residency in bytes, separate from the Core AI payload estimate |
 | `--mlx-markers` | file | `-` | join one omarchy-mlx GPU profile to its profile_generate.py prefill/decode markers |
