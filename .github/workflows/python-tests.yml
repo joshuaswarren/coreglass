@@ -258,6 +258,9 @@ jobs:
           compat = Path("/sys/firmware/devicetree/base/compatible")
           if compat.exists():
               compatible = [c.decode("utf-8", "replace") for c in compat.read_bytes().split(b"\0") if c]
+          import re
+          ANE_NAME = re.compile(r"(^|[/@.])ane([@.]|$)")
+
           def names_under(root, limit=80):
               found = []
               base = Path(root)
@@ -269,9 +272,10 @@ jobs:
                       dirnames.clear()
                       continue
                   for name in list(dirnames) + filenames:
-                      low = name.lower()
-                      if "ane" in low or low.startswith("accel") or "neural" in low:
-                          found.append(str(Path(dirpath) / name))
+                      path = str(Path(dirpath) / name)
+                      # /sys/class/accel with no child is the empty class, not a device.
+                      if ANE_NAME.search(name.lower()) or "/dev/accel/" in path or "/sys/class/accel/" in path:
+                          found.append(path)
                   if len(found) >= limit:
                       break
               return found[:limit]
@@ -303,7 +307,7 @@ jobs:
               ).stdout
           except (OSError, subprocess.TimeoutExpired):
               dmesg = ""
-          dmesg_ane = [line for line in dmesg.splitlines() if "ane" in line.lower()][:20]
+          dmesg_ane = [line for line in dmesg.splitlines() if re.search(r"\bane\b", line, re.I)][:20]
           report = {
               "hostname": platform.node(),
               "machine": platform.machine(),
