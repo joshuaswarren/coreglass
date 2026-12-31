@@ -93,9 +93,10 @@ define internal void @"helper two"() {
 
     def test_certification_keeps_the_kernels_that_a_partial_list_still_names(self):
         # the receipt refuses such a list whole; certification checks every function and loses no name that resolves
-        for entries, names in (("!0, !0", ["tile", "tile"]), ("!0, !9", ["tile"]), ("!0, null", ["tile"])):
+        for entries, names in (("!{!0, !0}", ["tile", "tile"]), ("!{!0, !9}", ["tile"]), ("!{!0, null}", ["tile"]),
+                               ("!{!0, !9", ["tile"]), ("!{!0", ["tile"])):
             with self.subTest(entries=entries):
-                text = self.text.replace("!{!0, !1}", "!{" + entries + "}")
+                text = self.text.replace("!{!0, !1}", entries)
                 audit = metal_air_cert.audit_ir(text)
                 self.assertEqual(audit["kernels"], names)
                 self.assertEqual(set(audit["instruction_mix"]), {"tile"})

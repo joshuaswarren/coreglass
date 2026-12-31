@@ -75,7 +75,7 @@ def _fmf_of(toks, opcode_pos):
 
 
 def _metadata_value(value, source, idx):
-    """Join a wrapped tuple without consuming the next definition if it is truncated."""
+    """Join a wrapped tuple. One that never closes keeps its first line, and no part of the next definition."""
     if not value.startswith("!{") or "}" in value:
         return value
     parts = [value]
@@ -84,7 +84,7 @@ def _metadata_value(value, source, idx):
         if "}" in source[idx]:
             return " ".join(parts)
         idx += 1
-    return ""
+    return value
 
 
 def _compile_options(meta):
@@ -102,7 +102,9 @@ def _kernel_names(declaration, meta):
     whole = re.fullmatch(r"!\{\s*!\d+(?:\s*,\s*!\d+)*\s*\}", declaration) is not None
     kernels = []
     for ref in re.findall(r"!(\d+)", declaration):
-        if m := _KERNEL_RE.match(meta.get(ref, "")):
+        entry = meta.get(ref, "")
+        whole = whole and "}" in entry
+        if m := _KERNEL_RE.match(entry):
             kernels.append(m.group(1).strip('"'))
         else:
             whole = False
