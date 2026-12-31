@@ -1,6 +1,6 @@
 """G12: a receipt kind that `coreglass xray` reads and that has no app/shell exit-code parity case fails here, by its name.
 
-The kinds come from the source of the dispatch, coreglass/xray_parse.py, and of the modules it takes its readers from. A
+The kinds come from the source of the dispatch, coreglass/xray_parse.py, and of the modules that it reaches by imports. A
 kind is covered when a valid and a malformed receipt of it ended alike in the app and in a shell in this run. What counts is
 the check that ran to its end and not the row in the table, so a test that skips, or that fails, covers nothing.
 """
@@ -21,15 +21,32 @@ def dispatch_source():
     return Path(xray_parse.__file__).read_text(encoding="utf-8")
 
 
-def reader_source(dispatch):
-    """The source of each module of coreglass that the dispatch imports, and of the dispatch."""
-    modules = set()
-    for node in ast.walk(ast.parse(dispatch)):
-        if isinstance(node, ast.ImportFrom) and node.module == "coreglass":
-            modules |= {alias.name for alias in node.names}
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("coreglass."):
-            modules.add(node.module.removeprefix("coreglass."))
-    return "\n".join([dispatch, *((PACKAGE / f"{name}.py").read_text(encoding="utf-8") for name in sorted(modules))])
+def imported(source):
+    """The modules of coreglass that a module of it imports, in any of the forms of an import."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            module = f"coreglass.{node.module or ''}".rstrip(".") if node.level else node.module
+            names = [f"{module}.{alias.name}" for alias in node.names] if module == "coreglass" else [module]
+        else:
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+        found |= {name.removeprefix("coreglass.") for name in names if name.startswith("coreglass.")}
+    return found
+
+
+def module_source(name):
+    return (PACKAGE / f"{name}.py").read_text(encoding="utf-8")
+
+
+def reader_source(dispatch, read=module_source):
+    """The source of the dispatch and of each module that it reaches by imports and that can make a record of a receipt."""
+    sources, new = {"xray_parse": dispatch}, imported(dispatch)
+    while new:
+        name = new.pop()
+        sources[name] = read(name)
+        new |= imported(sources[name]) - sources.keys()
+    # each record has its rows under "attribution", so a module without that word makes none
+    return "\n".join(source for source in sources.values() if "attribution" in source)
 
 
 def json_names(dispatch):
@@ -75,7 +92,9 @@ class KindParityGate(unittest.TestCase):
     def test_every_receipt_kind_has_a_valid_and_a_malformed_parity_case(self):
         dispatch = dispatch_source()
         found = kinds(dispatch, reader_source(dispatch))
-        self.assertGreater(len(found), 100)  # so that the gate cannot pass on nothing
+        parsed = {record["kind"] for path in gui.receipt_files() if (record := xray_parse.parse(path))}
+        self.assertEqual(parsed - found, set(), "xray reads a receipt of these kinds, and this test did not find them in the source")
+        self.assertGreater(len(parsed), 60)  # so that the gate cannot pass on nothing
         gate(found, covered(parity.KindExitParity))
 
     def test_each_name_of_the_json_dispatch_has_a_reader(self):
@@ -114,6 +133,22 @@ class TheGateItself(unittest.TestCase):
         fake = f'{self.readers}\ndef _fake(text, path):\n    return {{"tool": "fake", "kind": "fake-text-kind", "attribution": []}}\n'
         self.assertEqual(self.lost(kinds(self.dispatch, fake), self.found),
                          {("fake-text-kind", parity.VALID), ("fake-text-kind", parity.MALFORMED)})
+
+    def test_a_fake_kind_is_rejected_however_its_reader_is_imported(self):
+        reader = 'def read(text, path):\n    return {"tool": "fake", "kind": "fake-module-kind", "attribution": []}\n'
+        modules = {"fake_reader": reader, "fake_middle": "from .fake_reader import read\n"}
+        for line in ("from coreglass.fake_reader import read", "from .fake_reader import read", "from coreglass import fake_reader",
+                     "from . import fake_reader", "import coreglass.fake_reader", "from coreglass.fake_middle import read"):
+            with self.subTest(line=line):
+                fake = f"{self.dispatch}\n{line}\n"
+                readers = reader_source(fake, lambda name: modules.get(name) or module_source(name))
+                self.assertEqual(self.lost(kinds(fake, readers), self.found),
+                                 {("fake-module-kind", parity.VALID), ("fake-module-kind", parity.MALFORMED)})
+
+    def test_the_readers_are_found_when_the_dispatch_imports_them_relatively(self):
+        relative = self.dispatch.replace("from coreglass.", "from .").replace("from coreglass import", "from . import")
+        self.assertNotEqual(relative, self.dispatch)
+        self.assertEqual(kinds(relative, reader_source(relative)), self.kinds)
 
     def test_a_skipped_case_covers_nothing(self):
         class OneSkips(parity.KindExitParity):
