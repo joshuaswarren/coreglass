@@ -4,6 +4,11 @@
 
 ### Added
 
+- `coreglass xray` reports static evidence of subgroup broadcasts, threadgroup bank conflicts and register
+  spills per Metal or Vulkan kernel (G12): `kernels[].shader_analysis`, and `shader_summary` with the count
+  of kernels per status. A prediction is `modeled` and trips no gate.
+  `tests/xray/test_shader_risk_exit_parity.py` holds valid and malformed receipts of the three signals to
+  the same exit code, text, error and written file in the app as in a shell.
 - `tests/xray/test_cuda_l2_sectors_exit_parity.py` (G12) holds `coreglass xray` to its exit codes on the
   theoretical L2 sectors of a CUDA SASS receipt, the same in the app as in a shell: 0 with the total of
   each sector column, 2 and the reason on a malformed receipt, and 3 from `--counter-gate`, which has

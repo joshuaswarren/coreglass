@@ -1,6 +1,6 @@
 """Builds the xray report (`coreglass/xray-report/v2`) from parsed records, and its ranked summary."""
 
-from coreglass import physical_bounds, tco
+from coreglass import physical_bounds, shader_analysis, tco
 from coreglass.xray_common import _finite
 
 # ---------------------------------------------------------------------------
@@ -137,7 +137,8 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
         waterfall.extend({"tool_kind": tool_kind, **row} for row in rec.get("waterfall", []))
         kernels.extend({"tool_kind": tool_kind, **row} for row in rec.get("kernels", []))
         flags.extend(f"[{rec['kind']}] {f}" for f in rec["flags"])
-        srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile") for r in rec.get(key, [])}
+        srcs = {r["src"] for key in ("attribution", "headroom", "timeline", "compile", "kernels")
+                for r in rec.get(key, [])}
         sources.extend(sorted(srcs))
         joins_decode = (tool_kind == "coreglass:model-roofline"
                         or any(map(physical_bounds.is_measured_decode_row, rec["attribution"])))
@@ -186,6 +187,7 @@ def build_report(records, skipped, device=None, refs=None, tco_kw=None, bounds_g
         report["waterfall"] = waterfall
     if kernels:
         report["kernels"] = kernels
+        report.update(shader_analysis.summary(kernels))
     if devices:
         report["devices"] = list(dict.fromkeys(devices))
     if resolved_device is not None or tco_rows:
@@ -257,4 +259,6 @@ def summarize(report, top=10):
         summary["tco"] = report["tco"]
     if isinstance(report.get("bounds_gate"), dict):
         summary["bounds_gate"] = report["bounds_gate"]
+    if isinstance(report.get("shader_summary"), dict):
+        summary["shader_summary"] = report["shader_summary"]
     return summary
