@@ -283,7 +283,7 @@ def kernel_row(findings, row, path):
         return
     for key in ("kernel", "src"):
         _field(findings, row, key, path, kinds=_STR)
-    for key in ("tool_kind", "ident"):  # --diff pairs the kernels of two reports by these
+    for key in ("tool_kind", "ident", "isa"):
         _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
     occ = _field(findings, row, "occupancy", path, kinds=_OBJECT, required=False)
     if occ is not None:

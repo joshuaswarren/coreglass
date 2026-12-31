@@ -2,20 +2,12 @@
 
 import math
 
+from .kernel_counters import unsigned_count as count
 from .xray_common import _dicts
 
 SPILL_CLIFF = 252
 BANKS = 32
 BANK_BYTES = 4
-
-
-def count(value):
-    """A whole, nonnegative count from a compiler receipt, or None."""
-    if type(value) is int and 0 <= value < 2**64:
-        return value
-    if type(value) is float and 0 <= value < 2**64 and value.is_integer():
-        return int(value)
-    return None
 
 
 def _first_count(fields, primary, fallback):

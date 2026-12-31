@@ -33,6 +33,11 @@ CATEGORIES = {
 ENERGY_SECONDS = 30
 WARMUP = 5
 FRAMES = 1800
+FIO_OPTIONS = {"ioengine": "psync", "direct": 1, "iodepth": 1, "numjobs": 1, "size": 2 * 1024**3}
+FIO_SEQUENTIAL = {
+    "write_bytes_s": {"rw": "write", "bs": "1M", "metric": "bw_bytes"},
+    "read_bytes_s": {"rw": "read", "bs": "1M", "metric": "bw_bytes"},
+}
 
 
 def positive(value, name):
@@ -136,18 +141,24 @@ def energy(meter, playback, cores):
     return results
 
 
-def nvme(directory):
+def nvme(directory, jobs=FIO_SEQUENTIAL):
     results = {}
-    # Only ever write a new scratch file, never a block device or an existing file.
+    # The sequential write populates the private file. No later job may create it.
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        for op in ("write", "read"):
-            flags = ["--end_fsync=1"] if op == "write" else ["--readonly", "--allow_file_create=0"]
-            raw = command("fio", "--name=mini", "--filename=data", "--ioengine=psync", "--direct=1",
-                          "--size=2G", "--bs=1M", f"--rw={op}", *flags, "--output-format=json", cwd=scratch)
+        for name, case in jobs.items():
+            op = case["rw"]
+            direction = op.removeprefix("rand")  # fio reports randread under jobs[].read
+            flags = ["--end_fsync=1"] if direction == "write" else ["--readonly"]
+            if op != "write":
+                flags.append("--allow_file_create=0")
+            options = {**FIO_OPTIONS, **case}
+            metric = options.pop("metric")
+            raw = command("fio", "--name=mini", "--filename=data", "--output-format=json",
+                          *(f"--{key}={value}" for key, value in options.items()), *flags, cwd=scratch)
             job, = json.loads(raw)["jobs"]
-            if job["error"] != 0 or job[op]["io_bytes"] != 2 * 1024**3:
+            if job["error"] != 0 or job[direction]["io_bytes"] != FIO_OPTIONS["size"]:
                 raise ValueError(f"fio: incomplete {op}")
-            results[op + "_bytes_s"] = job[op]["bw_bytes"]
+            results[name] = positive(job[direction][metric], f"fio {op} {metric}")
     return results
 
 
@@ -263,7 +274,7 @@ def measure(args):
             raise ValueError(f"not on PATH: {tool}")
     if not webdriver("GET", "/status")["ready"]:
         raise ValueError("ChromeDriver is not ready")
-    if shutil.disk_usage(args.nvme_dir).free < 2 * 1024**3:
+    if shutil.disk_usage(args.nvme_dir).free < FIO_OPTIONS["size"]:
         raise ValueError("fio needs at least 2 GiB free on the NVMe volume")
     size = command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
                    "-of", "csv=p=0:s=x", args.video)

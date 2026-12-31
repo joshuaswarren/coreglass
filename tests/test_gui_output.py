@@ -220,6 +220,20 @@ class Receipts(unittest.TestCase):
 
 @forms.needs_node
 class Output(unittest.TestCase):
+    def test_cross_backend_diff_shows_estimates_outside_the_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vk = Path(tmp) / "vk.log"
+            vk.write_text("-- metal4_reduce_tile: CS shader: 135 gprs, 768 threads, 1:0 spills:fills\n")
+            air = RECEIPTS.parent / "xray-counters" / "metal4-reduce.json"
+            d = xray.diff(xray.ingest([vk]), xray.ingest([air]))
+        page, = gui.rendered([d])
+        self.assertIn("Vulkan SPIR-V vs Metal AIR", page)
+        self.assertIn("135 AGX GPR16", page)
+        self.assertIn("11 live regs32", page)
+        self.assertIn("-25 points", page)
+        self.assertIn("-56.5 regs32", page)
+        self.assertNotIn("0 kernels compared", page)
+
     def test_what_the_command_prints_is_on_the_page(self):
         for schema, (reports, text) in views().items():
             with self.subTest(schema):

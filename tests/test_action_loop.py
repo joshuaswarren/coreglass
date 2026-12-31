@@ -205,6 +205,19 @@ class Loop(unittest.TestCase):
                 "total_ms": 1209.1, "budget_ms": 1000.0, "ok": False}
         self.assertIn("OVER BUDGET", action_loop.markdown(slow))
 
+    def test_a_passing_total_is_not_rounded_up_to_the_budget(self):
+        # 999.96 ms passed the real-time gate; printing it as 1000.0 would read as over budget
+        # and `analyze_run` would then recompute p95 from the rounded receipt and fail the run.
+        words = [{"text": "Apply", "conf": 96.0, "box": [330, 305, 144, 50]}]
+        with (
+            mock.patch.object(action_loop.time, "perf_counter",
+                              side_effect=[0.0, 0.1, 0.2, 0.3, 0.99996]),
+            mock.patch.object(action_loop, "ocr", return_value=words),
+        ):
+            receipt = action_loop.run_action_loop("s.png", "Apply", click_fn=lambda x, y: [x, y])
+        self.assertTrue(receipt["ok"])
+        self.assertLess(receipt["total_ms"], action_loop.DEFAULT_BUDGET_MS)
+
 
 if __name__ == "__main__":
     unittest.main()
