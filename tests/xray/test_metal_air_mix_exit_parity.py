@@ -246,7 +246,10 @@ class MetalAIRMixExitParity(unittest.TestCase):
                 self.assertAlmostEqual(regs[metric], before, places=6)  # a register count moved, the mix did not
 
     def test_the_mix_never_decides_the_code_of_a_gate(self):
-        ends = self.alike(GATES)
+        # --term is the other form a gate takes; --json and --summary are refused beside --diff
+        ends = self.alike([({**values, **form}, code, reason, out)
+                           for form in ({}, {"--term": True}) for values, code, reason, out in GATES])
+        ends = ends[:len(GATES)]  # the plain form of each case, in the order of GATES
         # the pair that differs only in the mix still reports both rows, and the gate that reads no counter is what fails
         self.assertIn("counter-gate: matched kernels have no shared numeric counters", ends[2][2])
         self.assertEqual(ends[0][0], 0)
@@ -261,18 +264,24 @@ class MetalAIRMixExitParity(unittest.TestCase):
         self.assertAlmostEqual(after["Metal 4 tensor-op density"], 8 / 14, places=6)
 
     def test_the_ingest_endpoint_takes_a_mix_receipt_only_when_the_shell_ends_with_0(self):
+        # the shell's own code is the expectation, so a regression in both sides together still shows
+        names = ("simd.json", "flip.json", "mix-after.json", "torn.json", "missing.json", "simd.ll")
         with gui.served() as (app, port), tempfile.TemporaryDirectory() as tmp:
             app_runs.put(Path(tmp), FILES)
-            for name, code in (("simd.json", 0), ("flip.json", 0), ("mix-after.json", 0),
-                               ("torn.json", 2), ("missing.json", 2), ("simd.ll", 2)):
+            codes = {}
+            for name in names:
                 with self.subTest(receipt=name):
                     path = Path(tmp) / name
                     shell = subprocess.run([sys.executable, "-m", "coreglass", "xray", str(path)],
                                            cwd=app_runs.ROOT, stdin=subprocess.DEVNULL,
                                            capture_output=True, text=True, timeout=120, check=False)
+                    codes[name] = shell.returncode
                     query = urllib.parse.urlencode({"path": path})
                     status, answer = gui.call(port, f"/api/xray/ingest?{query}", {}, {app_runs.KEY: app.key})
-                    self.assertEqual((shell.returncode, status), (code, 400 if code else 200), answer)
+                    self.assertEqual(status, 400 if shell.returncode else 200, answer)
+            # the codes are the ones this suite holds the CLI and the app form to, and the mix profiles read
+            self.assertEqual(codes, {"simd.json": 0, "flip.json": 0, "mix-after.json": 0,
+                                     "torn.json": 2, "missing.json": 2, "simd.ll": 2})
             # the receipts that read were kept, and no refused file was
             self.assertEqual(sorted(f["name"] for f in app.xray_receipts()["files"]),
                              ["flip.json", "mix-after.json", "simd.json"])
