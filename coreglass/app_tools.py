@@ -104,7 +104,7 @@ RECEIPTS = {
     "mem-cliff": ("Memory saturation and cache cliff", "coreglass mem-cliff --emit"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
     "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
-    "ncu-source-counters": ("Nsight Compute warp and bank hotspots", "ncu --csv --page source --print-source sass"),
+    "ncu-source-counters": ("Nsight Compute warp, bank and L2 sector hotspots", "ncu --csv --page source --print-source sass"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),
@@ -506,7 +506,7 @@ def _hears_interrupt():
 def _family(pid):
     """`pid` and every process below it. Commands such as abab start a benchmark in a session of its own, so a signal to
     their process group misses it, and a benchmark that keeps running spoils the next measurement."""
-    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False).stdout.split()
     below = {}
     for child, parent in zip(map(int, rows[::2]), map(int, rows[1::2])):
         below.setdefault(parent, []).append(child)
