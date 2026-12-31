@@ -142,7 +142,7 @@ def to_bundle(report):
         if not h.get("ceiling"):
             continue
         metrics.append({"id": f"xray.{i}.{re.sub(r'[^a-z0-9]+', '.', h['label'].lower()).strip('.')}",
-                        "component": "gpu", "label": h["label"],
+                        "component": h.get("component", "gpu"), "label": h["label"],
                         "value": h["value"], "ceiling": h["ceiling"], "unit": h["unit"],
                         "prov": h["prov"], "src": h["src"]})
     return {"schema": BUNDLE_SCHEMA,

@@ -32,6 +32,9 @@ from coreglass.xray_ane import (  # noqa: F401 - re-exported for existing caller
     _ANEC_SCHEMA, _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw,
     _ane_text, _anec_package, _anep_package, _hwxc_benchmark, _hwxc_plan, _latency_rows,
 )
+from coreglass.xray_apple import (  # noqa: F401 - re-exported for existing callers
+    SCHEMA as APPLE_LAYERS_SCHEMA, analyze as apple_layers,
+)
 from coreglass.xray_build import (  # noqa: F401 - re-exported for existing callers
     REPORT_SCHEMA, SUMMARY_SCHEMA, _NO_TCO_ROWS, _part_name, _record_device, _tok_s_rate, _workload_meta,
     build_report, judges_to_a_row, summarize,
