@@ -112,6 +112,11 @@ python3 -m tools.ci.ane_safety_bundle --write
 python3 -m tools.ci.ane_safety_bundle --check
 ```
 
+The job also holds the SHA-256 of the bundle file to the Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`.
+`--write` does not touch the receipt, so a pull request that loosens a bound and regenerates the bundle still fails, and
+so does one that deletes the receipt. To revise spec v1 on purpose, change the `sha256` in the receipt by hand in the
+same pull request; the failure prints the new digest, and the diff shows the reviewer that the pin moved.
+
 The bundle lives in `specs/bundles/` so the pack globs stay one level deep: `check-specs` and the workflow's spec-pack
 version step read `specs/*.json` only, and would judge a bundle in `specs/` as a pack. `tests/test_ane_safety_bundle.py`
 holds both sides: the committed bundle is fresh and byte-identical to a regenerated one, and each way of breaking it —

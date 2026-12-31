@@ -28,7 +28,9 @@
   bundle, corrupts it, edits it by hand, or changes the spec without regenerating the bundle
   fails with a message that names the bundle; the job also deletes and corrupts the bundle in
   the checkout and requires the check to fail naming each. Regenerate after a spec change with
-  `python3 -m tools.ci.ane_safety_bundle --write`.
+  `python3 -m tools.ci.ane_safety_bundle --write`. The bundle's own SHA-256 is pinned in the
+  Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`, which `--write` does not touch: a
+  loosened bound with a regenerated bundle fails until the pin is changed by hand.
 
 - `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
   action. It captures one region of a page in headless Chrome, reads it with local tesseract,

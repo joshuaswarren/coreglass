@@ -5,14 +5,19 @@ ANE safety spec (``specs/ane-safety.json``): the schema ``coreglass/ane-safety-b
 pack name and title, every invariant verbatim, and the SHA-256 of the spec file the bundle was
 generated from. Another repository holds the same bounds with it, without a checkout of
 Coreglass, and pins that digest. ``--check`` fails a pull request that deletes the bundle,
-corrupts it, edits it by hand, or changes the spec without regenerating it. Standard library
-only, nothing installed.
+corrupts it, edits it by hand, or changes the spec without regenerating it.
+
+``--check`` also holds the bundle's own SHA-256 to the Coreglass spec v1 receipt,
+``specs/receipts/spec-v1.json``. ``--write`` never touches the receipt, so a pull request that
+loosens a bound and regenerates the bundle still fails: revising spec v1 takes a separate edit of
+the pinned digest, which the diff shows. Standard library only, nothing installed.
 
     python3 -m tools.ci.ane_safety_bundle --check   # the committed bundle is the current spec (default)
     python3 -m tools.ci.ane_safety_bundle --write   # regenerate the bundle after a spec change
 
-Exit 0: the bundle is present and fresh. Exit 1: a finding — the bundle is missing, corrupt,
-stale or hand-edited; every finding names the bundle. Exit 2: the spec file itself cannot be
+Exit 0: the bundle is present, fresh and the one the receipt pins. Exit 1: a finding — the bundle
+is missing, corrupt, stale, hand-edited or not the pinned one, or the receipt is missing or
+corrupt; every finding names the file. Exit 2: the spec file itself cannot be
 read or is not the ane-safety pack.
 """
 
@@ -27,7 +32,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE = ROOT / "specs" / "ane-safety.json"
 DEFAULT_BUNDLE = ROOT / "specs" / "bundles" / "ane-safety.json"
+DEFAULT_RECEIPT = ROOT / "specs" / "receipts" / "spec-v1.json"
+BUNDLE_KEY = "specs/bundles/ane-safety.json"
 BUNDLE_SCHEMA = "coreglass/ane-safety-bundle/v1"
+RECEIPT_SCHEMA = "coreglass/spec-receipt/v1"
 PACK_SCHEMA = "coreglass/spec-pack/v1"
 PACK = "ane-safety"
 REGENT = "python3 -m tools.ci.ane_safety_bundle --write"
@@ -108,6 +116,30 @@ def check(bundle: Path, source: Path) -> tuple[list[str], str]:
     return [], f"{where}: fresh: pins {_rel(source)} at sha256 {digest} ({len(fresh['invariants'])} invariants)"
 
 
+def check_receipt(bundle: Path, receipt: Path) -> tuple[list[str], str]:
+    """Whether the bundle's bytes are the ones the spec v1 receipt pins, and the line if they are."""
+    where = _rel(receipt)
+    try:
+        doc = json.loads(Path(receipt).read_bytes())
+    except FileNotFoundError:
+        return [f"{where}: the Coreglass spec v1 receipt is missing"], ""
+    except (OSError, ValueError) as exc:
+        return [f"{where}: the Coreglass spec v1 receipt cannot be read: {exc}"], ""
+    if not isinstance(doc, dict) or doc.get("schema") != RECEIPT_SCHEMA:
+        return [f"{where}: the Coreglass spec v1 receipt is corrupt: expected schema {RECEIPT_SCHEMA}"], ""
+    bundles = doc.get("bundles")
+    entry = bundles.get(BUNDLE_KEY) if isinstance(bundles, dict) else None
+    pinned = entry.get("sha256") if isinstance(entry, dict) else None
+    if not isinstance(pinned, str):
+        return [f"{where}: the Coreglass spec v1 receipt pins no sha256 for {BUNDLE_KEY}"], ""
+    actual = hashlib.sha256(Path(bundle).read_bytes()).hexdigest()
+    if actual != pinned:
+        return [(f"{_rel(bundle)}: the ANE safety spec bundle does not match the pinned Coreglass "
+                 f"spec v1 receipt: {where} pins sha256 {pinned}, but the bundle is sha256 {actual}; "
+                 f"if spec v1 is revised on purpose, change the pinned sha256 by hand")], ""
+    return [], f"{_rel(bundle)}: matches {where} at sha256 {actual}"
+
+
 def write(bundle: Path, source: Path) -> str:
     """Regenerate the bundle from the spec; return the digest it pins."""
     _, text, digest = build(source)
@@ -127,6 +159,8 @@ def main(argv=None):
                         help=f"the ANE safety spec file (default: {_rel(DEFAULT_SOURCE)})")
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE,
                         help=f"the bundle to check or write (default: {_rel(DEFAULT_BUNDLE)})")
+    parser.add_argument("--receipt", type=Path, default=DEFAULT_RECEIPT,
+                        help=f"the spec v1 receipt that pins the bundle (default: {_rel(DEFAULT_RECEIPT)})")
     args = parser.parse_args(argv)
     if args.write:
         try:
@@ -138,6 +172,9 @@ def main(argv=None):
         return 0
     try:
         findings, fresh = check(args.bundle, args.source)
+        pinned = ""
+        if not findings:
+            findings, pinned = check_receipt(args.bundle, args.receipt)
     except SourceError as exc:
         print(f"ane-safety-bundle: {exc}", file=sys.stderr)
         return 2
@@ -146,6 +183,7 @@ def main(argv=None):
     if findings:
         return 1
     print(fresh)
+    print(pinned)
     return 0
 
 

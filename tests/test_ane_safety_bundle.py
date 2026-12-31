@@ -6,6 +6,9 @@ bundle, corrupts it, edits it by hand, or changes specs/ane-safety.json without 
 fails with a message that names the bundle. Offline: standard library only.
 `python3 -m unittest tests.test_ane_safety_bundle`
 """
+import contextlib
+import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -16,6 +19,7 @@ from tools.ci import ane_safety_bundle as tool
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "specs" / "ane-safety.json"
 BUNDLE = ROOT / "specs" / "bundles" / "ane-safety.json"
+RECEIPT = ROOT / "specs" / "receipts" / "spec-v1.json"
 WORKFLOW = ROOT / ".github" / "workflows" / "python-tests.yml"
 
 
@@ -61,7 +65,6 @@ class Written(unittest.TestCase):
         self.assertIn(str(len(json.loads(BUNDLE.read_text(encoding="utf-8"))["invariants"])), fresh)
 
     def test_the_bundle_holds_the_spec_verbatim_and_its_digest(self):
-        import hashlib
         doc = json.loads(BUNDLE.read_text(encoding="utf-8"))
         spec = json.loads(SOURCE.read_text(encoding="utf-8"))
         self.assertEqual(doc["schema"], "coreglass/ane-safety-bundle/v1")
@@ -118,6 +121,43 @@ class Written(unittest.TestCase):
                                       "edited by hand", "regenerate")
         self.assertNotIn("is corrupt", finding)
 
+    def main(self, *argv):
+        """The exit code of the command line, and what it wrote to stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = tool.main([str(a) for a in argv])
+        return code, err.getvalue()
+
+    def test_the_receipt_pins_the_committed_bundle(self):
+        findings, line = tool.check_receipt(BUNDLE, RECEIPT)
+        self.assertEqual(findings, [])
+        self.assertIn(hashlib.sha256(BUNDLE.read_bytes()).hexdigest(), line)
+        self.assertEqual(self.main("--check"), (0, ""))
+
+    def test_a_loosened_bound_with_a_regenerated_bundle_fails_the_receipt(self):
+        source, bundle = self.changed_source(), self.tmp / "bundle.json"
+        before = RECEIPT.read_bytes()
+        self.assertEqual(self.main("--write", "--source", source, "--bundle", bundle)[0], 0)
+        self.assertEqual(RECEIPT.read_bytes(), before)
+        self.assertEqual(tool.check(bundle, source)[0], [])  # fresh: only the receipt can fail it
+        code, err = self.main("--check", "--source", source, "--bundle", bundle)
+        self.assertEqual(code, 1)
+        self.assertIn("does not match the pinned Coreglass spec v1 receipt", err)
+
+    def test_a_missing_or_corrupt_receipt_fails_naming_it(self):
+        receipt = self.tmp / "spec-v1.json"
+        schema = "coreglass/spec-receipt/v1"
+        for text, fragment in ((None, "is missing"), ("{", "cannot be read"), ("[]", "is corrupt"),
+                               (json.dumps({"schema": "other"}), "is corrupt"),
+                               (json.dumps({"schema": schema}), "pins no sha256"),
+                               (json.dumps({"schema": schema, "bundles": {}}), "pins no sha256")):
+            with self.subTest(text=text):
+                if text is not None:
+                    receipt.write_text(text, encoding="utf-8")
+                code, err = self.main("--check", "--receipt", receipt)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{tool._rel(receipt)}: the Coreglass spec v1 receipt {fragment}", err)
+
     def test_a_failing_source_is_exit_2_not_a_bundle_finding(self):
         for broken in (self.tmp / "nope.json", self.bundle("not json"),
                        self.bundle(json.dumps({"schema": "coreglass/spec-pack/v1", "pack": "numerics",
@@ -137,6 +177,10 @@ class Written(unittest.TestCase):
         # the check runs before, and the deleted-bundle control has to exit 1 naming the bundle
         self.assertIn("the ANE safety spec bundle is missing", job)
         self.assertIn('if [ "$code" -ne 1 ]', job)
+        self.assertIn("does not match the pinned Coreglass spec v1 receipt", job)
+        # every pull request: no branch or path filter below the trigger, no condition on the job
+        self.assertIn("\n  pull_request:\n\n", workflow)
+        self.assertNotIn("\n    if:", job)
         self.assertLess(job.index("ane_safety_bundle --check\n"), job.index("negative control"))
 
     def test_the_bundle_lives_below_specs_so_the_pack_globs_do_not_see_it(self):
