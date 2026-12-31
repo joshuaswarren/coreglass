@@ -434,3 +434,37 @@ jobs:
           EOF
       - name: check-specs (pack + CI evidence)
         run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+
+  coreglass-numeric-spec:
+    # The numerics and rounding spec bundle (specs/bundles/numerics.json) is the dated copy of
+    # specs/numerics.json. This job fails when the bundle is missing, when the spec changed without it,
+    # and when its last refresh is older than its refresh window (90 days): then every pull request fails
+    # until one refreshes it with `python3 -m tools.ci.numeric_spec_bundle --write`. A warning starts
+    # 14 days before. Standard library only, nothing is installed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the numerics and rounding spec bundle is present and inside its refresh window
+        run: python3 -m tools.ci.numeric_spec_bundle --check
+      - name: "negative controls: a deleted and an aged bundle must fail, each with its reason"
+        run: |
+          bundle=specs/bundles/numerics.json
+          must_fail() {
+            code=0
+            python3 -m tools.ci.numeric_spec_bundle --check 2> "$RUNNER_TEMP/numeric-spec.log" || code=$?
+            # The error line is expected here, so it must not become an annotation.
+            sed 's/^::error:://' "$RUNNER_TEMP/numeric-spec.log"
+            git checkout -- "$bundle"
+            if [ "$code" -ne 1 ] || ! grep -q "$1" "$RUNNER_TEMP/numeric-spec.log"; then
+              echo "::error::expected exit 1 and '$1' (exit $code)"
+              exit 1
+            fi
+          }
+          rm "$bundle"
+          must_fail 'spec bundle is missing'
+          sed -i 's/"refreshed": "[^"]*"/"refreshed": "2020-01-01"/' "$bundle"
+          must_fail 'its refresh window is'
