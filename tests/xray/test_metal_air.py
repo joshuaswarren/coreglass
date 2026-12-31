@@ -91,6 +91,17 @@ define internal void @"helper two"() {
         self.assertEqual(metal_air_cert.audit_ir(text)["kernels"], ["tile", "tensor"])
         self.assertEqual([k["kernel"] for k in xray.ingest([self.path])["kernels"]], ["tile", "tensor"])
 
+    def test_certification_keeps_the_kernels_that_a_partial_list_still_names(self):
+        # the receipt refuses such a list whole; certification checks every function and loses no name that resolves
+        for entries, names in (("!0, !0", ["tile", "tile"]), ("!0, !9", ["tile"]), ("!0, null", ["tile"])):
+            with self.subTest(entries=entries):
+                text = self.text.replace("!{!0, !1}", "!{" + entries + "}")
+                audit = metal_air_cert.audit_ir(text)
+                self.assertEqual(audit["kernels"], names)
+                self.assertEqual(set(audit["instruction_mix"]), {"tile"})
+                self.path.write_text(text)
+                self.assertEqual(xray.ingest([self.path])["tools"], [])
+
     def test_direct_invoke_reaches_a_helper(self):
         self.path.write_text(self.text.replace("call void @epilogue()",
                                                "invoke void @epilogue() to label %ok unwind label %failure"))

@@ -95,17 +95,18 @@ def _compile_options(meta):
 
 
 def _kernel_names(declaration, meta):
-    """A partial !air.kernel list would silently omit entries from the mix."""
+    """The kernels that !air.kernel names, and whether that list is whole.
+
+    Certification keeps the names it can resolve. A mix read from a partial list would silently omit entries."""
     declaration = declaration.partition(";")[0].strip()
-    if not re.fullmatch(r"!\{\s*!\d+(?:\s*,\s*!\d+)*\s*\}", declaration):
-        return []
+    whole = re.fullmatch(r"!\{\s*!\d+(?:\s*,\s*!\d+)*\s*\}", declaration) is not None
     kernels = []
     for ref in re.findall(r"!(\d+)", declaration):
-        m = _KERNEL_RE.match(meta.get(ref, ""))
-        if not m:
-            return []
-        kernels.append(m.group(1).strip('"'))
-    return kernels if len(set(kernels)) == len(kernels) else []
+        if m := _KERNEL_RE.match(meta.get(ref, "")):
+            kernels.append(m.group(1).strip('"'))
+        else:
+            whole = False
+    return kernels, whole and len(set(kernels)) == len(kernels)
 
 
 _BLOCK_RE = re.compile(r"^([\w.$-]+):(?:\s|$)")
@@ -166,9 +167,10 @@ def parse_air(text):
             attr_groups[am.group(1)] = am.group(2).strip()
         elif mm := _META_RE.match(raw):
             meta[mm.group(1)] = _metadata_value(mm.group(2), source, idx)
+    kernels, whole = _kernel_names(meta.get("air.kernel", ""), meta)
     return {"lines": source, "functions": functions, "complete": complete,
             "declares": declares, "attr_groups": attr_groups,
-            "kernels": _kernel_names(meta.get("air.kernel", ""), meta),
+            "kernels": kernels, "kernel_list_complete": whole,
             "compile_options": _compile_options(meta)}
 
 

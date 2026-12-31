@@ -87,7 +87,7 @@ def _air_mix(functions, entry):
 
 def _metal_air_mix(text, path):
     mod = metal_air_cert.parse_air(text)
-    if not mod["complete"] or not mod["kernels"] or not set(mod["kernels"]) <= mod["functions"].keys():
+    if not mod["complete"] or not mod["kernel_list_complete"] or not set(mod["kernels"]) <= mod["functions"].keys():
         return None
     src = _src(path)
     kernels, rows = [], []
