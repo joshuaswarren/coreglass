@@ -1,6 +1,6 @@
 """G12: `xray` on the instruction counts of a plain SPIR-V compute shader ends with the same exit code in the app as in a shell.
 
-This is the general reader (`vulkan:spirv`: subgroup ops, barriers, lane fill). test_spirv_coopmat_exit_parity.py has the
+This is the general reader (`vulkan:spirv`: subgroup ops, barriers, lane fill). test_spirv_op_mix_parity.py has the
 reader of cooperative matrices, and tests/test_xray_spirv.py has the numbers. Each shader runs from the form of the app
 (POST /api/tools/run) and as its own process, and the text, the error and the written file must be the same too.
 
