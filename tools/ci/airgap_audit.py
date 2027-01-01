@@ -95,6 +95,19 @@ def _is_loopback(host):
         return False
 
 
+def _checkout():
+    """The commit this checkout is at, and whether tracked files differ from it; None when git cannot say."""
+    def git(*args):
+        try:
+            proc = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+    status = git("status", "--porcelain", "--untracked-files=no")
+    return {"commit": git("rev-parse", "HEAD") or None, "modified": None if status is None else bool(status)}
+
+
 def _interfaces():
     return sorted(name for _, name in socket.if_nameindex())
 
@@ -372,13 +385,15 @@ def audit(out=DEFAULT_OUT, require_isolated_network=False, air_gapped=True):
 
     `air_gapped=False` is the negative control of the audit itself: the scenarios then run with
     the guard off, the hook aborts each attempt in place, and the receipt must fail."""
+    out = Path(out)
+    out.unlink(missing_ok=True)  # an interrupted run must not leave an earlier pass behind
+    checkout = _checkout()
     scenarios = []
     with tempfile.TemporaryDirectory() as tmp:
         for name in SCENARIOS:
             scenarios.append(_spawn(name, Path(tmp) / f"{name.replace(' ', '_')}.json", air_gapped=air_gapped))
         control = _spawn(CONTROL, Path(tmp) / "control.json", air_gapped=False)
-    receipt = _receipt(scenarios, control, _interfaces(), require_isolated_network, air_gapped)
-    out = Path(out)
+    receipt = _receipt(scenarios, control, _interfaces(), require_isolated_network, air_gapped) | checkout
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(receipt, indent=1) + "\n")
     return receipt

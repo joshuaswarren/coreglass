@@ -126,6 +126,11 @@
   `tools/ci/action_loop_budget.py` writes the `coreglass/action-loop-run/v1` receipt and keeps it
   as an artifact; the single-turn `latency` job and the browser job are unchanged.
 
+- Coreglass's egress receipt (G16) names the tested commit, and a `G16 smoke` step in the
+  `airgap_audit_coreglass` CI job fails when `out/airgap-audit-receipt.json` is missing, counts an
+  outbound call or has no count, did not pass, or is for another commit or a modified checkout.
+  `tools/ci/airgap_smoke.py` runs the same check by hand.
+
 - The `airgap_audit_coreglass` CI job (G16) also runs SelfForge, Remnic, Darkhorse, Coreglass and
   NeuralSplice together in one network namespace with no way out, and publishes one stack-wide
   receipt, `out/airgap-stack-receipt.json`. `tools/ci/airgap_stack_receipt.py` fails the job when a
