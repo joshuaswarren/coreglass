@@ -1,0 +1,237 @@
+{
+  "schema": "coreglass/xray-roofline-bench/v1",
+  "timestamp": "2027-01-01T23:42:53+00:00",
+  "tested_commit": {
+    "repository": "joshuaswarren/coreglass",
+    "commit": "578c3c64b52909b1364180b59fe6884c642174e7",
+    "modified": false
+  },
+  "probe_sha256": {
+    "bench_xray_roofline.py": "1b060249380417a484540f1c32bc5c2c78c47adbf224da45eff817891e4af56e",
+    "bench_xray_roofline_parity.py": "802b992ef481500032a6db8e1199869ab88b6e1c489c4784adc2949c957ce32b",
+    "bench_xray_roofline.c": "851a1980cc996f906dc904b666f74e4b7cc90ae0f1a0fcfc2d4950631aaebe62"
+  },
+  "machine": {
+    "cpu": "AMD EPYC 7443P 24-Core Processor",
+    "system": "Linux",
+    "arch": "x86_64",
+    "compiler": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+    "cflags": "-O3 -mavx2 -mfma",
+    "threads": 1,
+    "load_average_1min_before_after": [
+      45.44,
+      50.11
+    ]
+  },
+  "array_size": {
+    "value": 128,
+    "unit": "MiB"
+  },
+  "roofs": {
+    "prov": "measured",
+    "compute": {
+      "value": 54.86500579625926,
+      "unit": "GFLOP/s"
+    },
+    "memory": {
+      "value": 32.140892195267035,
+      "unit": "GB/s"
+    },
+    "ridge": {
+      "value": 1.7070156442122195,
+      "unit": "FLOP/byte"
+    },
+    "how": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes."
+  },
+  "measurements": [
+    {
+      "name": "dot",
+      "prov": "measured",
+      "rounds": 30,
+      "work": {
+        "value": 33554304.0,
+        "unit": "FLOP"
+      },
+      "traffic": {
+        "value": 268434432.0,
+        "unit": "bytes"
+      },
+      "intensity": {
+        "value": 0.125,
+        "unit": "FLOP/byte"
+      },
+      "median_time": {
+        "value": 11.638665,
+        "unit": "ms"
+      },
+      "best_time": {
+        "value": 10.544314,
+        "unit": "ms"
+      },
+      "worst_time": {
+        "value": 31.780853999999998,
+        "unit": "ms"
+      },
+      "achieved": {
+        "value": 2.883002818622239,
+        "unit": "GFLOP/s"
+      },
+      "roof": {
+        "value": 4.017611524408379,
+        "unit": "GFLOP/s"
+      },
+      "bound": "memory",
+      "floor_time": {
+        "value": 8.351804,
+        "unit": "ms"
+      },
+      "roof_utilization": {
+        "value": 71.7591235764583,
+        "unit": "%"
+      },
+      "roofline_receipt": {
+        "schema": "coreglass/roofline/v1",
+        "prov": "modeled",
+        "profile": {
+          "F": 54865005796.25926,
+          "BW": 32140892195.267036,
+          "calibration": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes.",
+          "prov": "measured",
+          "name": "AMD EPYC 7443P 24-Core Processor, 1 thread"
+        },
+        "flops": 33554304.0,
+        "bytes": 268434432.0,
+        "arithmetic_intensity": 0.125,
+        "ridge_flops_per_byte": 1.7070156442122195,
+        "bound": "memory",
+        "floor_ms": 8.351804,
+        "ceiling_tflops": 0.0040176115244083795,
+        "compute_ms": 0.6115793393807999,
+        "memory_ms": 8.351804,
+        "measured_ms": 11.638665,
+        "speedup_ceiling": 1.3935510220306895
+      }
+    },
+    {
+      "name": "horner32",
+      "prov": "measured",
+      "rounds": 30,
+      "work": {
+        "value": 1090514880.0,
+        "unit": "FLOP"
+      },
+      "traffic": {
+        "value": 134217216.0,
+        "unit": "bytes"
+      },
+      "intensity": {
+        "value": 8.125,
+        "unit": "FLOP/byte"
+      },
+      "median_time": {
+        "value": 22.953425499999998,
+        "unit": "ms"
+      },
+      "best_time": {
+        "value": 21.286949,
+        "unit": "ms"
+      },
+      "worst_time": {
+        "value": 25.435230999999998,
+        "unit": "ms"
+      },
+      "achieved": {
+        "value": 47.509896943268885,
+        "unit": "GFLOP/s"
+      },
+      "roof": {
+        "value": 54.86500579625926,
+        "unit": "GFLOP/s"
+      },
+      "bound": "compute",
+      "floor_time": {
+        "value": 19.876328529875998,
+        "unit": "ms"
+      },
+      "roof_utilization": {
+        "value": 86.59417100892414,
+        "unit": "%"
+      },
+      "roofline_receipt": {
+        "schema": "coreglass/roofline/v1",
+        "prov": "modeled",
+        "profile": {
+          "F": 54865005796.25926,
+          "BW": 32140892195.267036,
+          "calibration": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes.",
+          "prov": "measured",
+          "name": "AMD EPYC 7443P 24-Core Processor, 1 thread"
+        },
+        "flops": 1090514880.0,
+        "bytes": 134217216.0,
+        "arithmetic_intensity": 8.125,
+        "ridge_flops_per_byte": 1.7070156442122195,
+        "bound": "compute",
+        "floor_ms": 19.876328529875998,
+        "ceiling_tflops": 0.05486500579625926,
+        "compute_ms": 19.876328529875998,
+        "memory_ms": 4.175902,
+        "measured_ms": 22.953425499999998,
+        "speedup_ceiling": 1.1548121407582308
+      }
+    }
+  ],
+  "exit_parity": [
+    {
+      "name": "roofline dot",
+      "command": "roofline",
+      "expected_exit": 0,
+      "app_exit": 0,
+      "shell_exit": 0,
+      "same_output": true
+    },
+    {
+      "name": "roofline horner32",
+      "command": "roofline",
+      "expected_exit": 0,
+      "app_exit": 0,
+      "shell_exit": 0,
+      "same_output": true
+    },
+    {
+      "name": "xray dot",
+      "command": "xray",
+      "expected_exit": 0,
+      "app_exit": 0,
+      "shell_exit": 0,
+      "same_output": true
+    },
+    {
+      "name": "xray horner32",
+      "command": "xray",
+      "expected_exit": 0,
+      "app_exit": 0,
+      "shell_exit": 0,
+      "same_output": true
+    },
+    {
+      "name": "xray without BW",
+      "command": "xray",
+      "expected_exit": 2,
+      "app_exit": 2,
+      "shell_exit": 2,
+      "same_output": true
+    }
+  ],
+  "pytest": {
+    "command": "python3 -m pytest -q --strict-markers --strict -rsxX -o xfail_strict=true -W error::pytest.PytestUnhandledThreadExceptionWarning -W error::pytest.PytestUnraisableExceptionWarning tests/xray/ tests/roofline/ tests/receipt/ tests/test_app_cli_runs.py tests/test_app_xray_cost.py tests/test_xray_diff_json_parity.py tests/test_xray_kind_parity_gate.py tests/test_suite_is_unittest.py tests/test_skip_gate.py",
+    "exit": 0,
+    "testcases": 255,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "skip_gate_exit": 0
+  },
+  "failed": [],
+  "ok": true
+}
