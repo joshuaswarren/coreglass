@@ -183,7 +183,7 @@ class Benchmark(Case):
             raise OSError("no space left")
         with mock.patch.object(Path, "write_text", full):
             self.assert_refused(self.stubbed(), "no space left")
-        self.assertEqual(list(self.out.parent.glob("receipt*")), [])
+        self.assertEqual(sorted(path.name for path in self.out.parent.iterdir()), ["cases", "tessdata"])
 
     def test_a_log_in_ascii_does_not_change_the_exit_status(self):
         self.out = self.out.with_name("réceipt.json")
@@ -191,6 +191,10 @@ class Benchmark(Case):
         with mock.patch.object(io, "StringIO", lambda: log):
             self.assertEqual(self.stubbed(), 0)
         self.assertIn(b"r\\xe9ceipt.json", log.buffer.getvalue())
+
+    def test_a_closed_log_does_not_change_the_exit_status(self):
+        with mock.patch.object(bench.sys, "stdout", None):
+            bench.say("nobody reads this")
 
     def test_a_pipe_for_an_image_leaves_no_receipt(self):
         (self.dir / "test_08_french.png").unlink()
@@ -234,11 +238,6 @@ class Benchmark(Case):
     def test_a_fault_of_the_first_calls_leaves_no_receipt(self):
         self.assert_refused(self.stubbed(stderr="ERROR: ld.so: object cannot be preloaded"), "reports a fault: ERROR")
 
-    def test_a_link_beside_the_receipt_is_not_written_through(self):
-        self.out.with_name("receipt.json.part").symlink_to("receipt.json")
-        self.assertEqual(self.stubbed(), 0)
-        self.assertTrue(self.receipt()["ok"])
-
     def test_malformed_tesseract_output_leaves_no_receipt(self):
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
         for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "different words"),
@@ -249,6 +248,7 @@ class Benchmark(Case):
                             (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n5\t0{START[3:]}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START}\t96\n", "12 columns"),
                             (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
@@ -265,6 +265,15 @@ class Benchmark(Case):
         self.assertEqual(self.stubbed(read), 1)
         receipt = self.receipt()
         self.assertEqual((receipt["ok"], receipt["gate"]["failed"]), (False, ["chinese_text"]))
+
+    def test_too_much_read_from_icons_fails_the_run(self):
+        icons = (self.dir / "test_13_icon_buttons.png").read_bytes()
+
+        def read(data, language):
+            return ("vvv OK XXX Cancel >>> Next €€€ Back", 90.0, 1.0) if data == icons else perfect(data, language)
+        self.assertEqual(self.stubbed(read), 1)
+        row = self.receipt()["cases"][-1]
+        self.assertEqual((row["labels_missing"], row["max_char_error_rate"]), ([], 0.5))
 
     def test_the_means_are_of_the_rates_before_rounding(self):
         def read(data, language):

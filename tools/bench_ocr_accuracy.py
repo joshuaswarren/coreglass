@@ -162,7 +162,9 @@ def word_confidences(table, text):
         raise ValueError("a TSV row does not have 12 columns")
     for row in rows:
         level, *numbers = [int(cell) for cell in row[:10]]
-        if level not in range(1, 6) or min(numbers) < 0 or not -1 <= float(row[10]) <= 100:
+        # A word is on a page, in a block, a paragraph and a line, each counted from 1.
+        low = min(numbers[:5]) - 1 if level == 5 else 0
+        if level not in range(1, 6) or min(low, *numbers) < 0 or not -1 <= float(row[10]) <= 100:
             raise ValueError("a TSV row has a number out of range")
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
@@ -307,18 +309,17 @@ def generate(folder, fonts):
 
 def write_whole(path, text):
     """Write `path` in one step, so that a full disk leaves no part of a receipt there."""
-    part = path.with_name(path.name + ".part")
-    part.unlink(missing_ok=True)  # a link left there would be written through
-    try:
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        part = Path(tmp) / path.name
         part.write_text(text, encoding="utf-8")
         part.replace(path)
-    finally:
-        part.unlink(missing_ok=True)
 
 
-def say(text, stream=None):
+def say(text, name="stdout"):
     """Print a line. The receipt and the exit status are the result; a full log must not change them."""
-    stream = stream or sys.stdout
+    stream = getattr(sys, name)
+    if stream is None:  # closed by the caller
+        return
     encoding = stream.encoding or "utf-8"
     text = text.encode(encoding, "backslashreplace").decode(encoding)
     try:
@@ -345,14 +346,14 @@ def main(argv=None):
         args.output.parent.mkdir(parents=True, exist_ok=True)
         write_whole(args.output, json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
     except (InputError, action_loop.ActionLoopError, OSError, ValueError) as error:
-        say(f"bench_ocr_accuracy: {error}", sys.stderr)
+        say(f"bench_ocr_accuracy: {error}", "stderr")
         return 2
     for row in receipt["cases"]:
         say(f"{'ok  ' if row['ok'] else 'FAIL'} {row['name']:24} CER {row['char_error_rate']:.4f}  {row['ms']:7.1f} ms")
     say(f"{receipt['summary']['exact']} of {len(receipt['cases'])} read exactly, "
           f"mean CER {receipt['summary']['mean_char_error_rate']:.4f}; receipt: {args.output}")
     if not receipt["ok"]:
-        say(f"read too badly: {', '.join(receipt['gate']['failed'])}", sys.stderr)
+        say(f"read too badly: {', '.join(receipt['gate']['failed'])}", "stderr")
         return 1
     return 0
 
