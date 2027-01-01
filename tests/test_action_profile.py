@@ -91,6 +91,7 @@ def receipt(turns=None, **changes):
     """A receipt the gate passes: the summary and the curve are made from its turns."""
     turns = turns if turns is not None else [turn(i) for i in range(20)]
     doc = {"schema": ap.SCHEMA, "prov": "measured", "machine": {"cpus": 4, "memory_bytes": 8 * GIB},
+           "tasks": sorted({row["task"] for row in turns}), "rounds": 1 + max(row["round"] for row in turns),
            "turns": turns, "processes": census()}
     doc["stages"] = ap.summarize(turns)
     doc["curve"] = ap.curve(turns)
@@ -467,7 +468,7 @@ class Gate(unittest.TestCase):
             found = failures(doc)
             self.assertIn(f"stage-missing: turns[5] ({doc['turns'][5]['task']}) has no {name}", found)
         doc = receipt()
-        doc["turns"] = [{"task": "d01", "round": 0}]
+        doc.update(turns=[{"task": "d01", "round": 0}], tasks=["d01"], rounds=1)
         self.assertEqual(failures(doc), ["stage-missing: turns[0] is not a turn with stages",
                                           "too-few-turns: 1 turns in the receipt; a profile needs 20 or more"])
 
@@ -579,6 +580,22 @@ class Gate(unittest.TestCase):
             ap.analyze(receipt(), min_turns=0)
         with self.assertRaisesRegex(ValueError, "--ram-headroom"):
             ap.analyze(receipt(), ram_headroom=-1)
+
+    def test_the_turns_are_the_declared_tasks_in_the_declared_rounds(self):
+        doc = receipt()
+        doc["turns"][10:] = [dict(row) for row in doc["turns"][:10]]  # the first round, twice
+        self.assertEqual(failures(restated(doc)),
+                         ["turns-not-declared: the 20 turns are not 10 tasks once in each of 2 rounds"])
+        for change in ({"rounds": 3}, {"tasks": ["d01"]}, {"tasks": None}, {"rounds": None}):
+            found = failures(receipt(**change))
+            self.assertEqual([f.split(":")[0] for f in found], ["turns-not-declared"], found)
+
+    def test_a_turn_the_sampler_never_read_is_no_profile(self):
+        doc = receipt()
+        for row in doc["turns"][4]["stages"].values():
+            row["rss"] = [row["rss"][0], row["rss"][-1]]
+        self.assertIn("stage-number: turns[4] rss: the sampler read nothing in the 788.6 ms between the boundaries",
+                      failures(doc))
 
     def test_a_field_of_the_wrong_shape_is_a_finding(self):
         doc = receipt()
@@ -880,7 +897,7 @@ class Driver(unittest.TestCase):
             rows = [turn(i) for i in range(30)]
             rows[3] = failed
             self.assertEqual(self.run_with(rows), (1, [f"turn-failed: turns[3] (d04) did not pass: {failed['error']}"]))
-        status, found = self.run_with([dict(broke) for _ in range(30)])
+        status, found = self.run_with([{**broke, "task": f"d{i % 10 + 1:02d}", "round": i // 10} for i in range(30)])
         # With no click there is no last screen to run the census on, so each program is missing too.
         self.assertEqual((status, [f.split(":")[0] for f in found]), (1, ["turn-failed"] * 30 + ["census-missing"] * 4))
 

@@ -134,7 +134,8 @@ number must be one a stopwatch could have produced. It fails when:
 - a stage's `cpu_ms` is not its runner's and children's CPU minus the profiler's, exceeds what the
   machine's CPUs can do in its wall, or its resident-set readings do not run from 0 to its wall
   (the surface's CPU is a whole number of 10 ms ticks, and may be 4 of them above that);
-- a resident-set reading is zero;
+- a resident-set reading is zero, or a turn has no reading between its boundaries;
+- the turns are not each declared task once in each declared round;
 - fewer than 20 turns were recorded, or the receipt is not `measured`;
 - the machine is bigger than 4 CPUs or 8 GiB, or the loop's tree reached 2 GiB;
 - the census lacks a program of the loop or one of its runs failed;

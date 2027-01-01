@@ -55,7 +55,8 @@ capture through the verified result; `share` is a stage's part of the cycle's wa
 
 `analyze()` is the gate: it makes the stage summary and the curve again from the turns and fails
 on a stage a turn left out, a number a stopwatch could not have produced, a turn that did not
-pass or whose click and result text do not show that it did, a baseline without its peaks, a
+pass or whose click and result text do not show that it did, turns that are not the declared
+tasks times the declared rounds, a turn the sampler never read, a baseline without its peaks, a
 profiler that cost more than a tenth of the loop, a machine bigger than the budget, a
 peak over the RAM budget, and — given the committed receipt as `baseline` — a stage or a program
 whose peak RAM is more than `ram_headroom` above the baseline's. CPU and wall time are not
@@ -580,6 +581,16 @@ def _check_result(where, row):
         raise ValueError(f"{where} click: the pointer was not read back where it was sent: {click!r}")
 
 
+def _check_coverage(receipt, turns):
+    """The turns are each declared task once in each declared round, no more and no less."""
+    tasks, rounds = receipt.get("tasks"), receipt.get("rounds")
+    if not isinstance(tasks, list) or isinstance(rounds, bool) or not isinstance(rounds, int):
+        raise ValueError("the receipt does not declare its tasks and its rounds")
+    declared = sorted(repr((task, n)) for task in tasks for n in range(rounds))
+    if sorted(repr((_leaf(row, "task"), _leaf(row, "round"))) for row in turns) != declared:
+        raise ValueError(f"the {len(turns)} turns are not {len(tasks)} tasks once in each of {rounds} rounds")
+
+
 def _baseline_peaks(baseline):
     """({stage: peak bytes}, {program: peak bytes}) of a baseline; ValueError when one is missing."""
     if not isinstance(baseline, dict) or baseline.get("schema") != SCHEMA:
@@ -694,6 +705,8 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
             cycle = _number(row.get("cycle_ms"), f"{where} cycle_ms", positive=True)
             if abs(cycle - sum(stages[name]["wall_ms"] for name in STAGES)) > 0.2:
                 raise ValueError(f"{where} cycle_ms: {cycle} is not the sum of its stages")
+            if all(len(stages[name]["rss"]) == 2 for name in STAGES):
+                raise ValueError(f"{where} rss: the sampler read nothing in the {cycle} ms between the boundaries")
         except ValueError as exc:
             failures.append(f"stage-number: {exc}")
             continue
@@ -704,6 +717,10 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
     if good:
         _same(receipt.get("stages"), made, "stages", failures)
         _same(receipt.get("curve"), curve(good), "curve", failures)
+    try:
+        _check_coverage(receipt, turns)
+    except ValueError as exc:
+        failures.append(f"turns-not-declared: {exc}")
     if len(turns) < min_turns:
         failures.append(f"too-few-turns: {len(turns)} turns in the receipt; a profile needs {min_turns} or more")
     if prov != "measured":
