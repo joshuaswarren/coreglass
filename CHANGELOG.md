@@ -39,6 +39,10 @@
   codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
   malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
   bundled roofline receipt with its FLOP count written as text.
+- The CUDA SASS L2 sector analyzer of `coreglass xray` has its own module, `coreglass/xray_cuda_l2.py` (G12):
+  the sector columns of the Nsight Compute Source page, their counters, their rows and the flag on the PC with
+  the most excessive sectors. It was part of `ncu_source.py` and `xray_cuda.py`. The reports are the same.
+  `coreglass.xray` no longer re-exports 15 private constants of `xray_cuda.py` that nothing read from there.
 - The ANE MIL analyzer of `coreglass xray` has its own module, `coreglass/xray_ane_mil.py` (G12): dispatch
   plans, ANEC and ANEP packages, fusion, SRAM and DMA. It was part of `xray_ane.py`, which keeps the
   timings. The reports are the same.
