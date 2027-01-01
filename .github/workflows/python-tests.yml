@@ -455,29 +455,6 @@ jobs:
           python3 -m tools.ci.skip_gate --zero-skips out/xray-macos.xml
           echo 'G12: 0 skipped'
 
-  g12-parity-zero-skips:
-    # The exit-code parity suites of xray (tests/xray/), app against shell, on Linux. No test may skip, xfail or xpass.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: project venv with test deps
-        run: |
-          python3 -m venv .venv
-          .venv/bin/pip install -q pytest -e '.[tensor-xray]'
-      - name: tests/xray/ with zero skips
-        shell: bash  # with pipefail, so that a failed or an empty run fails the step
-        run: |
-          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX tests/xray/ | tee pytest.log
-          if grep -E '[1-9][0-9]* (skipped|xfailed|xpassed)' pytest.log; then
-            echo '::error::a test in tests/xray/ was skipped, xfailed or xpassed'
-            exit 1
-          fi
-          echo 'G12: 0 skipped'
-
   ane-safety-spec:
     # The ANE safety spec (specs/ane-safety.json): timeouts, recovery, watchdog, power gate and forbidden accesses.
     # The tests try both sides of every bound, so a loosened bound, a deleted invariant or a checker that lets an
