@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/joshuaswarren/coreglass/spec/spec-bundle-v1.schema.json",
+  "title": "Coreglass Spec Bundle v1",
+  "description": "Machine-parseable JSON Schema defining a Coreglass v1 spec bundle across kernel, numerics, and spill/occupancy sub-bundles.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "bundle_id",
+    "prov",
+    "kernel",
+    "numerics",
+    "spill_occupancy"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional URI or relative path to this JSON Schema document."
+    },
+    "schema": {
+      "const": "coreglass/spec-bundle/v1",
+      "description": "Coreglass bundle schema version tag."
+    },
+    "bundle_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "Stable machine-readable identifier for this spec bundle."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable title for the spec bundle."
+    },
+    "prov": {
+      "$ref": "#/$defs/provenance"
+    },
+    "refreshed": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+      "description": "UTC date (YYYY-MM-DD) when this bundle was last verified or refreshed."
+    },
+    "refresh_days": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Maximum age in days before this bundle requires refresh."
+    },
+    "spec_pack_refs": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*(/[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*)*\\.json$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/sha256"
+      },
+      "description": "Optional map of Coreglass spec-pack filenames to pinned SHA-256 digests."
+    },
+    "kernel": {
+      "$ref": "#/$defs/kernel_bundle"
+    },
+    "numerics": {
+      "$ref": "#/$defs/numerics_bundle"
+    },
+    "spill_occupancy": {
+      "$ref": "#/$defs/spill_occupancy_bundle"
+    },
+    "notes": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "provenance": {
+      "type": "string",
+      "enum": [
+        "documented",
+        "measured",
+        "modeled",
+        "policy",
+        "demo"
+      ],
+      "description": "Origin of the bundle values; never label synthetic or demo data as measured."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase 64-character hex SHA-256 digest."
+    },
+    "invariant_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$",
+      "description": "Coreglass spec-pack invariant identifier (e.g. NUM-ULP-ACCURACY, GPU-SPILL-NVIDIA)."
+    },
+    "invariant_list": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/invariant_id"
+      }
+    },
+    "dtype": {
+      "type": "string",
+      "enum": [
+        "f32",
+        "f16",
+        "bf16"
+      ]
+    },
+    "kernel_bundle": {
+      "type": "object",
+      "description": "Kernel identity, target backend/architecture, source digest, and memory budget.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "backend",
+        "arch",
+        "source",
+        "source_sha256",
+        "smem_budget_bytes"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "agx",
+            "metal",
+            "vulkan",
+            "cuda",
+            "rocm",
+            "xe",
+            "ane",
+            "cpu"
+          ]
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Target architecture or chip class (e.g. sm_120, apple9, gfx1201, h13)."
+        },
+        "entry_point": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository-relative path or identifier of the kernel source."
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "smem_budget_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-kernel shared memory (CUDA) or threadgroup memory (Metal) budget in bytes."
+        },
+        "prov": {
+          "$ref": "#/$defs/provenance"
+        },
+        "invariants": {
+          "$ref": "#/$defs/invariant_list"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "rounding_vector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "input",
+        "bits"
+      ],
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": [
+            "f16",
+            "f32"
+          ]
+        },
+        "input": {
+          "type": "string",
+          "pattern": "^-?0[xX][0-9a-fA-F]+(\\.[0-9a-fA-F]+)?[pP][+-]?[0-9]+$",
+          "description": "Exact hexadecimal floating-point literal."
+        },
+        "bits": {
+          "type": "string",
+          "pattern": "^0[xX][0-9a-fA-F]+$",
+          "description": "Expected stored bit pattern in hexadecimal."
+        }
+      }
+    },
+    "numerics_bundle": {
+      "type": "object",
+      "description": "Numerics, bit determinism, ULP tolerance, KL divergence, and rounding contract.",
+      "additionalProperties": false,
+      "required": [
+        "dtypes",
+        "tolerance_ulp",
+        "batch_tolerance_ulp",
+        "bitwise_determinism",
+        "kl_top_k",
+        "rounding"
+      ],
+      "properties": {
+        "dtypes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dtype"
+          }
+        },
+        "tolerance_ulp": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "batch_tolerance_ulp": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bitwise_determinism": {
+          "type": "boolean"
+        },
+        "kl_top_k": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_nats",
+            "top_k"
+          ],
+          "properties": {
+            "max_nats": {
+              "type": "number",
+              "minimum": 0
+            },
+            "top_k": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "rounding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "formats"
+          ],
+          "properties": {
+            "mode": {
+              "const": "nearest-even"
+            },
+            "formats": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/dtype"
+              }
+            },
+            "vectors": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/rounding_vector"
+              }
+            }
+          }
+        },
+        "ane_accumulator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "b_min",
+            "b_max",
+            "overflow_exponent",
+            "product_unit_exponent"
+          ],
+          "properties": {
+            "b_min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "b_max": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "overflow_exponent": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "product_unit_exponent": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "prov": {
+          "$ref": "#/$defs/provenance"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "invariants": {
+          "$ref": "#/$defs/invariant_list"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "spill_limits": {
+      "type": "object",
+      "description": "Zero-or-bounded register spill and scratch-memory ceilings.",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_spills": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_fills": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_spill_stores_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_spill_loads_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_spilled_vgprs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_spilled_sgprs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_scratch_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_external_scratch_tiles": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "occupancy_table": {
+      "type": "object",
+      "description": "Published hardware occupancy model (e.g. NVIDIA SM warps, AMD SIMD waves, Intel Xe threads).",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "unit",
+        "register_file",
+        "grain",
+        "threads_per_unit",
+        "resident_cap",
+        "full_occupancy_registers"
+      ],
+      "properties": {
+        "mode": {
+          "const": "table"
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "warp",
+            "wave",
+            "thread",
+            "tile"
+          ]
+        },
+        "register_file": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "grain": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threads_per_unit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "resident_cap": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "full_occupancy_registers": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_resident": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "occupancy_no_ceiling": {
+      "type": "object",
+      "description": "Explicit declaration that no public occupancy ceiling exists for the target (e.g. Apple AGX).",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "reason"
+      ],
+      "properties": {
+        "mode": {
+          "const": "no-ceiling"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "spill_occupancy_bundle": {
+      "type": "object",
+      "description": "Register spill ceilings and occupancy contract.",
+      "additionalProperties": false,
+      "required": [
+        "spill",
+        "occupancy"
+      ],
+      "properties": {
+        "spill": {
+          "$ref": "#/$defs/spill_limits"
+        },
+        "occupancy": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/occupancy_table"
+            },
+            {
+              "$ref": "#/$defs/occupancy_no_ceiling"
+            }
+          ]
+        },
+        "smem_max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prov": {
+          "$ref": "#/$defs/provenance"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "invariants": {
+          "$ref": "#/$defs/invariant_list"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

@@ -706,3 +706,43 @@ jobs:
           must_fail 'spec bundle is missing'
           sed -i 's/"refreshed": "[^"]*"/"refreshed": "2020-01-01"/' "$bundle"
           must_fail 'its refresh window is'
+
+  spec-bundle-schema:
+    # Validate spec/spec-bundle-v1.schema.json against JSON Schema Draft 2020-12 and validate
+    # spec/sample-bundle-v1.json against it, with a negative control proving malformed bundles fail.
+    name: Spec bundle v1 JSON Schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned jsonschema validator (CI tooling only)
+        run: python3 -m pip install jsonschema==4.23.0
+      - name: Validate spec/sample-bundle-v1.json against spec/spec-bundle-v1.schema.json
+        run: python3 -m tools.ci.validate_spec_bundle --require-jsonschema
+      - name: Run spec bundle schema unit tests (with jsonschema)
+        run: python3 -m unittest -v tests.test_spec_bundle_schema
+      - name: "negative control: a bundle missing spill_occupancy must fail validation"
+        run: |
+          bad="$RUNNER_TEMP/bad-bundle.json"
+          python3 - <<'EOF' > "$bad"
+          import json, pathlib
+          doc = json.loads(pathlib.Path("spec/sample-bundle-v1.json").read_text(encoding="utf-8"))
+          del doc["spill_occupancy"]
+          print(json.dumps(doc))
+          EOF
+          code=0
+          python3 -m tools.ci.validate_spec_bundle --require-jsonschema --bundle "$bad" 2> "$RUNNER_TEMP/schema-neg.log" || code=$?
+          cat "$RUNNER_TEMP/schema-neg.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::expected exit 1 on bundle missing spill_occupancy (exit $code)"
+            exit 1
+          fi
+          grep -q 'spill_occupancy' "$RUNNER_TEMP/schema-neg.log" || {
+            echo '::error::the failure output did not identify missing spill_occupancy'
+            exit 1
+          }

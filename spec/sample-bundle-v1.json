@@ -1,0 +1,87 @@
+{
+  "$schema": "./spec-bundle-v1.schema.json",
+  "schema": "coreglass/spec-bundle/v1",
+  "bundle_id": "sample-cuda-sm120-gemm-v1",
+  "title": "Sample Coreglass v1 kernel, numerics, and spill/occupancy spec bundle",
+  "prov": "demo",
+  "refreshed": "2027-01-01",
+  "refresh_days": 90,
+  "notes": "Synthetic sample bundle for schema validation in CI; not a hardware measurement.",
+  "kernel": {
+    "name": "sample_gemm_bf16",
+    "backend": "cuda",
+    "arch": "sm_120",
+    "entry_point": "sample_gemm_bf16_kernel",
+    "source": "kernels/sample_gemm_bf16.cu",
+    "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "smem_budget_bytes": 49152,
+    "invariants": [
+      "GPU-SMEM-BUDGET"
+    ]
+  },
+  "numerics": {
+    "dtypes": [
+      "f32",
+      "f16",
+      "bf16"
+    ],
+    "tolerance_ulp": 1,
+    "batch_tolerance_ulp": 1,
+    "bitwise_determinism": true,
+    "kl_top_k": {
+      "max_nats": 0.01,
+      "top_k": 20
+    },
+    "rounding": {
+      "mode": "nearest-even",
+      "formats": [
+        "f16",
+        "f32",
+        "bf16"
+      ],
+      "vectors": [
+        {
+          "format": "f16",
+          "input": "0x1.002p+0",
+          "bits": "0x3c00"
+        },
+        {
+          "format": "f32",
+          "input": "0x1.000001p+0",
+          "bits": "0x3f800000"
+        }
+      ]
+    },
+    "invariants": [
+      "NUM-BIT-DETERMINISM",
+      "NUM-ULP-ACCURACY",
+      "NUM-ULP-BATCH",
+      "NUM-KL-TOP-K",
+      "RND-F16-NEAREST-EVEN",
+      "RND-F32-NEAREST-EVEN",
+      "RND-BF16-LOW-BITS-CLEAR"
+    ]
+  },
+  "spill_occupancy": {
+    "spill": {
+      "max_spill_stores_bytes": 0,
+      "max_spill_loads_bytes": 0
+    },
+    "occupancy": {
+      "mode": "table",
+      "unit": "warp",
+      "register_file": 65536,
+      "grain": 8,
+      "threads_per_unit": 32,
+      "resident_cap": 48,
+      "full_occupancy_registers": 40,
+      "min_resident": 48
+    },
+    "smem_max_bytes": 49152,
+    "invariants": [
+      "GPU-SPILL-NVIDIA",
+      "GPU-OCC-NVIDIA",
+      "GPU-SMEM-BUDGET"
+    ]
+  }
+}
