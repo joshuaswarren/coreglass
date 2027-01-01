@@ -102,6 +102,31 @@ are missing. The family labels describe what each job checks; they do not claim
 that every invariant has hardware evidence. The checker audits workflow
 configuration, not branch protection, past CI results, or pack freshness.
 
+### Pack freshness
+
+Coverage proves a repo has a pin; [`tools/ci/check_spec_pin_currency.py`](../../tools/ci/check_spec_pin_currency.py)
+proves the pin is current. It hashes the bundle — every `*.json` under `specs/` except the audit
+receipts in `specs/receipts/`, identified by git blob SHA-1, the same naming the trees API uses —
+reads each repo's pin from its live `main` workflows, and resolves the bundle at the pinned commit.
+A pin whose bundle differs is **stale**, a repo that declares no pin is **missing** (the
+`spark-pubmed-navigator` case until its gate declares `COREGLASS_PIN`), gates of one repo that pin
+different commits are **divergent**, and a pin that cannot be resolved (commit gone, rate limit,
+truncated tree) is **unknown**. Any repo of the five that is not current fails the job, and the
+receipt at `out/spec-pin-currency.json` is written even then. The job tests the checker first, on
+planted stale, missing, divergent and unknown pins, offline.
+
+```sh
+python3 -m pip install PyYAML==6.0.3
+python3 -m unittest -v tools.ci.test_spec_pin_currency
+python3 -m tools.ci.check_spec_pin_currency --specs <coreglass main checkout>/specs
+```
+
+The current bundle is a checkout of `main`, so a pull request that edits `specs/` stays green —
+consumers cannot pin a pull request — and the failure lands on `main`, where the pin bumps must
+follow. Two repos may pin different commits and still pass: the goal binds the bundle bytes, not
+the commit. Coreglass itself is always current; it defines the bundle the other four are judged
+against.
+
 ### Coreglass checks
 
 On pull requests and pushes to `main`, CI runs these checks from a full checkout before pytest:
