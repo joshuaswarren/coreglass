@@ -10,7 +10,6 @@ import statistics
 from coreglass import (
     bench_gates,
     kernel_counters,
-    kernel_roofline,
     ncu_counters,
     ncu_source,
 )
@@ -421,23 +420,6 @@ def _ncu_source_csv(text, path):
                 "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
                 "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",
             ]}}
-
-def _kernel_roofline_report(d, path):
-    report = kernel_roofline.analyze(d)
-    src = _src(path)
-    prov = report["capture"]["prov"]
-    calibration_prov = report["capture"]["calibration"]["prov"]
-    roof_prov = "demo" if "demo" in (prov, calibration_prov) else "replay" if prov == "replay" else "modeled"
-    rows, roofs = [], []
-    for row in report["dispatches"]:
-        name = row["name"]
-        rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
-        if row["roof_gflops"]:
-            roofs.append(_head(f"{name} · {row['ideal_roof']} roof", row["achieved_gflops"], row["roof_gflops"],
-                               "GFLOP/s", src, prov=roof_prov,
-                               note="Compute and off-chip traffic only, not an occupancy scaling estimate"))
-    return {"tool": "coreglass", "kind": "kernel-roofline", "attribution": rows, "headroom": roofs,
-            "flags": [line.strip() for line in kernel_roofline.describe(report).splitlines()]}
 
 def _cuda_trace(d, path):
     """cuda-xray `analyze-trace --out`: the profile's hotspots mapped to source files."""

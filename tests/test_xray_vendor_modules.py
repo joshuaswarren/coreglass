@@ -10,6 +10,7 @@ re-export identity and one direct call per module, on top of the end-to-end
 
 import ast
 import inspect
+import json
 import re
 import unittest
 from pathlib import Path
@@ -29,6 +30,7 @@ from coreglass import (
     xray_parse,
     xray_render,
     xray_reports,
+    xray_roofline,
     xray_spirv,
     xray_vulkan,
 )
@@ -43,6 +45,7 @@ MODULES = {
     "ane_mil": xray_ane_mil,
     "cuda": xray_cuda,
     "metal": xray_metal,
+    "roofline": xray_roofline,
     "spirv": xray_spirv,
     "vulkan": xray_vulkan,
     "cpu": xray_cpu,
@@ -65,11 +68,13 @@ SAMPLE = {
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
+    "roofline": ("_roofline_report", "_model_roofline_report", "_kernel_roofline_report",
+                 "_split_crossover_report"),
     "spirv": ("_spirv", "_spirv_rows", "_spirv_sites", "_pipeline_shaders"),
     "vulkan": ("parse_shaderdb_text", "occupancy_amd", "occupancy_xe", "occupancy_agx",
                "_vulkan_compile", "_decode_ab", "_vulkan_decode_compare"),
     "cpu": ("_cpu_xray", "_perf_stat_text", "_ring_timeline", "_engine_stats"),
-    "reports": ("_ggml_timings", "_attunekv_report", "_roofline_report", "_hawkeye_check",
+    "reports": ("_ggml_timings", "_attunekv_report", "_hawkeye_check",
                 "_vk_bottleneck_report", "_litertlm"),
     "parse": ("parse", "_parse", "_detect_json"),
     "build": ("build_report", "summarize", "judges_to_a_row"),
@@ -230,6 +235,14 @@ class DirectModuleCalls(unittest.TestCase):
         counts = {k["kernel"]: k["counters"] for k in record["kernels"]}
         self.assertEqual((counts["tile"]["air_simd_mma"], counts["tensor"]["air_matmul2d"]), (1, 1))
         self.assertIsNone(xray_air._metal_air_mix("!air.kernel = !{!0}\n!0 = !{ptr @gone}\n", "shader.ll"))
+
+    def test_roofline_floor_comes_from_the_inputs_and_not_from_the_saved_floor(self):
+        receipt = json.loads((Path(__file__).with_name("fixtures") / "receipts" / "roofline.json").read_text())
+        record = xray_roofline._roofline_report(receipt, "roofline.json")
+        self.assertEqual((record["tool"], record["kind"]), ("coreglass", "roofline"))
+        self.assertAlmostEqual(record["attribution"][0]["value"], receipt["floor_ms"])
+        edited = xray_roofline._roofline_report({**receipt, "floor_ms": 1e-6}, "roofline.json")
+        self.assertEqual(edited["attribution"], record["attribution"])
 
     def test_spirv_kernel_rows_and_text_that_is_no_shader(self):
         text = (Path(__file__).with_name("fixtures") / "receipts" / "reduce.spvasm").read_text()

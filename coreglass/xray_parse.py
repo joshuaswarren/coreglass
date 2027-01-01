@@ -198,8 +198,8 @@ from coreglass.xray_cpu import (
 from coreglass.xray_cuda import (
     _coda_dma, _coda_smcopy, _cuda_analyze, _cuda_dev_check, _cuda_diff_receipt, _cuda_dossier, _cuda_llmprobe,
     _cuda_pick, _cuda_pick_cache, _cuda_profile, _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir,
-    _cuda_trace, _cuda_verify_sync, _cuda_wall, _cuda_world, _cuverflo_scan, _dally_tax_receipt,
-    _kernel_roofline_report, _ncu_csv, _ncu_source_csv, _ptx_gate_report, _splitk_trace,
+    _cuda_trace, _cuda_verify_sync, _cuda_wall, _cuda_world, _cuverflo_scan, _dally_tax_receipt, _ncu_csv,
+    _ncu_source_csv, _ptx_gate_report, _splitk_trace,
 )
 from coreglass.xray_metal import (
     _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile,
@@ -211,10 +211,12 @@ from coreglass.xray_mlx import (
 )
 from coreglass.xray_reports import (
     _attune_handoff, _attunekv_report, _bw_profile, _cp_kv, _exl3_kslab_bench, _gate_report, _ggml_timings,
-    _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe, _mem_cliff_report, _model_roofline_report,
-    _odr_elfmap, _optimizer_facts, _physical_bounds_report, _quant_manifest, _rank_timeline_report,
-    _roofline_report, _sandwich_norm_bench, _spill_cliff, _split_crossover_report, _torch_compile_report,
-    _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
+    _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe, _mem_cliff_report, _odr_elfmap,
+    _optimizer_facts, _physical_bounds_report, _quant_manifest, _rank_timeline_report, _sandwich_norm_bench,
+    _spill_cliff, _torch_compile_report, _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
+)
+from coreglass.xray_roofline import (
+    _kernel_roofline_report, _model_roofline_report, _roofline_report, _split_crossover_report,
 )
 from coreglass.xray_spirv import _spirv
 from coreglass.xray_vulkan import (
