@@ -104,6 +104,7 @@ class Desktop:
         self.display = None
         self._xvfb = None
         self._window = None
+        self._display_before = None
         for number in DISPLAY_NUMBERS:
             if Path(f"/tmp/.X{number}-lock").exists():
                 continue
@@ -115,6 +116,7 @@ class Desktop:
             if self._wait_for_display(display):
                 self.display = display
                 # xdotool runs through coreglass.action_loop, which inherits this environment.
+                self._display_before = os.environ.get("DISPLAY")
                 os.environ["DISPLAY"] = display
                 return
             self._xvfb.terminate()
@@ -174,6 +176,11 @@ class Desktop:
         if self._xvfb is not None:
             self._xvfb.terminate()
             self._xvfb.wait()
+        # Nothing may inherit a display that is about to be gone.
+        if self._display_before is None:
+            os.environ.pop("DISPLAY", None)
+        else:
+            os.environ["DISPLAY"] = self._display_before
 
 
 class Page(browser_action_loop.Browser):
@@ -306,6 +313,19 @@ def run_one(surface, scene, instruction, expect, tmp, row):
     return row
 
 
+def attempt(surfaces, scene, instruction, expect, tmp, row, browser, extra):
+    """Run one task or control; a surface that breaks fails that row, not the whole suite."""
+    row.update({"surface": scene["surface"], "instruction": instruction, "expect": expect,
+                "passed": False, "latency_ms": None})
+    try:
+        return run_one(surface_for(surfaces, scene, browser, extra), scene, instruction,
+                       expect, tmp, row)
+    except (SuiteError, action_loop.ActionLoopError, OSError, ValueError,
+            subprocess.SubprocessError) as exc:
+        row["error"] = f"{type(exc).__name__}: {exc}"
+        return row
+
+
 # --- footprint -------------------------------------------------------------------------
 
 
@@ -345,9 +365,15 @@ class TreeFootprint:
         self._samples = []
         self._ticks = os.sysconf("SC_CLK_TCK")
         self._page = os.sysconf("SC_PAGE_SIZE")
+        self._last_ticks = {}
+        self._cpu_ticks = 0
 
     def _tree(self):
-        """(resident bytes, cpu ticks, largest single process) of our whole process tree."""
+        """(resident bytes, cpu ticks so far, largest single process) of our process tree.
+
+        CPU time is accumulated per process, so the counter never falls when a short-lived
+        child — a tesseract run, a scrot — exits between two samples.
+        """
         stats = {}
         for name in os.listdir("/proc"):
             if not name.isdigit():
@@ -366,11 +392,16 @@ class TreeFootprint:
             if pid in seen or pid not in stats:
                 continue
             seen.add(pid)
-            _ppid, _ticks, resident = stats[pid]
+            _ppid, ticks, resident = stats[pid]
             total += resident * self._page
             largest = max(largest, resident * self._page)
+            # A process seen for the first time was started inside the window: count all of
+            # its ticks. One that comes back with fewer ticks had its pid reused.
+            before = self._last_ticks.get(pid)
+            self._cpu_ticks += ticks if before is None else max(0, ticks - before)
+            self._last_ticks[pid] = ticks
             stack += [child for child, row in stats.items() if row[0] == pid]
-        return total, sum(stats[pid][1] for pid in seen), largest
+        return total, self._cpu_ticks, largest
 
     def _poll(self):
         while not self._stop.wait(self.INTERVAL_S):
@@ -416,8 +447,9 @@ class TreeFootprint:
             "ram_source": "/proc statm resident pages of the process tree (sampled)",
             "wall_ms": round((self._last[0] - self._first[0]) / 1e6, 1),
             "cpu_ms": round((self._last[2] - self._first[2]) / self._ticks * 1000, 1),
-            "cpu_source": "/proc utime+stime of the process tree over wall time; "
-                          "100% is one logical CPU",
+            "cpu_source": "/proc utime+stime of the process tree over wall time; 100% is one "
+                          "logical CPU. A process first seen in a window contributes all of "
+                          "its ticks to that window, so the peak is an upper bound.",
             "cpu_pct": round(percent(self._first, self._last), 2),
             "peak_cpu_pct": round(percent(*peak), 2),
             "peak_cpu_window_ms": round((peak[1][0] - peak[0][0]) / 1e6, 1),
@@ -473,16 +505,23 @@ def run(tasks, controls, browser, extra=(), only=()):
                                         "expect": scene["expect"], "skipped": True,
                                         "passed": False, "latency_ms": None})
                         continue
-                    results.append(run_one(surface_for(surfaces, scene, browser, extra), scene,
-                                           scene["instruction"], scene["expect"], tmp,
-                                           {"id": scene["id"]}))
+                    results.append(attempt(surfaces, scene, scene["instruction"],
+                                           scene["expect"], tmp, {"id": scene["id"]},
+                                           browser, extra))
                 for control in controls:
                     scene = action_tasks.control_task(control)
-                    if scene["surface"] not in surfaces:
-                        raise SuiteError(f"negative control {control['id']} needs the "
-                                         f"{scene['surface']} surface, which --only left out")
-                    row = run_one(surfaces[scene["surface"]], scene, control["instruction"],
-                                  control["expect"], tmp, {"id": control["id"]})
+                    if only and scene["surface"] not in surfaces:
+                        # --only left this surface out: the control cannot run, and the
+                        # gate must see that it never clicked.
+                        control_rows.append({"id": control["id"], "surface": scene["surface"],
+                                             "instruction": control["instruction"],
+                                             "expect": control["expect"], "clicked": False,
+                                             "accepted": False, "latency_ms": None,
+                                             "control_of": scene["id"],
+                                             "error": "the surface was left out by --only"})
+                        continue
+                    row = attempt(surfaces, scene, control["instruction"], control["expect"],
+                                  tmp, {"id": control["id"]}, browser, extra)
                     row.update({"clicked": row["latency_ms"] is not None,
                                 "accepted": row["passed"], "control_of": scene["id"]})
                     control_rows.append(row)

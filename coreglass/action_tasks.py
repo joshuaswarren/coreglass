@@ -194,16 +194,36 @@ def summarize(results):
     }
 
 
+def wrong_result(control):
+    """What the screen shows once the wrong label of a control's scene is clicked."""
+    scene = control_task(control)
+    hits = [b for b in scene["buttons"] if holds(b["label"], control["instruction"])]
+    if len(hits) != 1:
+        raise ValueError(f"{control['id']}: {control['instruction']!r} names {len(hits)} "
+                         f"buttons of {scene['id']}")
+    return hits[0]["result"]
+
+
 def gate(receipt, baseline):
     """Judge a run against the committed baseline. Returns {"ok", "failures", ...}.
 
-    Fails when p95 is 1 s or more, when a task is missing or skipped, when the completion
-    rate is under the baseline, when no footprint was recorded, or when a negative control
-    is missing, never clicked, or accepted.
+    Nothing in the receipt is taken on trust: the completion rate and the latencies are
+    recomputed from the task rows, a task counts as completed only when its row carries a
+    latency and the expected result text was read off the screen, and a negative control
+    counts as rejected only when the screen shows that the wrong label was clicked.
+
+    Fails when p95 is 1 s or more, when a task is missing, duplicated or skipped, when the
+    completion rate is under the baseline, when no footprint was recorded, or when a
+    negative control is missing, did not click its wrong target, or was accepted.
     """
     failures = []
     ids = [row["id"] for row in TASKS]
-    results = {row["id"]: row for row in receipt.get("tasks", [])}
+    rows = receipt.get("tasks", [])
+    seen = [row.get("id") for row in rows]
+    duplicates = sorted({tid for tid in seen if seen.count(tid) > 1})
+    if duplicates:
+        failures.append(f"duplicate task results: {', '.join(duplicates)}")
+    results = {row.get("id"): row for row in rows}
     missing = [tid for tid in ids if tid not in results]
     if missing:
         failures.append(f"missing task results: {', '.join(missing)}")
@@ -217,39 +237,60 @@ def gate(receipt, baseline):
                  if tid in ids and row.get("latency_ms") is None]
     if unclicked:
         failures.append(f"no screen-to-action latency for: {', '.join(unclicked)}")
+    for scene in TASKS:
+        row = results.get(scene["id"])
+        if row and row.get("passed") and not holds(row.get("result_text") or "",
+                                                   scene["expect"]):
+            failures.append(f"{scene['id']} is marked passed, but the screen read "
+                            f"{row.get('result_text')!r}, which does not show "
+                            f"{scene['expect']!r}")
 
     if receipt.get("prov") != "measured":
         failures.append(f"receipt prov is {receipt.get('prov')!r}, not 'measured'")
 
-    rate = receipt.get("completion_rate")
+    summary = summarize(rows)
+    rate = summary["completion_rate"]
     floor = baseline.get("completion_rate")
-    if rate is None or floor is None:
-        failures.append("no completion rate to compare with the baseline")
+    if floor is None:
+        failures.append("the baseline has no completion rate")
     elif rate < floor:
         failures.append(f"completion rate {rate} is under the baseline {floor}")
+    if receipt.get("completion_rate") != rate:
+        failures.append(f"the receipt states a completion rate of "
+                        f"{receipt.get('completion_rate')}, its tasks give {rate}")
 
-    stats = receipt.get("latency_ms") or {}
-    p95 = stats.get("p95")
+    p95 = (summary["latency_ms"] or {}).get("p95")
     if p95 is None:
         failures.append("no p95 screen-to-action latency")
     elif p95 >= BUDGET_MS:
         failures.append(f"p95 screen-to-action latency {p95} ms is {BUDGET_MS} ms or more")
+    if (receipt.get("latency_ms") or {}).get("p95") != p95:
+        failures.append(f"the receipt states a p95 of "
+                        f"{(receipt.get('latency_ms') or {}).get('p95')}, its tasks give {p95}")
 
     footprint = receipt.get("footprint") or {}
-    for key in ("peak_ram_bytes", "cpu_pct"):
-        if footprint.get(key) is None:
-            failures.append(f"footprint is missing {key}")
+    if not footprint.get("peak_ram_bytes"):
+        failures.append("footprint is missing peak_ram_bytes")
+    if footprint.get("cpu_pct") is None:
+        failures.append("footprint is missing cpu_pct")
 
-    controls = {row["id"]: row for row in receipt.get("negative_controls", [])}
+    controls = {row.get("id"): row for row in receipt.get("negative_controls", [])}
     for control in NEGATIVE_CONTROLS:
         row = controls.get(control["id"])
         if row is None:
             failures.append(f"negative control {control['id']} is missing")
-        elif not row.get("clicked"):
-            failures.append(f"negative control {control['id']} never clicked its wrong target")
-        elif row.get("accepted"):
+            continue
+        screen = row.get("result_text") or ""
+        clicked = (row.get("latency_ms") is not None
+                   and holds(row.get("clicked_label") or "", control["instruction"])
+                   and holds(screen, wrong_result(control)))
+        if row.get("accepted") or holds(screen, control["expect"]):
             failures.append(f"negative control {control['id']} was accepted: the on-screen "
-                            f"check took {row.get('result_text')!r} for {control['expect']!r}")
+                            f"check took {screen!r} for {control['expect']!r}")
+        elif not clicked:
+            failures.append(f"negative control {control['id']} did not click "
+                            f"{control['instruction']!r}: it clicked "
+                            f"{row.get('clicked_label')!r} and the screen read {screen!r}")
 
     return {"ok": not failures, "failures": failures,
             "baseline_completion_rate": floor, "completion_rate": rate,

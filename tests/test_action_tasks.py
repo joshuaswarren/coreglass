@@ -137,17 +137,25 @@ class Statistics(unittest.TestCase):
 def good_receipt(**overrides):
     """A receipt that passes the gate, for the failing cases to break one field at a time."""
     tasks = [{"id": row["id"], "surface": row["surface"], "instruction": row["instruction"],
-              "expect": row["expect"], "passed": True, "latency_ms": 300.0 + index}
+              "expect": row["expect"], "passed": True, "latency_ms": 300.0 + index,
+              "clicked_label": row["instruction"], "result_text": f"Status {row['expect']}"}
              for index, row in enumerate(action_tasks.TASKS)]
     controls = [{"id": c["id"], "surface": action_tasks.control_task(c)["surface"],
                  "instruction": c["instruction"], "expect": c["expect"], "clicked": True,
-                 "accepted": False, "latency_ms": 250.0, "result_text": "Status Cancelled"}
+                 "accepted": False, "latency_ms": 250.0, "clicked_label": c["instruction"],
+                 "result_text": f"Status {action_tasks.wrong_result(c)}"}
                 for c in action_tasks.NEGATIVE_CONTROLS]
     receipt = {"schema": action_tasks.TASK_SUITE_SCHEMA, "prov": "measured", "tasks": tasks,
                "negative_controls": controls,
                "footprint": {"peak_ram_bytes": 1024, "cpu_pct": 12.5}}
     receipt.update(action_tasks.summarize(tasks))
     return receipt | overrides
+
+
+def restate(receipt):
+    """Recompute the aggregates a runner would have written, after a row was broken."""
+    receipt.update(action_tasks.summarize(receipt["tasks"]))
+    return receipt
 
 
 class Gate(unittest.TestCase):
@@ -160,39 +168,59 @@ class Gate(unittest.TestCase):
         self.assertEqual(verdict["p95_ms"], 318.0)
 
     def test_p95_of_one_second_or_more_fails(self):
-        tasks = [dict(row, latency_ms=1000.0) for row in good_receipt()["tasks"]]
         receipt = good_receipt()
-        receipt.update(action_tasks.summarize(tasks), tasks=tasks)
-        verdict = action_tasks.gate(receipt, self.BASELINE)
-        self.assertFalse(verdict["ok"])
-        self.assertIn("p95 screen-to-action latency 1000.0 ms", verdict["failures"][0])
+        receipt["tasks"] = [dict(row, latency_ms=1000.0) for row in receipt["tasks"]]
+        failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
+        self.assertTrue(any("p95 screen-to-action latency 1000.0 ms" in f for f in failures),
+                        failures)
 
-    def test_a_missing_or_skipped_task_fails(self):
+    def test_a_missing_duplicated_or_skipped_task_fails(self):
         receipt = good_receipt()
         receipt["tasks"] = receipt["tasks"][:-1]
         self.assertIn("missing task results: b10", action_tasks.gate(receipt, self.BASELINE)
                       ["failures"][0])
         receipt = good_receipt()
+        receipt["tasks"] = [*receipt["tasks"], dict(receipt["tasks"][0])]
+        self.assertIn("duplicate task results: d01",
+                      action_tasks.gate(restate(receipt), self.BASELINE)["failures"])
+        receipt = good_receipt()
         receipt["tasks"][3] = dict(receipt["tasks"][3], skipped=True)
-        self.assertIn("skipped tasks: d04", action_tasks.gate(receipt, self.BASELINE)["failures"])
+        self.assertIn("skipped tasks: d04", action_tasks.gate(restate(receipt), self.BASELINE)
+                      ["failures"])
 
     def test_a_task_without_a_latency_fails(self):
         receipt = good_receipt()
         receipt["tasks"][0] = dict(receipt["tasks"][0], latency_ms=None, passed=False)
-        receipt.update(action_tasks.summarize(receipt["tasks"]))
-        failures = action_tasks.gate(receipt, self.BASELINE)["failures"]
+        failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
         self.assertIn("no screen-to-action latency for: d01", failures)
 
     def test_a_completion_rate_under_the_baseline_fails(self):
         receipt = good_receipt()
         receipt["tasks"][0] = dict(receipt["tasks"][0], passed=False)
-        receipt.update(action_tasks.summarize(receipt["tasks"]))
-        verdict = action_tasks.gate(receipt, self.BASELINE)
+        verdict = action_tasks.gate(restate(receipt), self.BASELINE)
         self.assertFalse(verdict["ok"])
         self.assertIn("completion rate 0.95 is under the baseline 1.0", verdict["failures"])
 
+    def test_a_receipt_that_states_better_numbers_than_its_tasks_fails(self):
+        receipt = good_receipt()
+        receipt["tasks"][0] = dict(receipt["tasks"][0], passed=False)
+        for index in (18, 19):  # nearest rank: p95 of twenty values is the nineteenth
+            receipt["tasks"][index] = dict(receipt["tasks"][index], latency_ms=9000.0)
+        receipt.update({"completion_rate": 1.0, "latency_ms": {"p95": 100.0}})
+        failures = action_tasks.gate(receipt, self.BASELINE)["failures"]
+        self.assertIn("the receipt states a completion rate of 1.0, its tasks give 0.95",
+                      failures)
+        self.assertIn("the receipt states a p95 of 100.0, its tasks give 9000.0", failures)
+
+    def test_a_task_marked_passed_without_the_result_on_screen_fails(self):
+        receipt = good_receipt()
+        receipt["tasks"][0] = dict(receipt["tasks"][0], result_text="Status Cancelled")
+        failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
+        self.assertIn("d01 is marked passed, but the screen read 'Status Cancelled'", failures[0])
+
     def test_a_missing_footprint_fails(self):
-        for footprint in ({}, {"peak_ram_bytes": 1}, {"cpu_pct": 1.0}):
+        for footprint in ({}, {"peak_ram_bytes": 0, "cpu_pct": 1.0}, {"cpu_pct": 1.0},
+                          {"peak_ram_bytes": 1}):
             with self.subTest(footprint=footprint):
                 failures = action_tasks.gate(good_receipt(footprint=footprint),
                                              self.BASELINE)["failures"]
@@ -200,15 +228,23 @@ class Gate(unittest.TestCase):
 
     def test_an_accepted_negative_control_fails(self):
         receipt = good_receipt()
-        receipt["negative_controls"][0] = dict(receipt["negative_controls"][0], accepted=True)
+        receipt["negative_controls"][0] = dict(receipt["negative_controls"][0],
+                                               result_text="Status Applied", accepted=True)
         failures = action_tasks.gate(receipt, self.BASELINE)["failures"]
         self.assertIn("negative control nc-desktop was accepted", failures[0])
 
-    def test_a_control_that_never_clicked_or_is_missing_fails(self):
+    def test_a_control_that_did_not_click_its_wrong_label_fails(self):
         receipt = good_receipt()
-        receipt["negative_controls"][1] = dict(receipt["negative_controls"][1], clicked=False)
-        self.assertIn("negative control nc-browser never clicked its wrong target",
-                      action_tasks.gate(receipt, self.BASELINE)["failures"])
+        receipt["negative_controls"][1] = dict(receipt["negative_controls"][1],
+                                               clicked_label="Decline",
+                                               result_text="Status Declined")
+        failures = action_tasks.gate(receipt, self.BASELINE)["failures"]
+        self.assertTrue(any("negative control nc-browser did not click 'Reject'" in f
+                            for f in failures), failures)
+        receipt = good_receipt()
+        receipt["negative_controls"][0] = dict(receipt["negative_controls"][0], latency_ms=None)
+        self.assertTrue(any("negative control nc-desktop did not click 'Cancel'" in f
+                            for f in action_tasks.gate(receipt, self.BASELINE)["failures"]))
         receipt = good_receipt(negative_controls=[])
         self.assertIn("negative control nc-desktop is missing",
                       action_tasks.gate(receipt, self.BASELINE)["failures"])
@@ -221,7 +257,14 @@ class Gate(unittest.TestCase):
         receipt = good_receipt()
         receipt["tasks"] = [*receipt["tasks"], {"id": "x99", "latency_ms": 1.0, "passed": True}]
         self.assertIn("results for tasks that are not in the suite: x99",
-                      action_tasks.gate(receipt, self.BASELINE)["failures"])
+                      action_tasks.gate(restate(receipt), self.BASELINE)["failures"])
+
+    def test_the_wrong_result_of_a_control_is_the_button_it_names(self):
+        self.assertEqual(action_tasks.wrong_result(action_tasks.NEGATIVE_CONTROLS[0]),
+                         "Cancelled")
+        broken = dict(action_tasks.NEGATIVE_CONTROLS[0], instruction="Nowhere")
+        with self.assertRaisesRegex(ValueError, "names 0 buttons"):
+            action_tasks.wrong_result(broken)
 
     def test_markdown_prints_every_task_and_the_verdict(self):
         receipt = good_receipt()
@@ -309,6 +352,21 @@ class RunOne(unittest.TestCase):
         self.assertIsNone(row["latency_ms"])
         self.assertIn("no OCR word matches 'Cancel'", row["error"])
         self.assertEqual(self.surface.clicks, [])
+
+
+class Attempt(unittest.TestCase):
+    def test_a_surface_that_breaks_fails_that_row_and_not_the_suite(self):
+        class Broken(FakeSurface):
+            def start(self, scene, tmp):
+                raise suite.SuiteError("the desktop fixture exited")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            row = suite.attempt({"desktop": Broken()}, action_tasks.task("d01"), "Apply",
+                                "Applied", tmp, {"id": "d01"}, "chrome", ())
+        self.assertFalse(row["passed"])
+        self.assertIsNone(row["latency_ms"])
+        self.assertEqual(row["surface"], "desktop")
+        self.assertIn("the desktop fixture exited", row["error"])
 
 
 class BrowserSurface(unittest.TestCase):
