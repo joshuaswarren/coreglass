@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  SQUEAL_PIN_SHA256: b9c87af1d8213b2f979b0847839d53dc83cef2353732d99f71b94004b51fe813
+  SQUEAL_PIN_SHA256: b9db7c723dd6f49a408eeb1c8bde285d344c1a12326ef4d56aa896479745d91d
 
 jobs:
   publish:

@@ -13,7 +13,7 @@ from typing import TypeGuard
 from coreglass import (
     kernel_counters,
     pipeline_stats,
-    spirv,
+    shader_analysis,
     token_ab,
     vulkan_stats,
 )
@@ -28,12 +28,12 @@ from coreglass.xray_common import (
     _gpu_waits,
     _head,
     _phase_counter_rows,
-    _plural,
     _positive,
     _spans_record,
     _src,
     _union,
 )
+from coreglass.xray_spirv import _pipeline_shaders
 
 
 def _chrome_trace(events, path):
@@ -299,74 +299,6 @@ def _vulkan_decode_compare(d, path):
                                   src, derived, note="Descriptive gap; not evidence of a bottleneck"))
     _decode_rank(out, d, base_ms, ref_ms, base_gpu, ref_gpu, src, derived)
     return out
-
-def _spirv_sites(row, counters):
-    scope = (f"{counters['workgroup_barriers']} workgroup, {counters['subgroup_barriers']} subgroup"
-             if "workgroup_barriers" in counters else "execution scope not resolved")
-    for label, key in (("subgroup ops", "subgroup_ops"), (f"control barriers ({scope})", "control_barriers"),
-                       ("memory barriers", "memory_barriers")):
-        row(label, counters[key], "site" if counters[key] == 1 else "sites")
-
-
-def _spirv_rows(out, src, name, occ, counters, pressure):
-    def row(label, value, unit, note=None):
-        out["compile"].append(_comp(name, label, value, unit, src, note=note, prov="modeled"))
-
-    resources = {"register_pressure": pressure}
-    warnings = []
-    if occ:
-        resources["occupancy"] = occ
-        dims = "×".join(map(str, occ["local_size"]))
-        row(f"workgroup {dims}", occ["threads_per_workgroup"], "threads")
-        for model in occ.get("scenarios", [occ]):
-            width = model["wave_size"]
-            what = "if subgroup size" if "scenarios" in occ else "subgroup size"
-            groups = _plural(model["subgroups_per_workgroup"], "subgroup")
-            row(f"lane fill ({what} {width}, {groups}/workgroup)", model["lane_fill_pct"], "%")
-        if "wave_size" in occ and occ["threads_per_workgroup"] % occ["wave_size"]:
-            warnings.append("partial-subgroup")
-            out["flags"].append(f"{name}: partial subgroup — check the workgroup size against the subgroup width")
-    else:
-        out["flags"].append(f"{name}: fixed workgroup size not captured; lane fill needs the specialized dimensions")
-
-    _spirv_sites(row, counters)
-    row("register pressure proxy", pressure["peak_live_ids"], "peak live IDs", pressure["basis"])
-    across = pressure["live_across_barrier"]
-    if across:
-        warnings.append("live-across-barrier")
-        out["flags"].append(f"{name}: linear estimate of values live across a control barrier: {across}. "
-                            "Check whether shorter live ranges reduce register pressure.")
-    if warnings:
-        resources["warnings"] = warnings
-    out["kernels"].extend(kernel_counters.kernel(name, src, resources=resources, **counters))
-
-
-def _spirv(text, path, module="", width=None):
-    """Standalone assembly or inline compiler evidence. Never open a file named by a receipt."""
-    if not isinstance(text, str) or "OpEntryPoint" not in text:
-        return None
-    out = {"tool": "vulkan", "kind": "spirv", "attribution": [], "headroom": [], "compile": [], "kernels": [],
-           "flags": ["Static SPIR-V: lane fill is not measured occupancy. Sites are not stall counts. "
-                     "The live-ID estimate ignores control flow and does not count hardware registers."]}
-    try:
-        for name, occ, counters, pressure in spirv.analyze(text, width):
-            _spirv_rows(out, _src(path), f"{module}: {name}" if module else name, occ, counters, pressure)
-    except ValueError:
-        return None
-    return out if out["kernels"] else None
-
-
-def _pipeline_shaders(out, path, rows):
-    for _, p in rows:
-        if "spirv" not in p:
-            continue
-        module = p.get("module") or "pipeline"
-        shader = _spirv(p["spirv"], path, module, p.get("subgroup_size"))
-        if not shader:
-            out["flags"].append(f"{module}: no complete SPIR-V compute entry point; static analysis skipped")
-            continue
-        for key in ("compile", "kernels", "flags"):
-            out.setdefault(key, []).extend(shader[key])
 
 
 def _vulkan_compile(d, path):
@@ -650,7 +582,7 @@ def _shader_view(r):
         regs, unit = (f.get("grf", 0), "grfs") if isa == "intel" else (f.get("gprs", f.get("registers", 0)), "gprs")
         regs_note = f"{regs} {unit}" if regs else None
     spill, total = kernel_counters.shader_spill(isa, f)
-    return {"spill": spill or 0, "spill_unit": spill_unit, "spill_known": total is not None,
+    return {"spill": spill, "spill_unit": spill_unit, "spill_known": total is not None,
             "spill_note": note if spill else None, "regs": regs, "regs_unit": unit, "regs_note": regs_note}
 
 # Field keys -> note labels, shared across ISAs. Covers the counters Mesa's
@@ -749,6 +681,7 @@ def _shaderdb(path, rows):
             out["flags"].append(f"{label}: {f['loop_cf_drains']} AGX3 loop control-flow drain(s) — "
                                 "async ops serialize inside a loop")
     for r in dedup.values():
+        out["flags"].extend(shader_analysis.notes(r["stage"], r["resources"]))
         if r["view"]["spill"]:
             scratch = r["fields"].get("scratch")
             extra = f", {scratch} B scratch" if scratch is not None else ""

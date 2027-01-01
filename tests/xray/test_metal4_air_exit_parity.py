@@ -1,141 +1,101 @@
-"""G12: `xray` on Metal 4 AIR ends with the same exit code in the app as in a shell, and its static metrics never decide the code.
+"""G12: a malformed Metal 4 AIR receipt ends `xray` with a code other than 0, and with the same one in the app as in a shell.
 
-tests/xray/test_metal_air_metrics.py has the numbers. Here both inputs run from the form of the app and as their own process:
-textual AIR through --metal-air-cert, and a metal-xray profile as a receipt. The text, the error and the written file must be
-the same too.
+tests/xray/test_metal4_air_parity.py has the static metrics, the forms of the output and the gates of a diff. Its only
+malformed receipt is cut off, so no parser ever takes it. Here most of the malformed receipts are whole JSON that the
+metal-xray parser takes and then fails on. Exit 2 is also the code of a usage error, so each refusal must name its reason.
 """
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import test_app_cli_runs as app_runs
 import test_gui_parity as gui
-from xray.test_metal_air_metrics import AIR, MATRIX, PROFILE, RATIO, STALLS, TENSOR
+from xray.test_metal4_air_parity import KERNEL, cert, profile
+from xray.test_metal_air_metrics import AIR
 
 from coreglass.__main__ import build_parser
 
-KERNEL = "fixture_moe_gemm"
-# metric -> value in base.json and in worse.json
-METRICS = {MATRIX: (2.0, 0.0), TENSOR: (0.2857, 2.2857), STALLS: (7, 70), RATIO: (2.8889, 0.7302)}
+VALID = profile(metal4_tensor_ops=4)
+MALFORMED_EXIT = 2
 
 
-def profile(**air):
-    doc = json.loads(PROFILE.read_text())
-    doc["air_profile"].update({"metal_std": "metal4.0", **air})
-    return json.dumps(doc).encode()
+def edited(**fields):
+    return json.dumps({**json.loads(VALID), **fields}).encode()
 
 
-FILES = {
-    "kernel.ll": AIR.encode(),
-    "stalled.ll": AIR.replace("  ret void", "  call void @air.wg.barrier(i32 2, i32 1)\n" * 50 + "  ret void").encode(),
-    "fast.ll": AIR.replace("fadd ", "fadd fast ").encode(),
-    # a second definition of @tile, so no count of it can be trusted
-    "twice.ll": (AIR + "define void @tile(ptr %p) {\n  ret void\n}\n").encode(),
-    "empty.ll": b"",
-    "base.json": profile(),
-    # each of the four metrics is far from base.json, and nothing that a gate reads is
-    "worse.json": profile(metal4_tensor_ops=32, barriers_total=70, barriers_in_loop=60, loop_fp32_ops=0, loop_fp16_bf16_ops=24),
-    "uncounted.json": profile(mma_ops=None, metal4_tensor_ops=None, barriers_total=None, loop_fp32_ops=None),
-    "registers.json": profile(est_live_regs_32b=192),
-    "torn.json": profile()[:900],
+UNREADABLE = "unrecognized receipt format"
+FAILED = "parser failed: "
+# file -> (its bytes, exit code, the start of the reason that xray gives)
+RECEIPTS = {
+    "valid.json": (VALID, 0, ""),
+    # the profile of the valid receipt, in a list
+    "malformed.json": (edited(air_profile=[json.loads(VALID)["air_profile"]]), MALFORMED_EXIT, FAILED),
+    "profile-text.json": (edited(air_profile="metal4.0"), MALFORMED_EXIT, FAILED),
+    "cost-text.json": (edited(cost_estimate="high"), MALFORMED_EXIT, FAILED),
+    "evidence-list.json": (profile(field_evidence=["measured"]), MALFORMED_EXIT, FAILED),
+    "cut-off.json": (VALID[:len(VALID) // 2], MALFORMED_EXIT, UNREADABLE),
+    "empty.json": (b"", MALFORMED_EXIT, UNREADABLE),
 }
-FORMS = ({}, {"--json": True}, {"--summary": True}, {"--term": True})
-
-
-def cert(*files, **more):
-    return {"--metal-air-cert": list(files), "--out": "out.json", **more}
-
-
-def diff(after, gate, percent="5"):
-    return {"--diff": ["base.json", after], gate: percent, "--out": "out.json"}
-
-
-# (what is typed into the form, exit code, part of the error)
-CERTS = (
-    (cert("kernel.ll"), 0, ""),
-    (cert("stalled.ll"), 0, ""),  # many potential stalls are no finding
-    (cert("twice.ll"), 0, ""),
-    (cert("fast.ll"), 1, ""),  # a finding is in the report, not in the error
-    (cert("empty.ll"), 1, ""),
-    (cert("kernel.ll", "fast.ll"), 1, ""),  # one bad file is enough
-    (cert("missing.ll"), 2, "metal-air-cert: no such file: missing.ll"),
-    (cert("fast.ll", "missing.ll"), 2, "metal-air-cert: no such file: missing.ll"),
-    (cert("kernel.ll", **{"--ci-gate": "5"}), 2, "--metal-air-cert cannot be combined with"),
-    (cert("kernel.ll", **{"--diff": ["base.json", "worse.json"]}), 2, "--metal-air-cert cannot be combined with"),
-)
-DIFFS = tuple((diff(after, gate), code, reason) for gate in ("--ci-gate", "--counter-gate") for after, code, reason in (
-    ("base.json", 0, ""),
-    ("worse.json", 0, ""),
-    ("uncounted.json", 0, ""),
-    ("torn.json", 2, "--diff after: no attribution rows parsed"),
-    ("missing.json", 2, "--diff: no such file: missing.json"),
-)) + (
-    # the gates do work on these profiles: registers are a counter, and the metrics are not
-    (diff("registers.json", "--counter-gate"), 3, f"counter-gate: '{KERNEL}' registers 96 -> 192"),
-    (diff("registers.json", "--counter-gate", "150"), 0, ""),
-)
+FILES = {name: data for name, (data, _, _) in RECEIPTS.items()}
+AIR_FILES = {"kernel.ll": AIR.encode(), "fast.ll": AIR.replace("fadd ", "fadd fast ").encode(), "empty.ll": b""}
 
 
 class Metal4AIRExitParity(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.parser = build_parser()
-
-    def alike(self, cases):
-        """Run each case on both sides and compare the code, the text, the error and out.json. Return what the shell gave."""
-        ends = []
+    def both(self, cases):
+        """Run each (form values, exit code) on both sides, check that they end alike, and return (standard output, error)."""
+        parser, ends = build_parser(), []
         with gui.served() as (app, port), tempfile.TemporaryDirectory() as tmp:
-            for values, code, reason in cases:
+            for values, code in cases:
                 with self.subTest(values=values):
-                    in_app, in_shell = app_runs.both(app, port, self.parser, Path(tmp), FILES, "xray", values)
-                    self.assertEqual(in_app, in_shell)
+                    in_app, in_shell = app_runs.both(app, port, parser, Path(tmp), {**FILES, **AIR_FILES}, "xray", values)
                     self.assertEqual((in_app[0], in_shell[0]), (code, code), in_shell[2])
-                    if reason:
-                        self.assertIn(reason, in_shell[2])
-                    else:
-                        self.assertEqual(in_shell[2], "")
-                    if "--out" in values:
-                        # a failed check leaves its evidence, and a refused run leaves no file
-                        self.assertEqual(in_shell[3] is not None, code != 2)
-                    ends.append(in_shell)
+                    self.assertEqual(in_app, in_shell)
+                    ends.append((in_shell[1], in_shell[2]))
+        self.assertEqual(len(ends), len(cases))
         return ends
 
-    def test_a_certification_ends_alike(self):
-        self.alike(CERTS)
+    def test_a_valid_receipt_ends_with_0(self):
+        [(out, error)] = self.both([({"paths": ["valid.json"], "--json": True}, 0)])
+        report = json.loads(out)
+        self.assertEqual((error, report["skipped"], report["tools"]), ("", [], ["metal-xray:analyze"]))
+        rows = {row["label"]: row["value"] for row in report["attribution"]}
+        self.assertEqual(rows["Metal 4 tensor ops"], 4)
+        self.assertIn(KERNEL, out)
 
-    def test_a_certification_reports_the_metrics_whatever_its_code(self):
-        names = ("kernel.ll", "stalled.ll", "fast.ll", "twice.ll")
-        ends = self.alike([(cert(name, **{"--json": True}), int(name == "fast.ll"), "") for name in names])
-        self.assertEqual(len(ends), len(names))
-        kernel, stalled, fast, twice = (json.loads(end[3])["units"][0]["instruction_mix"] for end in ends)
-        tile = kernel["tile"]
-        self.assertEqual((tile["simdgroup_matrix_density"], tile["tensor_op_density"], tile["alu_to_memory_ratio"]),
-                         (0.25, 0.25, 1.0))
-        self.assertEqual(tile["threadgroup_barrier_stall_sites"], 2)
-        self.assertEqual(stalled["tile"]["threadgroup_barrier_stall_sites"], 102)  # 50 more in tile, 50 more in its helper
-        self.assertEqual(fast, kernel)
-        self.assertEqual(twice, {})
+    def test_a_malformed_receipt_ends_with_2_and_its_reason(self):
+        bad = {name: reason for name, (_, code, reason) in RECEIPTS.items() if code}
+        ends = self.both([({"paths": [name], "--json": True}, MALFORMED_EXIT) for name in bad])
+        for (name, reason), (out, error) in zip(bad.items(), ends):
+            with self.subTest(receipt=name):
+                self.assertIn(f"coreglass xray: error: nothing to report on. {name}: {reason}", error)
+                report = json.loads(out)
+                self.assertEqual((report["attribution"], len(report["skipped"])), ([], 1))
 
-    def test_a_profile_ends_alike_in_each_form_of_the_output(self):
-        self.alike([({"paths": [name], **form}, code, reason) for form in FORMS for name, code, reason in (
-            ("base.json", 0, ""), ("worse.json", 0, ""), ("uncounted.json", 0, ""),
-            ("torn.json", 2, "nothing to report on. torn.json: "))])
+    def test_a_malformed_receipt_beside_a_valid_one_is_reported_as_skipped(self):
+        [(out, _)] = self.both([({"paths": ["malformed.json", "valid.json"], "--json": True}, 0)])
+        [skipped] = json.loads(out)["skipped"]
+        self.assertIn(FAILED, skipped["error"])
 
-    def test_a_profile_reports_the_metrics_on_both_sides(self):
-        names = ("base.json", "worse.json", "uncounted.json")
-        ends = self.alike([({"paths": [name], "--json": True}, 0, "") for name in names])
-        self.assertEqual(len(ends), len(names))
-        base, worse, uncounted = ({row["label"].removeprefix(f"{KERNEL}: "): row["value"]
-                                   for row in json.loads(end[1])["compile"]} for end in ends)
-        for metric, (before, after) in METRICS.items():
-            with self.subTest(metric=metric):
-                self.assertAlmostEqual(base[metric], before, places=4)
-                self.assertAlmostEqual(worse[metric], after, places=4)
-                self.assertNotIn(metric, uncounted)
+    def test_a_certification_of_textual_air_ends_alike(self):
+        self.both([(cert("kernel.ll"), 0), (cert("fast.ll"), 1), (cert("empty.ll"), 1), (cert("missing.ll"), 2)])
 
-    def test_a_diff_of_two_profiles_ends_alike(self):
-        self.alike(DIFFS)
+    def test_the_ingest_endpoint_takes_a_receipt_only_when_the_shell_ends_with_0(self):
+        # POST /api/xray/ingest has no exit code: 200 stands for 0, and 400 for a refusal
+        with gui.served() as (app, port), tempfile.TemporaryDirectory() as tmp:
+            app_runs.put(Path(tmp), FILES)
+            for name, (_, code, _) in RECEIPTS.items():
+                with self.subTest(receipt=name):
+                    path = Path(tmp) / name
+                    shell = subprocess.run([sys.executable, "-m", "coreglass", "xray", str(path)], cwd=app_runs.ROOT,
+                                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False)
+                    query = urllib.parse.urlencode({"path": path})
+                    status, answer = gui.call(port, f"/api/xray/ingest?{query}", {}, {app_runs.KEY: app.key})
+                    self.assertEqual((shell.returncode, status), (code, 400 if code else 200), answer)
+            self.assertEqual([file["name"] for file in app.xray_receipts()["files"]], ["valid.json"])
 
 
 if __name__ == "__main__":

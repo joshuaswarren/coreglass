@@ -28,6 +28,140 @@ class KernelResources(unittest.TestCase):
             self.assertFalse(xray_schema.has_errors(xray_schema.report_findings(report)))
             return report
 
+    def test_air_uniform_loads_layout_and_register_pressure_are_hypotheses(self):
+        data = json.loads((FIX / "xray-counters" / "metal-analyze-counters.json").read_text())
+        report = self.report(data)
+        k, = report["kernels"]
+        hints = k["shader_analysis"]
+        self.assertEqual(hints["subgroup_broadcast"], {"status": "candidate", "uniform_loads": 5, "prov": "modeled"})
+        bank = hints["threadgroup_bank_conflict"]
+        self.assertEqual((bank["status"], bank["stride_bytes"], bank["bank_gcd"]), ("risk", 128, 32))
+        self.assertEqual(bank["arrays"], ["tileA[32x64]"])
+        self.assertEqual(hints["register_spill"]["status"], "risk")
+        self.assertTrue(all(h["prov"] == "modeled" for h in hints.values()))
+        self.assertNotIn("spill_bytes", k["counters"])
+        self.assertNotIn("warnings", k)
+        text = xray.markdown(report)
+        self.assertIn("subgroup broadcast candidate", text)
+        self.assertIn("register spill risk", text)
+        self.assertIn("pad inner dim", text)
+
+    def test_air_broadcast_is_not_a_generic_collective_and_spill_zero_wins(self):
+        air = {"simd_collectives": 7, "static_tg_bytes": 16384, "private_alloca_bytes": 512}
+        data = {"air_profile": air, "cost_estimate": {}}
+        self.assertNotIn("shader_summary", self.report(data))
+        air.update(simd_broadcasts=3, loop_uniform_loads=4, est_live_regs_32b=252, spill_bytes=0)
+        report = self.report(data)
+        hints = report["kernels"][0]["shader_analysis"]
+        self.assertEqual(hints["subgroup_broadcast"]["ops"], 3)
+        self.assertEqual(hints["register_spill"]["status"], "zero")
+        self.assertNotIn("threadgroup_bank_conflict", hints)
+        self.assertNotIn("candidate", " ".join(report["flags"]))
+        air.update(spill_bytes=8)
+        self.assertEqual(self.report(data)["shader_summary"]["register_spill"], {"reported": 1})
+
+    def test_word_stride_model_skips_broadcast_unaligned_and_padded_layouts(self):
+        air = {"static_tg_bytes": 8192, "tg_arrays": [{"row_stride_bytes": n} for n in (0, 2, 4, 132)]}
+        data = {"air_profile": air, "cost_estimate": {}}
+        self.assertNotIn("shader_summary", self.report(data))
+        air["tg_arrays"].append({"inner_dim": 32, "elem_bytes": 2})
+        result = self.report(data)
+        layout = result["kernels"][0]["shader_analysis"]["threadgroup_bank_conflict"]
+        self.assertEqual((layout["stride_bytes"], layout["bank_gcd"]), (64, 16))
+        self.assertIn("32 banks", xray.markdown(result))
+        self.assertIn("pad", xray.markdown(result))
+
+    def test_bad_or_unavailable_air_inputs_do_not_generate_findings(self):
+        air = {"loop_uniform_loads": 7, "field_evidence": {"loop_uniform_loads": "unavailable"},
+               "est_live_regs_32b": 251, "simd_broadcasts": True, "bank_conflict_arrays": [None, 0, ""],
+               "tg_arrays": [None, {"row_stride_bytes": -128}, {"inner_dim": "32", "elem_bytes": 4}]}
+        report = self.report({"air_profile": air, "cost_estimate": {}})
+        self.assertNotIn("shader_summary", report)
+        self.assertNotIn("bank conflicts", " ".join(report["flags"]))
+
+    def test_zero_broadcast_is_explicit_and_invalid_counts_stay_unknown(self):
+        air = {"simd_broadcasts": 0.0, "tg_arrays": [{"elem_bytes": 8}, {"inner_dim": 128}]}
+        data = {"air_profile": air, "cost_estimate": {}}
+        report = self.report(data)
+        self.assertEqual(report["shader_summary"], {"kernels_with_evidence": 1, "subgroup_broadcast": {"zero": 1}})
+        self.assertEqual(report["kernels"][0]["shader_analysis"]["subgroup_broadcast"]["ops"], 0)
+        self.assertEqual(report["sources"], [report["kernels"][0]["src"]])
+        for invalid in (2**64, float(2**64), 0.5, -1.0):
+            air["simd_broadcasts"] = invalid
+            self.assertNotIn("shader_summary", self.report(data))
+
+    def test_invalid_aliases_do_not_mask_air_counts_and_primary_registers_win(self):
+        air = {"subgroup_broadcasts": 0.5, "simd_broadcasts": 3,
+               "workgroup_stride_bytes": -1, "threadgroup_stride_bytes": 64,
+               "est_live_regs_32b": 24, "registers": 252}
+        data = {"air_profile": air, "cost_estimate": {}}
+        hints = self.report(data)["kernels"][0]["shader_analysis"]
+        self.assertEqual(hints["subgroup_broadcast"]["ops"], 3)
+        self.assertEqual(hints["threadgroup_bank_conflict"]["stride_bytes"], 64)
+        self.assertNotIn("register_spill", hints)
+        air.update(subgroup_broadcasts=0, workgroup_stride_bytes=0)
+        self.assertEqual(self.report(data)["shader_summary"]["subgroup_broadcast"], {"zero": 1})
+
+    def test_uncompiled_air_does_not_claim_measured_broadcasts(self):
+        air = {"simd_broadcasts": 2, "compile_provenance": {"compile_succeeded": False}}
+        report = self.report({"air_profile": air, "cost_estimate": {}})
+        self.assertEqual(report["kernels"][0]["shader_analysis"]["subgroup_broadcast"]["prov"], "modeled")
+
+    def test_saved_report_checks_shader_evidence_and_counts(self):
+        report = self.report("CS shader: 252 gprs, 4 subgroup broadcasts")
+        self.assertEqual(report["shader_summary"]["register_spill"], {"risk": 1})
+        report["shader_summary"]["register_spill"]["risk"] = 2
+        self.assertIn("$.shader_summary", {f["path"] for f in xray_schema.report_findings(report)})
+        hints = report["kernels"][0]["shader_analysis"]
+        hints["register_spill"]["prov"] = "measured"
+        hints["subgroup_broadcast"]["status"] = "typo"
+        paths = {f["path"] for f in xray_schema.report_findings(report)}
+        self.assertIn("$.kernels[0].shader_analysis.register_spill.prov", paths)
+        self.assertIn("$.kernels[0].shader_analysis.subgroup_broadcast.status", paths)
+
+    def test_vulkan_summary_counts_unique_shaders_not_display_rows_or_compiles(self):
+        text = "".join(f"-- k{i}: CS shader: 80 gprs, 0:0 spills:fills\n" for i in range(16))
+        tail = "-- tail: CS shader: 12 gprs, 2 subgroup broadcasts, 128 workgroup stride bytes, 1 spills\n"
+        report = self.report(text + tail * 2)
+        summary = xray.summarize(report, top=1)["shader_summary"]
+        self.assertEqual(summary, report["shader_summary"])
+        self.assertEqual(summary, {"kernels_with_evidence": 17, "subgroup_broadcast": {"reported": 1},
+                                   "threadgroup_bank_conflict": {"risk": 1},
+                                   "register_spill": {"zero": 16, "reported": 1}})
+        k = report["kernels"][-1]
+        self.assertEqual(k["shader_analysis"]["subgroup_broadcast"]["ops"], 2)
+        self.assertNotIn("spill_ops", k["counters"])
+        self.assertIn("tail: possible threadgroup bank conflict", xray.markdown(report))
+
+    def test_vulkan_pressure_is_isa_specific_and_does_not_gate_the_audit(self):
+        text = ("tile:\n*** SHADER STATS ***\nVGPRs: 252\nSGPRs: 32\nUniform loads: 4\n"
+                "Workgroup stride bytes: 128\n********************\n"
+                "CS SIMD32 shader: 256 grf registers, 4096 workgroup memory size\n")
+        report = self.report(text)
+        tile, xe = report["kernels"]
+        self.assertNotIn("shader_analysis", xe)
+        self.assertNotIn("warnings", tile)
+        self.assertEqual(tile["shader_analysis"]["register_spill"]["status"], "risk")
+        self.assertEqual(tile["shader_analysis"]["subgroup_broadcast"]["status"], "candidate")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stats.log"
+            path.write_text(text)
+            audit = vulkan_stats.audit([path])
+        self.assertTrue(audit["ok"])
+        self.assertEqual(audit["shader_summary"], report["shader_summary"])
+        self.assertEqual(audit["shaders"][0]["shader_analysis"], tile["shader_analysis"])
+        self.assertIn("register spill risk", vulkan_stats.audit_text(audit))
+
+    def test_pipeline_broadcast_and_padded_workgroup_are_not_risks(self):
+        text = ("ggml_vulkan: pipeline stats for norm:\n"
+                "ggml_vulkan:   SGPRs: 32\n"
+                "ggml_vulkan:   VGPRs: 251\n"
+                "ggml_vulkan:   Subgroup broadcasts: 2\n"
+                "ggml_vulkan:   Workgroup stride bytes: 132\n")
+        report = self.report(text)
+        self.assertEqual(report["shader_summary"], {"kernels_with_evidence": 1, "subgroup_broadcast": {"reported": 1}})
+        self.assertNotIn("shader_summary", self.report(text.replace("broadcasts: 2", "broadcasts: 0.5")))
+
     def test_radv_driver_subgroups_and_lds(self):
         report = xray.ingest([RADV])
         add, soft_max, norm = report["kernels"]
@@ -114,6 +248,7 @@ class KernelResources(unittest.TestCase):
         partial, = self.report(data)["kernels"]
         self.assertNotIn("spill_bytes", partial["counters"])
         self.assertNotIn("warnings", partial)
+        self.assertEqual(partial["shader_analysis"]["register_spill"]["status"], "reported")
         air["spill_loads"] = 8
         after = self.report(data)
         self.assertEqual(after["kernels"][0]["warnings"], ["register-spill"])

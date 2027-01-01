@@ -11,10 +11,12 @@ from operator import itemgetter
 from coreglass import (
     kernel_counters,
     metal_counters,
+    shader_analysis,
     shader_profile,
     vulkan_stats,
 )
 from coreglass.kernel_counters import unsigned_count as _metal_byte_count
+from coreglass.xray_air import _air_profile_metrics
 from coreglass.xray_common import (
     _att,
     _comp,
@@ -61,69 +63,17 @@ def _metal_group_note(occ):
     return (f"{occ['subgroups_per_workgroup']} subgroups/workgroup (SIMD{occ['wave_size']}, "
             f"{occ['lane_fill_pct']:g}% lane fill)")
 
-def _metal_nax(d, path):
-    """Counts overlap across signatures. Read the scanner's module totals, never sum runs."""
-    modules = d.get("modules")
-    total = modules.get("wrapped_bitcode") if isinstance(modules, dict) else None
-    if d.get("ok") is not True or type(total) is not int or not 0 <= total < 2**64:
-        return None
-    src = _src(path)
-    rows = [_comp("gpu", "Metal AIR", total, "modules", src)]
-    for data, key, label in (
-        (modules, "nax_ops_present", "NAX ops present"),
-        (d, "int8_int32_modules", "matmul2d INT8 x INT8 to INT32"),
-        (d, "fp8_fp8_modules", "matmul2d two FP8 inputs"),
-        (d, "fp8_mixed_modules", "matmul2d one FP8 input"),
-    ):
-        if key in data:
-            count = data[key]
-            if type(count) is not int or not 0 <= count <= total:
-                count = None  # parse() reports invalid observations under unknowns
-            rows.append(_comp("gpu", label, count, "modules", src))
-    return {"tool": "metal-nax", "kind": "air-census", "compile": rows, "meta": {},
-            "attribution": [], "headroom": [],
-            "flags": ["Static AIR module counts can overlap; they do not measure GPU execution."]}
-
-
-def _matrix_densities(blocks, mma, tensor):
-    # metal-xray folds helper hits into the entry, and includes Metal 4 hits in mma_ops.
-    if not blocks or tensor is None:
-        return
-    basis = f"/ {blocks} entry-function blocks; includes staging and helpers folded per call"
-    if mma is not None and tensor <= mma:
-        yield ("simdgroup_matrix density", (mma - tensor) / blocks, "ops/block",
-               f"({mma} MMA - {tensor} tensor hits) {basis}")
-    yield "Metal 4 tensor-op density", tensor / blocks, "ops/block", f"{tensor} tensor hits {basis}"
-
-
-def _air_profile_metrics(air, unknown_fields, loop_mix, access):
-    """Keep whole-kernel intrinsics separate from the producer's weighted loop counts."""
-    def count(key):
-        return None if key in unknown_fields else _metal_byte_count(air.get(key))
-
-    def loop_total(fields):
-        values = [count(key) for key, _ in fields if key.startswith("loop_")]
-        return sum(values) if None not in values else None
-
-    yield from _matrix_densities(count("num_basic_blocks"), count("mma_ops"), count("metal4_tensor_ops"))
-
-    barriers, inner = count("barriers_total"), count("barriers_in_loop")
-    if barriers is not None:
-        loops = f"; {inner} in loops" if inner is not None and inner <= barriers else ""
-        yield ("potential threadgroup barrier stalls", barriers, "sites",
-               f"static workgroup barriers{loops}; not measured wait time")
-
-    alu, memory = loop_total(loop_mix), loop_total(access)
-    if alu is not None and memory:
-        yield ("loop ALU-to-memory ratio", alu / memory, "ops/access",
-               f"{alu} weighted loop ops including conversions / {memory} global + threadgroup loop loads and stores")
-
 
 def _metal_analyze(d, path):
     src = _src(path)
     est = d.get("cost_estimate") or {}
     air = d.get("air_profile") or {}
     fe = air.get("field_evidence") or {}
+    unavailable = {k for k, v in fe.items() if isinstance(v, str) and v.startswith(("unavailable", "unmeasured"))}
+    available = {k: v for k, v in air.items() if k not in unavailable} if unavailable else air
+    prov = air.get("compile_provenance")
+    if not isinstance(prov, dict):
+        prov = {}
     out = {"tool": "metal-xray", "kind": "analyze", "attribution": [], "headroom": [],
            "flags": [], "meta": {"chip": d.get("chip"),
                                  "kernel": est.get("function_name") or air.get("function_name"),
@@ -137,12 +87,17 @@ def _metal_analyze(d, path):
     shared = pso_static_tg if pso_static_tg is not None else static_tg
     if shared is None:
         shared = _metal_byte_count(air.get("disjoint_tg_peak_bytes"))
-    spill = _metal_spill_total(air)
+    spill = _metal_spill_total(available)
     workloads = _dicts(est.get("workload_costs"))
     occupancy = _metal_occupancy(workloads)
     kernel = out["meta"]["kernel"] or "kernel"
     resources = kernel_counters.resources(occupancy, "threadgroup", shared, spill,
                                           prov="reflection" if pso_static_tg is not None else "modeled")
+    shader_analysis.annotate(resources, available, spill, high_pressure="HIGH_LIVE_REGISTERS" in out["flags"])
+    if prov.get("compile_succeeded") is False or (d.get("backend") or air.get("evidence_kind")) == "source_fallback":
+        for hint in resources.get("shader_analysis", {}).values():
+            hint["prov"] = "modeled"
+    out["flags"].extend(shader_analysis.notes(kernel, resources))
     out["kernels"] = kernel_counters.kernel(
         kernel, src, resources=resources, registers=regs, max_threads=air.get("pso_max_threads_per_tg"),
         shared_bytes=shared, spill_bytes=spill, scratch_bytes=air.get("private_alloca_bytes"),
@@ -220,17 +175,15 @@ def _metal_analyze(d, path):
     # Real metal-xray shape: bank_conflict_arrays is a list of TG-SRAM array
     # names ("name[dim]"), flagged by a static layout hypothesis, not measured
     # hardware conflicts.
-    bca = air.get("bank_conflict_arrays")
-    if bca:
-        names = bca if isinstance(bca, list) else [bca]
+    bank = resources.get("shader_analysis", {}).get("threadgroup_bank_conflict", {})
+    if names := bank.get("arrays"):
         out["attribution"].append(_att("gpu", "bank-conflict arrays", len(names),
                                        "arrays", src, prov="modeled",
                                        note=(fe.get("bank_conflict_arrays") or
                                              "static layout hypothesis, not measured conflicts")
-                                          + ("; " + ", ".join(str(n) for n in names)
-                                             if names else "")))
+                                          + "; " + ", ".join(names)))
         out["flags"].append("TG-SRAM bank conflicts suspected (static layout hypothesis) "
-                            "— pad or reorder: " + ", ".join(str(n) for n in names))
+                            "— pad or reorder: " + ", ".join(names))
     # The compute mix the AIR profile counts per kernel: tensor/MMA work, SIMD-group
     # collectives, the FP32 / FP16 / int / transcendental split inside loops, and the
     # Metal 4 tensor ops. A kernel whose loop body is all transcendentals reads very
@@ -315,7 +268,6 @@ def _metal_analyze(d, path):
     # fallback (`evidence_kind: source_fallback`) is hints, not compiler evidence.
     out["meta"]["evidence_kind"] = d.get("backend") or air.get("evidence_kind")
     out["meta"]["metal_std"] = air.get("metal_std")
-    prov = air.get("compile_provenance") if isinstance(air.get("compile_provenance"), dict) else {}
     if prov:
         out["meta"]["compile_provenance"] = {
             k: prov.get(k) for k in ("origin", "compiler_identity_available", "compile_succeeded",
@@ -333,8 +285,7 @@ def _metal_analyze(d, path):
         out["flags"].append("unspecialized [[function_constant]]s"
                             + (f" ({', '.join(names)})" if names else "")
                             + " — static TG bytes may union-sum mutually exclusive FC tiers")
-    unknown_fields = sorted(k for k, v in fe.items()
-                            if isinstance(v, str) and v.startswith(("unavailable", "unmeasured")))
+    unknown_fields = sorted(unavailable)
     if (air.get("available") is not False and prov.get("compile_succeeded") is not False
             and air.get("evidence_kind") not in ("source_fallback", "unavailable")):
         for label, value, unit, note in _air_profile_metrics(air, unknown_fields, loop_mix, access):
@@ -442,6 +393,8 @@ def _metal_dispatch_profile(d, path):
         tg = _metal_byte_count(k.get("static_tg_bytes"))
         spill = _metal_spill_total(k)
         resources = kernel_counters.resources(occ, "threadgroup", tg, spill, prov="reflection", limit=limit)
+        shader_analysis.annotate(resources, k, spill)
+        out["flags"].extend(shader_analysis.notes(name, resources))
         out["kernels"].extend(kernel_counters.kernel(
             name, src, resources=resources, shared_bytes=tg, spill_bytes=spill,
             max_threads=_metal_byte_count(k.get("max_threads_per_tg"))))

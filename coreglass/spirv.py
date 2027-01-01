@@ -88,6 +88,8 @@ def _reachable(functions, entry):
             raise ValueError("missing SPIR-V function")
         seen.add(fid)
         body = functions[fid]
+        if not any(op == "OpLabel" for _, op, _ in body):
+            raise ValueError("SPIR-V function without a body")  # its barriers are unknown, not 0
         pending.extend(args[1] for _, op, args in body if op == "OpFunctionCall")
         yield body
 
@@ -180,6 +182,8 @@ def _diagnose(bodies, constants):
 def analyze(text, width=None):
     """Per-entry geometry and static evidence. Never resolve specialization constants to their defaults."""
     functions, decl = _functions(_instructions(text))
+    if not decl["OpMemoryModel"]:
+        raise ValueError("missing SPIR-V memory model")  # every module has one, so this text is only a part
     constants = {key: _literal(args[1]) for key, args in decl["OpConstant"] if len(args) == 2}
     modes, builtins = _modes(decl, constants)
     for _, args in decl["OpEntryPoint"]:

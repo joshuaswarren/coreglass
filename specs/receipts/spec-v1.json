@@ -1,0 +1,9 @@
+{
+  "schema": "coreglass/spec-receipt/v1",
+  "spec": "coreglass-spec/v1",
+  "bundles": {
+    "specs/bundles/ane-safety.json": {
+      "sha256": "7a79150da336d3f215dac539ec80e4ead4a49c03c575925b7f5ebc7542b957b9"
+    }
+  }
+}

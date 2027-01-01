@@ -37,6 +37,7 @@ Supported receipts (content-sniffed, any mix in one invocation):
                        cuBLASLt reference
   metal-nax            `metal-nax --emit` static AIR module counts, including
                        matmul2d with one or two FP8 inputs (not GPU dispatches)
+  Metal AIR text       `metal -S -emit-llvm`: static instruction mix per kernel
   metal-xray analyze   {"air_profile", "cost_estimate"} JSON
                        (`metal-xray analyze --output-format json`): register
                        proxy, threadgroup bytes, barriers, per-workload
@@ -184,10 +185,9 @@ from coreglass import (
     metal_nax, optimizer_facts, physical_bounds, pipeline_stats, rank_timeline, roofline, shader_profile,
     spirv, split_crossover, token_ab, vk_decode_xray, xray_coopmat,
 )
-from coreglass.xray_ane import (
-    _ANEC_SCHEMA, _ane_calls, _ane_islands, _ane_raw, _ane_text, _anec_package, _anep_package, _hwxc_benchmark,
-    _hwxc_plan,
-)
+from coreglass.xray_air import _metal_air_mix, _metal_nax
+from coreglass.xray_ane import _ane_calls, _ane_islands, _ane_raw, _ane_text, _hwxc_benchmark
+from coreglass.xray_ane_mil import _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan
 from coreglass.xray_apple import SCHEMA as _APPLE_LAYERS_SCHEMA
 from coreglass.xray_apple import analyze as _apple_layers
 from coreglass.xray_common import _finite, _jsonl
@@ -198,11 +198,11 @@ from coreglass.xray_cpu import (
 from coreglass.xray_cuda import (
     _coda_dma, _coda_smcopy, _cuda_analyze, _cuda_dev_check, _cuda_diff_receipt, _cuda_dossier, _cuda_llmprobe,
     _cuda_pick, _cuda_pick_cache, _cuda_profile, _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir,
-    _cuda_trace, _cuda_verify_sync, _cuda_wall, _cuda_world, _cuverflo_scan, _dally_tax_receipt,
-    _kernel_roofline_report, _ncu_csv, _ncu_source_csv, _ptx_gate_report, _splitk_trace,
+    _cuda_trace, _cuda_verify_sync, _cuda_wall, _cuda_world, _cuverflo_scan, _dally_tax_receipt, _ncu_csv,
+    _ncu_source_csv, _ptx_gate_report, _splitk_trace,
 )
 from coreglass.xray_metal import (
-    _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile, _metal_nax,
+    _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile,
     _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
 )
 from coreglass.xray_mlx import (
@@ -211,13 +211,16 @@ from coreglass.xray_mlx import (
 )
 from coreglass.xray_reports import (
     _attune_handoff, _attunekv_report, _bw_profile, _cp_kv, _exl3_kslab_bench, _gate_report, _ggml_timings,
-    _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe, _mem_cliff_report, _model_roofline_report,
-    _odr_elfmap, _optimizer_facts, _physical_bounds_report, _quant_manifest, _rank_timeline_report,
-    _roofline_report, _sandwich_norm_bench, _spill_cliff, _split_crossover_report, _torch_compile_report,
-    _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
+    _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe, _mem_cliff_report, _odr_elfmap,
+    _optimizer_facts, _physical_bounds_report, _quant_manifest, _rank_timeline_report, _sandwich_norm_bench,
+    _spill_cliff, _torch_compile_report, _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
 )
+from coreglass.xray_roofline import (
+    _kernel_roofline_report, _model_roofline_report, _roofline_report, _split_crossover_report,
+)
+from coreglass.xray_spirv import _spirv
 from coreglass.xray_vulkan import (
-    _chrome_trace, _decode_ab, _pipeline_stats, _shaderdb, _spirv, _vulkan_compile, _vulkan_decode_compare, _vulkan_trace,
+    _chrome_trace, _decode_ab, _pipeline_stats, _shaderdb, _vulkan_compile, _vulkan_decode_compare, _vulkan_trace,
     parse_shaderdb_text,
 )
 
@@ -430,6 +433,8 @@ def _parse(path):
         return shader
     if metal_counters.is_xcode_csv(text):
         return _metal_counters(metal_counters.parse_xcode_csv(text), path)
+    if "!air.kernel" in text and (mix := _metal_air_mix(text, path)):
+        return mix
     if "cme_cycles_per_load" in text and (cme := _cme_latency(text, path)):
         return cme
     if "Metric Name" in text and "Metric Value" in text and (found := _ncu_csv(text, path)):

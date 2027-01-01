@@ -10,13 +10,16 @@ re-export identity and one direct call per module, on top of the end-to-end
 
 import ast
 import inspect
+import json
 import re
 import unittest
 from pathlib import Path
 
 from coreglass import (
     xray,
+    xray_air,
     xray_ane,
+    xray_ane_mil,
     xray_build,
     xray_common,
     xray_cpu,
@@ -27,6 +30,8 @@ from coreglass import (
     xray_parse,
     xray_render,
     xray_reports,
+    xray_roofline,
+    xray_spirv,
     xray_vulkan,
 )
 
@@ -35,9 +40,13 @@ PKG = Path(xray.__file__).resolve().parent
 MODULES = {
     "common": xray_common,
     "mlx": xray_mlx,
+    "air": xray_air,
     "ane": xray_ane,
+    "ane_mil": xray_ane_mil,
     "cuda": xray_cuda,
     "metal": xray_metal,
+    "roofline": xray_roofline,
+    "spirv": xray_spirv,
     "vulkan": xray_vulkan,
     "cpu": xray_cpu,
     "reports": xray_reports,
@@ -53,14 +62,19 @@ SAMPLE = {
     "common": ("_att", "_finite", "_track_row", "_waterfall_rows"),
     "mlx": ("_optbench_eval", "_mlx_gpu_profile", "_sushi_timeline", "_unwrap",
             "ingest_mlx_phases"),
-    "ane": ("_ane_text", "_ane_call_rows", "_hwxc_plan", "_anec_package"),
+    "air": ("_air_mix", "_metal_air_mix", "_metal_nax", "_matrix_densities", "_air_profile_metrics"),
+    "ane": ("_ane_text", "_ane_call_rows", "_hwxc_benchmark"),
+    "ane_mil": ("_hwxc_plan", "_anec_package", "_anep_package"),
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
+    "roofline": ("_roofline_report", "_model_roofline_report", "_kernel_roofline_report",
+                 "_split_crossover_report"),
+    "spirv": ("_spirv", "_spirv_rows", "_spirv_sites", "_pipeline_shaders"),
     "vulkan": ("parse_shaderdb_text", "occupancy_amd", "occupancy_xe", "occupancy_agx",
                "_vulkan_compile", "_decode_ab", "_vulkan_decode_compare"),
     "cpu": ("_cpu_xray", "_perf_stat_text", "_ring_timeline", "_engine_stats"),
-    "reports": ("_ggml_timings", "_attunekv_report", "_roofline_report", "_hawkeye_check",
+    "reports": ("_ggml_timings", "_attunekv_report", "_hawkeye_check",
                 "_vk_bottleneck_report", "_litertlm"),
     "parse": ("parse", "_parse", "_detect_json"),
     "build": ("build_report", "summarize", "judges_to_a_row"),
@@ -185,6 +199,18 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual((len(calls), missing, lines), (1, 1, 2))
         self.assertEqual(calls[0][3], 5.0)
 
+    def test_ane_mil_plan_counts_each_operation_and_keeps_a_missing_count_unknown(self):
+        plan = {"programs": [{"operation": "matmul", "encoder": "e", "taskDescriptors": 3},
+                             {"operation": "add", "encoder": "e", "taskDescriptors": 1}]}
+        record = xray_ane_mil._hwxc_plan(plan, "plan.json")
+        self.assertEqual((record["tool"], record["kind"]), ("mil-hwxc", "plan"))
+        self.assertEqual(record["meta"]["task_descriptors"], 4)
+        del plan["programs"][1]["taskDescriptors"]
+        record = xray_ane_mil._hwxc_plan(plan, "plan.json")
+        self.assertIsNone(record["meta"]["task_descriptors"])
+        self.assertIn({"what": "plan program fields absent", "program": 1, "values": ["taskDescriptors"]},
+                      record["evidence"]["unknowns"])
+
     def test_cuda_resources_per_arch_and_register_counts(self):
         text = (
             "ptxas info    : Compiling entry function 'kernel' for 'sm_80'\n"
@@ -201,6 +227,30 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual(xray_metal._metal_byte_count(1024.0), 1024)
         self.assertEqual(xray_metal._tg_residency_tier(8192), 4)
         self.assertIsNone(xray_metal._tg_residency_tier(-1))
+
+    def test_air_instruction_mix_and_text_without_its_kernels(self):
+        text = (Path(__file__).with_name("fixtures") / "receipts" / "metal-air.ll").read_text()
+        record = xray_air._metal_air_mix(text, "shader.ll")
+        self.assertEqual((record["tool"], record["kind"]), ("metal", "air-mix"))
+        counts = {k["kernel"]: k["counters"] for k in record["kernels"]}
+        self.assertEqual((counts["tile"]["air_simd_mma"], counts["tensor"]["air_matmul2d"]), (1, 1))
+        self.assertIsNone(xray_air._metal_air_mix("!air.kernel = !{!0}\n!0 = !{ptr @gone}\n", "shader.ll"))
+
+    def test_roofline_floor_comes_from_the_inputs_and_not_from_the_saved_floor(self):
+        receipt = json.loads((Path(__file__).with_name("fixtures") / "receipts" / "roofline.json").read_text())
+        record = xray_roofline._roofline_report(receipt, "roofline.json")
+        self.assertEqual((record["tool"], record["kind"]), ("coreglass", "roofline"))
+        self.assertAlmostEqual(record["attribution"][0]["value"], receipt["floor_ms"])
+        edited = xray_roofline._roofline_report({**receipt, "floor_ms": 1e-6}, "roofline.json")
+        self.assertEqual(edited["attribution"], record["attribution"])
+
+    def test_spirv_kernel_rows_and_text_that_is_no_shader(self):
+        text = (Path(__file__).with_name("fixtures") / "receipts" / "reduce.spvasm").read_text()
+        record = xray_spirv._spirv(text, "shader.spvasm")
+        self.assertEqual((record["tool"], record["kind"]), ("vulkan", "spirv"))
+        self.assertTrue(record["kernels"])
+        self.assertIsNone(xray_spirv._spirv("OpEntryPoint in prose", "notes.txt"))
+        self.assertIsNone(xray_spirv._spirv(None, "shader.spvasm"))
 
     def test_vulkan_occupancy_estimates(self):
         self.assertEqual(xray_vulkan.occupancy_amd({"fields": {"max_waves": 4, "wave": 32}})["pct"],

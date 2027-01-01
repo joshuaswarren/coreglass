@@ -315,6 +315,10 @@ function kernelTable(ks){if(!ks||!ks.length)return'';const cols=[...new Set(ks.f
       return [esc(k.kernel),groups,withUnit(o.pct,'%'),withUnit(o.lane_fill_pct,'%'),
         esc([o.prov,o.basis].filter(Boolean).join(' · ')),esc(memory.filter(Boolean).join(' · ')),
         esc((k.warnings||[]).join(', '))]}))
+    +xTable('shader analysis',['kernel','signal','status','prov','evidence'],
+      shown.flatMap(k=>Object.entries(k.shader_analysis||{}).map(([signal,h])=>[
+        esc(k.kernel),esc(signal.replace(/_/g,' ')),cell(h.status),cell(h.prov),
+        Object.entries(restOf(h,['status','prov'])).map(([key,v])=>`${esc(key.replace(/_/g,' '))}: ${cell(v)}`).join(' · ')])))
     +xTable('static register pressure',['kernel','peak live IDs','live across control barrier','basis','prov'],
       shown.filter(k=>k.register_pressure).map(({kernel,register_pressure:p})=>
         [esc(kernel),cell(p.peak_live_ids),cell(p.live_across_barrier),esc(p.basis),esc(p.prov)]))

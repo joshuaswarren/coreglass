@@ -100,6 +100,42 @@ has no Neural Engine and does not test a driver.
 python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
 ```
 
+The `ane-safety-bundle` job guards `specs/bundles/ane-safety.json`, the digest-pinned copy of the ANE safety spec that
+`omarchy-mlx` vendors: the pack name and title, every invariant verbatim, and the SHA-256 of the `ane-safety.json` the
+bundle was generated from. A pull request that deletes the bundle, corrupts it, edits it by hand, or changes
+`ane-safety.json` without regenerating the bundle fails the job, and every failure names the bundle. Its negative
+controls delete and corrupt the bundle in the checkout and require the check to exit 1 naming each. Regenerate after a
+spec change, and read the bundle with no flags:
+
+```sh
+python3 -m tools.ci.ane_safety_bundle --write
+python3 -m tools.ci.ane_safety_bundle --check
+```
+
+The job also holds the SHA-256 of the bundle file to the Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`.
+`--write` does not touch the receipt, so a pull request that loosens a bound and regenerates the bundle still fails, and
+so does one that deletes the receipt. To revise spec v1 on purpose, change the `sha256` in the receipt by hand in the
+same pull request; the failure prints the new digest, and the diff shows the reviewer that the pin moved.
+
+The bundle lives in `specs/bundles/` so the pack globs stay one level deep: `check-specs` and the workflow's spec-pack
+version step read `specs/*.json` only, and would judge a bundle in `specs/` as a pack. `tests/test_ane_safety_bundle.py`
+holds both sides: the committed bundle is fresh and byte-identical to a regenerated one, and each way of breaking it —
+missing, corrupt, stale, hand-edited, reformatted — is one finding that names the bundle.
+
+The `coreglass-numeric-spec` job guards `specs/bundles/numerics.json`, the dated copy of the numerics and rounding spec:
+every invariant of `numerics.json` verbatim, its SHA-256, and the day of the last refresh. The job fails when the bundle
+is missing, when `numerics.json` changed without it, when it was edited by hand, and when the last refresh is more than
+90 days ago. After that day every pull request fails until one refreshes the bundle; a warning starts 14 days before.
+Refresh it after a change of the spec, or after you have read the spec again and it still holds:
+
+```sh
+python3 -m tools.ci.numeric_spec_bundle --write
+python3 -m tools.ci.numeric_spec_bundle --check
+```
+
+`--write` dates the bundle today (UTC). It stops with exit code 2 when a rounding vector is wrong or a bound differs from
+the constant in the code. The window is `REFRESH_DAYS` in `tools/ci/numeric_spec_bundle.py`.
+
 When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
 Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a
 receipt. The same local run is:

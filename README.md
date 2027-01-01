@@ -470,6 +470,12 @@ X-Ray shows the sum over exported PCs and the top five SASS PCs **per counter an
 All-cycle warp samples and samples from cycles with no issue overlap; do not add them or interpret
 them as cycles or wall time. The sampled PC may be a waiter rather than the instruction that created
 the dependency. PTX/source lines and virtual registers are not hardware PC or bank assignments.
+
+When the Source export includes [theoretical L2 sectors](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#source-metrics),
+X-Ray ranks global, ideal global, excessive global and local sectors separately. `--summary` points to the
+SASS PC with the most reported excess so you can check coalescing and alignment. These are modeled sectors,
+not DRAM bytes or proof of bandwidth saturation. Missing columns stay unknown.
+
 The Nsight Details view keeps shared-memory load/store conflicts separate; the Source view keeps
 excess shared wavefronts and supported LDSM/STSM/LDGSTS conflict counters separate. It reports register-file
 bank conflicts only when the producer exports an explicit `register_file_bank_conflicts` count, not from
@@ -505,6 +511,20 @@ shader stats, and the pipeline statistics of these and NVIDIA drivers), Metal (m
 occupancy, waves, warps or threads, read as worse. Instruction count, code size and shared memory are shown but not
 judged, because unrolling and larger tiles raise them on purpose. For Honeykrisp, `--diff` also shows changes in
 preamble instructions, native instructions, native immediate loads and texture operations without judging them.
+
+For Vulkan compute shaders, compare the SPIR-V before the driver compiles it:
+
+```bash
+spirv-dis before.spv -o before.spvasm
+spirv-dis after.spv -o after.spvasm
+coreglass xray after.spvasm --json
+coreglass xray --diff before.spvasm after.spvasm --compare
+```
+
+`kernels[].counters` counts `OpControlBarrier` and `OpMemoryBarrier` sites separately. Each compute entry point
+counts each function it calls, directly or indirectly, once. The workgroup and subgroup counts use the execution
+scope, not the memory scope. If a scope depends on a specialization constant, X-Ray omits the split for that entry.
+A change in these counts does not trip the counter gate. The counts tell you where to look, not how long threads waited.
 
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal
@@ -573,6 +593,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
+| Metal AIR | `xcrun metal -std=metal4.0 -S -emit-llvm shader.metal -o shader.ll` | `xray --diff before.ll after.ll` compares static loads, stores, FP arithmetic, multiply-add calls, SIMD-group 8×8 MMA and Metal 4 `matmul2d` runs per kernel. Each function reached by direct calls in the module counts once. These are IR sites, not GPU execution counts. |
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
