@@ -16,7 +16,6 @@ from coreglass import (
 from coreglass.xray_common import (
     _att,
     _comp,
-    _counter,
     _dicts,
     _finite,
     _g,
@@ -25,6 +24,7 @@ from coreglass.xray_common import (
     _src,
     _us_to_ms,
 )
+from coreglass.xray_cuda_l2 import _sector_row
 
 # ---------------------------------------------------------------------------
 # cuda-xray
@@ -412,7 +412,7 @@ def _ncu_source_csv(text, path):
         return None
     src = _src(path)
     return {"tool": "nsight-compute", "kind": "ncu-source-counters",
-            "attribution": [_counter("gpu", counter, label, value, unit, src, prov="modeled", note=note)
+            "attribution": [_sector_row(counter, label, value, unit, src, note)
                             if counter else _att("gpu", label, value, unit, src, note=note)
                             for label, value, unit, note, counter in ncu_source.rows(scopes)],
             "headroom": [], "flags": list(ncu_source.flags(scopes)),

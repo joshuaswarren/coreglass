@@ -11,6 +11,8 @@ import io
 import re
 from dataclasses import dataclass, field
 
+from coreglass.xray_cuda_l2 import SECTOR_TOTAL_NOTE, _sector_counter, _sector_flag, _sector_metric
+
 _PC = re.compile(r"0x[0-9a-f]+", re.IGNORECASE)
 _SASS = re.compile(r"(?:@!?U?P\d+\s+)?[A-Z][A-Z0-9.]*\b")
 _ARCH = re.compile(r"(?:sm_([0-9]+[a-z]?)|([0-9]+)\.([0-9]+))", re.IGNORECASE)
@@ -18,13 +20,6 @@ _COUNT = re.compile(r"[0-9]{1,20}|[0-9]{1,3}(?:,[0-9]{3}){1,6}")
 _RAW_STALL = "smsp__pcsamp_warps_issue_stalled_"
 _STALL_ALIASES = {"long_sb": "long_scoreboard", "short_sb": "short_scoreboard"}
 _TOP = 5
-_EXCESS = "L2 Theoretical Sectors Global Excessive"
-_SECTORS = {
-    "L2 Theoretical Sectors Global": "memory_l2_theoretical_sectors_global",
-    "L2 Theoretical Sectors Global Ideal": "memory_l2_theoretical_sectors_global_ideal",
-    _EXCESS: "derived__memory_l2_theoretical_sectors_global_excessive",
-    "L2 Theoretical Sectors Local": "memory_l2_theoretical_sectors_local",
-}
 
 # These exact labels refer to different hardware domains/units. In particular,
 # a shared-memory wavefront count is not a register-file conflict count.
@@ -41,9 +36,8 @@ def _metric(name):
     key = name.casefold()
     if key in _BANKS:
         return _BANKS[key]
-    for label, raw in _SECTORS.items():
-        if key in (label.casefold(), raw):
-            return label, "sectors"
+    if sectors := _sector_metric(key):
+        return sectors
     for population, labels in (("all cycles", ("all cycles", "all samples")),
                                ("not issued", ("not-issued cycles", "not issued cycles", "not issued"))):
         if key in {f"warp stall sampling ({label})" for label in labels}:
@@ -144,19 +138,16 @@ def flags(scopes):
     for i, scope in enumerate(scopes, 1):
         if scope.duplicate_pcs:
             yield f"{scope.label(i)}: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
-        if points := scope.hotspots.get((_EXCESS, "sectors")):
-            count, neg_pc, _ = max(points)
-            yield (f"{scope.label(i)}: {-neg_pc:#x} has {count} excessive theoretical L2 sectors; "
-                   "check global memory coalescing and alignment")
+        if flag := _sector_flag(scope.label(i), scope.hotspots):
+            yield flag
 
 
 def rows(scopes):
     for i, scope in enumerate(scopes, 1):
         prefix = scope.label(i)
         for (label, unit), total in scope.totals.items():
-            counter = _SECTORS.get(label)
-            note = ("Sum over exported SASS PCs (not DRAM traffic)" if counter else
-                    "Sum over exported SASS PCs (not a device-wide total)")
+            counter = _sector_counter(label)
+            note = SECTOR_TOTAL_NOTE if counter else "Sum over exported SASS PCs (not a device-wide total)"
             yield f"{prefix} · {label}", total, unit, note, counter
             for value, neg_pc, asm in sorted(scope.hotspots.get((label, unit), ()), reverse=True):
                 yield f"{prefix} · {label} @ {-neg_pc:#x}", value, unit, asm, counter
