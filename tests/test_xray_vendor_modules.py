@@ -18,6 +18,7 @@ from coreglass import (
     xray,
     xray_air,
     xray_ane,
+    xray_ane_mil,
     xray_build,
     xray_common,
     xray_cpu,
@@ -39,6 +40,7 @@ MODULES = {
     "mlx": xray_mlx,
     "air": xray_air,
     "ane": xray_ane,
+    "ane_mil": xray_ane_mil,
     "cuda": xray_cuda,
     "metal": xray_metal,
     "spirv": xray_spirv,
@@ -58,7 +60,8 @@ SAMPLE = {
     "mlx": ("_optbench_eval", "_mlx_gpu_profile", "_sushi_timeline", "_unwrap",
             "ingest_mlx_phases"),
     "air": ("_air_mix", "_metal_air_mix", "_metal_nax", "_matrix_densities", "_air_profile_metrics"),
-    "ane": ("_ane_text", "_ane_call_rows", "_hwxc_plan", "_anec_package"),
+    "ane": ("_ane_text", "_ane_call_rows", "_hwxc_benchmark"),
+    "ane_mil": ("_hwxc_plan", "_anec_package", "_anep_package"),
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
@@ -190,6 +193,18 @@ class DirectModuleCalls(unittest.TestCase):
             "gemm\t1\t2\t10\t" + "9" * 400 + "\ngemm\t2\t3\t10\t5.0\n")
         self.assertEqual((len(calls), missing, lines), (1, 1, 2))
         self.assertEqual(calls[0][3], 5.0)
+
+    def test_ane_mil_plan_counts_each_operation_and_keeps_a_missing_count_unknown(self):
+        plan = {"programs": [{"operation": "matmul", "encoder": "e", "taskDescriptors": 3},
+                             {"operation": "add", "encoder": "e", "taskDescriptors": 1}]}
+        record = xray_ane_mil._hwxc_plan(plan, "plan.json")
+        self.assertEqual((record["tool"], record["kind"]), ("mil-hwxc", "plan"))
+        self.assertEqual(record["meta"]["task_descriptors"], 4)
+        del plan["programs"][1]["taskDescriptors"]
+        record = xray_ane_mil._hwxc_plan(plan, "plan.json")
+        self.assertIsNone(record["meta"]["task_descriptors"])
+        self.assertIn({"what": "plan program fields absent", "program": 1, "values": ["taskDescriptors"]},
+                      record["evidence"]["unknowns"])
 
     def test_cuda_resources_per_arch_and_register_counts(self):
         text = (

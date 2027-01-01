@@ -33,6 +33,9 @@
   codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
   malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
   bundled roofline receipt with its FLOP count written as text.
+- The ANE MIL analyzer of `coreglass xray` has its own module, `coreglass/xray_ane_mil.py` (G12): dispatch
+  plans, ANEC and ANEP packages, fusion, SRAM and DMA. It was part of `xray_ane.py`, which keeps the
+  timings. The reports are the same.
 - The Metal 4 AIR analyzer of `coreglass xray` has its own module, `coreglass/xray_air.py` (G12): the
   instruction mix per kernel, the NAX module census and the AIR profile metrics. It was part of
   `xray_metal.py`. The reports are the same.

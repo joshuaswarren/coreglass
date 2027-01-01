@@ -186,10 +186,8 @@ from coreglass import (
     spirv, split_crossover, token_ab, vk_decode_xray, xray_coopmat,
 )
 from coreglass.xray_air import _metal_air_mix, _metal_nax
-from coreglass.xray_ane import (
-    _ANEC_SCHEMA, _ane_calls, _ane_islands, _ane_raw, _ane_text, _anec_package, _anep_package, _hwxc_benchmark,
-    _hwxc_plan,
-)
+from coreglass.xray_ane import _ane_calls, _ane_islands, _ane_raw, _ane_text, _hwxc_benchmark
+from coreglass.xray_ane_mil import _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan
 from coreglass.xray_apple import SCHEMA as _APPLE_LAYERS_SCHEMA
 from coreglass.xray_apple import analyze as _apple_layers
 from coreglass.xray_common import _finite, _jsonl

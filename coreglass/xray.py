@@ -11,7 +11,7 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, cpu, cuda, metal, mlx, spirv, vulkan
+  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, metal, mlx, spirv, vulkan
   xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
@@ -33,8 +33,11 @@ from coreglass.xray_air import (  # noqa: F401 - re-exported for existing caller
     _air_mix, _air_profile_metrics, _matrix_densities, _metal_air_mix, _metal_nax,
 )
 from coreglass.xray_ane import (  # noqa: F401 - re-exported for existing callers
-    _ANEC_SCHEMA, _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw,
-    _ane_text, _anec_package, _anep_package, _hwxc_benchmark, _hwxc_plan, _latency_rows,
+    _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw, _ane_text,
+    _hwxc_benchmark, _latency_rows,
+)
+from coreglass.xray_ane_mil import (  # noqa: F401 - re-exported for existing callers
+    _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan,
 )
 from coreglass.xray_apple import (  # noqa: F401 - re-exported for existing callers
     SCHEMA as APPLE_LAYERS_SCHEMA, analyze as apple_layers,
