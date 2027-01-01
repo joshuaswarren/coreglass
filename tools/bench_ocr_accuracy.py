@@ -298,6 +298,16 @@ def generate(folder, fonts):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def write_whole(path, text):
+    """Write `path` in one step, so that a full disk leaves no part of a receipt there."""
+    part = path.with_name(path.name + ".part")
+    try:
+        part.write_text(text, encoding="utf-8")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Accuracy of local tesseract on fixed images of interface text")
     parser.add_argument("-o", "--output", type=Path, default=Path("out/ocr-accuracy-receipt.json"),
@@ -314,8 +324,7 @@ def main(argv=None):
         args.output.unlink(missing_ok=True)
         receipt = run(args.test_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                               encoding="utf-8")
+        write_whole(args.output, json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
     except (InputError, action_loop.ActionLoopError, OSError, ValueError) as error:
         print(f"bench_ocr_accuracy: {error}", file=sys.stderr)
         return 2

@@ -170,6 +170,16 @@ class Benchmark(Case):
         shutil.copy(self.data / "fra.traineddata", self.data / "eng.traineddata")
         self.assert_refused(self.stubbed(), "eng.traineddata is not the pinned file")
 
+    def test_a_receipt_that_cannot_be_written_whole_is_not_there(self):
+        write = Path.write_text
+
+        def full(path, text, **kwargs):
+            write(path, text[:-1], **kwargs)  # all but the last line break, so it still reads as JSON
+            raise OSError("no space left")
+        with mock.patch.object(Path, "write_text", full):
+            self.assert_refused(self.stubbed(), "no space left")
+        self.assertEqual(list(self.out.parent.glob("receipt*")), [])
+
     def test_output_that_is_no_text_leaves_no_receipt(self):
         error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         with mock.patch.object(action_loop.subprocess, "run", side_effect=error):
