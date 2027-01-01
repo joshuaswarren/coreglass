@@ -127,7 +127,8 @@ number must be one a stopwatch could have produced. It fails when:
 
 - a turn left a stage out, did not click its label, or did not read the result on screen;
 - a stage's `cpu_ms` is not its runner's and children's CPU minus the profiler's, exceeds what the
-  machine's CPUs can do in its wall, or its resident-set readings do not run from 0 to its wall;
+  machine's CPUs can do in its wall, or its resident-set readings do not run from 0 to its wall
+  (the surface's CPU may be 4 ticks above that, because the kernel counts it in whole ticks);
 - fewer than 20 turns were recorded, or the receipt is not `measured`;
 - the machine is bigger than 4 CPUs or 8 GiB, or the loop's tree reached 2 GiB;
 - the census lacks a program of the loop or one of its runs failed;

@@ -87,6 +87,9 @@ MIN_TURNS = action_loop.MIN_TURNS
 DEFAULT_HEADROOM = 1.0  # a stage may peak at twice the baseline's RAM before it is a regression
 MAX_PROFILER_SHARE = 0.1  # the observer may cost a tenth of the loop's CPU, no more
 SAMPLE_INTERVAL_S = 0.025  # the resident set of the tree is read this often
+# The kernel cuts utime and stime of a process down to whole ticks, so the difference of two readings
+# can be a tick above the CPU really used: in both counters of both surface processes at once.
+SURFACE_SLACK_TICKS = 4
 BUCKET_MS = 25  # the curve of a stage: mean resident set per bucket since the stage began
 PROVS = action_loop.PROVS
 PROC = Path("/proc")
@@ -324,7 +327,8 @@ def _stage_row(first, last, samples):
     cpu = max(0.0, self_cpu + children_cpu - measured)
     inside = [(t, loop) for t, stage, loop, _ in samples if first.t <= t <= last.t and stage == first.stage]
     rss = [[0, first.loop_rss],
-           *[[round((t - first.t) * 1000, 1), loop] for t, loop in inside],
+           # Rounded up, a reading just before the end would lie behind it.
+           *[[min(round((t - first.t) * 1000, 1), wall_ms), loop] for t, loop in inside],
            [wall_ms, last.loop_rss]]
     return {"wall_ms": round(wall_ms, 2), "self_cpu_ms": round(self_cpu, 3),
             "children_cpu_ms": round(children_cpu, 3), "profiler_cpu_ms": round(self_cpu + children_cpu - cpu, 3),
@@ -418,24 +422,29 @@ def _mean_rss(row):
 
 
 def _window(row, names):
-    """The stages `names` of one turn as one window: a sum for time, the widest for memory."""
+    """The stages `names` of one turn as one window: a sum for time, the widest for memory.
+
+    Times are added with `math.fsum` here and in the summary. `sum` adds floats in another way
+    since Python 3.12, so the gate of one Python would refuse the last digit of another's receipt.
+    """
     stages = [row["stages"][name] for name in names]
     weights = [s["wall_ms"] for s in stages]
     means = [_mean_rss(s) for s in stages]
-    return {"wall_ms": sum(weights), "self_cpu_ms": sum(s["self_cpu_ms"] for s in stages),
-            "children_cpu_ms": sum(s["children_cpu_ms"] for s in stages),
-            "profiler_cpu_ms": sum(s["profiler_cpu_ms"] for s in stages),
-            "cpu_ms": sum(s["cpu_ms"] for s in stages),
-            "surface_cpu_ms": sum(s["surface_cpu_ms"] for s in stages),
+    wall = math.fsum(weights)
+    return {"wall_ms": wall, "self_cpu_ms": math.fsum(s["self_cpu_ms"] for s in stages),
+            "children_cpu_ms": math.fsum(s["children_cpu_ms"] for s in stages),
+            "profiler_cpu_ms": math.fsum(s["profiler_cpu_ms"] for s in stages),
+            "cpu_ms": math.fsum(s["cpu_ms"] for s in stages),
+            "surface_cpu_ms": math.fsum(s["surface_cpu_ms"] for s in stages),
             "rss": [[0, max(loop for _offset, loop in s["rss"])] for s in stages],
-            "mean_rss": (sum(w * m for w, m in zip(weights, means)) / sum(weights)) if sum(weights) else 0}
+            "mean_rss": math.fsum(w * m for w, m in zip(weights, means)) / wall if wall else 0}
 
 
 def _stats(values):
     if not values:
         return {"p50": 0.0, "p95": 0.0, "mean": 0.0, "max": 0.0}
     return {"p50": round(_rank(values, 0.50), 2), "p95": round(_rank(values, 0.95), 2),
-            "mean": round(sum(values) / len(values), 2), "max": round(max(values), 2)}
+            "mean": round(math.fsum(values) / len(values), 2), "max": round(max(values), 2)}
 
 
 def summarize(turns, stages=STAGES):
@@ -445,22 +454,23 @@ def summarize(turns, stages=STAGES):
     cycle's wall; `rss_bytes.mean` the mean over the turns of each turn's mean resident set,
     and `rss_bytes.peak` the largest reading of any turn.
     """
-    total_cycle = sum(sum(s["wall_ms"] for s in row["stages"].values()) for row in turns)
+    total_cycle = math.fsum(math.fsum(s["wall_ms"] for s in row["stages"].values()) for row in turns)
     summary = {}
     for name in (*stages, "turn", "cycle"):
         rows = ([row["stages"][name] for row in turns] if name in stages
                 else [_window(row, LOOP_STAGES if name == "turn" else stages) for row in turns])
         walls = [r["wall_ms"] for r in rows]
+        wall = math.fsum(walls)
         means = [_mean_rss(r) for r in rows]
         peaks = [max(loop for _offset, loop in r["rss"]) for r in rows]
         summary[name] = {
             "turns": len(rows), "wall_ms": _stats(walls),
-            "share": round(sum(walls) / total_cycle, 4) if total_cycle else 0.0,
+            "share": round(wall / total_cycle, 4) if total_cycle else 0.0,
             "cpu_ms": _stats([r["cpu_ms"] for r in rows]),
-            "cpu_pct": round(100 * sum(r["cpu_ms"] for r in rows) / sum(walls), 2) if sum(walls) else 0.0,
+            "cpu_pct": round(100 * math.fsum(r["cpu_ms"] for r in rows) / wall, 2) if wall else 0.0,
             "surface_cpu_ms": _stats([r["surface_cpu_ms"] for r in rows]),
             "profiler_cpu_ms": _stats([r["profiler_cpu_ms"] for r in rows]),
-            "rss_bytes": {"mean": round(sum(means) / len(means)), "peak": max(peaks)}}
+            "rss_bytes": {"mean": round(math.fsum(means) / len(means)), "peak": max(peaks)}}
     return summary
 
 
@@ -516,7 +526,7 @@ def _check_stage(where, stage, cpus):
     if cpu > cpus * wall + 1 or cpu < -0.01:
         raise ValueError(f"{where} cpu_ms: {cpu} over wall_ms {wall} is more than {cpus:g} CPUs can do")
     surface = _number(stage.get("surface_cpu_ms"), f"{where} surface_cpu_ms")
-    if surface > cpus * wall + 1:
+    if surface > cpus * wall + 1 + SURFACE_SLACK_TICKS * TICK_S * 1000:
         raise ValueError(f"{where} surface_cpu_ms: {surface} over wall_ms {wall} is more than "
                          f"{cpus:g} CPUs can do")
     for key in ("surface_rss_bytes", "runner_rss_bytes"):
@@ -603,7 +613,9 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
     good = []
     for i, row in enumerate(turns):
         where = f"turns[{i}]"
-        if not isinstance(row, dict) or not isinstance(row.get("stages"), dict):
+        # A turn that broke before its end has an error and no stages: the error is the finding.
+        broke = isinstance(row, dict) and row.get("passed") is False
+        if not broke and (not isinstance(row, dict) or not isinstance(row.get("stages"), dict)):
             failures.append(f"stage-missing: {where} is not a turn with stages")
             continue
         if row.get("passed") is not True:

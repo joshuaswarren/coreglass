@@ -195,8 +195,10 @@ def run(args):
                "interfaces": sorted(name for _, name in socket.if_nameindex()),
                "machine": action_profile.machine(), "tools": tools, "loadavg_at_start": loadavg,
                "turns": rows, "processes": processes}
-    receipt["stages"] = action_profile.summarize(rows) if rows else {}
-    receipt["curve"] = action_profile.curve(rows) if rows else {}
+    # A turn that failed may have no stages. The gate names it and makes its numbers from the others.
+    passed = [row for row in rows if row["passed"]]
+    receipt["stages"] = action_profile.summarize(passed) if passed else {}
+    receipt["curve"] = action_profile.curve(passed) if passed else {}
     return receipt
 
 
@@ -219,6 +221,8 @@ def load_baseline(path):
         baseline = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"path": relative(path), "error": f"{type(exc).__name__}: {exc}"}
+    if not isinstance(baseline, dict):
+        return {"path": relative(path), "error": f"a JSON {type(baseline).__name__}, not a receipt"}
     baseline["path"] = relative(path)
     return baseline
 

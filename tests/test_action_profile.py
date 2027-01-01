@@ -215,6 +215,23 @@ class Marks(unittest.TestCase):
                           [[0, 20 * MIB], [1.0, 20 * MIB]]])  # the reading at each boundary
         self.assertEqual((rows["ocr"]["surface_rss_bytes"], rows["ocr"]["runner_rss_bytes"]), (80 * MIB, 20 * MIB))
 
+    def test_a_reading_just_before_the_end_of_a_stage_does_not_lie_behind_it(self):
+        first, last = (ap.Mark(t, name, 0, 0, 20 * MIB, 80 * MIB, 0, 0, 0)
+                       for t, name in ((0.0, "ocr"), (0.10007, None)))
+        row = ap.turn_rows([first, last], [(0.10006, "ocr", 30 * MIB, 0)])["stages"]["ocr"]  # 100.06 rounds to 100.1
+        self.assertEqual([round(offset, 6) for offset, _ in row["rss"]], [0, 100.07, 100.07])
+        ap._check_stage("ocr", row, 4)
+
+    def test_a_tick_of_the_surface_in_a_stage_shorter_than_a_tick_is_a_number_of_the_kernel(self):
+        first, last = (ap.Mark(t, name, 0, 0, 20 * MIB, 80 * MIB, ticks, 0, 0)
+                       for t, name, ticks in ((0.0, "decide", 0), (0.0007, None, 1)))
+        row = ap.turn_rows([first, last], [])["stages"]["decide"]
+        self.assertAlmostEqual(row["surface_cpu_ms"], ap.TICK_S * 1000)
+        ap._check_stage("decide", row, 4)
+        row["surface_cpu_ms"] = 10 * ap.TICK_S * 1000
+        with self.assertRaisesRegex(ValueError, "4 CPUs can do"):
+            ap._check_stage("decide", row, 4)
+
     def test_the_surface_cpu_is_counted_in_ticks_and_the_cycle_is_the_sum(self):
         rows = ap.turn_rows(self.marks(), [])["stages"]
         self.assertAlmostEqual(rows["click"]["surface_cpu_ms"], 4 * ap.TICK_S * 1000)
@@ -233,6 +250,9 @@ class ProfilerOnAFakeProc(unittest.TestCase):
             profiler.start()
             profiler.enter("capture")
             time.sleep(0.06)
+            deadline = time.monotonic() + 10  # a busy machine may wake the sampler late
+            while sum(sample[1] == "capture" for sample in profiler.samples) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
             profiler.enter("ocr")
             profiler.enter("verify")
             row = profiler.finish()
@@ -315,6 +335,12 @@ class Census(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_times_are_added_the_same_way_on_every_python(self):
+        # Ten times 0.1 is 0.9999999999999999 with the `sum` of Python 3.11 and 1.0 with the one of 3.12.
+        row = {"stages": {f"s{i}": stage(0.1, 0.1, (MIB, MIB), profiler=0.1) for i in range(10)}}
+        window = ap._window(row, list(row["stages"]))
+        self.assertEqual((window["wall_ms"], window["cpu_ms"], window["profiler_cpu_ms"]), (1.0, 1.0, 1.0))
+
     def test_the_stage_summary_is_made_from_the_turns(self):
         turns = [turn(0), turn(1, scale=2.0), turn(2, walls=(10.0, 100.0, 0.5, 50.0, 300.0))]
         stages = ap.summarize(turns)
@@ -714,7 +740,9 @@ class Driver(unittest.TestCase):
 
     def test_a_missing_binary_ends_the_run_before_any_receipt(self):
         self.out.write_text("an earlier receipt")
-        with mock.patch.object(bench.shutil, "which", return_value=None), redirect_stderr(io.StringIO()) as err:
+        with mock.patch.object(bench.shutil, "which", return_value=None), \
+                mock.patch.object(bench.importlib.util, "find_spec", return_value=object()), \
+                redirect_stderr(io.StringIO()) as err:
             self.assertEqual(bench.main(["-o", str(self.out)]), 2)
         self.assertIn("needs local tesseract, xdotool, scrot, Xvfb, xdpyinfo; no cloud fallback", err.getvalue())
         self.assertFalse(self.out.exists())
@@ -734,6 +762,40 @@ class Driver(unittest.TestCase):
         self.assertEqual(written["gate"]["failures"],
                          ["too-few-turns: 20 turns in the receipt; a profile needs 30 or more"])
         self.assertNotIn("baseline", written)
+
+    def run_with(self, rows, *options):
+        """`main` over canned turns: everything of the run is real but the desktop and the programs."""
+        doc = receipt()
+        rows = iter(rows)
+        with mock.patch.object(bench, "require_binaries"), mock.patch.object(bench.suite, "Desktop"), \
+                mock.patch.object(bench.action_profile, "Profiler"), \
+                mock.patch.object(bench, "attempt", side_effect=lambda *_: next(rows)), \
+                mock.patch.object(bench, "census", return_value=doc["processes"]), \
+                mock.patch.object(bench, "tool_versions", return_value={}), \
+                mock.patch.object(bench.action_profile, "machine", return_value=doc["machine"]), \
+                redirect_stdout(io.StringIO()):
+            status = bench.main(["-o", str(self.out), "--warmup", "0", *options])
+        return status, json.loads(self.out.read_text())["gate"]["failures"]
+
+    def test_a_failed_turn_is_exit_1_with_a_receipt_that_names_only_that_turn(self):
+        self.assertEqual(self.run_with([turn(i) for i in range(30)]), (0, []))
+        broke = {"task": "d04", "round": 0, "passed": False, "error": "no OCR word matches 'Save'"}
+        unread = {**turn(3), "passed": False, "error": "the screen never read 'Saved'"}
+        for failed in (broke, unread):  # one without stages, one with them
+            rows = [turn(i) for i in range(30)]
+            rows[3] = failed
+            self.assertEqual(self.run_with(rows), (1, [f"turn-failed: turns[3] (d04) did not pass: {failed['error']}"]))
+        status, found = self.run_with([dict(broke) for _ in range(30)])
+        # With no click there is no last screen to run the census on, so each program is missing too.
+        self.assertEqual((status, [f.split(":")[0] for f in found]), (1, ["turn-failed"] * 30 + ["census-missing"] * 4))
+
+    def test_a_baseline_that_is_not_an_object_is_unreadable(self):
+        baseline = self.tmp / "baseline.json"
+        for text in ("[]", "null", "3"):
+            baseline.write_text(text)
+            status, found = self.run_with([turn(i) for i in range(30)], "--baseline", str(baseline))
+            self.assertEqual(status, 1)
+            self.assertTrue(found[0].startswith("baseline-unreadable"), found)
 
     def test_a_baseline_is_read_before_the_run_and_compared_by_ram(self):
         baseline = self.tmp / "baseline.json"
