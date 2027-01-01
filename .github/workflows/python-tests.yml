@@ -30,25 +30,16 @@ jobs:
       - name: Check the committed manifest against current workflows
         run: python3 -m tools.ci.check_spec_gate_coverage
   spec-pin-currency:
-    # The currency half of G14 (coverage above proves a pin exists; this proves it is current).
-    # The current bundle is a checkout of `main`: a pull request that edits specs/ stays green,
-    # consumers cannot pin a pull request, and the failure lands on main, where the pin bumps
-    # must follow. A pin is stale when the bundle at its commit differs from the current one,
-    # missing when no workflow declares one (spark-pubmed-navigator today), and unknown when the
-    # pinned commit cannot be resolved. Any of the five repos not current fails the job, and the
-    # receipt is written even then. tools/ci/check_spec_pin_currency.py tells each repo which
-    # declaration it expects; bump the pin after every bundle change to turn the job green.
-    name: Spec pins on the current bundle (five repos)
+    # The offline half of the G14 currency checker (the live half is spec-pin-currency.yml, off
+    # pull requests: its result does not depend on the pull request, and a failing pin must not
+    # red every PR in this repository). These tests plant stale, missing, divergent and unknown
+    # pins and require the checker to refuse each one.
+    name: Spec pin currency checker (offline tests)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          path: main-checkout
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -57,17 +48,6 @@ jobs:
         run: python3 -m pip install PyYAML==6.0.3
       - name: Test the spec pin currency checker
         run: python3 -m unittest -v tools.ci.test_spec_pin_currency
-      - name: All five repos pin the current spec bundle (stale or missing fails)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 -m tools.ci.check_spec_pin_currency --specs main-checkout/specs --out out/spec-pin-currency.json
-      - name: publish spec pin currency receipt
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spec-pin-currency-${{ github.sha }}
-          path: out/spec-pin-currency.json
-          if-no-files-found: error
 
   xray-line-count:
     # PR #452 split the xray implementation out of coreglass/xray.py. Keep the

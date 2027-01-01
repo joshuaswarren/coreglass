@@ -364,17 +364,29 @@ class WiringTest(unittest.TestCase):
             for _, source in gates:
                 self.assertIn(source, PIN_VARS | {"checkout"})
 
-    def test_the_job_tests_the_checker_then_runs_it_on_a_main_checkout(self):
+    def test_pull_requests_get_the_offline_tests_only(self):
         text = (self.ROOT / ".github/workflows/python-tests.yml").read_text(encoding="utf-8")
         found = re.search(r"  spec-pin-currency:\n(.*?)\n  \S", text, re.DOTALL)
         self.assertTrue(found, "the spec-pin-currency job is missing from python-tests.yml")
         job = found.group(1)
-        self.assertIn("ref: main", job)
-        self.assertIn("path: main-checkout", job)
         self.assertIn("python3 -m unittest -v tools.ci.test_spec_pin_currency", job)
-        self.assertIn("python3 -m tools.ci.check_spec_pin_currency --specs main-checkout/specs", job)
-        self.assertIn("if: always()", job)
-        self.assertIn("spec-pin-currency-", job)
+        # The live check's result does not depend on the pull request: a failing pin must not
+        # red every PR here. It runs from spec-pin-currency.yml instead.
+        self.assertNotIn("check_spec_pin_currency --specs", job)
+        self.assertNotIn("ref: main", job)
+
+    def test_the_live_check_runs_off_pull_requests_with_a_daily_net(self):
+        text = (self.ROOT / ".github/workflows/spec-pin-currency.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request", text)
+        head = text.split("jobs:", 1)[0]
+        self.assertIn("branches: [main]", head)
+        self.assertIn("schedule", head)
+        self.assertIn("workflow_dispatch", head)
+        self.assertIn("ref: main", text)
+        self.assertIn("path: main-checkout", text)
+        self.assertIn("python3 -m tools.ci.check_spec_pin_currency --specs main-checkout/specs", text)
+        self.assertIn("if: always()", text)
+        self.assertIn("spec-pin-currency-", text)
 
 
 def _yaml(text):

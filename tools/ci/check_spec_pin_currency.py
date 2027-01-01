@@ -26,11 +26,12 @@ A repo declares its pin the way the coverage manifest already records it: a ``CO
 commit must equal the current bundle byte for byte. Two repos may pin different commits and still
 pass, as long as both commits carry the same bundle: the goal binds the bundle, not the commit.
 
-The current bundle comes from ``--specs`` (default ``specs/``). In CI that is a checkout of
-``main``, so a pull request that edits ``specs/`` stays green — consumers cannot pin a pull
-request — and the failure lands on ``main``, where the consumer pin bumps must follow. That is
-the ratchet the goal asks for: after a bundle change lands, the job on ``main`` stays red until
-every repo's pin carries the new bundle again.
+The current bundle comes from ``--specs`` (default ``specs/``). The CI live job
+(``spec-pin-currency.yml``) feeds it a checkout of ``main`` and never runs on a pull request:
+its result does not depend on the pull request, and a failing pin would red every PR here
+without the PR being able to fix it. After a bundle change lands on ``main``, the job stays red
+until every repo's pin carries the new bundle again — the ratchet the goal asks for — and the
+daily schedule or a ``workflow_dispatch`` run re-checks once the bumps have landed.
 
     python3 -m tools.ci.check_spec_pin_currency --specs main-checkout/specs --out out/spec-pin-currency.json
 

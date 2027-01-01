@@ -104,7 +104,7 @@ configuration, not branch protection, past CI results, or pack freshness.
 
 ### Pack freshness
 
-Coverage proves a repo has a pin; [`tools/ci/check_spec_pin_currency.py`](../../tools/ci/check_spec_pin_currency.py)
+Coverage proves a repo has a pin; [`tools/ci/check_spec_pin_currency.py`](../tools/ci/check_spec_pin_currency.py)
 proves the pin is current. It hashes the bundle — every `*.json` under `specs/` except the audit
 receipts in `specs/receipts/`, identified by git blob SHA-1, the same naming the trees API uses —
 reads each repo's pin from its live `main` workflows, and resolves the bundle at the pinned commit.
@@ -112,20 +112,24 @@ A pin whose bundle differs is **stale**, a repo that declares no pin is **missin
 `spark-pubmed-navigator` case until its gate declares `COREGLASS_PIN`), gates of one repo that pin
 different commits are **divergent**, and a pin that cannot be resolved (commit gone, rate limit,
 truncated tree) is **unknown**. Any repo of the five that is not current fails the job, and the
-receipt at `out/spec-pin-currency.json` is written even then. The job tests the checker first, on
-planted stale, missing, divergent and unknown pins, offline.
+receipt at `out/spec-pin-currency.json` is written even then.
 
 ```sh
 python3 -m pip install PyYAML==6.0.3
-python3 -m unittest -v tools.ci.test_spec_pin_currency
+python3 -m unittest -v tools.ci.test_spec_pin_currency   # offline, on pull requests in python-tests.yml
 python3 -m tools.ci.check_spec_pin_currency --specs <coreglass main checkout>/specs
 ```
 
-The current bundle is a checkout of `main`, so a pull request that edits `specs/` stays green —
-consumers cannot pin a pull request — and the failure lands on `main`, where the pin bumps must
-follow. Two repos may pin different commits and still pass: the goal binds the bundle bytes, not
-the commit. Coreglass itself is always current; it defines the bundle the other four are judged
-against.
+The offline tests run on every pull request in `python-tests.yml`; they plant stale, missing,
+divergent and unknown pins and require the checker to refuse each one. The live check runs in
+`.github/workflows/spec-pin-currency.yml` on pushes to `main`, once a day, and through
+`workflow_dispatch` — never on a pull request, because its result does not depend on the pull
+request and a failing pin would red every PR here without the PR being able to fix it. The
+current bundle is a checkout of `main`: consumers cannot pin a pull request, and after a bundle
+change lands the job stays red on `main` until the pin bumps land in the consumer repos, which
+the daily run and a manual dispatch re-check. Two repos may pin different commits and still
+pass: the goal binds the bundle bytes, not the commit. Coreglass itself is always current; it
+defines the bundle the other four are judged against.
 
 ### Coreglass checks
 
