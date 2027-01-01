@@ -144,29 +144,33 @@ def _groups(words):
 
 
 def locate(words, text):
-    """The highest-confidence word group holding `text` as a whole word, plus its box centre.
+    """The highest-confidence run of words holding `text` as a whole word, plus its box centre.
 
-    Groups are adjacent words on one baseline, so a two-word label ("Run Bench") matches
-    however tesseract split it, punctuation at a word's ends is ignored ("[APPLY" is "APPLY"),
-    and "App" never matches "Applies".
+    Runs are consecutive words of one label, so a two-word label ("Run Bench") matches however
+    tesseract split it, punctuation at a word's ends is ignored ("[APPLY" is "APPLY"), and "App"
+    never matches "Applies". The box and the point belong to the words that matched, not to the
+    label or the line they sit on: "Bench" in "Run Bench" gets Bench's centre, and "Cancel" next
+    to "Apply" does not pull Apply's centre off its button.
     """
-    needle = text.strip().lower()
-    groups = _groups(words)
-
-    # Whole words only: --text App must not click "Apple" or "Applies".
-    want = _tokens(needle)
-    matches = [g for g in groups
-               if want and _has_run(_tokens(" ".join(w["text"] for w in g)), want)]
-    if not matches:
+    # Whole words only: --text App must not click "Apple" or "Applies". Each token keeps the word
+    # it came from, so the match can name those words.
+    want = _tokens(text.strip().lower())
+    runs = []
+    for group in _groups(words):
+        tokens = [(i, token) for i, w in enumerate(group) for token in _tokens(w["text"])]
+        for k in range(len(tokens) - len(want) + 1) if want else ():
+            if [token for _, token in tokens[k:k + len(want)]] == want:
+                runs.append(group[tokens[k][0]:tokens[k + len(want) - 1][0] + 1])
+    if not runs:
         raise ActionLoopError(f"no OCR word matches {text!r}")
-    # The most confident group wins, not the first one: a page repeats its labels.
-    group = max(matches, key=lambda g: max(w["conf"] for w in g))
-    x = min(w["box"][0] for w in group)
-    y = min(w["box"][1] for w in group)
-    x2 = max(w["box"][0] + w["box"][2] for w in group)
-    y2 = max(w["box"][1] + w["box"][3] for w in group)
-    return {"text": " ".join(w["text"] for w in group),
-            "conf": round(max(w["conf"] for w in group), 1),
+    # The most confident run wins, not the first one: a page repeats its labels.
+    run = max(runs, key=lambda r: max(w["conf"] for w in r))
+    x = min(w["box"][0] for w in run)
+    y = min(w["box"][1] for w in run)
+    x2 = max(w["box"][0] + w["box"][2] for w in run)
+    y2 = max(w["box"][1] + w["box"][3] for w in run)
+    return {"text": " ".join(w["text"] for w in run),
+            "conf": round(max(w["conf"] for w in run), 1),
             "box": [x, y, x2 - x, y2 - y],
             "point": [(x + x2) // 2, (y + y2) // 2]}
 

@@ -1,0 +1,1991 @@
+{
+ "schema": "coreglass/action-latency-bench/v1",
+ "prov": "measured",
+ "budget_ms": 1000.0,
+ "reps": 5,
+ "warmup": 1,
+ "environment": {
+  "os": "Linux x86_64",
+  "ocr": "tesseract 5.3.0",
+  "browser": "Chrome/156.0.8078.159",
+  "desktop": {
+   "display": "Xvfb 900x600",
+   "font": "DejaVu Sans 18; DejaVu Sans Mono 20",
+   "xdotool": "3.20160805.1",
+   "scrot": "1.8.1"
+  }
+ },
+ "scenarios": [
+  {
+   "id": "desktop-dialog",
+   "surface": "desktop",
+   "title": "Choose Apply, not Cancel, in a GTK dialog",
+   "tool": "yad 0.40.0",
+   "region": [
+    240,
+    259,
+    420,
+    82
+   ],
+   "steps": [
+    {
+     "label": "Apply",
+     "action": "click",
+     "aim": "centre"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 214.9,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-dialog-run-1-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.9,
+        "box": [
+         203,
+         47,
+         66,
+         23
+        ]
+       },
+       "click": {
+        "x": 476,
+        "y": 317,
+        "verified": [
+         476,
+         317
+        ],
+        "exit": 0
+       },
+       "region": [
+        240,
+        259,
+        420,
+        82
+       ],
+       "stages_ms": {
+        "capture": 6.8,
+        "ocr": 174.7,
+        "decide": 0.1,
+        "click": 33.3
+       },
+       "total_ms": 214.9,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 185.2,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-dialog-run-2-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.8,
+        "box": [
+         203,
+         47,
+         66,
+         23
+        ]
+       },
+       "click": {
+        "x": 476,
+        "y": 317,
+        "verified": [
+         476,
+         317
+        ],
+        "exit": 0
+       },
+       "region": [
+        240,
+        259,
+        420,
+        82
+       ],
+       "stages_ms": {
+        "capture": 7.1,
+        "ocr": 151.2,
+        "decide": 0.1,
+        "click": 26.7
+       },
+       "total_ms": 185.2,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 176.5,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-dialog-run-3-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.9,
+        "box": [
+         203,
+         47,
+         66,
+         23
+        ]
+       },
+       "click": {
+        "x": 476,
+        "y": 317,
+        "verified": [
+         476,
+         317
+        ],
+        "exit": 0
+       },
+       "region": [
+        240,
+        259,
+        420,
+        82
+       ],
+       "stages_ms": {
+        "capture": 7.6,
+        "ocr": 144.5,
+        "decide": 0.1,
+        "click": 24.3
+       },
+       "total_ms": 176.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 160.8,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-dialog-run-4-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.9,
+        "box": [
+         203,
+         47,
+         66,
+         23
+        ]
+       },
+       "click": {
+        "x": 476,
+        "y": 317,
+        "verified": [
+         476,
+         317
+        ],
+        "exit": 0
+       },
+       "region": [
+        240,
+        259,
+        420,
+        82
+       ],
+       "stages_ms": {
+        "capture": 6.3,
+        "ocr": 135.9,
+        "decide": 0.1,
+        "click": 18.5
+       },
+       "total_ms": 160.8,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 187.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-dialog-run-5-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.9,
+        "box": [
+         203,
+         47,
+         66,
+         23
+        ]
+       },
+       "click": {
+        "x": 476,
+        "y": 317,
+        "verified": [
+         476,
+         317
+        ],
+        "exit": 0
+       },
+       "region": [
+        240,
+        259,
+        420,
+        82
+       ],
+       "stages_ms": {
+        "capture": 7.1,
+        "ocr": 153.7,
+        "decide": 0.1,
+        "click": 26.6
+       },
+       "total_ms": 187.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 160.8,
+    "median": 185.2,
+    "max": 214.9
+   },
+   "stages_ms": {
+    "capture": 7.1,
+    "ocr": 151.2,
+    "decide": 0.1,
+    "click": 26.6
+   },
+   "ok": true
+  },
+  {
+   "id": "desktop-entry",
+   "surface": "desktop",
+   "title": "Answer a GTK entry dialog: click below its label, type, Return",
+   "tool": "yad 0.40.0",
+   "region": [
+    270,
+    241,
+    360,
+    117
+   ],
+   "steps": [
+    {
+     "label": "Name:",
+     "action": "type",
+     "aim": "below",
+     "text": "GLM-5"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 224.0,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-entry-run-1-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.2,
+        "box": [
+         4,
+         7,
+         74,
+         18
+        ]
+       },
+       "click": {
+        "x": 311,
+        "y": 288,
+        "verified": [
+         311,
+         288
+        ]
+       },
+       "region": [
+        270,
+        241,
+        360,
+        117
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "stdout"
+       },
+       "stages_ms": {
+        "capture": 6.5,
+        "ocr": 142.3,
+        "decide": 0.1,
+        "click": 21.4,
+        "type": 53.7
+       },
+       "total_ms": 224.0,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 219.5,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-entry-run-2-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.2,
+        "box": [
+         4,
+         7,
+         74,
+         18
+        ]
+       },
+       "click": {
+        "x": 311,
+        "y": 288,
+        "verified": [
+         311,
+         288
+        ]
+       },
+       "region": [
+        270,
+        241,
+        360,
+        117
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "stdout"
+       },
+       "stages_ms": {
+        "capture": 7.1,
+        "ocr": 138.1,
+        "decide": 0.1,
+        "click": 21.3,
+        "type": 52.9
+       },
+       "total_ms": 219.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 234.2,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-entry-run-3-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.2,
+        "box": [
+         4,
+         7,
+         74,
+         18
+        ]
+       },
+       "click": {
+        "x": 311,
+        "y": 288,
+        "verified": [
+         311,
+         288
+        ]
+       },
+       "region": [
+        270,
+        241,
+        360,
+        117
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "stdout"
+       },
+       "stages_ms": {
+        "capture": 7.6,
+        "ocr": 148.5,
+        "decide": 0.1,
+        "click": 24.3,
+        "type": 53.6
+       },
+       "total_ms": 234.2,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 243.8,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-entry-run-4-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.2,
+        "box": [
+         4,
+         7,
+         74,
+         18
+        ]
+       },
+       "click": {
+        "x": 311,
+        "y": 288,
+        "verified": [
+         311,
+         288
+        ]
+       },
+       "region": [
+        270,
+        241,
+        360,
+        117
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "stdout"
+       },
+       "stages_ms": {
+        "capture": 8.5,
+        "ocr": 160.2,
+        "decide": 0.1,
+        "click": 21.5,
+        "type": 53.5
+       },
+       "total_ms": 243.8,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 217.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-entry-run-5-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.2,
+        "box": [
+         4,
+         7,
+         74,
+         18
+        ]
+       },
+       "click": {
+        "x": 311,
+        "y": 288,
+        "verified": [
+         311,
+         288
+        ]
+       },
+       "region": [
+        270,
+        241,
+        360,
+        117
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "stdout"
+       },
+       "stages_ms": {
+        "capture": 7.0,
+        "ocr": 134.9,
+        "decide": 0.1,
+        "click": 22.2,
+        "type": 53.4
+       },
+       "total_ms": 217.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 217.6,
+    "median": 224.0,
+    "max": 243.8
+   },
+   "stages_ms": {
+    "capture": 7.1,
+    "ocr": 142.3,
+    "decide": 0.1,
+    "click": 21.5,
+    "type": 53.5
+   },
+   "ok": true
+  },
+  {
+   "id": "desktop-terminal",
+   "surface": "desktop",
+   "title": "Answer an xterm prompt: click after it, type, Return",
+   "tool": "xterm 379",
+   "region": [
+    100,
+    80,
+    684,
+    136
+   ],
+   "steps": [
+    {
+     "label": "Name:",
+     "action": "type",
+     "aim": "after",
+     "text": "GLM-5"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 218.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-terminal-run-1-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.1,
+        "box": [
+         5,
+         8,
+         76,
+         21
+        ]
+       },
+       "click": {
+        "x": 193,
+        "y": 98,
+        "verified": [
+         193,
+         98
+        ]
+       },
+       "region": [
+        100,
+        80,
+        684,
+        136
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "read"
+       },
+       "stages_ms": {
+        "capture": 9.5,
+        "ocr": 127.6,
+        "decide": 0.1,
+        "click": 25.0,
+        "type": 56.5
+       },
+       "total_ms": 218.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 258.3,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-terminal-run-2-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.1,
+        "box": [
+         5,
+         8,
+         76,
+         21
+        ]
+       },
+       "click": {
+        "x": 193,
+        "y": 98,
+        "verified": [
+         193,
+         98
+        ]
+       },
+       "region": [
+        100,
+        80,
+        684,
+        136
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "read"
+       },
+       "stages_ms": {
+        "capture": 9.8,
+        "ocr": 165.1,
+        "decide": 0.1,
+        "click": 24.5,
+        "type": 58.8
+       },
+       "total_ms": 258.3,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 221.8,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-terminal-run-3-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.1,
+        "box": [
+         5,
+         8,
+         76,
+         21
+        ]
+       },
+       "click": {
+        "x": 193,
+        "y": 98,
+        "verified": [
+         193,
+         98
+        ]
+       },
+       "region": [
+        100,
+        80,
+        684,
+        136
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "read"
+       },
+       "stages_ms": {
+        "capture": 8.6,
+        "ocr": 133.0,
+        "decide": 0.1,
+        "click": 22.3,
+        "type": 57.7
+       },
+       "total_ms": 221.8,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 225.4,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-terminal-run-4-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.1,
+        "box": [
+         5,
+         8,
+         76,
+         21
+        ]
+       },
+       "click": {
+        "x": 193,
+        "y": 98,
+        "verified": [
+         193,
+         98
+        ]
+       },
+       "region": [
+        100,
+        80,
+        684,
+        136
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "read"
+       },
+       "stages_ms": {
+        "capture": 8.4,
+        "ocr": 138.0,
+        "decide": 0.1,
+        "click": 21.9,
+        "type": 56.9
+       },
+       "total_ms": 225.4,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 248.4,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "desktop-terminal-run-5-1.png",
+       "text": "Name:",
+       "action": "type",
+       "match": {
+        "text": "Name:",
+        "conf": 96.1,
+        "box": [
+         5,
+         8,
+         76,
+         21
+        ]
+       },
+       "click": {
+        "x": 193,
+        "y": 98,
+        "verified": [
+         193,
+         98
+        ]
+       },
+       "region": [
+        100,
+        80,
+        684,
+        136
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "read"
+       },
+       "stages_ms": {
+        "capture": 10.0,
+        "ocr": 160.7,
+        "decide": 0.1,
+        "click": 23.4,
+        "type": 54.1
+       },
+       "total_ms": 248.4,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 218.6,
+    "median": 225.4,
+    "max": 258.3
+   },
+   "stages_ms": {
+    "capture": 9.5,
+    "ocr": 138.0,
+    "decide": 0.1,
+    "click": 23.4,
+    "type": 56.9
+   },
+   "ok": true
+  },
+  {
+   "id": "browser-button",
+   "surface": "browser",
+   "title": "Click Apply on a page with a Cancel and a decoy Apply outside the region",
+   "tool": "Chrome/156.0.8078.159",
+   "region": [
+    100,
+    160,
+    600,
+    200
+   ],
+   "steps": [
+    {
+     "label": "Apply",
+     "action": "click",
+     "aim": "centre"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 191.5,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-button-run-1-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.6,
+        "box": [
+         100,
+         88,
+         80,
+         30
+        ]
+       },
+       "click": {
+        "x": 240,
+        "y": 263,
+        "verified": [
+         240,
+         263
+        ],
+        "target": "apply",
+        "trusted": true
+       },
+       "region": [
+        100,
+        160,
+        600,
+        200
+       ],
+       "stages_ms": {
+        "capture": 33.7,
+        "ocr": 154.0,
+        "decide": 0.1,
+        "click": 3.7
+       },
+       "total_ms": 191.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 147.7,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-button-run-2-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.6,
+        "box": [
+         425,
+         88,
+         80,
+         30
+        ]
+       },
+       "click": {
+        "x": 565,
+        "y": 263,
+        "verified": [
+         565,
+         263
+        ],
+        "target": "apply",
+        "trusted": true
+       },
+       "region": [
+        100,
+        160,
+        600,
+        200
+       ],
+       "stages_ms": {
+        "capture": 25.4,
+        "ocr": 118.4,
+        "decide": 0.1,
+        "click": 3.8
+       },
+       "total_ms": 147.7,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 173.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-button-run-3-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.6,
+        "box": [
+         290,
+         88,
+         80,
+         30
+        ]
+       },
+       "click": {
+        "x": 430,
+        "y": 263,
+        "verified": [
+         430,
+         263
+        ],
+        "target": "apply",
+        "trusted": true
+       },
+       "region": [
+        100,
+        160,
+        600,
+        200
+       ],
+       "stages_ms": {
+        "capture": 26.9,
+        "ocr": 143.3,
+        "decide": 0.1,
+        "click": 3.3
+       },
+       "total_ms": 173.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 168.1,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-button-run-4-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.6,
+        "box": [
+         100,
+         88,
+         80,
+         30
+        ]
+       },
+       "click": {
+        "x": 240,
+        "y": 263,
+        "verified": [
+         240,
+         263
+        ],
+        "target": "apply",
+        "trusted": true
+       },
+       "region": [
+        100,
+        160,
+        600,
+        200
+       ],
+       "stages_ms": {
+        "capture": 36.8,
+        "ocr": 127.7,
+        "decide": 0.1,
+        "click": 3.4
+       },
+       "total_ms": 168.1,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 183.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-button-run-5-1.png",
+       "text": "Apply",
+       "action": "click",
+       "match": {
+        "text": "Apply",
+        "conf": 96.6,
+        "box": [
+         425,
+         88,
+         80,
+         30
+        ]
+       },
+       "click": {
+        "x": 565,
+        "y": 263,
+        "verified": [
+         565,
+         263
+        ],
+        "target": "apply",
+        "trusted": true
+       },
+       "region": [
+        100,
+        160,
+        600,
+        200
+       ],
+       "stages_ms": {
+        "capture": 40.0,
+        "ocr": 140.4,
+        "decide": 0.1,
+        "click": 3.1
+       },
+       "total_ms": 183.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 147.7,
+    "median": 173.6,
+    "max": 191.5
+   },
+   "stages_ms": {
+    "capture": 33.7,
+    "ocr": 140.4,
+    "decide": 0.1,
+    "click": 3.4
+   },
+   "ok": true
+  },
+  {
+   "id": "browser-form",
+   "surface": "browser",
+   "title": "Fill the Name field of a two-field form",
+   "tool": "Chrome/156.0.8078.159",
+   "region": [
+    40,
+    140,
+    620,
+    200
+   ],
+   "steps": [
+    {
+     "label": "Full name",
+     "action": "type",
+     "aim": "centre",
+     "text": "GLM-5"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 211.2,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-form-run-1-1.png",
+       "text": "Full name",
+       "action": "type",
+       "match": {
+        "text": "Full name",
+        "conf": 97.0,
+        "box": [
+         151,
+         49,
+         119,
+         20
+        ]
+       },
+       "click": {
+        "x": 250,
+        "y": 199,
+        "verified": [
+         250,
+         199
+        ],
+        "target": "n",
+        "focus": "n",
+        "trusted": true
+       },
+       "region": [
+        40,
+        140,
+        620,
+        200
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "input events",
+        "keys": 5,
+        "trusted": true
+       },
+       "stages_ms": {
+        "capture": 32.1,
+        "ocr": 168.0,
+        "decide": 0.1,
+        "click": 3.2,
+        "type": 7.7
+       },
+       "total_ms": 211.2,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 198.5,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-form-run-2-1.png",
+       "text": "Full name",
+       "action": "type",
+       "match": {
+        "text": "Full name",
+        "conf": 97.0,
+        "box": [
+         151,
+         49,
+         119,
+         20
+        ]
+       },
+       "click": {
+        "x": 250,
+        "y": 199,
+        "verified": [
+         250,
+         199
+        ],
+        "target": "n",
+        "focus": "n",
+        "trusted": true
+       },
+       "region": [
+        40,
+        140,
+        620,
+        200
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "input events",
+        "keys": 5,
+        "trusted": true
+       },
+       "stages_ms": {
+        "capture": 36.6,
+        "ocr": 150.5,
+        "decide": 0.1,
+        "click": 3.8,
+        "type": 7.4
+       },
+       "total_ms": 198.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 207.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-form-run-3-1.png",
+       "text": "Full name",
+       "action": "type",
+       "match": {
+        "text": "Full name",
+        "conf": 97.0,
+        "box": [
+         151,
+         49,
+         119,
+         20
+        ]
+       },
+       "click": {
+        "x": 250,
+        "y": 199,
+        "verified": [
+         250,
+         199
+        ],
+        "target": "n",
+        "focus": "n",
+        "trusted": true
+       },
+       "region": [
+        40,
+        140,
+        620,
+        200
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "input events",
+        "keys": 5,
+        "trusted": true
+       },
+       "stages_ms": {
+        "capture": 36.1,
+        "ocr": 159.3,
+        "decide": 0.1,
+        "click": 4.9,
+        "type": 7.1
+       },
+       "total_ms": 207.6,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 193.3,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-form-run-4-1.png",
+       "text": "Full name",
+       "action": "type",
+       "match": {
+        "text": "Full name",
+        "conf": 97.0,
+        "box": [
+         151,
+         49,
+         119,
+         20
+        ]
+       },
+       "click": {
+        "x": 250,
+        "y": 199,
+        "verified": [
+         250,
+         199
+        ],
+        "target": "n",
+        "focus": "n",
+        "trusted": true
+       },
+       "region": [
+        40,
+        140,
+        620,
+        200
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "input events",
+        "keys": 5,
+        "trusted": true
+       },
+       "stages_ms": {
+        "capture": 28.2,
+        "ocr": 153.8,
+        "decide": 0.1,
+        "click": 3.3,
+        "type": 8.0
+       },
+       "total_ms": 193.3,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 211.8,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-form-run-5-1.png",
+       "text": "Full name",
+       "action": "type",
+       "match": {
+        "text": "Full name",
+        "conf": 97.0,
+        "box": [
+         151,
+         49,
+         119,
+         20
+        ]
+       },
+       "click": {
+        "x": 250,
+        "y": 199,
+        "verified": [
+         250,
+         199
+        ],
+        "target": "n",
+        "focus": "n",
+        "trusted": true
+       },
+       "region": [
+        40,
+        140,
+        620,
+        200
+       ],
+       "typed": {
+        "text": "GLM-5",
+        "received": "GLM-5",
+        "via": "input events",
+        "keys": 5,
+        "trusted": true
+       },
+       "stages_ms": {
+        "capture": 34.1,
+        "ocr": 167.9,
+        "decide": 0.1,
+        "click": 3.3,
+        "type": 6.3
+       },
+       "total_ms": 211.8,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 193.3,
+    "median": 207.6,
+    "max": 211.8
+   },
+   "stages_ms": {
+    "capture": 34.1,
+    "ocr": 159.3,
+    "decide": 0.1,
+    "click": 3.3,
+    "type": 7.4
+   },
+   "ok": true
+  },
+  {
+   "id": "browser-menu",
+   "surface": "browser",
+   "title": "Open File, then Open, in a menu bar",
+   "tool": "Chrome/156.0.8078.159",
+   "region": [
+    40,
+    30,
+    620,
+    250
+   ],
+   "steps": [
+    {
+     "label": "File",
+     "action": "click",
+     "aim": "centre"
+    },
+    {
+     "label": "Open",
+     "action": "click",
+     "aim": "centre"
+    }
+   ],
+   "runs": [
+    {
+     "run": 1,
+     "total_ms": 371.4,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-1-1.png",
+       "text": "File",
+       "action": "click",
+       "match": {
+        "text": "File",
+        "conf": 96.5,
+        "box": [
+         40,
+         25,
+         42,
+         20
+        ]
+       },
+       "click": {
+        "x": 101,
+        "y": 65,
+        "verified": [
+         101,
+         65
+        ],
+        "target": "file",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 35.0,
+        "ocr": 129.4,
+        "decide": 0.1,
+        "click": 3.5
+       },
+       "total_ms": 168.0,
+       "budget_ms": 1000.0,
+       "ok": true
+      },
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-1-2.png",
+       "text": "Open",
+       "action": "click",
+       "match": {
+        "text": "Open",
+        "conf": 96.9,
+        "box": [
+         39,
+         96,
+         66,
+         25
+        ]
+       },
+       "click": {
+        "x": 112,
+        "y": 138,
+        "verified": [
+         112,
+         138
+        ],
+        "target": "open",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 34.3,
+        "ocr": 164.8,
+        "decide": 0.1,
+        "click": 4.1
+       },
+       "total_ms": 203.4,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "total_ms": 407.2,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-2-1.png",
+       "text": "File",
+       "action": "click",
+       "match": {
+        "text": "File",
+        "conf": 96.5,
+        "box": [
+         40,
+         25,
+         42,
+         20
+        ]
+       },
+       "click": {
+        "x": 101,
+        "y": 65,
+        "verified": [
+         101,
+         65
+        ],
+        "target": "file",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 29.5,
+        "ocr": 160.1,
+        "decide": 0.1,
+        "click": 3.7
+       },
+       "total_ms": 193.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      },
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-2-2.png",
+       "text": "Open",
+       "action": "click",
+       "match": {
+        "text": "Open",
+        "conf": 96.9,
+        "box": [
+         39,
+         96,
+         66,
+         25
+        ]
+       },
+       "click": {
+        "x": 112,
+        "y": 138,
+        "verified": [
+         112,
+         138
+        ],
+        "target": "open",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 37.7,
+        "ocr": 171.9,
+        "decide": 0.1,
+        "click": 3.9
+       },
+       "total_ms": 213.7,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "total_ms": 428.6,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-3-1.png",
+       "text": "File",
+       "action": "click",
+       "match": {
+        "text": "File",
+        "conf": 96.5,
+        "box": [
+         40,
+         25,
+         42,
+         20
+        ]
+       },
+       "click": {
+        "x": 101,
+        "y": 65,
+        "verified": [
+         101,
+         65
+        ],
+        "target": "file",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 38.7,
+        "ocr": 148.2,
+        "decide": 0.1,
+        "click": 3.5
+       },
+       "total_ms": 190.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      },
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-3-2.png",
+       "text": "Open",
+       "action": "click",
+       "match": {
+        "text": "Open",
+        "conf": 96.9,
+        "box": [
+         39,
+         96,
+         66,
+         25
+        ]
+       },
+       "click": {
+        "x": 112,
+        "y": 138,
+        "verified": [
+         112,
+         138
+        ],
+        "target": "open",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 31.9,
+        "ocr": 166.5,
+        "decide": 0.1,
+        "click": 39.5
+       },
+       "total_ms": 238.1,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 4,
+     "total_ms": 406.8,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-4-1.png",
+       "text": "File",
+       "action": "click",
+       "match": {
+        "text": "File",
+        "conf": 96.5,
+        "box": [
+         40,
+         25,
+         42,
+         20
+        ]
+       },
+       "click": {
+        "x": 101,
+        "y": 65,
+        "verified": [
+         101,
+         65
+        ],
+        "target": "file",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 46.9,
+        "ocr": 155.6,
+        "decide": 0.1,
+        "click": 4.1
+       },
+       "total_ms": 206.8,
+       "budget_ms": 1000.0,
+       "ok": true
+      },
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-4-2.png",
+       "text": "Open",
+       "action": "click",
+       "match": {
+        "text": "Open",
+        "conf": 96.9,
+        "box": [
+         39,
+         96,
+         66,
+         25
+        ]
+       },
+       "click": {
+        "x": 112,
+        "y": 138,
+        "verified": [
+         112,
+         138
+        ],
+        "target": "open",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 37.4,
+        "ocr": 158.3,
+        "decide": 0.1,
+        "click": 4.2
+       },
+       "total_ms": 200.0,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "total_ms": 410.5,
+     "ok": true,
+     "steps": [
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-5-1.png",
+       "text": "File",
+       "action": "click",
+       "match": {
+        "text": "File",
+        "conf": 96.5,
+        "box": [
+         40,
+         25,
+         42,
+         20
+        ]
+       },
+       "click": {
+        "x": 101,
+        "y": 65,
+        "verified": [
+         101,
+         65
+        ],
+        "target": "file",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 36.1,
+        "ocr": 167.5,
+        "decide": 0.1,
+        "click": 5.3
+       },
+       "total_ms": 209.0,
+       "budget_ms": 1000.0,
+       "ok": true
+      },
+      {
+       "schema": "coreglass/action-loop/v1",
+       "prov": "measured",
+       "screen": "browser-menu-run-5-2.png",
+       "text": "Open",
+       "action": "click",
+       "match": {
+        "text": "Open",
+        "conf": 96.9,
+        "box": [
+         39,
+         96,
+         66,
+         25
+        ]
+       },
+       "click": {
+        "x": 112,
+        "y": 138,
+        "verified": [
+         112,
+         138
+        ],
+        "target": "open",
+        "trusted": true
+       },
+       "region": [
+        40,
+        30,
+        620,
+        250
+       ],
+       "stages_ms": {
+        "capture": 27.1,
+        "ocr": 170.2,
+        "decide": 0.1,
+        "click": 4.1
+       },
+       "total_ms": 201.5,
+       "budget_ms": 1000.0,
+       "ok": true
+      }
+     ]
+    }
+   ],
+   "total_ms": {
+    "min": 371.4,
+    "median": 407.2,
+    "max": 428.6
+   },
+   "stages_ms": {
+    "capture": 69.3,
+    "ocr": 314.7,
+    "decide": 0.2,
+    "click": 8.3
+   },
+   "ok": true
+  }
+ ],
+ "max_ms": 258.3,
+ "ok": true
+}

@@ -2,6 +2,7 @@ name: Action loop latency
 
 # G26: time the full loop from screen capture through application acknowledgement.
 # Both surfaces run locally. Display startup and opening the dialog/page are not timed.
+# The `bench` job runs the latency benchmark over six desktop and browser workflows.
 on:
   push:
     branches: [main]
@@ -430,3 +431,32 @@ jobs:
           name: ocr-accuracy-receipt
           path: ${{ runner.temp }}/ocr-accuracy-receipt.json
           if-no-files-found: error
+
+  # G26: the screen-to-action latency benchmark — six workflows on two surfaces, each a capture, a
+  # read, a decision and an input the surface must confirm: a GTK dialog's Apply (yad), a GTK entry
+  # dialog (yad), an xterm prompt, and three pages (a button with a decoy, a form field, a menu).
+  # The script fails the job itself: exit 1 at 1 s or more on any recorded step, exit 2 for a click
+  # or key the surface did not confirm. tests/fixtures/action-loop/latency.json holds a measured
+  # receipt of the same command, taken on a Debian 12 machine; this one is uploaded for the run.
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: local loop dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr xvfb x11-utils xdotool scrot xterm yad fonts-dejavu-core
+      - name: six workflows, one warm-up and five recorded runs each, receipt the latency
+        run: |
+          python3 tools/action_latency_bench.py --browser google-chrome \
+            -o "$RUNNER_TEMP/action-latency.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: action-latency-receipt
+          path: ${{ runner.temp }}/action-latency.json
+          if-no-files-found: ignore

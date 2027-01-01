@@ -104,6 +104,7 @@ class Browser:
         self._buf = b""
         self._id = 0
         self._session = None
+        self._target = None
         self.clicks = []
 
     def __enter__(self):
@@ -164,39 +165,64 @@ class Browser:
             raise action_loop.ActionLoopError(f"page script failed: {got['exceptionDetails'].get('text')}")
         return got["result"].get("value")
 
-    def open(self, html):
-        """Show `html` in a new tab, painted at VIEWPORT with one image pixel per page pixel."""
+    def open(self, html, ready="Array.isArray(window.clicks)"):
+        """Show `html` in a new tab, painted at VIEWPORT with one image pixel per page pixel.
+
+        `ready` is a JavaScript expression that is true once the page has set up what the
+        loop will confirm its actions against.
+        """
         self.attach()
-        self.goto("data:text/html;charset=utf-8," + quote(html))
+        self.goto("data:text/html;charset=utf-8," + quote(html), ready)
 
     def attach(self):
         """Open a new tab of VIEWPORT size; every later command goes to it."""
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
+        self._target = target
         self._session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        self.clicks = []
         self.call("Emulation.setDeviceMetricsOverride", width=VIEWPORT[0], height=VIEWPORT[1],
                   deviceScaleFactor=1, mobile=False)
 
-    def goto(self, url):
-        """Load a page that sets `window.clicks`, and wait until it is painted."""
+    def goto(self, url, ready="Array.isArray(window.clicks)"):
+        """Load `url` and wait until it is painted and `ready` is true."""
         self.call("Page.navigate", url=url)
         deadline = time.monotonic() + CDP_TIMEOUT_S
-        while not self.evaluate("document.readyState === 'complete' && Array.isArray(window.clicks)"):
+        while not self.evaluate(f"document.readyState === 'complete' && ({ready})"):
             if time.monotonic() > deadline:
                 raise action_loop.ActionLoopError(f"page did not load in {CDP_TIMEOUT_S}s")
             time.sleep(0.02)
         self.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))")
 
+    def close(self):
+        """Close the tab that `attach` opened; the next `attach` starts in a fresh one."""
+        if getattr(self, "_target", None) is not None:
+            self._session = None
+            self.call("Target.closeTarget", targetId=self._target)
+            self._target = None
+            self.clicks = []
+
     def capture(self, path, region=REGION):
+        """Write a PNG of `region` (x, y, width, height in page pixels) to `path`."""
         x, y, width, height = region
         shot = self.call("Page.captureScreenshot", format="png",
                          clip={"x": x, "y": y, "width": width, "height": height, "scale": 1})
         Path(path).write_bytes(base64.b64decode(shot["data"]))
 
-    def click(self, x, y):
-        """One left click at (x, y); returns the position the page saw it at."""
+    def press(self, x, y):
+        """Send one left click at (x, y) and return; the page has not confirmed it yet."""
         self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
         for kind in ("mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    def type(self, text):
+        """Send `text` as key presses, one keyDown and keyUp per character."""
+        for char in text:
+            self.call("Input.dispatchKeyEvent", type="keyDown", key=char, text=char)
+            self.call("Input.dispatchKeyEvent", type="keyUp", key=char)
+
+    def click(self, x, y):
+        """One left click at (x, y); returns the position the page saw it at."""
+        self.press(x, y)
         seen = self.evaluate("window.clicks")
         at = confirmed(seen, x, y, self.clicks)
         self.clicks = seen

@@ -66,16 +66,42 @@ class Locate(unittest.TestCase):
             action_loop.locate([words[0]], "App")
 
     def test_a_label_with_punctuation_matches_as_tokens(self):
+        # A lone "+" is not a word: the label matches on "Add", and the click goes to Add.
         words = [{"text": "+", "conf": 90.0, "box": [10, 10, 12, 20]},
                  {"text": "Add", "conf": 92.0, "box": [26, 10, 40, 20]}]
-        self.assertEqual(action_loop.locate(words, "+ Add")["text"], "+ Add")
+        self.assertEqual(action_loop.locate(words, "+ Add")["text"], "Add")
+        self.assertEqual(action_loop.locate(words, "+ Add")["box"], [26, 10, 40, 20])
 
     def test_punctuation_at_a_words_end_is_trimmed(self):
         # tesseract reads this desktop's label as "[APPLY"; the CLI takes "--text APPLY".
         words = [{"text": "[APPLY", "conf": 83.9, "box": [63, 50, 34, 9]},
                  {"text": "NOW", "conf": 90.0, "box": [104, 50, 30, 20]}]
-        self.assertEqual(action_loop.locate(words, "APPLY")["text"], "[APPLY NOW")
+        self.assertEqual(action_loop.locate(words, "APPLY")["text"], "[APPLY")
         self.assertEqual(action_loop.locate(words, "apply now")["text"], "[APPLY NOW")
+
+    def test_the_point_is_the_centre_of_the_words_that_matched(self):
+        # Two buttons on one baseline, and a menu bar: a neighbour must not pull the click off the label.
+        words = [{"text": "Apply", "conf": 96.8, "box": [203, 47, 66, 23]},
+                 {"text": "Cancel", "conf": 96.9, "box": [318, 47, 78, 18]},
+                 {"text": "File", "conf": 95.0, "box": [60, 40, 70, 40]},
+                 {"text": "Edit", "conf": 95.0, "box": [170, 40, 70, 40]},
+                 {"text": "View", "conf": 95.0, "box": [280, 40, 70, 40]}]
+        self.assertEqual(action_loop.locate(words, "Apply")["box"], [203, 47, 66, 23])
+        self.assertEqual(action_loop.locate(words, "Apply")["point"], [236, 58])
+        self.assertEqual(action_loop.locate(words, "Edit")["point"], [205, 60])
+        self.assertEqual(action_loop.locate(words, "Cancel")["conf"], 96.9)  # the most confident run wins
+        # A two-word label still spans both of its words.
+        self.assertEqual(action_loop.locate(self.WORDS, "Roofline Bench")["point"], [(64 + 352) // 2, (73 + 106) // 2])
+
+    def test_a_line_is_read_left_to_right_even_when_its_word_tops_differ(self):
+        # A form row: the label left of a field whose placeholder is two words; tesseract gives
+        # every word its own top, and "Full" starts one pixel above "Name".
+        row = [{"text": "Name", "conf": 96.9, "box": [42, 50, 71, 19]},
+               {"text": "Full", "conf": 97.0, "box": [151, 49, 41, 20]},
+               {"text": "name", "conf": 96.1, "box": [204, 54, 66, 15]}]
+        got = action_loop.locate(row, "Full name")
+        self.assertEqual((got["text"], got["box"]), ("Full name", [151, 49, 119, 20]))
+        self.assertEqual(action_loop.locate(row, "Name")["box"], [42, 50, 71, 19])
 
     def test_an_empty_label_matches_nothing(self):
         for empty in ("", "   "):

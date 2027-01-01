@@ -286,10 +286,10 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q pytest 'mlx[cpu]==0.32.5' -e '.[tensor-xray]'
-      - name: Tesseract, so the OCR tests of the action loop run
+      - name: Tesseract, Xvfb and xdotool, so the OCR tests of the action loop and the display test of the latency benchmark run
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y tesseract-ocr
+          sudo apt-get install -y -qq tesseract-ocr xvfb xdotool
       - name: whole tests/ suite
         # An exception in a thread or a finalizer is only a warning to pytest. Here it fails the test.
         run: |
