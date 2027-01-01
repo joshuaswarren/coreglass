@@ -7,7 +7,7 @@
 - `tools/bench_ocr_accuracy.py` (G26): character and word error rates of local tesseract on thirteen
   fixed images of interface text in eight languages, with 12 px text and labels beside icons. The
   images are synthetic. Exit 1 when a case is read too badly; exit 2, and no receipt, when an image,
-  a language or tesseract is missing or broken. The committed run is `receipts/ocr-accuracy/receipt.json`,
+  its language data or tesseract is missing, changed or broken. The committed run is `receipts/ocr-accuracy/receipt.json`,
   and the `ocr-accuracy` job of `.github/workflows/action-loop.yml` runs it on every pull request.
 
 - The `ANE vision decode` workflow (G26) measures one text-line decode, pixels to text, on the

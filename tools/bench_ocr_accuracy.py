@@ -17,8 +17,8 @@ never gets as far as a score. Each case may have a character error rate of 0.04;
 the image of any other language is over that. Tesseract reads an icon as a letter or a sign, and those
 count as errors: the case with icons has a limit of 0.5, and each of its labels must be read exactly.
 
-A language is the data file that tesseract has under that name. The receipt holds the SHA-256 of each, and
-two names for the same data are refused; what else a file was trained on, this tool cannot tell.
+The language data is pinned too: tessdata_fast 4.1.0, which the packages of Debian and Ubuntu install.
+Tesseract reads on without a word when part of such a file is damaged.
 
 Exit 0: every case is at or under its limit and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
@@ -55,6 +55,17 @@ SCHEMA = "coreglass/ocr-accuracy/v1"
 CASES_SCHEMA = "coreglass/ocr-accuracy-cases/v1"
 CASE_DIR = ROOT / "tests/fixtures/ocr-benchmark"
 MANIFEST_SHA256 = "4603af03f8a7068e5313381b12998ce8d0087ed890a8de8a5d06ea4d9f9d6abd"
+# tessdata_fast 4.1.0 (github.com/tesseract-ocr/tessdata_fast), SHA-256 of each NAME.traineddata
+LANGUAGE_DATA = {
+    "ara": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+    "chi_sim": "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
+    "deu": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+    "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "fra": "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca",
+    "jpn": "1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d",
+    "rus": "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225",
+    "spa": "6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464",
+}
 TSV_HEADER = ["level", "page_num", "block_num", "par_num", "line_num", "word_num", "left", "top", "width", "height",
               "conf", "text"]
 MAX_CER = 0.04
@@ -105,7 +116,7 @@ def read_pinned(path, sha256):
     except OSError as error:
         raise InputError(f"cannot read {path}: {error.strerror}") from None
     if hashlib.sha256(data).hexdigest() != sha256:
-        raise InputError(f"{path} is not the committed file (its SHA-256 is not {sha256})")
+        raise InputError(f"{path} is not the pinned file (its SHA-256 is not {sha256})")
     return data
 
 
@@ -119,8 +130,8 @@ def tesseract(*args):
     return action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr")
 
 
-def language_data(languages):
-    """The SHA-256 of the data file of each language. tesseract only warns about a missing one in `eng+chi_sim`."""
+def check_language_data(languages):
+    """Each language is installed and its data is the pinned one."""
     header, *installed = tesseract("--list-langs").stdout.splitlines() or [""]
     missing = set(languages) - {line.strip() for line in installed}
     if missing:
@@ -128,11 +139,8 @@ def language_data(languages):
     folder = re.search(r'"(.+)"', header)
     if not folder:
         raise InputError("tesseract does not name its language data folder; version 5 does")
-    found = {lang: hashlib.sha256((Path(folder[1]) / f"{lang}.traineddata").read_bytes()).hexdigest()
-             for lang in sorted(languages)}
-    if len(set(found.values())) != len(found):
-        raise InputError(f"two languages of {', '.join(found)} have the same data in {folder[1]}")
-    return found
+    for lang in languages:
+        read_pinned(Path(folder[1]) / f"{lang}.traineddata", LANGUAGE_DATA[lang])
 
 
 def word_confidences(table, text):
@@ -178,7 +186,8 @@ def read_image(data, language):
 def run(folder):
     """The receipt of one run over every case of the manifest."""
     cases = read_cases(folder)
-    languages = language_data({lang for case, _ in cases for lang in case["language"].split("+")})
+    languages = sorted({lang for case, _ in cases for lang in case["language"].split("+")})
+    check_language_data(languages)
     version = tesseract("--version").stdout.split("\n")[0].strip()
     if not re.match(r"tesseract v?\d", version):
         raise InputError(f"tesseract states no version: {version!r}")
@@ -214,10 +223,10 @@ def run(folder):
             "mean_char_error_rate": round(sum(rates) / len(rates), 4), "worst_char_error_rate": max(rates),
             "mean_word_error_rate": round(sum(words) / len(words), 4) if words else None,
             "mean_ms": round(sum(row["ms"] for row in rows) / len(rows), 2),
-            "languages": list(languages),
+            "languages": languages,
         },
         "cases": rows,
-        "system": {"tesseract": version, "language_data_sha256": languages, "psm": int(PSM),
+        "system": {"tesseract": version, "language_data_sha256": {lang: LANGUAGE_DATA[lang] for lang in languages}, "psm": int(PSM),
                    "platform": f"{platform.system()} {platform.machine()}"},
     }
 

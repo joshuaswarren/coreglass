@@ -75,11 +75,14 @@ class Case(unittest.TestCase):
             return version
         return "\n".join([f'List of available languages in "{self.data}/" (8):', *sorted(languages)])
 
-    def stubbed(self, read=perfect, **answers):
-        def run(*args):
-            return mock.Mock(stdout=self.answer(args, **answers))
-        with mock.patch.object(bench, "tesseract", run), mock.patch.object(bench, "read_image", read):
+    def with_tesseract(self, run):
+        pins = {lang: hashlib.sha256(lang.encode()).hexdigest() for lang in LANGUAGES}
+        with mock.patch.object(bench, "tesseract", run), mock.patch.object(bench, "LANGUAGE_DATA", pins):
             return self.main()
+
+    def stubbed(self, read=perfect, **answers):
+        with mock.patch.object(bench, "read_image", read):
+            return self.with_tesseract(lambda *args: mock.Mock(stdout=self.answer(args, **answers)))
 
     def fake_tesseract(self, text="Hello", tsv=f"{HEADER}\n{START}\t96.5\tHello\n", stderr=""):
         def run(*args):
@@ -87,8 +90,7 @@ class Case(unittest.TestCase):
                 Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
                 Path(f"{args[1]}.tsv").write_text(tsv, encoding="utf-8")
             return mock.Mock(stdout=self.answer(args), stderr=stderr)
-        with mock.patch.object(bench, "tesseract", run):
-            return self.main()
+        return self.with_tesseract(run)
 
     def change_manifest(self, change):
         manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
@@ -141,7 +143,7 @@ class Benchmark(Case):
                            "swapped": (self.dir / "test_01_english_simple.png").read_bytes()}.items():
             with self.subTest(name):
                 image.write_bytes(data)
-                self.assert_refused(self.stubbed(), "test_08_french.png is not the committed file")
+                self.assert_refused(self.stubbed(), "test_08_french.png is not the pinned file")
 
     def test_a_changed_manifest_leaves_no_receipt(self):
         original = self.manifest.read_bytes()
@@ -155,18 +157,18 @@ class Benchmark(Case):
             with self.subTest(name):
                 self.manifest.write_bytes(original)
                 self.change_manifest(change)
-                self.assert_refused(self.stubbed(), "manifest.json is not the committed file")
+                self.assert_refused(self.stubbed(), "manifest.json is not the pinned file")
         # A text file instead of an image, which tesseract takes for a list of images to read.
         self.manifest.write_bytes(original)
         self.replace("english_simple", str(bench.CASE_DIR / "test_01_english_simple.png").encode())
-        self.assert_refused(self.stubbed(), "manifest.json is not the committed file")
+        self.assert_refused(self.stubbed(), "manifest.json is not the pinned file")
 
     def test_a_missing_language_leaves_no_receipt(self):
         self.assert_refused(self.stubbed(languages=LANGUAGES - {"chi_sim"}), "no language data for chi_sim")
 
-    def test_one_data_file_under_two_names_leaves_no_receipt(self):
+    def test_other_language_data_leaves_no_receipt(self):
         shutil.copy(self.data / "fra.traineddata", self.data / "eng.traineddata")
-        self.assert_refused(self.stubbed(), "have the same data")
+        self.assert_refused(self.stubbed(), "eng.traineddata is not the pinned file")
 
     def test_output_that_is_no_text_leaves_no_receipt(self):
         error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
@@ -247,7 +249,6 @@ class RealTesseract(Case):
         self.assertEqual(self.receipt()["gate"]["failed"], ["english_simple"])
 
     def test_the_english_model_is_over_the_limit_on_every_other_language(self):
-        # So language data under a wrong name fails the run.
         others = [(case, data) for case, data in bench.read_cases(bench.CASE_DIR) if case["language"] != "eng"]
         self.assertEqual(len(others), 8)
         for case, data in others:
