@@ -32,6 +32,7 @@ CATEGORIES = {
 }
 ENERGY_SECONDS = 30
 WARMUP = 5
+MIN_PLAYBACK_US = (WARMUP + ENERGY_SECONDS - 2) * 1_000_000
 FRAMES = 1800
 FIO_OPTIONS = {"ioengine": "psync", "direct": 1, "iodepth": 1, "numjobs": 1, "size": 2 * 1024**3}
 FIO_SEQUENTIAL = {
@@ -72,6 +73,14 @@ def target():
     return system, chip.group()
 
 
+def video_digest(video):
+    size = command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                   "-of", "csv=p=0:s=x", video)
+    if size.strip() != "1920x1080":
+        raise ValueError("--video must have a 1920x1080 video stream")
+    return digest(video)
+
+
 def decode_command(system, video, device, realtime=False):
     # Require hardware frames all the way to the null muxer. A software fallback
     # cannot satisfy +PIX_FMT (no automatic pixel-format conversion).
@@ -97,19 +106,44 @@ def decode(argv):
     return FRAMES / elapsed
 
 
+def meter_command(text):
+    argv = shlex.split(text)
+    if not argv or not shutil.which(argv[0]):
+        raise ValueError("--watts-cmd requires an executable meter command")
+    return argv
+
+
 def watts(argv):
     # A wall meter is comparable across boots; SoC rail coverage isn't.
-    reading = json.loads(command(*argv, timeout=2))
+    try:
+        reading = json.loads(command(*argv, timeout=2))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        # The meter URL or credentials may be present in command errors.
+        raise ValueError("wall watts: meter command failed or returned invalid JSON") from None
     if isinstance(reading, dict):  # Shelly Switch.GetStatus
         reading = reading["apower"]
     return positive(reading, "wall watts")
 
 
-def energy(meter, playback, cores):
-    burn = [sys.executable, "-c", ("import math,time\nend=time.monotonic()+60\n"
-                                   "while time.monotonic()<end: math.factorial(10000)")]
+# Each worker keeps its completed-iteration count in its own 8-byte slot of stdout.
+BURN = """import math, os, sys, time
+slot, done, end = 8 * int(sys.argv[1]), 0, time.monotonic() + 60
+while time.monotonic() < end:
+    math.factorial(10000)
+    done += 1
+    os.pwrite(1, done.to_bytes(8, "little"), slot)
+"""
+
+
+def iterations(progress, cores):
+    data = os.pread(progress.fileno(), 8 * cores, 0)
+    return sum(int.from_bytes(data[i:i + 8], "little") for i in range(0, len(data), 8))
+
+
+def energy_phases(meter, playback, cores):
+    burn = [[sys.executable, "-c", BURN, str(worker)] for worker in range(cores)]
     results = {}
-    for phase, jobs in (("idle_j", []), ("decode_1080p_j", [playback]), ("all_core_j", [burn] * cores)):
+    for phase, jobs in (("idle", []), ("decode_1080p", [playback]), ("all_core", burn)):
         print(f"energy: {phase}", file=sys.stderr)
         children = []
         with tempfile.TemporaryFile(mode="w+") as progress:
@@ -119,6 +153,7 @@ def energy(meter, playback, cores):
                 time.sleep(WARMUP)
                 # One watt reading per second, integrated over equal windows.
                 start = time.monotonic()
+                before = iterations(progress, cores) if phase == "all_core" else 0
                 samples = []
                 for second in range(1, ENERGY_SECONDS + 1):
                     samples.append(watts(meter))
@@ -128,17 +163,27 @@ def energy(meter, playback, cores):
                     time.sleep(left)
                     if any(child.poll() is not None for child in children):
                         raise ValueError(f"{phase}: workload stopped before the end of the sample window")
-                results[phase] = sum(samples)
-                if phase == "decode_1080p_j":
-                    progress.seek(0)
-                    times = re.findall(r"^out_time_us=(\d+)", progress.read(), re.MULTILINE)
-                    if not times or int(times[-1]) < (WARMUP + ENERGY_SECONDS - 2) * 1_000_000:
-                        raise ValueError("1080p decode did not keep up with real time")
+                after = iterations(progress, cores) if phase == "all_core" else 0
             finally:
                 for child in children:
                     child.kill()
                     child.wait()
+            results[phase] = {"samples_w": samples}
+            if phase == "all_core":
+                results[phase]["iterations"] = after - before
+            if phase == "decode_1080p":
+                progress.seek(0)
+                times = re.findall(r"^out_time_us=(\d+)", progress.read(), re.MULTILINE)
+                if not times or int(times[-1]) < MIN_PLAYBACK_US:
+                    raise ValueError("1080p decode did not keep up with real time")
+                results[phase]["playback_us"] = int(times[-1])
     return results
+
+
+def energy(meter, playback, cores):
+    # Keep the original eight-category receipt in joules (1 s per sample).
+    return {f"{name}_j": sum(phase["samples_w"])
+            for name, phase in energy_phases(meter, playback, cores).items()}
 
 
 def nvme(directory, jobs=FIO_SEQUENTIAL):
@@ -266,21 +311,15 @@ def measure(args):
     if os.environ.get("COREGLASS_AIR_GAPPED", "").strip().lower() in ("1", "true", "yes", "on"):
         raise ValueError("BrowserBench requires network access; COREGLASS_AIR_GAPPED is set")
     cores = positive(os.cpu_count(), "CPU count")
-    meter = shlex.split(args.watts_cmd)
-    if not meter:
-        raise ValueError("--watts-cmd requires a meter command")
-    for tool in ("ffmpeg", "ffprobe", "fio", "llama-bench", "stream", "coremark", "7zz" if shutil.which("7zz") else "7z", meter[0]):
+    meter = meter_command(args.watts_cmd)
+    for tool in ("ffmpeg", "ffprobe", "fio", "llama-bench", "stream", "coremark", "7zz" if shutil.which("7zz") else "7z"):
         if not shutil.which(tool):
             raise ValueError(f"not on PATH: {tool}")
     if not webdriver("GET", "/status")["ready"]:
         raise ValueError("ChromeDriver is not ready")
     if shutil.disk_usage(args.nvme_dir).free < FIO_OPTIONS["size"]:
         raise ValueError("fio needs at least 2 GiB free on the NVMe volume")
-    size = command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                   "-of", "csv=p=0:s=x", args.video)
-    if size.strip() != "1920x1080":
-        raise ValueError("--video must have a 1920x1080 video stream")
-    inputs = {"chip": chip, "cores": cores, "video_sha256": digest(args.video), "model_sha256": digest(args.model)}
+    inputs = {"chip": chip, "cores": cores, "video_sha256": video_digest(args.video), "model_sha256": digest(args.model)}
     started = datetime.datetime.now(datetime.UTC).isoformat()
     metrics = energy(meter, decode_command(system, args.video, args.vaapi_device, realtime=True), cores)
     print("decode, fio, llama-bench, STREAM, CoreMark, 7-Zip", file=sys.stderr)
