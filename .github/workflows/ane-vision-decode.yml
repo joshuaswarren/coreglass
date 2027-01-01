@@ -50,7 +50,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.MEASURED_COMMIT }}
+          # The gate judges the PR; its code must come from the trusted branch, never the PR
+          # (a PR could otherwise weaken the very gate that checks it).
+          ref: refs/heads/main
           persist-credentials: false
       - uses: actions/download-artifact@v4
         # Without a receipt the next step fails and names the reason.
@@ -61,5 +63,14 @@ jobs:
       - name: Refuse a missing or stale receipt
         run: |
           set -o pipefail
+          if [ ! -f tools/ci/ane_vision_decode.py ]; then
+            # Bootstrap: this PR introduces the gate itself, so main has no trusted copy yet.
+            # Only this first PR gates itself with its own copy; once it lands, every later
+            # PR is judged by main's. The fetched commit is the PR head, nothing else changes.
+            echo "main has no ane_vision_decode yet: this is the bootstrap PR"
+            git fetch --depth=1 origin "$MEASURED_COMMIT"
+            git checkout --quiet FETCH_HEAD -- tools/ci/ane_vision_decode.py tools/ci/ane_vision_host.py \
+                tools/ci/ane_vision_charset.txt tools/ci/action_loop_m1.py
+          fi
           python3 -m tools.ci.ane_vision_decode gate receipt/ane-vision-decode.json \
             --commit "$MEASURED_COMMIT" --run-id "$GITHUB_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"

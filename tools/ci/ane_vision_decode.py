@@ -275,6 +275,18 @@ def findings(receipt, commit, run_id, max_age_hours=MAX_AGE_HOURS, now=None):
     if (machine["cpu"], machine["vm"], machine["configured_ram_bytes"]) != (
             "Apple M1", "linux,dummy-virt", 8 * 1024**3):
         found.append("not measured on the M1 8 GiB VM")
+    engine = receipt.get("engine")
+    if not isinstance(engine, dict) or engine.get("name") != "ane" or engine.get("program_sha256") != PROGRAM_SHA256:
+        found.append("the engine is not the pinned program on the ANE")
+    if receipt.get("model") != MODEL:
+        found.append("the model is not the pinned recogniser")
+    # Evaluated before the row checks, so a short receipt still reports a run that was not offline.
+    network = receipt.get("network", {})
+    # sockets_opened of 0 or 1: python probes the interfaces once over netlink even in the empty
+    # namespace; nothing in it can connect anywhere, but a higher count would need an explanation.
+    if (network.get("interfaces") != ["lo"] or network.get("external_calls") != []
+            or network.get("sockets_opened") not in (0, 1)):
+        found.append("the run was not offline")
     rows = receipt["decodes"]
     if len(rows) < MIN_DECODES:
         return [*found, f"{len(rows)} decodes, at least {MIN_DECODES} are needed for a p95"]
@@ -291,9 +303,6 @@ def findings(receipt, commit, run_id, max_age_hours=MAX_AGE_HOURS, now=None):
         found.append("the decodes do not cover every test line")
     if receipt["latency"] != summary(rows):
         found.append("the median and p95 do not match the listed decodes")
-    network = receipt["network"]
-    if network["interfaces"] != ["lo"] or network["external_calls"]:
-        found.append("the run was not offline")
     return found
 
 

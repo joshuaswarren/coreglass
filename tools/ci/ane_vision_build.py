@@ -41,6 +41,8 @@ INPUT_CHANNEL, OUTPUT_CHANNEL = 5, 4
 
 def check_anec(data):
     """Raise ValueError unless every task is queued, chained and bound to the header's surfaces."""
+    if len(data) < HEADER_BYTES + 8:
+        raise ValueError("truncated program header")
     size, task_bytes, count, _, _, sources, targets = struct.unpack_from("<QIIQQII", data, 0)
     tiles = struct.unpack_from("<32I", data, 40)
     if len(data) != HEADER_BYTES + size or (sources, targets) != (1, 1):
@@ -76,7 +78,10 @@ def anec(hwx, weights, out, converter):
     sys.modules[spec.name] = tool
     spec.loader.exec_module(tool)
     source = Path(hwx).read_bytes()
-    first, = struct.unpack_from("<I", source, tool.parse_hwx(source).content_offset + 4)
+    offset = tool.parse_hwx(source).content_offset
+    if len(source) < offset + 8:
+        raise ValueError(f"{hwx}: too short for a first task at the stream offset")
+    first, = struct.unpack_from("<I", source, offset + 4)
     image = tool.convert_hwx_file(str(hwx), str(out), INPUT_SHAPE[1], OUTPUT_SHAPE[1], in_shape=INPUT_SHAPE,
                                   out_shape=OUTPUT_SHAPE, blob_path=str(weights),
                                   td_size_override=(((first >> 16) & 0x1FF) + 1) * 4)

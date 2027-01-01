@@ -96,6 +96,10 @@ class Engine:
             source, result = Path(tmp) / "in.f16", Path(tmp) / "out.f16"
             source.write_bytes(pixels)
             waited = take_lock(lock)
+            if self.latch.exists():
+                # Recheck under the lock: another request may have latched while this one waited.
+                raise EngineError("an earlier submit failed and the service is latched: "
+                                  + self.latch.read_text(encoding="utf-8").strip())
             try:
                 try:
                     proc = subprocess.run(
@@ -114,7 +118,10 @@ class Engine:
             except EngineError as error:
                 # Written while the lock is held, so no other request can submit in between.
                 if error.latch:
-                    self.latch.write_text(f"{time.strftime('%FT%TZ', time.gmtime())} {error}\n", encoding="utf-8")
+                    try:
+                        self.latch.write_text(f"{time.strftime('%FT%TZ', time.gmtime())} {error}\n", encoding="utf-8")
+                    except OSError:
+                        pass  # The latch file may be unwritable; the error is still raised.
                 raise
         return scores, {"ok": True, "engine": "ane", "program_sha256": self.sha256,
                         "device_ms": float(timing.group(1)), "lock_wait_ms": round(waited, 3)}
@@ -142,11 +149,11 @@ def serve(engine, guest_cid, port=PORT):
         print(f"serving {engine.sha256} to guest CID {guest_cid} on vsock port {port}", flush=True)
         while True:
             conn, (cid, _) = server.accept()
+            conn.settimeout(RUN_TIMEOUT_S)  # Before the CID read, so a silent peer cannot hang the server.
             with conn:
                 if cid != guest_cid:
                     print(f"refused CID {cid}", file=sys.stderr, flush=True)
                     continue
-                conn.settimeout(RUN_TIMEOUT_S)
                 try:
                     failure = answer(conn, engine)
                 except OSError as error:

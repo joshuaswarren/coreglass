@@ -61,8 +61,9 @@ def receipt(count=40):
     return {"schema": avd.SCHEMA, "prov": "measured", "captured_at": (NOW - dt.timedelta(minutes=5)).isoformat(),
             "commit": COMMIT, "run_id": RUN,
             "machine": {"cpu": "Apple M1", "vm": "linux,dummy-virt", "configured_ram_bytes": 8 * 1024**3},
+            "engine": {"name": "ane", "program_sha256": host.PROGRAM_SHA256}, "model": avd.MODEL,
             "latency": avd.summary(rows), "decodes": rows,
-            "network": {"interfaces": ["lo"], "external_calls": []}}
+            "network": {"interfaces": ["lo"], "external_calls": [], "sockets_opened": 1}}
 
 
 class DecodePathTests(unittest.TestCase):
@@ -217,6 +218,14 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "first task declares"):
             build.check_anec(bytes(clamped))
 
+    def test_a_td_size_that_overruns_the_first_task_is_refused(self):
+        # The other direction of the island hang: the firmware reads past task 0 into the next
+        # task's bytes, so a td_size longer than the declared task is just as wrong.
+        overrun = bytearray(program())
+        struct.pack_into("<I", overrun, 8, 0x300)
+        with self.assertRaisesRegex(ValueError, "first task declares"):
+            build.check_anec(bytes(overrun))
+
 
 class GateTests(unittest.TestCase):
     def found(self, change=None, **kwargs):
@@ -251,20 +260,25 @@ class GateTests(unittest.TestCase):
         def every(**values):
             return lambda doc: [row.update(values) for row in doc["decodes"]]
 
-        cases = {
-            "not a measured": lambda d: d.update(prov="example"),
-            "not measured on the M1": lambda d: d["machine"].update(configured_ram_bytes=16 * 1024**3),
-            "at least 30": lambda d: d.update(decodes=d["decodes"][:29]),
-            "1 of 40 decodes did not run": lambda d: d["decodes"][3].update(engine="cpu"),
-            "40 of 40 decodes did not run": every(program_sha256="0" * 64),
-            "did not run the pinned": every(device_ms=0),
-            "shorter than the ANE time": lambda d: d["decodes"][0].update(device_ms=99.0),
-            "read the wrong text": lambda d: d["decodes"][0].update(text="Cancel"),
-            "do not cover every test line": every(text="Apply", expected="Apply"),
-            "do not match the listed decodes": lambda d: d["latency"]["decode_ms"].update(p95=1.0),
-            "not offline": lambda d: d["network"].update(interfaces=["enp0s1", "lo"]),
-        }
-        for expected, change in cases.items():
+        cases = [
+            ("not a measured", lambda d: d.update(prov="example")),
+            ("not measured on the M1", lambda d: d["machine"].update(configured_ram_bytes=16 * 1024**3)),
+            ("at least 30", lambda d: d.update(decodes=d["decodes"][:29])),
+            ("1 of 40 decodes did not run", lambda d: d["decodes"][3].update(engine="cpu")),
+            ("40 of 40 decodes did not run", every(program_sha256="0" * 64)),
+            ("did not run the pinned", every(device_ms=0)),
+            ("shorter than the ANE time", lambda d: d["decodes"][0].update(device_ms=99.0)),
+            ("read the wrong text", lambda d: d["decodes"][0].update(text="Cancel")),
+            ("do not cover every test line", every(text="Apply", expected="Apply")),
+            ("do not match the listed decodes", lambda d: d["latency"]["decode_ms"].update(p95=1.0)),
+            ("not offline", lambda d: d["network"].update(interfaces=["enp0s1", "lo"])),
+            ("not offline", lambda d: d["network"].update(external_calls=[{"exe": "curl"}])),
+            ("not offline", lambda d: d["network"].update(sockets_opened=4)),
+            ("engine is not the pinned", lambda d: d["engine"].update(program_sha256="0" * 64)),
+            ("engine is not the pinned", lambda d: d["engine"].update(name="cpu")),
+            ("model is not the pinned", lambda d: d.update(model={"name": "other"})),
+        ]
+        for expected, change in cases:
             with self.subTest(expected):
                 self.assertIn(expected, self.found(change))
 
