@@ -76,10 +76,14 @@ class Job(unittest.TestCase):
         audit, rest = job.split("      - name: G16 smoke ")
         step = rest.split("      - name: ")[0]
         self.assertIn("--require-isolated-network --out out/airgap-audit-receipt.json", audit)
-        self.assertIn("if: ${{ !cancelled() }}", step)
-        self.assertIn('-m tools.ci.airgap_smoke out/airgap-audit-receipt.json --commit "$GITHUB_SHA"', step)
+        lines = [line.strip() for line in step.splitlines()]
+        self.assertIn("if: ${{ !cancelled() }}", lines)
+        # The whole line: a trailing `|| true` would keep the step from failing.
+        self.assertIn('run: python3 -m tools.ci.airgap_smoke out/airgap-audit-receipt.json --commit "$GITHUB_SHA"',
+                      lines)
         # The live negative control: the guard-off receipt and a missing one are both refused.
-        self.assertIn("for receipt in out/airgap-audit-guard-off.json out/no-such-receipt.json", rest)
+        loop = rest.split("for receipt in out/airgap-audit-guard-off.json out/no-such-receipt.json; do\n")[1]
+        self.assertIn("exit 1", [line.strip() for line in loop.split("          done\n")[0].splitlines()])
 
 
 if __name__ == "__main__":

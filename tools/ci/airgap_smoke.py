@@ -5,10 +5,10 @@
 The receipt is the one that `tools.ci.airgap_audit` writes. This check is a step of its own, apart
 from the audit that writes the receipt, so an audit that never ran or left no file fails here too.
 It fails when the receipt is missing or unreadable, has no count of outbound cloud calls
-(`external_calls`), counts one, did not pass, or comes from another commit or from a checkout with
-uncommitted changes.
+(`external_calls`), counts one, did not pass, or comes from another commit or from a checkout whose
+tracked files were changed.
 
-Exit codes: 0 zero calls counted for this commit; 1 anything else.
+Exit codes: 0 zero calls counted for this commit; 1 the receipt does not prove that; 2 a usage error.
 """
 
 from __future__ import annotations

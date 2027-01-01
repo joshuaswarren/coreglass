@@ -66,6 +66,21 @@ class Receipt(unittest.TestCase):
             written = json.loads(out.read_text())
         self.assertEqual({key: written[key] for key in checkout}, checkout)
 
+    def test_a_checkout_that_git_cannot_describe_is_not_called_unmodified(self):
+        failed = subprocess.CompletedProcess(["git"], 128, stdout="", stderr="fatal")
+        for result in ({"return_value": failed}, {"side_effect": OSError("no git")}):
+            with self.subTest(result), mock.patch.object(audit.subprocess, "run", **result):
+                self.assertEqual(audit._checkout(), {"commit": None, "modified": None})
+
+    def test_an_interrupted_audit_leaves_no_earlier_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(audit, "_spawn", side_effect=KeyboardInterrupt):
+            out = Path(tmp) / "receipt.json"
+            out.write_text("an earlier pass")
+            with self.assertRaises(KeyboardInterrupt):
+                audit.audit(out)
+            self.assertFalse(out.exists())
+
     def test_the_control_proves_the_audit_can_see_egress(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt = audit.audit(Path(tmp) / "receipt.json")

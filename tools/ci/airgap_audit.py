@@ -424,7 +424,8 @@ def main(argv=None):
     print(f"{JOB}: external_calls={receipt['external_calls']} verdict={receipt['verdict']} "
           f"receipt={args.out}", flush=True)
     for failure in receipt["failures"]:
-        print(f"::error::{failure}", flush=True)
+        # One line each: a line break would end the annotation, and could start a workflow command.
+        print(f"::error::{' '.join(failure.split())}", flush=True)
     return exit_code(receipt)
 
 
