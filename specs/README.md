@@ -203,12 +203,13 @@ The runner exits 0 only when every proof file passes. Per-file pass/fail, the ke
 `PROOF-LEAN4-KERNEL-PASS` values are in the evidence JSON.
 
 The `coreglass-spec-gate` job runs the same benchmark on every pull request against the committed
-`proofs/lean/manifest.json`, which pins each kernel spec proof by the SHA-256 of its source: a listed proof that is
-missing, or whose source has changed since the manifest was written, fails the job. Refresh the manifest in the commit
-that changes the proofs:
+`proofs/lean/manifest.json`, which pins every `.lean` proof in `proofs/lean/` by the SHA-256 of its source, and then
+verifies the emitted proof receipt with `--verify-receipt`: a missing, stale, or incomplete proof manifest or receipt
+fails the job. Refresh the manifest in the commit that changes the proofs:
 
 ```sh
 python3 tools/lean_proof_bench.py --write-manifest proofs/lean/manifest.json
+python3 tools/lean_proof_bench.py --verify-receipt out/lean-proof-evidence.json --manifest proofs/lean/manifest.json
 ```
 
 For a kernel such as `add.cu`, commit `add.cu.spec-evidence.json` alongside it. Use the evidence format above
