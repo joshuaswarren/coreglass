@@ -37,7 +37,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
+import os
 import platform
 import re
 import sys
@@ -159,15 +159,17 @@ def word_confidences(table, text):
     if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
     for row in rows:
-        [int(cell) for cell in row[:10]], float(row[10])
+        level, *_, width, height = [int(cell) for cell in row[:10]]
+        if level not in range(1, 6) or min(width, height) < 0 or not -1 <= float(row[10]) <= 100:
+            raise ValueError("a TSV row has a level, a size or a confidence out of range")
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
         raise ValueError("a TSV row with text is not a word")
     if normalize(" ".join(row[11] for row in words)) != normalize(text):
         raise ValueError("the text and the TSV hold different words")
     found = [float(row[10]) for row in words]
-    if not all(math.isfinite(value) and 0 <= value <= 100 for value in found):
-        raise ValueError("a word confidence is not between 0 and 100")
+    if min(found, default=0) < 0:
+        raise ValueError("a word has no confidence")
     return found
 
 
@@ -312,6 +314,15 @@ def write_whole(path, text):
         part.unlink(missing_ok=True)
 
 
+def say(text, stream=None):
+    """Print a line. The receipt and the exit status are the result; a full log must not change them."""
+    stream = stream or sys.stdout
+    try:
+        print(text, file=stream, flush=True)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())  # or the flush at exit fails again
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Accuracy of local tesseract on fixed images of interface text")
     parser.add_argument("-o", "--output", type=Path, default=Path("out/ocr-accuracy-receipt.json"),
@@ -323,21 +334,21 @@ def main(argv=None):
 
     try:
         if args.generate_test_images:
-            print(f'MANIFEST_SHA256 = "{generate(args.test_dir, args.font)}"')
+            say(f'MANIFEST_SHA256 = "{generate(args.test_dir, args.font)}"')
             return 0
         args.output.unlink(missing_ok=True)
         receipt = run(args.test_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         write_whole(args.output, json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
     except (InputError, action_loop.ActionLoopError, OSError, ValueError) as error:
-        print(f"bench_ocr_accuracy: {error}", file=sys.stderr)
+        say(f"bench_ocr_accuracy: {error}", sys.stderr)
         return 2
     for row in receipt["cases"]:
-        print(f"{'ok  ' if row['ok'] else 'FAIL'} {row['name']:24} CER {row['char_error_rate']:.4f}  {row['ms']:7.1f} ms")
-    print(f"{receipt['summary']['exact']} of {len(receipt['cases'])} read exactly, "
+        say(f"{'ok  ' if row['ok'] else 'FAIL'} {row['name']:24} CER {row['char_error_rate']:.4f}  {row['ms']:7.1f} ms")
+    say(f"{receipt['summary']['exact']} of {len(receipt['cases'])} read exactly, "
           f"mean CER {receipt['summary']['mean_char_error_rate']:.4f}; receipt: {args.output}")
     if not receipt["ok"]:
-        print(f"read too badly: {', '.join(receipt['gate']['failed'])}", file=sys.stderr)
+        say(f"read too badly: {', '.join(receipt['gate']['failed'])}", sys.stderr)
         return 1
     return 0
 

@@ -7,6 +7,8 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -182,6 +184,14 @@ class Benchmark(Case):
             self.assert_refused(self.stubbed(), "no space left")
         self.assertEqual(list(self.out.parent.glob("receipt*")), [])
 
+    @unittest.skipUnless(Path("/dev/full").exists(), "needs /dev/full")
+    def test_a_full_log_does_not_change_the_exit_status(self):
+        (self.dir / "test_08_french.png").unlink()
+        for unbuffered in ([], ["-u"]):
+            with self.subTest(unbuffered), open("/dev/full", "w", encoding="utf-8") as full:
+                command = [sys.executable, *unbuffered, bench.__file__, "--test-dir", str(self.dir), "-o", str(self.out)]
+                self.assertEqual(subprocess.run(command, stdout=full, stderr=full, check=False).returncode, 2)
+
     def test_output_that_is_no_text_leaves_no_receipt(self):
         error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         with mock.patch.object(action_loop.subprocess, "run", side_effect=error):
@@ -220,7 +230,11 @@ class Benchmark(Case):
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
         for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "different words"),
                             (f"{HEADER}\n{START}\t96\tOther\n", "different words"),
-                            (f"{HEADER}\n{START}\tNaN\tHello\n", "between 0 and 100"),
+                            (f"{HEADER}\n{START}\tNaN\tHello\n", "out of range"),
+                            (f"{HEADER}\n{START}\t101\tHello\n", "out of range"),
+                            (f"{HEADER}\n{START}\t-1\tHello\n", "has no confidence"),
+                            (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START}\t96\n", "12 columns"),
                             (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
