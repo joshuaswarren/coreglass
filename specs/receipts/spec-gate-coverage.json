@@ -1,0 +1,92 @@
+{
+  "schema": "coreglass/spec-gate-coverage/v1",
+  "repos": {
+    "joshuaswarren/coreglass": [
+      {
+        "workflow": ".github/workflows/python-tests.yml",
+        "job": "coreglass-spec-gate",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "self",
+        "families": ["ane-hardware", "ane-safety", "gpu-registers", "numerics", "proof-coding"]
+      },
+      {
+        "workflow": ".github/workflows/python-tests.yml",
+        "job": "ane-safety-spec",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "self",
+        "families": ["ane-safety"]
+      },
+      {
+        "workflow": ".github/workflows/python-tests.yml",
+        "job": "ane-safety-bundle",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "self",
+        "families": ["ane-safety"]
+      },
+      {
+        "workflow": ".github/workflows/python-tests.yml",
+        "job": "coreglass-numeric-spec",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "self",
+        "families": ["numerics"]
+      }
+    ],
+    "joshuaswarren/omarchy-ane": [
+      {
+        "workflow": ".github/workflows/coreglass-hw-spec.yml",
+        "job": "hw-spec",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "COREGLASS_PIN",
+        "families": ["ane-hardware"]
+      },
+      {
+        "workflow": ".github/workflows/coreglass-ane-safety-spec.yml",
+        "job": "coreglass-ane-safety-spec",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "COREGLASS_PIN",
+        "families": ["ane-safety"]
+      },
+      {
+        "workflow": ".github/workflows/coreglass-numerics-spec.yml",
+        "job": "coreglass-numerics-spec",
+        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "pin_source": "COREGLASS_PIN",
+        "families": ["numerics"]
+      }
+    ],
+    "joshuaswarren/omarchy-mlx": [
+      {
+        "workflow": ".github/workflows/kernel-numerics.yml",
+        "job": "coreglass-spec-gate",
+        "coreglass_sha": "945c2ea542bfe1e6d2eb7935bab711382cc64553",
+        "pin_source": "checkout",
+        "families": ["ane-hardware", "ane-safety", "gpu-registers", "numerics"]
+      },
+      {
+        "workflow": ".github/workflows/kernel-numerics.yml",
+        "job": "coreglass-spill-occupancy-spec",
+        "coreglass_sha": "945c2ea542bfe1e6d2eb7935bab711382cc64553",
+        "pin_source": "checkout",
+        "families": ["gpu-registers"]
+      }
+    ],
+    "joshuaswarren/neuralsplice": [
+      {
+        "workflow": ".github/workflows/coreglass-specs.yaml",
+        "job": "coreglass-spec-gate",
+        "coreglass_sha": "945c2ea542bfe1e6d2eb7935bab711382cc64553",
+        "pin_source": "COREGLASS_PIN_SHA",
+        "families": ["ane-hardware", "ane-safety", "gpu-registers", "numerics"]
+      }
+    ],
+    "joshuaswarren/SelfForge-Toolkit": [
+      {
+        "workflow": ".github/workflows/coreglass-specs.yml",
+        "job": "coreglass-spec-gate",
+        "coreglass_sha": "e6e184091e1b6eb18b1460058c838c20590d2b11",
+        "pin_source": "COREGLASS_PIN_SHA",
+        "families": ["ane-hardware", "ane-safety", "gpu-registers", "numerics"]
+      }
+    ]
+  }
+}

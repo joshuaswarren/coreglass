@@ -12,6 +12,24 @@ permissions:
   contents: read
 
 jobs:
+  spec-gate-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the `self` pin must be an ancestor of the revision under test.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workflow YAML parser
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: Test the spec-gate coverage checker
+        run: python3 -m unittest -v tools.ci.test_spec_gate_coverage
+      - name: Check the committed manifest against current workflows
+        run: python3 -m tools.ci.check_spec_gate_coverage
+
   xray-line-count:
     # PR #452 split the xray implementation out of coreglass/xray.py. Keep the
     # 400-line budget visible here as a cheap lint instead of relying only on a
