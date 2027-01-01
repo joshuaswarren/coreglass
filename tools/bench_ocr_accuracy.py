@@ -12,16 +12,20 @@ Line breaks count as spaces. Chinese and Japanese do not separate words, so spac
 are dropped and a case that holds them has no word error rate. `confidence` is the mean of the word
 confidences that tesseract reports, and null when it found no word.
 
-Tesseract reads an icon as a letter or a sign, and those count as errors. The case with icons therefore
-has a higher limit of its own (`max_cer` in the manifest), and each of its labels must be read exactly.
+The manifest is pinned here by its SHA-256 and pins each image, so a damaged, swapped or dropped case
+never gets as far as a score. Each case may have a character error rate of 0.04; the English model on
+the image of any other language is over that. Tesseract reads an icon as a letter or a sign, and those
+count as errors: the case with icons has a limit of 0.5, and each of its labels must be read exactly.
 
-Exit 0: every case is at or under its limit (`--max-cer`, or its own) and no icon label is missing.
+Exit 0: every case is at or under its limit and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
-Exit 2: a case, an image, a language or tesseract itself is missing or broken. No receipt is written,
-and one from an earlier run at the same path is removed, so it cannot pass for this run.
+Exit 2: the manifest, an image, a language or tesseract itself is missing or broken. No receipt is
+written, and one from an earlier run at the same path is removed, so it cannot pass for this run. A
+command line with an unknown option is exit 2 as well, but runs nothing and removes nothing.
 
-`--generate-test-images` draws the images again and needs Pillow. It stops when no font has every sign
-of a line, because a missing sign is drawn as an empty box, and when a line does not fit.
+`--generate-test-images` only draws the images of the manifest again, and prints the SHA-256 to put in
+`MANIFEST_SHA256`. It needs Pillow. It stops when no font has every sign of a line, because a missing
+sign is drawn as an empty box, and when a line does not fit.
 """
 
 from __future__ import annotations
@@ -36,7 +40,6 @@ import sys
 import tempfile
 import time
 import unicodedata
-import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,14 +51,11 @@ from coreglass import action_loop
 SCHEMA = "coreglass/ocr-accuracy/v1"
 CASES_SCHEMA = "coreglass/ocr-accuracy-cases/v1"
 CASE_DIR = ROOT / "tests/fixtures/ocr-benchmark"
-# The manifest must hold these cases and no others, so a hard one cannot be dropped to pass.
-CASES = ("english_simple", "english_punctuation", "chinese_text", "japanese_text", "arabic_text", "russian_text",
-         "spanish_text", "french_text", "german_text", "mixed_english_chinese", "multi_line_layout",
-         "small_font_ui", "icon_buttons")
-PNG = b"\x89PNG\r\n\x1a\n"
+MANIFEST_SHA256 = "4603af03f8a7068e5313381b12998ce8d0087ed890a8de8a5d06ea4d9f9d6abd"
 TSV_HEADER = ["level", "page_num", "block_num", "par_num", "line_num", "word_num", "left", "top", "width", "height",
               "conf", "text"]
-MAX_CER = 0.1
+MAX_CER = 0.04
+MAX_CER_ICONS = 0.5
 PSM = "6"  # one uniform block of text
 TIMEOUT_S = 60
 FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -65,7 +65,7 @@ CJK = r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]"
 
 
 class InputError(RuntimeError):
-    """The benchmark cannot run: a missing or changed image, a broken manifest, a missing language."""
+    """The benchmark cannot run: a missing or changed image or manifest, a missing language."""
 
 
 def edit_distance(a, b):
@@ -92,66 +92,23 @@ def error_rates(expected, read):
     return cer, edit_distance(want.split(), got.split()) / len(want.split())
 
 
-def read_manifest(folder):
-    path = Path(folder) / "manifest.json"
+def read_pinned(path, sha256):
+    """The bytes of a file, when they are the ones that `sha256` names."""
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        if manifest["schema"] != CASES_SCHEMA:
-            raise InputError(f"{path}: schema is not {CASES_SCHEMA}")
-        cases = manifest["cases"]
-        for case in cases:
-            if not all(isinstance(case[key], str) and case[key] for key in ("name", "image", "language", "category")):
-                raise InputError(f"{path}: a case has a field that is empty or no text: {case}")
-            if type(case["size"]) is not int or case["size"] <= 0:
-                raise InputError(f"{path}: {case['name']}: size must be a whole number above 0")
-            if not isinstance(case["lines"], list) or not normalize(" ".join(case["lines"])):
-                raise InputError(f"{path}: {case['name']} has no expected text")
-            if not 0 <= case.get("max_cer", 0) < 1:
-                raise InputError(f"{path}: {case['name']}: max_cer must be 0 or more and under 1")
-            # The higher limit is for what tesseract reads in place of an icon; the label check comes with it.
-            if ("max_cer" in case) != (case.get("icons") is True):
-                raise InputError(f"{path}: {case['name']}: max_cer and \"icons\": true go together")
-        names, images = [case["name"] for case in cases], {case["image"] for case in cases}
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise InputError(f"{path}: cannot be read: {error!r}") from None
-    if sorted(names) != sorted(CASES) or len(images) != len(CASES):
-        raise InputError(f"{path}: needs each of the {len(CASES)} fixed cases once, with an image of its own: "
-                         f"{', '.join(CASES)}")
-    return manifest
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise InputError(f"cannot read {path}: {error.strerror}") from None
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise InputError(f"{path} is not the committed file (its SHA-256 is not {sha256})")
+    return data
 
 
-def is_png(data):
-    """True for a PNG whose chunks are all there, each with the checksum it states."""
-    at = len(PNG)
-    if not data.startswith(PNG):
-        return False
-    while at + 12 <= len(data):
-        size = int.from_bytes(data[at:at + 4], "big")
-        kind, body, end = data[at + 4:at + 8], data[at + 4:at + 8 + size], at + 12 + size
-        if zlib.crc32(body).to_bytes(4, "big") != data[end - 4:end]:
-            return False
-        if kind == b"IEND":
-            return end == len(data)
-        at = end
-    return False
-
-
-def check_images(folder, cases):
-    seen = {}
+def read_cases(folder):
+    """The cases of the pinned manifest, once each of their images is the committed one."""
+    cases = json.loads(read_pinned(Path(folder) / "manifest.json", MANIFEST_SHA256))["cases"]
     for case in cases:
-        path = Path(folder) / case["image"]
-        if not path.is_file():
-            raise InputError(f"{case['name']}: no image {path}")
-        data = path.read_bytes()
-        # tesseract takes a text file for a list of images, and would read those instead.
-        if not is_png(data):
-            raise InputError(f"{case['name']}: {path} is not a whole PNG image")
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != case.get("sha256"):
-            raise InputError(f"{case['name']}: {path} is not the image the manifest names (SHA-256)")
-        if digest in seen:
-            raise InputError(f"{case['name']}: {path} is the image of {seen[digest]}")
-        seen[digest] = case["name"]
+        read_pinned(Path(folder) / case["image"], case["sha256"])
+    return cases
 
 
 def tesseract(*args):
@@ -173,7 +130,11 @@ def word_confidences(table, text):
         raise ValueError("the TSV has no header")
     if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
+    for row in rows:
+        [int(cell) for cell in row[:10]]
     words = [row for row in rows if row[11].strip()]
+    if any(row[0] != "5" for row in words):
+        raise ValueError("a TSV row with text is not a word")
     if "".join("".join(row[11].split()) for row in words) != "".join(text.split()):
         raise ValueError("the text and the TSV hold different words")
     found = [float(row[10]) for row in words]
@@ -200,10 +161,9 @@ def read_image(path, language):
     return text, sum(confidences) / len(confidences) if confidences else None, ms
 
 
-def run(folder, max_cer):
+def run(folder):
     """The receipt of one run over every case of the manifest."""
-    cases = read_manifest(folder)["cases"]
-    check_images(folder, cases)
+    cases = read_cases(folder)
     check_languages(cases)
     version = tesseract("--version").stdout.split("\n")[0].strip()
     if not re.match(r"tesseract v?\d", version):
@@ -213,7 +173,7 @@ def run(folder, max_cer):
         expected = "\n".join(case["lines"])
         text, confidence, ms = read_image(Path(folder) / case["image"], case["language"])
         cer, wer = error_rates(expected, text)
-        limit = case.get("max_cer", max_cer)
+        limit = MAX_CER_ICONS if case.get("icons") else MAX_CER
         lost = [line for line in case["lines"] if line not in text.split()] if case.get("icons") else []
         rows.append({
             "name": case["name"], "image": case["image"], "sha256": case["sha256"],
@@ -230,6 +190,7 @@ def run(folder, max_cer):
     return {
         "schema": SCHEMA, "prov": "measured", "ok": not failed,
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+        "manifest_sha256": MANIFEST_SHA256,
         "gate": {"failed": failed},
         "summary": {
             "cases": len(rows), "exact": sum(row["exact"] for row in rows),
@@ -272,14 +233,15 @@ def draw_icon(draw, name, x, y):
 
 
 def generate(folder, fonts):
-    """Draw every image of the manifest and record its SHA-256."""
+    """Draw every image of the manifest, record its SHA-256, and return that of the manifest."""
     try:
         from PIL import Image, ImageDraw, features
     except ImportError:
         raise InputError("--generate-test-images needs Pillow") from None
     if not features.check("raqm"):
         raise InputError("Pillow has no Raqm here, so it would draw Arabic letters unjoined")
-    manifest = read_manifest(folder)
+    path = Path(folder) / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
     drawn = []
     for case in manifest["cases"]:
         size, lines, icons = case["size"], case["lines"], case.get("icons", False)
@@ -298,12 +260,12 @@ def generate(folder, fonts):
         case["font"] = " ".join(font.getname())
         drawn.append((case, image))
     for case, image in drawn:  # only once every case could be drawn
-        path = Path(folder) / case["image"]
-        image.save(path)
-        case["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        target = Path(folder) / case["image"]
+        image.save(target)
+        case["sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
     rows = ",\n".join("    " + json.dumps(case, ensure_ascii=False) for case in manifest["cases"])
-    (Path(folder) / "manifest.json").write_text(
-        f'{{\n  "schema": "{CASES_SCHEMA}",\n  "cases": [\n{rows}\n  ]\n}}\n', encoding="utf-8")
+    path.write_text(f'{{\n  "schema": "{CASES_SCHEMA}",\n  "cases": [\n{rows}\n  ]\n}}\n', encoding="utf-8")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main(argv=None):
@@ -311,19 +273,16 @@ def main(argv=None):
     parser.add_argument("-o", "--output", type=Path, default=Path("out/ocr-accuracy-receipt.json"),
                         help="where the receipt goes (default: %(default)s)")
     parser.add_argument("--test-dir", type=Path, default=CASE_DIR, help="folder with manifest.json and its images")
-    parser.add_argument("--max-cer", type=float, default=MAX_CER,
-                        help="highest character error rate of a case without a limit of its own (default: %(default)s)")
-    parser.add_argument("--generate-test-images", action="store_true", help="draw the images again first (needs Pillow)")
+    parser.add_argument("--generate-test-images", action="store_true", help="only draw the images again (needs Pillow)")
     parser.add_argument("--font", action="append", default=[], help="font file to try first when drawing (repeatable)")
     args = parser.parse_args(argv)
 
     try:
         args.output.unlink(missing_ok=True)
-        if not 0 <= args.max_cer < 1:  # an empty read has a rate of 1
-            raise InputError("--max-cer must be 0 or more and under 1")
         if args.generate_test_images:
-            generate(args.test_dir, args.font)
-        receipt = run(args.test_dir, args.max_cer)
+            print(f'MANIFEST_SHA256 = "{generate(args.test_dir, args.font)}"')
+            return 0
+        receipt = run(args.test_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
                                encoding="utf-8")

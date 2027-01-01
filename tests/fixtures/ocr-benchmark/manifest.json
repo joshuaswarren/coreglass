@@ -13,6 +13,6 @@
     {"name": "mixed_english_chinese", "image": "test_10_mixed_english_chinese.png", "language": "eng+chi_sim", "category": "mixed_language", "size": 24, "lines": ["Hello 世界 Test 测试"], "font": "Noto Sans SC Regular", "sha256": "7afa4e390170cd63255a9d173de21f87e0c3027feae49c06cd81eba39634d457"},
     {"name": "multi_line_layout", "image": "test_11_complex_layout.png", "language": "eng", "category": "layout", "size": 24, "lines": ["Title: Test Document", "Section 1: Introduction", "This is a multi-line", "document with complex", "layout and structure."], "font": "DejaVu Sans Book", "sha256": "cbdfaadf027e3c9b7867c705d83698a0f957b8bdc5146311c020dad267ce6de2"},
     {"name": "small_font_ui", "image": "test_12_small_font.png", "language": "eng", "category": "small_text", "size": 12, "lines": ["Save Cancel Apply Settings"], "font": "DejaVu Sans Book", "sha256": "3fa7a947df36a095ade55b264b709c157453b0f016b401fc88f38dfa152f1065"},
-    {"name": "icon_buttons", "image": "test_13_icon_buttons.png", "language": "eng", "category": "icons", "size": 24, "icons": true, "max_cer": 0.5, "lines": ["OK", "Cancel", "Next", "Back"], "font": "DejaVu Sans Book", "sha256": "cff2c9dbe7d7ff4b0a7d947bdfd7cc036cf3617afc5cd06766126c67df2749f3"}
+    {"name": "icon_buttons", "image": "test_13_icon_buttons.png", "language": "eng", "category": "icons", "size": 24, "icons": true, "lines": ["OK", "Cancel", "Next", "Back"], "font": "DejaVu Sans Book", "sha256": "cff2c9dbe7d7ff4b0a7d947bdfd7cc036cf3617afc5cd06766126c67df2749f3"}
   ]
 }
