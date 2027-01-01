@@ -4,6 +4,12 @@
 
 ### Added
 
+- The `ANE vision decode` workflow (G26) measures one text-line decode, pixels to text, on the
+  offline M1 8 GiB VM and records the median and p95. The recogniser (PP-OCRv5 English) runs on
+  the ANE of the M1 that hosts the VM, over vsock, because the VM has no ANE;
+  `tools/ci/ane_vision_host.py` serves that one pinned program and stops after the first failed
+  submit. The gate fails a pull request when the receipt is missing, is from another commit or CI
+  run, is older than 24 hours, or does not show the ANE for every decode.
 - `tests/test_xray_kind_parity_gate.py` (G12) fails, by name, for a receipt kind that `coreglass xray` reads and
   that has no exit-code parity case with a valid and a malformed receipt. It reads the kinds from the dispatch
   in `coreglass/xray_parse.py` and its readers, and a case that skips or fails covers nothing.
