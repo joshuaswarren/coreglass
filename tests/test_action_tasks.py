@@ -249,6 +249,48 @@ class Gate(unittest.TestCase):
         self.assertIn("negative control nc-desktop is missing",
                       action_tasks.gate(receipt, self.BASELINE)["failures"])
 
+    def test_a_row_that_describes_the_wrong_task_fails(self):
+        receipt = good_receipt()
+        receipt["tasks"][0] = dict(receipt["tasks"][0], surface="browser",
+                                   instruction="Close", expect="Saved")
+        failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
+        self.assertIn("d01 does not describe the fixed task: it records "
+                      "browser/'Close'/'Saved'", failures)
+
+    def test_a_task_marked_passed_without_clicking_the_instruction_fails(self):
+        receipt = good_receipt()
+        receipt["tasks"][0] = dict(receipt["tasks"][0], clicked_label="Cancel")
+        failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
+        self.assertIn("d01 is marked passed, but it clicked 'Cancel', not 'Apply'", failures)
+
+    def test_a_latency_that_is_not_a_positive_number_fails(self):
+        for value in (0.0, -1.0, float("nan"), float("inf"), "300.0"):
+            with self.subTest(latency=value):
+                receipt = good_receipt()
+                receipt["tasks"][0] = dict(receipt["tasks"][0], latency_ms=value)
+                failures = action_tasks.gate(restate(receipt), self.BASELINE)["failures"]
+                self.assertTrue(any("latency of " in f and "d01" in f for f in failures),
+                                failures)
+
+    def test_duplicate_or_unknown_negative_controls_fail(self):
+        receipt = good_receipt()
+        receipt["negative_controls"] = [*receipt["negative_controls"],
+                                        receipt["negative_controls"][0],
+                                        {"id": "nc-elsewhere"}]
+        failures = action_tasks.gate(receipt, self.BASELINE)["failures"]
+        self.assertIn("duplicate negative controls: nc-desktop", failures)
+        self.assertIn("negative controls that are not in the suite: nc-elsewhere", failures)
+
+    def test_a_footprint_number_that_a_stopwatch_cannot_have_fails(self):
+        for footprint in ({"peak_ram_bytes": 0, "cpu_pct": 1.0},
+                          {"peak_ram_bytes": -5, "cpu_pct": 1.0},
+                          {"peak_ram_bytes": 1024, "cpu_pct": -1.0},
+                          {"peak_ram_bytes": 1024, "cpu_pct": float("nan")}):
+            with self.subTest(footprint=footprint):
+                failures = action_tasks.gate(good_receipt(footprint=footprint),
+                                             self.BASELINE)["failures"]
+                self.assertTrue(any("footprint is missing" in f for f in failures), failures)
+
     def test_a_receipt_that_was_not_measured_fails(self):
         failures = action_tasks.gate(good_receipt(prov="demo"), self.BASELINE)["failures"]
         self.assertIn("receipt prov is 'demo', not 'measured'", failures)
@@ -282,6 +324,7 @@ class FakeSurface:
     """A surface that records what it was asked to do and answers with fixed pixels."""
 
     name = "desktop"
+    click_verification = "pointer position"
 
     def __init__(self):
         self.clicks = []
@@ -324,6 +367,7 @@ class RunOne(unittest.TestCase):
         self.assertEqual(self.surface.clicks, [[530, 410]])
         self.assertEqual(row["clicked_label"], "Apply")
         self.assertEqual(row["click"]["verified"], [530, 410])
+        self.assertEqual(row["click_verified_by"], "pointer position")
         painted = next(i for i in action_tasks.layout(self.scene) if i["text"] == "Apply")
         centre = [painted["x"] + painted["width"] // 2, painted["y"] + painted["height"] // 2]
         self.assertNotEqual(self.surface.clicks[0], centre)
@@ -399,6 +443,31 @@ class BrowserSurface(unittest.TestCase):
 
 
 class Footprint(unittest.TestCase):
+    def test_the_cpu_rate_comes_from_accumulated_ticks(self):
+        with mock.patch.object(suite.action_loop_budget, "machine",
+                               return_value={"cpus": 4, "memory_bytes": 8 * 1024 ** 3}), \
+                suite.TreeFootprint() as meter:
+                meter._first = (0, 100, 10, 100)                 # ns, rss, ticks, largest rss
+                meter._last = (2 * 10 ** 9, 4096, 10 + 200, 200)  # 200 ticks in 2 s
+                summary = meter.summary()
+        self.assertEqual(summary["cpu_pct"], 100.0)             # one CPU busy for 2 s of 2 s
+        self.assertEqual(summary["peak_ram_bytes"], 4096)
+        self.assertEqual(summary["cpu_ms"], 2000.0)
+
+    def test_a_sampled_peak_window_is_the_busiest_pair(self):
+        with mock.patch.object(suite.action_loop_budget, "machine",
+                               return_value={"cpus": 4, "memory_bytes": 8 * 1024 ** 3}), \
+                suite.TreeFootprint() as meter:
+                meter._first = (0, 100, 0, 0)
+                meter._samples = [(10 ** 8, 100, 20, 50), (2 * 10 ** 8, 900, 50, 800),
+                                  (3 * 10 ** 8, 500, 65, 500)]
+                meter._last = (4 * 10 ** 8, 500, 75, 500)
+                summary = meter.summary()
+        self.assertEqual(summary["peak_ram_bytes"], 900)
+        self.assertEqual(summary["peak_cpu_pct"], 300.0)        # 30 ticks in 0.1 s
+        self.assertEqual(summary["peak_cpu_window_ms"], 100.0)
+        self.assertEqual(summary["cpu_pct"], 187.5)             # 75 ticks in 0.4 s
+
     def test_the_process_tree_is_measured_here(self):
         if not Path("/proc/self/stat").exists():
             return  # not Linux: nothing to read, and no skip to declare

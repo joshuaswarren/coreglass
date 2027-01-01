@@ -100,6 +100,7 @@ class Desktop:
     """One Xvfb display; each task gets its own Tk window on it."""
 
     name = "desktop"
+    click_verification = "pointer position"
 
     def __init__(self):
         self.display = None
@@ -185,6 +186,7 @@ class Page(browser_action_loop.Browser):
     """Headless Chrome driven by screenshots and input events only: no DOM is ever read."""
 
     name = "browser"
+    click_verification = "the on-screen result"
 
     def open(self, markup):
         if not self._session:
@@ -248,6 +250,7 @@ class BrowserSurface:
     """One browser for every browser task."""
 
     name = "browser"
+    click_verification = "the on-screen result"
 
     def __init__(self, binary, extra=()):
         self._tmp = tempfile.TemporaryDirectory(prefix="coreglass-suite-",
@@ -292,7 +295,8 @@ def run_one(surface, scene, instruction, expect, tmp, row):
 
     row.update({"latency_ms": action["total_ms"], "stages_ms": action["stages_ms"],
                 "clicked_label": action["match"]["text"], "match": action["match"],
-                "click": action["click"], "screen": before.name})
+                "click": action["click"], "screen": before.name,
+                "click_verified_by": surface.click_verification})
 
     started = time.perf_counter()
     words = []
@@ -545,19 +549,29 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         require_binaries(args.browser)
-        baseline = json.loads(Path(args.baseline).read_text())
         receipt = run(action_tasks.TASKS, action_tasks.NEGATIVE_CONTROLS, args.browser,
                       args.browser_arg, args.only)
-        receipt["baseline"] = {"path": str(Path(args.baseline).relative_to(ROOT))
-                               if Path(args.baseline).is_relative_to(ROOT) else args.baseline,
-                               "completion_rate": baseline.get("completion_rate")}
-        receipt["gate"] = action_tasks.gate(receipt, baseline)
-    except (SuiteError, action_loop.ActionLoopError, OSError, ValueError, KeyError,
+    except (SuiteError, action_loop.ActionLoopError, OSError, ValueError,
             subprocess.SubprocessError) as exc:
         # A traceback exits 1, and here 1 means "the gate failed": a suite that never ran
         # must not read as a slow one.
         print(f"action-task-suite: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    try:
+        baseline = json.loads(Path(args.baseline).read_text())
+        receipt["baseline"] = {"path": str(Path(args.baseline).relative_to(ROOT))
+                               if Path(args.baseline).is_relative_to(ROOT) else args.baseline,
+                               "completion_rate": baseline.get("completion_rate")}
+        receipt["gate"] = action_tasks.gate(receipt, baseline)
+    except (OSError, ValueError, KeyError) as exc:
+        # A baseline that cannot be read, or a control whose instruction names no button,
+        # is a broken gate, not a broken suite: fail the run on it.
+        receipt["baseline"] = {"path": args.baseline}
+        receipt["gate"] = {"ok": False, "failures": [f"{type(exc).__name__}: {exc}"],
+                           "baseline_completion_rate": None,
+                           "completion_rate": receipt.get("completion_rate"),
+                           "p95_ms": (receipt.get("latency_ms") or {}).get("p95"),
+                           "budget_ms": action_tasks.BUDGET_MS}
     text = json.dumps(receipt, indent=1)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

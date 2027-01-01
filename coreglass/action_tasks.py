@@ -182,8 +182,12 @@ def latency_stats(latencies):
 
 
 def summarize(results):
-    """Task count, completion rate and latency statistics of a run."""
-    latencies = [r["latency_ms"] for r in results if r.get("latency_ms") is not None]
+    """Task count, completion rate and latency statistics of a run.
+
+    A latency that no stopwatch could have produced is not a latency: it is left out here,
+    and `gate` fails its row for it.
+    """
+    latencies = [r["latency_ms"] for r in results if _measured(r.get("latency_ms"))]
     completed = sum(1 for r in results if r.get("passed"))
     return {
         "task_count": len(results),
@@ -192,6 +196,15 @@ def summarize(results):
         "latency_ms": latency_stats(latencies) if latencies else None,
         "latency_samples": len(latencies),
     }
+
+
+def _measured(value, allow_zero=False):
+    """True when `value` is a finite number a stopwatch could have produced."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not math.isfinite(value):
+        return False
+    return value >= 0 if allow_zero else value > 0
 
 
 def wrong_result(control):
@@ -239,11 +252,24 @@ def gate(receipt, baseline):
         failures.append(f"no screen-to-action latency for: {', '.join(unclicked)}")
     for scene in TASKS:
         row = results.get(scene["id"])
-        if row and row.get("passed") and not holds(row.get("result_text") or "",
-                                                   scene["expect"]):
-            failures.append(f"{scene['id']} is marked passed, but the screen read "
-                            f"{row.get('result_text')!r}, which does not show "
-                            f"{scene['expect']!r}")
+        if row is None:
+            continue
+        if (row.get("surface"), row.get("instruction"), row.get("expect")) != (
+                scene["surface"], scene["instruction"], scene["expect"]):
+            failures.append(f"{scene['id']} does not describe the fixed task: it records "
+                            f"{row.get('surface')}/{row.get('instruction')!r}/"
+                            f"{row.get('expect')!r}")
+        if row.get("latency_ms") is not None and not _measured(row["latency_ms"]):
+            failures.append(f"{scene['id']} has a screen-to-action latency of "
+                            f"{row['latency_ms']!r}, which is not a positive number")
+        if row.get("passed"):
+            if not holds(row.get("clicked_label") or "", scene["instruction"]):
+                failures.append(f"{scene['id']} is marked passed, but it clicked "
+                                f"{row.get('clicked_label')!r}, not {scene['instruction']!r}")
+            if not holds(row.get("result_text") or "", scene["expect"]):
+                failures.append(f"{scene['id']} is marked passed, but the screen read "
+                                f"{row.get('result_text')!r}, which does not show "
+                                f"{scene['expect']!r}")
 
     if receipt.get("prov") != "measured":
         failures.append(f"receipt prov is {receipt.get('prov')!r}, not 'measured'")
@@ -269,12 +295,22 @@ def gate(receipt, baseline):
                         f"{(receipt.get('latency_ms') or {}).get('p95')}, its tasks give {p95}")
 
     footprint = receipt.get("footprint") or {}
-    if not footprint.get("peak_ram_bytes"):
+    if not _measured(footprint.get("peak_ram_bytes")):
         failures.append("footprint is missing peak_ram_bytes")
-    if footprint.get("cpu_pct") is None:
+    if not _measured(footprint.get("cpu_pct"), allow_zero=True):
         failures.append("footprint is missing cpu_pct")
 
-    controls = {row.get("id"): row for row in receipt.get("negative_controls", [])}
+    control_rows = receipt.get("negative_controls", [])
+    control_ids = [row.get("id") for row in control_rows]
+    control_duplicates = sorted({cid for cid in control_ids if control_ids.count(cid) > 1})
+    if control_duplicates:
+        failures.append(f"duplicate negative controls: {', '.join(control_duplicates)}")
+    known = {control["id"] for control in NEGATIVE_CONTROLS}
+    unknown_controls = sorted(set(control_ids) - known)
+    if unknown_controls:
+        failures.append(f"negative controls that are not in the suite: "
+                        f"{', '.join(unknown_controls)}")
+    controls = {row.get("id"): row for row in control_rows}
     for control in NEGATIVE_CONTROLS:
         row = controls.get(control["id"])
         if row is None:
