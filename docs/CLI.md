@@ -1098,7 +1098,7 @@ latency of exchanges between Macs, for payloads up to 64 KiB and above, per link
 
 ### `check-specs`
 
-check the spec pack in specs/ by machine: ULP and rounding contracts, GPU spill and occupancy ceilings, and Neural Engine timeout and register bounds, against themselves, against the constants in the code, and against a file of measurements; no GPU needed; exit 1 on violations
+check the spec pack in specs/ by machine: ULP and rounding contracts, GPU and ANE spill and occupancy ceilings, and Neural Engine timeout and register bounds, against themselves, against the constants in the code, and against a file of measurements; no GPU needed; exit 1 on violations
 
 | option | kind | default | what it does |
 |---|---|---|---|

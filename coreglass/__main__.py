@@ -2344,9 +2344,9 @@ def build_parser():
     dr.set_defaults(fn=lambda a: doctor.doctor_cmd(a.target, a.json))
 
     cs = sub.add_parser("check-specs", help="check the spec pack in specs/ by machine: ULP and rounding contracts, GPU "
-                                            "spill and occupancy ceilings, and Neural Engine timeout and register "
-                                            "bounds, against themselves, against the constants in the code, and "
-                                            "against a file of measurements; no GPU needed; exit 1 on violations")
+                                            "and ANE spill and occupancy ceilings, and Neural Engine timeout and "
+                                            "register bounds, against themselves, against the constants in the code, "
+                                            "and against a file of measurements; no GPU needed; exit 1 on violations")
     cs.add_argument("evidence", type=Path, nargs="?", metavar="EVIDENCE.json",
                     help="a coreglass/spec-evidence/v1 file of observations to judge; without it only the pack is checked")
     cs.add_argument("--specs", type=Path, metavar="DIR",

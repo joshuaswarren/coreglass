@@ -1,7 +1,7 @@
 {
   "schema": "coreglass/spec-pack/v1",
   "pack": "gpu-registers",
-  "title": "GPU register spill and occupancy ceilings",
+  "title": "GPU register and ANE kernel spill and occupancy ceilings",
   "invariants": [
     {
       "id": "GPU-SPILL-APPLE",
@@ -96,6 +96,26 @@
       "source": "coreglass/reg_pressure.py: there is no public occupancy table for AGX",
       "members": ["apple7", "apple8", "apple9", "apple10+"],
       "reason": "no public occupancy table for AGX"
+    },
+    {
+      "id": "ANE-SPILL-CEILING",
+      "kind": "ceiling",
+      "statement": "An ANE program's external scratch spill, in 16 KiB tiles, does not exceed the reviewed spill ceiling of that program. Spill is external scratch; code and weights are not workspace.",
+      "prov": "policy",
+      "source": "joshuaswarren/omarchy-ane tools/ane_kernel_spec.py and tools/ci/ane-kernels.tsv: spill is external scratch, reviewed per program",
+      "notes": "The ceiling travels with the evidence because each compiled program has its own reviewed budget. A zero ceiling is valid, so this is not a ratio.",
+      "left": "spill_tiles",
+      "right": "spill_ceiling_tiles"
+    },
+    {
+      "id": "ANE-OCCUPANCY-CEILING",
+      "kind": "ceiling",
+      "statement": "An ANE program's workspace occupancy, in 16 KiB tiles, does not exceed the reviewed occupancy ceiling of that program. Occupancy is the total I/O and scratch allocation, rounded per surface; code and weights are not workspace.",
+      "prov": "policy",
+      "source": "joshuaswarren/omarchy-ane tools/ane_kernel_spec.py and tools/ci/ane-kernels.tsv: occupancy is I/O plus scratch allocation, reviewed per program",
+      "notes": "The ceiling travels with the evidence because each compiled program has its own reviewed budget. A zero ceiling is valid, so this is not a ratio.",
+      "left": "occupied_tiles",
+      "right": "occupied_ceiling_tiles"
     }
   ]
 }

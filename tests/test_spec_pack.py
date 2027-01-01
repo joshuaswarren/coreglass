@@ -60,6 +60,12 @@ CASES = {
                     "49 registers leave 13 of 16 resident; up to 48 leave all"),
     "GPU-OCC-APPLE": ({"class": "apple8", "registers": 120}, {"class": "apple8", "registers": 120, "occupancy": 50},
                       "evidence", "states occupancy: no public occupancy table for AGX"),
+    "ANE-SPILL-CEILING": ({"values": {"spill_tiles": 2, "spill_ceiling_tiles": 2}},
+                          {"values": {"spill_tiles": 3, "spill_ceiling_tiles": 2}}, "evidence",
+                          "spill_tiles is 3, over its ceiling spill_ceiling_tiles (2)"),
+    "ANE-OCCUPANCY-CEILING": ({"values": {"occupied_tiles": 4, "occupied_ceiling_tiles": 6}},
+                              {"values": {"occupied_tiles": 7, "occupied_ceiling_tiles": 6}}, "evidence",
+                              "occupied_tiles is 7, over its ceiling occupied_ceiling_tiles (6)"),
     "ANE-TM-TIMEOUT-RANGE": ({"values": {"tm_timeout_ms": 100}}, {"values": {"tm_timeout_ms": 10001}}, "evidence",
                              "tm_timeout_ms is 10001; max 10000"),
     "ANE-TM-HEADROOM": ({"values": {"elapsed_us": 750000, "tm_timeout_ms": 1000}},
@@ -360,6 +366,8 @@ class SpecPackTest(unittest.TestCase):
              "metrics.spills: no number is within these bounds"),
             ("gpu-registers.json", "GPU-SPILL-APPLE", _set("member", ["apple7"]), ["pack"], "unknown fields: member"),
             ("gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason"), ["pack"], "reason: expected the reason"),
+            ("gpu-registers.json", "ANE-SPILL-CEILING", _set("right", "spill_tiles"), ["pack"],
+             "left and right: expected two different metrics"),
             ("numerics.json", "NUM-KL-TOP-K", lambda inv: inv["metrics"]["kl_nats"].__setitem__("max", 0.02), ["drift"],
              "coreglass.gate:DEFAULT_KL_MAX is 0.01 in the code and 0.02 in the spec"),
             ("numerics.json", "NUM-ULP-ACCURACY", _set("max_ulp", 2), ["drift"], "coreglass.gate:DEFAULT_TOLERANCE_ULP"),
@@ -394,7 +402,7 @@ class SpecPackTest(unittest.TestCase):
                 assert report["ok"] is False
                 assert [v["kind"] for v in report["violations"]] == kinds, report["violations"]
                 assert all(words in v["detail"] for v in report["violations"]), report["violations"]
-                assert report["invariants"] == (65 if kinds[0] == "drift" else 64)
+                assert report["invariants"] == (67 if kinds[0] == "drift" else 66)
 
 
     def test_representable_flags_nan_but_keeps_the_infinities(self):
@@ -641,13 +649,14 @@ class SpecPackTest(unittest.TestCase):
         assert "### `check-specs`" in (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
 
 
-    def test_ci_controls_cover_kernel_numerics_and_every_safety_bound(self):
+    def test_ci_controls_cover_numerics_ane_ceilings_and_every_safety_bound(self):
         path = SPECS / "evidence" / "ci.json"
         code, out = run(path, "--json")
         assert code == 0
         checked = {obs["invariant"] for obs in json.loads(out.out)["observations"]}
         expected = {key for key, inv in spec_check.load_pack(SPECS)[0].items()
                     if key.startswith("NUM-") or inv["file"] == "ane-safety.json"}
+        expected |= {"ANE-SPILL-CEILING", "ANE-OCCUPANCY-CEILING"}
         assert checked == expected
 
 

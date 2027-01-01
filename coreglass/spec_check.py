@@ -15,7 +15,8 @@ has an ``id``, a ``kind``, a ``statement`` in words, a ``prov`` (documented, mea
   be judged is ``unjudged``: a class the invariant does not list, for example. Both fail. A number that is absent was
   not measured, and it is never taken as 0.
 
-The kinds: ``limits`` (each metric within its bounds), ``relation`` (one metric at most a ratio of another), ``ulp``
+The kinds: ``limits`` (each metric within its bounds), ``relation`` (one metric at most a ratio of another),
+``ceiling`` (one measured count at most its reviewed ceiling, zero included), ``ulp``
 (two lists of numbers within a count of ULPs, or of the same bits), ``rounding`` (the bits that a number is stored as),
 ``representable`` (numbers of a format), ``fixed-point`` (the Neural Engine's accumulator), ``occupancy`` (registers that
 leave every resident warp), ``no-ceiling`` (classes for which no ceiling is published), ``sequence`` (lines of a log, in
@@ -203,6 +204,28 @@ def _relation_judge(inv, obs):
         return [f"{inv['right']} is {_show(values[inv['right']])}; a ratio needs it above 0"]
     if left > Fraction(inv["max_ratio"]) * right:
         return [f"{inv['left']} is {_show(values[inv['left']])}, more than {inv['max_ratio']:g} x {inv['right']} "
+                f"({_show(values[inv['right']])})"]
+    return []
+
+
+def _ceiling_spec(inv):
+    problems = [f"{key}: expected the name of a metric" for key in ("left", "right") if not _text(inv.get(key))]
+    if not problems and inv["left"] == inv["right"]:
+        problems.append("left and right: expected two different metrics")
+    return problems
+
+
+def _ceiling_judge(inv, obs):
+    values, problems = _values(obs, (inv["left"], inv["right"]))
+    if problems:
+        return problems
+    left, right = Fraction(values[inv["left"]]), Fraction(values[inv["right"]])
+    if left < 0:
+        return [f"{inv['left']} is {_show(values[inv['left']])}; a measured count is 0 or more"]
+    if right < 0:
+        return [f"{inv['right']} is {_show(values[inv['right']])}; a ceiling is 0 or more"]
+    if left > right:
+        return [f"{inv['left']} is {_show(values[inv['left']])}, over its ceiling {inv['right']} "
                 f"({_show(values[inv['right']])})"]
     return []
 
@@ -482,6 +505,7 @@ def _forbidden_judge(inv, obs):
 KINDS = {
     "limits": (("metrics", "members"), ("class", "values"), _limits_spec, _limits_judge),
     "relation": (("left", "right", "max_ratio"), ("values",), _relation_spec, _relation_judge),
+    "ceiling": (("left", "right"), ("values",), _ceiling_spec, _ceiling_judge),
     "ulp": (("dtypes", "max_ulp", "bitwise"), ("dtype", "candidate", "reference"), _ulp_spec, _ulp_judge),
     "rounding": (("format", "mode", "vectors"), ("input", "bits"), _rounding_spec, _rounding_judge),
     "representable": (("format",), ("numbers",), _representable_spec, _representable_judge),

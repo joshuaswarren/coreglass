@@ -7,6 +7,8 @@
     {"invariant": "NUM-ULP-ACCURACY", "dtype": "f16", "candidate": [1.0, 2.0], "reference": [1.0009765625, 2.0]},
     {"invariant": "NUM-ULP-BATCH", "dtype": "bf16", "candidate": [1.0], "reference": [1.0078125]},
     {"invariant": "NUM-KL-TOP-K", "values": {"kl_nats": 0.01, "top_k": 20}},
+    {"invariant": "ANE-SPILL-CEILING", "values": {"spill_tiles": 0, "spill_ceiling_tiles": 0}},
+    {"invariant": "ANE-OCCUPANCY-CEILING", "values": {"occupied_tiles": 4, "occupied_ceiling_tiles": 4}},
     {"invariant": "ANE-TM-TIMEOUT-RANGE", "values": {"tm_timeout_ms": 100}},
     {"invariant": "ANE-TM-HEADROOM", "values": {"elapsed_us": 750000, "tm_timeout_ms": 1000}},
     {"invariant": "ANE-TM-REGRESSION-WINDOW", "values": {"tm_timeout_ms": 5000, "call_ms": 2001}},
