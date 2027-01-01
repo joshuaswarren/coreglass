@@ -115,6 +115,10 @@ class Workflow(unittest.TestCase):
         vm = vm.split("\n  m1-desktop:")[0]
         self.assertIn("--network none --cpus=4 --memory=8g --memory-swap=8g", hosted)
         self.assertIn("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", vm)
+        # The guest's image lacks the key that signs its packages: one pinned key, checks left on.
+        self.assertRegex(vm, r"key=[0-9A-F]{40}\n")
+        self.assertIn('pacman-key --lsign-key "$key"', vm)
+        self.assertNotIn("SigLevel", vm)
         self.assertIn("unshare --net", vm)
         self.assertIn("--m1", vm)
 

@@ -31,6 +31,9 @@ while True:
         raw, buf = buf.split(b"\\0", 1)
         m = json.loads(raw)
         method, p, result = m["method"], m["params"], {{}}
+        if MODE == "hang-start" or MODE == "hang-later" and method == "Page.captureScreenshot":
+            print("still loading", file=sys.stderr, flush=True)
+            continue
         if method == "Browser.getVersion":
             result = {{"product": "Fake/1"}}
         elif method == "Target.createTarget":
@@ -187,6 +190,16 @@ class BrowserLoop(unittest.TestCase):
                                      ("ok", [], "no OCR word matches")):
             with self.subTest(mode=mode, words=len(words)):
                 code, out, err = self.main(mode, words)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(message, err)
+
+    def test_only_the_first_command_gets_the_start_timeout_and_a_timeout_shows_the_browser_log(self):
+        for mode, start, later, message in (
+                ("hang-start", 2, 60, "Browser.getVersion timed out after 2s: still loading"),
+                ("hang-later", 60, 2, "Page.captureScreenshot timed out after 2s: still loading")):
+            with self.subTest(mode=mode), mock.patch.object(loop, "START_TIMEOUT_S", start), \
+                    mock.patch.object(loop, "CDP_TIMEOUT_S", later):
+                code, out, err = self.main(mode)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn(message, err)
 
