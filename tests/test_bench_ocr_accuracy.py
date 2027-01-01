@@ -101,8 +101,9 @@ class Benchmark(unittest.TestCase):
     def test_a_bad_manifest_leaves_no_receipt(self):
         changes = {
             "no expected text": lambda cases: cases[0].update(lines=[" "]),
-            "or more cases": lambda cases: cases.__delitem__(slice(9, None)),
-            "name of its own": lambda cases: cases[1].update(name=cases[0]["name"]),
+            "13 fixed cases once": lambda cases: cases.pop(),
+            "fixed cases once, ": lambda cases: cases[1].update(name=cases[0]["name"]),
+            "with an image of its own": lambda cases: cases[1].update(image=cases[0]["image"]),
             "cannot be read": lambda cases: cases[0].pop("image"),
             "max_cer must be": lambda cases: cases[0].update(max_cer=1),
         }
@@ -114,6 +115,49 @@ class Benchmark(unittest.TestCase):
                 self.assert_refused(self.stubbed(), reason)
         (self.dir / "manifest.json").unlink()
         self.assert_refused(self.stubbed(), "cannot be read")
+
+    def replace(self, case, data):
+        """Another file under the image of `case`, with its SHA-256 in the manifest."""
+        def change(cases):
+            row = next(row for row in cases if row["name"] == case)
+            (self.dir / row["image"]).write_bytes(data)
+            row["sha256"] = hashlib.sha256(data).hexdigest()
+        self.change_manifest(change)
+
+    def test_a_list_of_images_is_not_an_image(self):
+        # tesseract opens the files that a text file names.
+        self.replace("english_simple", str(bench.CASE_DIR / "test_01_english_simple.png").encode())
+        self.assert_refused(self.stubbed(), "english_simple: .* is not a PNG image")
+
+    def test_a_copy_of_another_image_leaves_no_receipt(self):
+        self.replace("icon_buttons", (self.dir / "test_01_english_simple.png").read_bytes())
+        self.assert_refused(self.stubbed(), "icon_buttons: .* is the image of english_simple")
+
+    def fake_tesseract(self, text="Hello World", tsv=None, stderr=""):
+        header = "\t".join(["level", *"abcdefghi", "conf", "text"])
+        row = "\t".join(["5", *"111111111", "96.5", "Hello"])
+
+        def run(*args):
+            if "tsv" in args:
+                Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
+                Path(f"{args[1]}.tsv").write_text(f"{header}\n{row}\n" if tsv is None else tsv, encoding="utf-8")
+            return mock.Mock(stdout="\n".join(["languages:", *sorted(LANGUAGES)]), stderr=stderr)
+        with mock.patch.object(bench, "tesseract", run):
+            return self.main()
+
+    def test_malformed_tesseract_output_leaves_no_receipt(self):
+        header = "\t".join(["level", *"abcdefghi", "conf", "text"])
+        start = "\t".join(["5", *"111111111"])
+        self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
+        for tsv, reason in (("", "no readable result"), (f"{header}\n", "disagree"), (f"{start}\t96\tHello\n", "no header"),
+                            (f"{header}\n{start}\tNaN\tHello\n", "between 0 and 100"),
+                            (f"{header}\n{start}\t96\n", "12 columns")):
+            with self.subTest(reason):
+                self.assert_refused(self.fake_tesseract(tsv=tsv), reason)
+        self.assert_refused(self.fake_tesseract(text=""), "disagree")
+
+    def test_a_language_that_does_not_load_leaves_no_receipt(self):
+        self.assert_refused(self.fake_tesseract(stderr="Failed loading language 'chi_sim'"), "could not load")
 
     def test_one_badly_read_case_fails_the_run(self):
         def read(path, language):
@@ -134,23 +178,18 @@ class Benchmark(unittest.TestCase):
     def test_real_tesseract_reads_english_and_refuses_bad_images(self):
         # English only, so that the test needs no more language data than tesseract brings along.
         def english(cases):
-            kept = [case for case in cases if case["language"] == "eng"]
-            cases[:] = [{**case, "name": f"{case['name']}_{i}"} for i in range(2) for case in kept]
+            cases[:] = [case for case in cases if case["language"] == "eng"]
+            fixed = mock.patch.object(bench, "CASES", tuple(case["name"] for case in cases))
+            fixed.start()
+            self.addCleanup(fixed.stop)
         self.change_manifest(english)
         self.assertEqual(self.main(), 0, self.err.getvalue())
         confidences = {row["confidence"] for row in json.loads(self.out.read_text(encoding="utf-8"))["cases"]}
         self.assertGreater(len(confidences), 1)
 
-        image = self.dir / "test_01_english_simple.png"
-
-        def replace(data):
-            image.write_bytes(data)
-            digest = hashlib.sha256(data).hexdigest()
-            self.change_manifest(lambda cases: [case.update(sha256=digest) for case in cases
-                                                if case["image"] == image.name])
-        replace(b"not an image")
+        self.replace("english_simple", bench.PNG + b"and nothing else")
         self.assert_refused(self.main(), "tesseract .* exited")
-        replace((bench.CASE_DIR / "test_12_small_font.png").read_bytes())
+        self.replace("english_simple", (bench.CASE_DIR / "test_03_chinese.png").read_bytes())
         self.assertEqual(self.main(), 1)
         self.assertFalse(json.loads(self.out.read_text(encoding="utf-8"))["ok"])
 

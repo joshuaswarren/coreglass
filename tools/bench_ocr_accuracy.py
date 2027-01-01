@@ -17,8 +17,8 @@ has a higher limit of its own (`max_cer` in the manifest), and each of its label
 
 Exit 0: every case is at or under its limit (`--max-cer`, or its own) and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
-Exit 2: an image, a language or tesseract itself is missing or broken. No receipt is written, and one
-from an earlier run at the same path is removed, so it cannot pass for this run.
+Exit 2: a case, an image, a language or tesseract itself is missing or broken. No receipt is written,
+and one from an earlier run at the same path is removed, so it cannot pass for this run.
 
 `--generate-test-images` draws the images again and needs Pillow. It stops when no font has every sign
 of a line, because a missing sign is drawn as an empty box, and when a line does not fit.
@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import platform
 import re
 import sys
@@ -46,7 +47,11 @@ from coreglass import action_loop
 SCHEMA = "coreglass/ocr-accuracy/v1"
 CASES_SCHEMA = "coreglass/ocr-accuracy-cases/v1"
 CASE_DIR = ROOT / "tests/fixtures/ocr-benchmark"
-MIN_CASES = 10
+# The manifest must hold these cases and no others, so a hard one cannot be dropped to pass.
+CASES = ("english_simple", "english_punctuation", "chinese_text", "japanese_text", "arabic_text", "russian_text",
+         "spanish_text", "french_text", "german_text", "mixed_english_chinese", "multi_line_layout",
+         "small_font_ui", "icon_buttons")
+PNG = b"\x89PNG\r\n\x1a\n"
 MAX_CER = 0.1
 PSM = "6"  # one uniform block of text
 TIMEOUT_S = 60
@@ -98,21 +103,31 @@ def read_manifest(folder):
                 raise InputError(f"{path}: {case['name']} has no expected text")
             if not 0 <= case.get("max_cer", 0) < 1:
                 raise InputError(f"{path}: {case['name']}: max_cer must be 0 or more and under 1")
-        names = {case["name"] for case in cases}
+        names, images = [case["name"] for case in cases], {case["image"] for case in cases}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise InputError(f"{path}: cannot be read: {error!r}") from None
-    if len(names) != len(cases) or len(cases) < MIN_CASES:
-        raise InputError(f"{path}: needs {MIN_CASES} or more cases, each with a name of its own")
+    if sorted(names) != sorted(CASES) or len(images) != len(CASES):
+        raise InputError(f"{path}: needs each of the {len(CASES)} fixed cases once, with an image of its own: "
+                         f"{', '.join(CASES)}")
     return manifest
 
 
 def check_images(folder, cases):
+    seen = {}
     for case in cases:
         path = Path(folder) / case["image"]
         if not path.is_file():
             raise InputError(f"{case['name']}: no image {path}")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != case.get("sha256"):
+        data = path.read_bytes()
+        # tesseract takes a text file for a list of images, and would read those instead.
+        if not data.startswith(PNG):
+            raise InputError(f"{case['name']}: {path} is not a PNG image")
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != case.get("sha256"):
             raise InputError(f"{case['name']}: {path} is not the image the manifest names (SHA-256)")
+        if digest in seen:
+            raise InputError(f"{case['name']}: {path} is the image of {seen[digest]}")
+        seen[digest] = case["name"]
 
 
 def tesseract(*args):
@@ -127,18 +142,35 @@ def check_languages(cases):
         raise InputError(f"tesseract has no language data for {', '.join(sorted(missing))}")
 
 
+def word_confidences(table):
+    """The confidence of each word in the TSV of tesseract; ValueError when the table is malformed."""
+    header, *lines = table.splitlines()
+    if header.split("\t")[-2:] != ["conf", "text"]:
+        raise ValueError("the TSV has no header")
+    rows = [line.split("\t") for line in lines]
+    if any(len(row) != 12 for row in rows):
+        raise ValueError("a TSV row does not have 12 columns")
+    found = [float(row[10]) for row in rows if row[11].strip()]
+    if not all(math.isfinite(value) and 0 <= value <= 100 for value in found):
+        raise ValueError("a word confidence is not between 0 and 100")
+    return found
+
+
 def read_image(path, language):
     """(text, mean word confidence or None, milliseconds) from one tesseract run."""
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp) / "read"
         start = time.perf_counter()
-        tesseract(str(path), str(base), "-l", language, "--psm", PSM, "txt", "tsv")
+        proc = tesseract(str(path), str(base), "-l", language, "--psm", PSM, "txt", "tsv")
         ms = (time.perf_counter() - start) * 1000
+        # Broken language data is only a warning while another language of the case loads.
+        if "Failed loading language" in proc.stderr:
+            raise InputError(f"{path}: tesseract could not load {language}: {proc.stderr.strip()}")
         try:
             text = base.with_suffix(".txt").read_text(encoding="utf-8")
-            table = base.with_suffix(".tsv").read_text(encoding="utf-8")
-            rows = [line.split("\t") for line in table.split("\n")[1:]]
-            confidences = [float(row[10]) for row in rows if len(row) == 12 and row[11].strip()]
+            confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"))
+            if bool(confidences) != bool(text.strip()):
+                raise ValueError("the text and the TSV disagree on whether there are words")
         except (OSError, ValueError) as error:
             raise InputError(f"{path}: tesseract left no readable result: {error}") from None
     return text, sum(confidences) / len(confidences) if confidences else None, ms
@@ -267,7 +299,8 @@ def main(argv=None):
             generate(args.test_dir, args.font)
         receipt = run(args.test_dir, args.max_cer)
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                               encoding="utf-8")
     except (InputError, action_loop.ActionLoopError, OSError) as error:
         print(f"bench_ocr_accuracy: {error}", file=sys.stderr)
         return 2
