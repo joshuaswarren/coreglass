@@ -99,6 +99,49 @@ def _has_run(tokens, want):
     return any(tokens[i:i + len(want)] == want for i in range(len(tokens) - len(want) + 1))
 
 
+def _lines(words):
+    """Words that share a baseline, each line in reading order.
+
+    A line is built from the vertical middle of a box, not its top: a digit or a comma
+    beside a word has a taller box and a higher top, and sorting by top would put it ahead
+    of the word it belongs to ("1 Deploy 2 Deploy" instead of "Deploy 1 Deploy 2"). A word
+    joins the line whose running middle and tallest box it fits, so a row that drifts
+    slightly stays one row and a row half a height lower starts another.
+    """
+    lines = []
+    for w in sorted(words, key=lambda w: (w["box"][1] + w["box"][3] / 2, w["box"][0])):
+        _x, y, _lw, h = w["box"]
+        middle = y + h / 2
+        for line in lines:
+            if abs(line["middle"] - middle) <= max(line["height"], h) / 2:
+                line["words"].append(w)
+                line["middle"] += (middle - line["middle"]) / len(line["words"])
+                line["height"] = max(line["height"], h)
+                break
+        else:
+            lines.append({"words": [w], "middle": middle, "height": h})
+    return [sorted(line["words"], key=lambda w: w["box"][0]) for line in lines]
+
+
+def _groups(words):
+    """Word groups: neighbours on one line, split where the gap is wider than 3x the height."""
+    groups = []
+    for line in _lines(words):
+        current = []
+        for w in line:
+            x, _y, _lw, h = w["box"]
+            if current:
+                lx, _ly, lw, lh = current[-1]["box"]
+                if x - (lx + lw) <= 3 * max(lh, h):
+                    current.append(w)
+                    continue
+                groups.append(current)
+            current = [w]
+        if current:
+            groups.append(current)
+    return groups
+
+
 def locate(words, text):
     """The highest-confidence word group holding `text` as a whole word, plus its box centre.
 
@@ -107,21 +150,7 @@ def locate(words, text):
     and "App" never matches "Applies".
     """
     needle = text.strip().lower()
-    groups = []
-    current = []
-    for w in sorted(words, key=lambda w: (w["box"][1], w["box"][0])):
-        x, y, _lw, h = w["box"]
-        if current:
-            lx, ly, lw, lh = current[-1]["box"]
-            same_line = abs(ly - y) <= max(lh, h) // 2
-            if same_line and x - (lx + lw) <= 3 * max(lh, h):
-                current.append(w)
-                continue
-        if current:
-            groups.append(current)
-        current = [w]
-    if current:
-        groups.append(current)
+    groups = _groups(words)
 
     # Whole words only: --text App must not click "Apple" or "Applies".
     want = _tokens(needle)

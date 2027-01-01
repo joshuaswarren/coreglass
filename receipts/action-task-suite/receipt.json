@@ -1,0 +1,913 @@
+{
+ "schema": "coreglass/action-task-suite/v1",
+ "prov": "measured",
+ "screen": [
+  800,
+  520
+ ],
+ "surfaces": [
+  "browser",
+  "desktop"
+ ],
+ "interfaces": [
+  "lo"
+ ],
+ "tools": {
+  "tesseract": "tesseract 5.3.0",
+  "browser": "Chrome/156.0.8078.159"
+ },
+ "tasks": [
+  {
+   "id": "d01",
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Applied",
+   "passed": true,
+   "latency_ms": 308.4,
+   "stages_ms": {
+    "capture": 22.1,
+    "ocr": 169.1,
+    "decide": 0.1,
+    "click": 117.0
+   },
+   "clicked_label": "Apply",
+   "match": {
+    "text": "Apply",
+    "conf": 96.7,
+    "box": [
+     167,
+     157,
+     73,
+     26
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "screen": "d01-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 379.9,
+   "result_text": "Report Status Applied Apply Cancel Applies Reapply"
+  },
+  {
+   "id": "d02",
+   "surface": "desktop",
+   "instruction": "Run Bench",
+   "expect": "Running",
+   "passed": true,
+   "latency_ms": 311.7,
+   "stages_ms": {
+    "capture": 25.0,
+    "ocr": 175.1,
+    "decide": 0.1,
+    "click": 111.4
+   },
+   "clicked_label": "Run Bench",
+   "match": {
+    "text": "Run Bench",
+    "conf": 95.8,
+    "box": [
+     138,
+     157,
+     133,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "d02-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 351.4,
+   "result_text": "Bench Status Running Run Bench Stop Bench Reset Bench Marks"
+  },
+  {
+   "id": "d03",
+   "surface": "desktop",
+   "instruction": "export",
+   "expect": "Exported",
+   "passed": true,
+   "latency_ms": 349.9,
+   "stages_ms": {
+    "capture": 28.5,
+    "ocr": 209.8,
+    "decide": 0.1,
+    "click": 111.4
+   },
+   "clicked_label": "Export",
+   "match": {
+    "text": "Export",
+    "conf": 96.7,
+    "box": [
+     164,
+     157,
+     82,
+     26
+    ]
+   },
+   "click": {
+    "x": 205,
+    "y": 170,
+    "verified": [
+     205,
+     170
+    ]
+   },
+   "screen": "d03-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 364.0,
+   "result_text": "Bundle Status Exported Export Import Exports Print"
+  },
+  {
+   "id": "d04",
+   "surface": "desktop",
+   "instruction": "Save",
+   "expect": "Saved",
+   "passed": true,
+   "latency_ms": 320.4,
+   "stages_ms": {
+    "capture": 28.0,
+    "ocr": 182.7,
+    "decide": 0.1,
+    "click": 109.6
+   },
+   "clicked_label": "Save",
+   "match": {
+    "text": "Save",
+    "conf": 96.8,
+    "box": [
+     174,
+     157,
+     61,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "d04-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 339.3,
+   "result_text": "Draft Status Saved Save Saves Autosave Discard"
+  },
+  {
+   "id": "d05",
+   "surface": "desktop",
+   "instruction": "Start 2",
+   "expect": "Started",
+   "passed": true,
+   "latency_ms": 344.4,
+   "stages_ms": {
+    "capture": 23.5,
+    "ocr": 210.9,
+    "decide": 0.1,
+    "click": 109.8
+   },
+   "clicked_label": "Start 2",
+   "match": {
+    "text": "Start 2",
+    "conf": 96.8,
+    "box": [
+     161,
+     157,
+     84,
+     20
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "screen": "d05-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 356.3,
+   "result_text": "Queue Status Started Start 2 Start 1 Stop 2 Pause"
+  },
+  {
+   "id": "d06",
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Closed",
+   "passed": true,
+   "latency_ms": 283.8,
+   "stages_ms": {
+    "capture": 23.4,
+    "ocr": 151.5,
+    "decide": 0.1,
+    "click": 108.8
+   },
+   "clicked_label": "Apply & Close",
+   "match": {
+    "text": "Apply & Close",
+    "conf": 96.3,
+    "box": [
+     113,
+     157,
+     180,
+     26
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "screen": "d06-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 341.8,
+   "result_text": "Dialog Status Closed Apply & Close Cancel Help Retry"
+  },
+  {
+   "id": "d07",
+   "surface": "desktop",
+   "instruction": "Sync Now",
+   "expect": "Synced",
+   "passed": true,
+   "latency_ms": 353.0,
+   "stages_ms": {
+    "capture": 23.0,
+    "ocr": 218.1,
+    "decide": 0.1,
+    "click": 111.8
+   },
+   "clicked_label": "Sync Now",
+   "match": {
+    "text": "Sync Now",
+    "conf": 96.4,
+    "box": [
+     143,
+     157,
+     123,
+     26
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "screen": "d07-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 377.3,
+   "result_text": "Sync Status Synced Sync Now Sync Later Offline Retry"
+  },
+  {
+   "id": "d08",
+   "surface": "desktop",
+   "instruction": "Rename",
+   "expect": "Renamed",
+   "passed": true,
+   "latency_ms": 324.9,
+   "stages_ms": {
+    "capture": 18.9,
+    "ocr": 196.3,
+    "decide": 0.1,
+    "click": 109.5
+   },
+   "clicked_label": "Rename",
+   "match": {
+    "text": "Rename",
+    "conf": 96.8,
+    "box": [
+     153,
+     157,
+     103,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "d08-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 387.7,
+   "result_text": "Files Status Renamed Rename Copy Move Delete Open"
+  },
+  {
+   "id": "d09",
+   "surface": "desktop",
+   "instruction": "Maximise",
+   "expect": "Maximised",
+   "passed": true,
+   "latency_ms": 316.5,
+   "stages_ms": {
+    "capture": 21.8,
+    "ocr": 186.4,
+    "decide": 0.1,
+    "click": 108.3
+   },
+   "clicked_label": "Maximise",
+   "match": {
+    "text": "Maximise",
+    "conf": 96.6,
+    "box": [
+     146,
+     157,
+     118,
+     20
+    ]
+   },
+   "click": {
+    "x": 205,
+    "y": 167,
+    "verified": [
+     205,
+     167
+    ]
+   },
+   "screen": "d09-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 421.8,
+   "result_text": "Window Status Maximised Maximise Minimise Restore Close"
+  },
+  {
+   "id": "d10",
+   "surface": "desktop",
+   "instruction": "Confirm Order",
+   "expect": "Confirmed",
+   "passed": true,
+   "latency_ms": 314.4,
+   "stages_ms": {
+    "capture": 20.4,
+    "ocr": 185.1,
+    "decide": 0.1,
+    "click": 108.8
+   },
+   "clicked_label": "Confirm Order",
+   "match": {
+    "text": "Confirm Order",
+    "conf": 96.9,
+    "box": [
+     112,
+     157,
+     184,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "d10-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 387.2,
+   "result_text": "Order Status Confirmed Confirm Order Cancel Order Edit Order Hold"
+  },
+  {
+   "id": "b01",
+   "surface": "browser",
+   "instruction": "Accept",
+   "expect": "Accepted",
+   "passed": true,
+   "latency_ms": 217.6,
+   "stages_ms": {
+    "capture": 49.6,
+    "ocr": 163.4,
+    "decide": 0.1,
+    "click": 4.4
+   },
+   "clicked_label": "Accept",
+   "match": {
+    "text": "Accept",
+    "conf": 96.4,
+    "box": [
+     160,
+     157,
+     88,
+     26
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "screen": "b01-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 340.1,
+   "result_text": "Settings Status Accepted Accept Reject Accepts Decline"
+  },
+  {
+   "id": "b02",
+   "surface": "browser",
+   "instruction": "Install Now",
+   "expect": "Installing",
+   "passed": true,
+   "latency_ms": 201.6,
+   "stages_ms": {
+    "capture": 16.3,
+    "ocr": 178.9,
+    "decide": 0.1,
+    "click": 6.4
+   },
+   "clicked_label": "Install Now",
+   "match": {
+    "text": "Install Now",
+    "conf": 96.4,
+    "box": [
+     135,
+     157,
+     139,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "b02-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 425.9,
+   "result_text": "Install Status Installing Install Now Install Later Remove Update"
+  },
+  {
+   "id": "b03",
+   "surface": "browser",
+   "instruction": "UPLOAD",
+   "expect": "Uploaded",
+   "passed": true,
+   "latency_ms": 259.5,
+   "stages_ms": {
+    "capture": 32.8,
+    "ocr": 219.8,
+    "decide": 0.1,
+    "click": 6.8
+   },
+   "clicked_label": "Upload",
+   "match": {
+    "text": "Upload",
+    "conf": 96.2,
+    "box": [
+     161,
+     157,
+     86,
+     26
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "screen": "b03-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 402.9,
+   "result_text": "Transfer Status Uploaded Upload Download Uploads Share"
+  },
+  {
+   "id": "b04",
+   "surface": "browser",
+   "instruction": "Find",
+   "expect": "Found",
+   "passed": true,
+   "latency_ms": 226.3,
+   "stages_ms": {
+    "capture": 19.6,
+    "ocr": 200.4,
+    "decide": 0.1,
+    "click": 6.2
+   },
+   "clicked_label": "Find",
+   "match": {
+    "text": "Find",
+    "conf": 96.9,
+    "box": [
+     180,
+     157,
+     48,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "b04-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 326.0,
+   "result_text": "Search Status Found Find Replace Finds Filter"
+  },
+  {
+   "id": "b05",
+   "surface": "browser",
+   "instruction": "Deploy 1",
+   "expect": "Deployed",
+   "passed": true,
+   "latency_ms": 225.4,
+   "stages_ms": {
+    "capture": 21.5,
+    "ocr": 196.9,
+    "decide": 0.1,
+    "click": 6.9
+   },
+   "clicked_label": "Deploy 1",
+   "match": {
+    "text": "Deploy 1",
+    "conf": 95.2,
+    "box": [
+     149,
+     153,
+     113,
+     34
+    ]
+   },
+   "click": {
+    "x": 205,
+    "y": 170,
+    "verified": [
+     205,
+     170
+    ]
+   },
+   "screen": "b05-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 384.2,
+   "result_text": "Deploy Status Deployed Deploy 1 Deploy 2 Rollback Pause"
+  },
+  {
+   "id": "b06",
+   "surface": "browser",
+   "instruction": "Yes",
+   "expect": "Continued",
+   "passed": true,
+   "latency_ms": 200.3,
+   "stages_ms": {
+    "capture": 24.1,
+    "ocr": 169.6,
+    "decide": 0.1,
+    "click": 6.5
+   },
+   "clicked_label": "Yes & Continue",
+   "match": {
+    "text": "Yes & Continue",
+    "conf": 96.3,
+    "box": [
+     107,
+     157,
+     193,
+     20
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "screen": "b06-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 342.6,
+   "result_text": "Modal Status Continued Yes & Continue No Back Help"
+  },
+  {
+   "id": "b07",
+   "surface": "browser",
+   "instruction": "Back Up",
+   "expect": "Backed Up",
+   "passed": true,
+   "latency_ms": 207.3,
+   "stages_ms": {
+    "capture": 33.4,
+    "ocr": 166.9,
+    "decide": 0.1,
+    "click": 7.0
+   },
+   "clicked_label": "Back Up",
+   "match": {
+    "text": "Back Up",
+    "conf": 96.7,
+    "box": [
+     153,
+     157,
+     103,
+     26
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "screen": "b07-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 404.0,
+   "result_text": "Backup Status Backed Up Back Up Restore Verify Skip"
+  },
+  {
+   "id": "b08",
+   "surface": "browser",
+   "instruction": "Zoom In",
+   "expect": "Zoomed",
+   "passed": true,
+   "latency_ms": 205.6,
+   "stages_ms": {
+    "capture": 16.3,
+    "ocr": 182.5,
+    "decide": 0.1,
+    "click": 6.7
+   },
+   "clicked_label": "Zoom In",
+   "match": {
+    "text": "Zoom In",
+    "conf": 96.4,
+    "box": [
+     151,
+     157,
+     105,
+     20
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "screen": "b08-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 353.5,
+   "result_text": "Chart Status Zoomed Zoom In Zoom Out Pan Reset"
+  },
+  {
+   "id": "b09",
+   "surface": "browser",
+   "instruction": "Send",
+   "expect": "Sent",
+   "passed": true,
+   "latency_ms": 189.2,
+   "stages_ms": {
+    "capture": 15.6,
+    "ocr": 166.7,
+    "decide": 0.1,
+    "click": 6.8
+   },
+   "clicked_label": "Send",
+   "match": {
+    "text": "Send",
+    "conf": 96.8,
+    "box": [
+     173,
+     157,
+     61,
+     20
+    ]
+   },
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "screen": "b09-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 347.7,
+   "result_text": "Mail Status Sent Send Sends Reply Forward Archive"
+  },
+  {
+   "id": "b10",
+   "surface": "browser",
+   "instruction": "Close Ticket",
+   "expect": "Closed",
+   "passed": true,
+   "latency_ms": 233.1,
+   "stages_ms": {
+    "capture": 36.8,
+    "ocr": 190.2,
+    "decide": 0.1,
+    "click": 6.0
+   },
+   "clicked_label": "Close Ticket",
+   "match": {
+    "text": "Close Ticket",
+    "conf": 96.7,
+    "box": [
+     128,
+     157,
+     153,
+     20
+    ]
+   },
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "screen": "b10-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 479.0,
+   "result_text": "Ticket Status Closed Close Ticket Reopen Ticket Assign Escalate"
+  }
+ ],
+ "negative_controls": [
+  {
+   "id": "nc-desktop",
+   "surface": "desktop",
+   "instruction": "Cancel",
+   "expect": "Applied",
+   "passed": false,
+   "latency_ms": 291.8,
+   "stages_ms": {
+    "capture": 21.8,
+    "ocr": 158.2,
+    "decide": 0.1,
+    "click": 111.8
+   },
+   "clicked_label": "Cancel",
+   "match": {
+    "text": "Cancel",
+    "conf": 96.7,
+    "box": [
+     553,
+     157,
+     84,
+     20
+    ]
+   },
+   "click": {
+    "x": 595,
+    "y": 167,
+    "verified": [
+     595,
+     167
+    ]
+   },
+   "screen": "nc-desktop-before.png",
+   "click_verified_by": "pointer position",
+   "verify_ms": 1973.2,
+   "result_text": "Report Status Cancelled Apply Cancel Applies Reapply",
+   "clicked": true,
+   "accepted": false,
+   "control_of": "d01"
+  },
+  {
+   "id": "nc-browser",
+   "surface": "browser",
+   "instruction": "Reject",
+   "expect": "Accepted",
+   "passed": false,
+   "latency_ms": 234.7,
+   "stages_ms": {
+    "capture": 20.0,
+    "ocr": 209.3,
+    "decide": 0.1,
+    "click": 5.3
+   },
+   "clicked_label": "Reject",
+   "match": {
+    "text": "Reject",
+    "conf": 96.6,
+    "box": [
+     558,
+     157,
+     78,
+     26
+    ]
+   },
+   "click": {
+    "x": 597,
+    "y": 170,
+    "verified": [
+     597,
+     170
+    ]
+   },
+   "screen": "nc-browser-before.png",
+   "click_verified_by": "the on-screen result",
+   "verify_ms": 1720.6,
+   "result_text": "Settings Status Rejected Accept Reject Accepts Decline",
+   "clicked": true,
+   "accepted": false,
+   "control_of": "b01"
+  }
+ ],
+ "footprint": {
+  "scope": "process tree: runner, surfaces, browser and OCR",
+  "window": "the whole suite",
+  "samples": 470,
+  "interval_ms": 50,
+  "peak_ram_bytes": 1352818688,
+  "max_process_ram_bytes": 222552064,
+  "ram_source": "/proc statm resident pages of the process tree (sampled)",
+  "wall_ms": 26640.8,
+  "cpu_ms": 18440.0,
+  "cpu_source": "/proc utime+stime of the process tree over wall time; 100% is one logical CPU. A process first seen in a window contributes all of its ticks to that window, so the peak is an upper bound.",
+  "cpu_pct": 69.22,
+  "peak_cpu_pct": 314.26,
+  "peak_cpu_window_ms": 70.0,
+  "machine": {
+   "cpus": 4.0,
+   "memory_bytes": 21474836480,
+   "memory_limit": "MemTotal",
+   "cpu_limit": "affinity",
+   "host_cpus": 6,
+   "host_memory_bytes": 21474836480,
+   "kernel": "7.0.14-37-pve",
+   "os": "Debian GNU/Linux 12 (bookworm)",
+   "cgroup_memory_max_bytes": 8589934592
+  },
+  "cgroup": {
+   "machine": {
+    "mem_total_bytes": 21474836480,
+    "logical_cpus": 6
+   },
+   "scope": "cgroup v2: runner, browser and OCR",
+   "window": "capture to confirmed Apply",
+   "samples": 265,
+   "interval_ms": 100,
+   "peak_ram_bytes": 269393920,
+   "ram_source": "memory.peak",
+   "prior_high_water_bytes": 15659008,
+   "wall_ms": 26625.269014,
+   "cpu_ms": 22515.132,
+   "cpu_source": "cpu.stat usage_usec / wall time; capped at 100% per logical CPU",
+   "cpu_pct": 84.56,
+   "peak_cpu_pct": 262.89,
+   "peak_cpu_ms": 269.232,
+   "peak_cpu_window_ms": 102.414304
+  }
+ },
+ "budget_ms": 1000.0,
+ "task_count": 20,
+ "completed": 20,
+ "completion_rate": 1.0,
+ "latency_ms": {
+  "p50": 259.5,
+  "p95": 349.9,
+  "min": 189.2,
+  "max": 353.0,
+  "method": "nearest-rank"
+ },
+ "latency_samples": 20,
+ "baseline": {
+  "path": "receipts/action-task-suite/baseline.json",
+  "completion_rate": 1.0
+ },
+ "gate": {
+  "ok": true,
+  "failures": [],
+  "baseline_completion_rate": 1.0,
+  "completion_rate": 1.0,
+  "p95_ms": 349.9,
+  "budget_ms": 1000.0
+ }
+}

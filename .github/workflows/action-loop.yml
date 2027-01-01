@@ -299,3 +299,56 @@ jobs:
             ${{ runner.temp }}/control/
             ${{ runner.temp }}/m1-smoke/
           if-no-files-found: warn
+
+  # G26: twenty fixed tasks, ten on a desktop and ten in a browser, each one captured, read
+  # with local OCR, clicked at the box OCR reported, and then read again to check the result
+  # on screen. No DOM selector and no hard-coded coordinate takes part in that.
+  #
+  # The container is the machine: four CPUs, 8 GiB with swap held inside it, and no network.
+  # The suite applies the gate itself and exits 1 when p95 is 1 s or more, when a task is
+  # missing, duplicated or skipped, when the completion rate is under
+  # receipts/action-task-suite/baseline.json, or when a negative control is not rejected.
+  task-suite:
+    name: Twenty screen tasks, p95 and peak RSS (4 CPUs, 8 GiB, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chrome, OCR, an X desktop and Tk, installed while there is a network
+        run: docker build -q -t action-task-suite -f tools/ci/action-task-suite.Dockerfile tools/ci
+      - name: the tasks, the gate and the committed receipt
+        run: python3 -m unittest discover -s tests -p "test_action_tasks.py"
+      - name: twenty tasks offline, on four CPUs and 8 GiB
+        run: |
+          mkdir -p "$RUNNER_TEMP/action-task-suite"
+          status=0
+          docker run --rm --network none --cpus=4 --memory=8g --memory-swap=8g --shm-size=1g \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/action-task-suite:/out" -w /repo action-task-suite \
+            python3 tools/action_task_suite.py --browser google-chrome \
+              --browser-arg=--no-sandbox -o /out/receipt.json > gate.txt 2>&1 || status=$?
+          cat gate.txt
+          cat gate.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: the run was offline, inside the budget, and the gate passed
+        run: |
+          python3 - "$RUNNER_TEMP/action-task-suite/receipt.json" <<'PY'
+          import json, sys
+          receipt = json.load(open(sys.argv[1]))
+          machine = receipt["footprint"]["machine"]
+          assert receipt["prov"] == "measured", receipt["prov"]
+          assert receipt["interfaces"] == ["lo"], receipt["interfaces"]
+          assert machine["cpus"] <= 4, machine
+          assert machine["memory_bytes"] <= 8 * 1024 ** 3, machine
+          assert receipt["task_count"] == 20, receipt["task_count"]
+          assert receipt["gate"]["ok"], receipt["gate"]["failures"]
+          print("completion", receipt["completion_rate"], receipt["latency_ms"])
+          print("peak RAM", receipt["footprint"]["peak_ram_bytes"], "CPU",
+                receipt["footprint"]["cpu_pct"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: action-task-suite-receipt
+          path: ${{ runner.temp }}/action-task-suite/receipt.json
+          if-no-files-found: error
