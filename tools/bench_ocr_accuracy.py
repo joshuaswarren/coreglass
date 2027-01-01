@@ -22,10 +22,10 @@ Tesseract reads on without a word when part of such a file is damaged.
 
 Exit 0: every case is at or under its limit and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
-Exit 2: the manifest, an image or the language data is missing or changed, or tesseract is missing or
-reports a fault. No receipt is written, and one from an earlier run at the same path is removed, so it
-cannot pass for this run. A command line with an unknown option is exit 2 as well, but runs nothing and
-removes nothing.
+Exit 2: the manifest, an image or the language data is missing or changed, tesseract is missing or reports
+a fault, or the output cannot be written. This run then writes no receipt and removes an earlier one at
+the same path. An earlier one stays when its folder is read-only, and when the command line has an unknown
+option, so check the exit status before you read a receipt.
 
 `--generate-test-images` only draws the images of the manifest again, and prints the SHA-256 to put in
 `MANIFEST_SHA256`. It needs Pillow. It stops when no font has every sign of a line, because a missing
