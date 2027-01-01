@@ -5,6 +5,8 @@ own process, and the text, the error and the written file must be the same too. 
 must take a shader when the shell ends with 0 and refuse it when the shell does not.
 """
 import json
+import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,16 @@ from test_xray_coopmat import ASM, MMA, binary
 
 from coreglass import xray
 from coreglass.__main__ import build_parser
+
+
+def kernel(order):
+    """The binary shader with the execution model of OpenCL. OpEntryPoint is its first instruction."""
+    data = bytearray(binary(order))
+    if struct.unpack_from(order + "2I", data, 20)[1] != 5:
+        raise AssertionError("the shader does not start with OpEntryPoint GLCompute")
+    struct.pack_into(order + "I", data, 24, 6)
+    return bytes(data)
+
 
 STORE = "OpCooperativeMatrixStoreKHR %pc %d %zero %n"
 REPORT = "saved.json"
@@ -34,10 +46,17 @@ FILES = {
     "torn.spv": binary("<")[:-8],
     "swapped.spv": b"bad!" + binary("<")[4:],
     "empty.spvasm": b"",
+    # Unsupported targets. The op mix is that of Vulkan compute with the KHR extension: not OpenCL, not the older NV extension.
+    "kernel.spvasm": ASM.replace("OpEntryPoint GLCompute", "OpEntryPoint Kernel").encode(),
+    "kernel-little.spv": kernel("<"),
+    "kernel-big.spv": kernel(">"),
+    "nv.spvasm": re.sub(r"(CooperativeMatrix\w*)KHR", r"\1NV", ASM).replace("SPV_KHR_", "SPV_NV_").encode(),
 }
 # shader -> exit code of the plain read
 READS = {"mix.spvasm": 0, "little.spv": 0, "big.spv": 0, "no-mma.spvasm": 0, "no-tile.spvasm": 0, "heavy.spvasm": 0,
-         "torn.spvasm": 2, "torn.spv": 2, "swapped.spv": 2, "empty.spvasm": 2}
+         "torn.spvasm": 2, "torn.spv": 2, "swapped.spv": 2, "empty.spvasm": 2,
+         "kernel.spvasm": 2, "kernel-little.spv": 2, "kernel-big.spv": 2,
+         "nv.spvasm": 0}  # the general SPIR-V reader takes it, without an op mix
 FORMS = ({}, {"--json": True}, {"--summary": True}, {"--term": True}, {"--json": True, "--out": "out.json"})
 SHAPE = {"--matrix-shape": ["9", "17", "5"]}
 ONE_SHADER = "--matrix-shape requires one cooperative matrix SPIR-V shader"
@@ -52,6 +71,13 @@ SHAPES = (
     ({"paths": ["mix.spvasm", "little.spv"], **SHAPE}, 2, ONE_SHADER),
     ({"paths": ["torn.spvasm"], **SHAPE}, 2, ONE_SHADER),
     ({"--diff": ["mix.spvasm", "heavy.spvasm"], **SHAPE}, 2, ONE_SHADER),
+)
+UNSUPPORTED = (
+    *(({"paths": [name], **SHAPE}, 2, ONE_SHADER) for name in ("kernel.spvasm", "kernel-little.spv", "kernel-big.spv", "nv.spvasm")),
+    ({"paths": ["kernel.spvasm", "mix.spvasm"]}, 0, ""),
+    ({"paths": ["kernel.spvasm", "kernel-little.spv"]}, 2, "nothing to report on"),
+    ({"--diff": ["mix.spvasm", "kernel.spvasm"]}, 2, "--diff after: no attribution rows parsed"),
+    ({"--diff": ["kernel.spvasm", "mix.spvasm"]}, 2, "--diff before: no attribution rows parsed"),
 )
 MIXED = (
     ({"paths": ["torn.spv", "mix.spvasm"]}, 0, ""),  # one good shader is enough
@@ -110,6 +136,14 @@ class SpirvCoopmatExitParity(unittest.TestCase):
 
     def test_a_problem_shape_ends_alike(self):
         self.alike(SHAPES)
+
+    def test_a_shader_for_an_unsupported_target_ends_alike(self):
+        self.alike(UNSUPPORTED)
+        # the NV shader ends with 0, so its report must not claim an op mix
+        (_, out, *_), = self.alike([({"paths": ["nv.spvasm"], "--json": True}, 0, "")])
+        report = json.loads(out)
+        self.assertEqual(report["tools"], ["vulkan:spirv"])
+        self.assertEqual([row for row in report["attribution"] if row["counter"].startswith("coopmat_")], [])
 
     def test_several_shaders_and_a_missing_one_end_alike(self):
         self.alike(MIXED)
