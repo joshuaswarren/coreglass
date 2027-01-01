@@ -79,6 +79,31 @@ capability without a known cap, fails as `unjudged`.
 
 ## CI
 
+### Cross-repository coverage
+
+[`receipts/spec-gate-coverage.json`](receipts/spec-gate-coverage.json) lists the five G14
+repos and the jobs that enforce Coreglass spec families. Each entry records the
+workflow, its GitHub Actions job ID (not the display label), and the full Coreglass
+commit SHA. Coreglass checks its own revision under test, so `pin_source: self`
+records the audited baseline SHA rather than changing the workflow to test old specs.
+
+```sh
+python3 -m pip install PyYAML==6.0.3   # CI tooling only, not a Coreglass runtime dependency
+python3 -m unittest -v tools.ci.test_spec_gate_coverage
+python3 -m tools.ci.check_spec_gate_coverage
+```
+
+The checker reads the local Coreglass workflow and the other four repos' `main`
+workflows. Update the manifest when a gate or upstream pin changes. It exits
+nonzero for broken claims, such as missing workflows, bypassable jobs, or pin
+drift. An empty gate list is a valid declaration and prints **not enforced**.
+The count includes repos with at least one verified gate, even if some families
+are missing. The family labels describe what each job checks; they do not claim
+that every invariant has hardware evidence. The checker audits workflow
+configuration, not branch protection, past CI results, or pack freshness.
+
+### Coreglass checks
+
 On pull requests and pushes to `main`, CI runs these checks from a full checkout before pytest:
 
 ```sh
