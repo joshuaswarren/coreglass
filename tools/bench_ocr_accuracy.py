@@ -24,8 +24,8 @@ Exit 0: every case is at or under its limit and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
 Exit 2: the manifest, an image or the language data is missing or changed, tesseract is missing or reports
 a fault, or the output cannot be written. This run then writes no receipt and removes an earlier one at
-the same path. An earlier one stays when its folder is read-only, and when the command line has an unknown
-option, so check the exit status before you read a receipt.
+the same path. An earlier one stays when it cannot be removed, and when the command line cannot be parsed,
+so check the exit status before you read a receipt.
 
 `--generate-test-images` only draws the images of the manifest again, and prints the SHA-256 to put in
 `MANIFEST_SHA256`. It needs Pillow. It stops when no font has every sign of a line, because a missing
@@ -159,7 +159,7 @@ def word_confidences(table, text):
     if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
     for row in rows:
-        [int(cell) for cell in row[:10]]
+        [int(cell) for cell in row[:10]], float(row[10])
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
         raise ValueError("a TSV row with text is not a word")
@@ -196,7 +196,7 @@ def run(folder):
     version = tesseract("--version").split("\n")[0].strip()
     if not re.match(r"tesseract v?\d", version):
         raise InputError(f"tesseract states no version: {version!r}")
-    rows = []
+    rows, rates, words = [], [], []
     for case, data in cases:
         expected = "\n".join(case["lines"])
         try:
@@ -204,6 +204,8 @@ def run(folder):
         except (InputError, action_loop.ActionLoopError) as error:
             raise InputError(f"{case['name']}: {error}") from None
         cer, wer = error_rates(expected, text)
+        rates.append(cer)
+        words += [] if wer is None else [wer]
         limit = MAX_CER_ICONS if case.get("icons") else MAX_CER
         lost = [line for line in case["lines"] if line not in text.split()] if case.get("icons") else []
         rows.append({
@@ -215,8 +217,6 @@ def run(folder):
             "ms": round(ms, 2), "max_char_error_rate": limit, "labels_missing": lost,
             "ok": cer <= limit and not lost,
         })
-    rates = [row["char_error_rate"] for row in rows]
-    words = [row["word_error_rate"] for row in rows if row["word_error_rate"] is not None]
     failed = [row["name"] for row in rows if not row["ok"]]
     return {
         "schema": SCHEMA, "prov": "measured", "ok": not failed,
@@ -225,13 +225,14 @@ def run(folder):
         "gate": {"failed": failed},
         "summary": {
             "cases": len(rows), "exact": sum(row["exact"] for row in rows),
-            "mean_char_error_rate": round(sum(rates) / len(rates), 4), "worst_char_error_rate": max(rates),
+            "mean_char_error_rate": round(sum(rates) / len(rates), 4), "worst_char_error_rate": round(max(rates), 4),
             "mean_word_error_rate": round(sum(words) / len(words), 4) if words else None,
             "mean_ms": round(sum(row["ms"] for row in rows) / len(rows), 2),
             "languages": languages,
         },
         "cases": rows,
-        "system": {"tesseract": version, "language_data_sha256": {lang: LANGUAGE_DATA[lang] for lang in languages}, "psm": int(PSM),
+        "system": {"tesseract": version, "psm": int(PSM),
+                   "language_data_sha256": {lang: LANGUAGE_DATA[lang] for lang in languages},
                    "platform": f"{platform.system()} {platform.machine()}"},
     }
 

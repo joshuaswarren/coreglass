@@ -222,6 +222,7 @@ class Benchmark(Case):
                             (f"{HEADER}\n{START}\t96\tOther\n", "different words"),
                             (f"{HEADER}\n{START}\tNaN\tHello\n", "between 0 and 100"),
                             (f"{HEADER}\n{START}\t96\n", "12 columns"),
+                            (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
                             (f"{HEADER}\n4{START[1:]}\t96\tHello\n", "is not a word")):
             with self.subTest(tsv=tsv):
@@ -236,6 +237,16 @@ class Benchmark(Case):
         self.assertEqual(self.stubbed(read), 1)
         receipt = self.receipt()
         self.assertEqual((receipt["ok"], receipt["gate"]["failed"]), (False, ["chinese_text"]))
+
+    def test_the_means_are_of_the_rates_before_rounding(self):
+        def read(data, language):
+            text, confidence, ms = perfect(data, language)
+            icons = text.replace("OK\nCancel\nNext\nBack", "v OK X Cancel > Next € Back")
+            return icons.replace("Apply", "Appiy"), confidence, ms
+        self.assertEqual(self.stubbed(read), 0)
+        # The rounded rates, 0.4211 and 0.0385, would give 0.0354.
+        self.assertEqual(self.receipt()["summary"]["mean_char_error_rate"], 0.0353)
+        self.assertEqual(self.receipt()["summary"]["worst_char_error_rate"], 0.4211)
 
     def test_a_lost_icon_label_fails_the_run_under_the_error_limit(self):
         icons = (self.dir / "test_13_icon_buttons.png").read_bytes()
