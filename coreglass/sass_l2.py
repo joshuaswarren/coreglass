@@ -2,7 +2,7 @@
 
 ``launch_work`` sums FLOPs and theoretical L2 sectors over every SASS PC. The FLOPs are executed work: the predicated-on
 thread count of each FADD/FMUL/FFMA and DADD/DMUL/DFMA, an FMA as two, which is how Nsight Compute counts them. Compares,
-conversions and MUFU (reciprocal, square root, ...) are not FLOPs there, nor here. The sectors are the tool's model of the
+conversions, atomics and MUFU (reciprocal, square root, ...) are left out here. The sectors are the tool's model of the
 traffic below L1, and not a count of L2 lookups.
 
 ``kernel_roofline`` joins this to the launch time of the details page. A row, a column or an operation that this module
@@ -22,8 +22,9 @@ _GLOBAL, _LOCAL = "L2 Theoretical Sectors Global", "L2 Theoretical Sectors Local
 _SASS = re.compile(r"(?:@!?U?P(?:\d+|T)\s+)?([A-Z][A-Z0-9_]*)(?=[\s.;]|$)")
 _FLOPS = {f"{kind}{op}{form}": count for kind in "FD" for op, count in (("ADD", 1), ("MUL", 1), ("FMA", 2))
           for form in ("", "32I")}
-# arithmetic on packed lanes, on tiles of a tensor core or in the uniform datapath: threads do not give its FLOPs
-_UNCOUNTED = re.compile(r"(?:[FDH](?:ADD|MUL|FMA)2|U[FDH](?:ADD|MUL|FMA)2?|[A-HJ-Z]MMA|FSWZADD)(?:_?32I)?")
+# Arithmetic on packed lanes, on tiles of a tensor core or in the uniform datapath: threads do not give its FLOPs. By family,
+# so that one of a newer GPU is refused and not counted as 0. IMMA is on integers and BMMA on bits.
+_UNCOUNTED = re.compile(r"(?:U?(?:F|D|H|FH)(?:ADD|MUL|FMA)2?|(?![IB]MMA)\w*MMA|FSWZADD)(?:_?32I)?")
 
 
 def same_kernel(a, b):
@@ -46,13 +47,15 @@ def launch_work(text, *, count_flops=True):
     """{"kernel", "work_flops", "l2_theoretical_sectors", "l2_scope"} of the one SASS table in a Source page CSV.
 
     Without `count_flops`, for a caller that knows the work, `work_flops` is left out."""
+    if "\0" in text:
+        raise ValueError("the Nsight Compute Source page has a NUL byte")
+    # a banner of the profiler, such as ==PROF==, is no CSV: a quote in it must not take the next row along
+    lines = ("\n" if line.startswith("==") else line for line in io.StringIO(text.lstrip("\ufeff")))
     kernel, columns, pcs, flops, sectors = None, None, set(), 0, 0
-    for line, row in enumerate(csv.reader(io.StringIO(text.lstrip("\ufeff"))), 1):
+    for line, row in enumerate(csv.reader(lines), 1):
         if not any(cell.strip() for cell in row):
             continue
         first = row[0].strip()
-        if first.startswith("=="):
-            continue  # a banner of the profiler, such as ==PROF==
         if first.casefold() == "kernel name":
             if kernel is not None:
                 raise ValueError("expected one kernel in the Nsight Compute Source page")
@@ -73,7 +76,7 @@ def launch_work(text, *, count_flops=True):
                 raise ValueError(f"Source page line {line}: {first} is repeated")
             pcs.add(pc)
             opcode = sass[1]
-            if count_flops and _UNCOUNTED.fullmatch(opcode) and counts[_THREADS]:
+            if count_flops and counts[_THREADS] and opcode not in _FLOPS and _UNCOUNTED.fullmatch(opcode):
                 raise ValueError(f"Source page line {line}: the FLOPs of {opcode} are not known; give work_flops")
             flops += _FLOPS.get(opcode, 0) * counts[_THREADS]
             sectors += counts[_GLOBAL] + counts.get(_LOCAL, 0)

@@ -89,7 +89,7 @@ class CudaL2RooflineReceipt(unittest.TestCase):
             (edited('"0x70"', '"0x60"'), "0x60 is repeated"),
             (edited('"0x70"', '"line 7"'), "expected a SASS address"),
             (edited("FFMA R9", "HFMA2 R9"), "the FLOPs of HFMA2 are not known; give work_flops"),
-            (edited("FFMA R9", "FFMA\0 R9"), "expected a SASS address"),
+            (edited("FFMA R9", "FFMA\0 R9"), "has a NUL byte"),
             (edited(SOURCE, SOURCE + SOURCE), "expected one kernel"),
             (edited(SOURCE, SOURCE + "\n".join(SOURCE.splitlines()[2:])), "expected one SASS table"),
             (edited(SOURCE, SOURCE + "x" * 200_000), "not a Nsight Compute CSV"),
@@ -113,14 +113,14 @@ class CudaL2RooflineReceipt(unittest.TestCase):
         self.assertEqual((row["l2"]["bytes"], row["l2"]["intensity_flops_per_byte"]), (BYTES, 1000 / BYTES))
 
     def test_double_precision_and_immediate_forms_count_as_ncu_counts_them(self):
-        for opcode, flops in (("DFMA", 2), ("DADD", 1), ("DMUL.RP", 1), ("FADD32I", 1), ("FFMA.FTZ", 2), ("IMAD", 0), ("FSETP.GT", 0)):
+        for opcode, flops in (("DFMA", 2), ("DADD", 1), ("DMUL.RP", 1), ("FADD32I", 1), ("FFMA.FTZ", 2), ("IMAD", 0), ("FSETP.GT", 0), ("IMMA", 0), ("BMMA", 0), ("MUFU.RCP", 0), ("RED.E.ADD.F32", 0)):
             with self.subTest(opcode=opcode):
                 work = sass_l2.launch_work(SOURCE.replace("FFMA R9", f"{opcode} R9"))
                 self.assertEqual(work["work_flops"], flops * 1_048_576 + 524_288)
 
     def test_arithmetic_with_no_known_count_is_refused_and_not_counted_as_0(self):
         for opcode in ("HMMA.16816.F32", "DMMA.844", "HADD2_32I", "HMUL2.F32", "FFMA2", "FMUL2", "FADD2", "UFADD", "UFMUL",
-                       "UFFMA", "FSWZADD"):
+                       "UFFMA", "FSWZADD", "HGMMA.64x256x16.F32", "QGMMA", "UTCHMMA", "FHADD", "FHFMA2", "FHMUL2"):
             with self.subTest(opcode=opcode):
                 text = SOURCE.replace("FFMA R9", f"{opcode} R9")
                 with self.assertRaisesRegex(ValueError, f"FLOPs of {opcode.split('.')[0]} are not known"):
@@ -132,7 +132,8 @@ class CudaL2RooflineReceipt(unittest.TestCase):
 
     def test_what_ncu_and_the_compiler_write_is_read(self):
         whole = sass_l2.launch_work(SOURCE)
-        for old, new in (("S2R R0, SR_TID.X", "@!PT LDS.B RZ, [RZ]"), (SOURCE, SOURCE + "==PROF== Report: x.ncu-rep\n")):
+        for old, new in (("S2R R0, SR_TID.X", "@!PT LDS.B RZ, [RZ]"), (SOURCE, SOURCE + "==PROF== Report: x.ncu-rep\n"),
+                         ('"0x40"', '==PROF== a,"b\n"0x40"')):
             with self.subTest(new=new[-30:]):
                 self.assertEqual(sass_l2.launch_work(SOURCE.replace(old, new)), whole)
         self.assertTrue(sass_l2.same_kernel("void f<float>(float *, int)", "void f<float>(float*,int)"))
