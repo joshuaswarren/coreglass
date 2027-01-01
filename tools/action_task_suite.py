@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from coreglass import action_footprint, action_loop, action_tasks, build
 from tools import browser_action_loop
+from tools.ci import action_loop_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "receipts" / "action-task-suite" / "baseline.json"
@@ -51,7 +53,6 @@ DESKTOP_FIXTURE = ROOT / "tools" / "action_task_desktop.py"
 START_TIMEOUT_S = 20
 READY_TIMEOUT_S = 20
 VERIFY_SETTLE_S = (0.15, 0.35, 0.6)  # between the click and each result capture
-DISPLAY_NUMBERS = range(97, 130)
 
 
 class SuiteError(RuntimeError):
@@ -105,10 +106,8 @@ class Desktop:
         self._xvfb = None
         self._window = None
         self._display_before = None
-        for number in DISPLAY_NUMBERS:
-            if Path(f"/tmp/.X{number}-lock").exists():
-                continue
-            display = f":{number}"
+        for _attempt in range(4):
+            display = action_loop_budget.free_display()
             self._xvfb = subprocess.Popen(
                 ["Xvfb", display, "-screen", "0",
                  f"{action_tasks.SCREEN[0]}x{action_tasks.SCREEN[1]}x24", "-nolisten", "tcp"],
@@ -153,8 +152,7 @@ class Desktop:
                              f"{self._window.stderr.read().decode(errors='replace').strip()}")
 
     def capture(self, path):
-        subprocess.run(["scrot", "-o", str(path)], env=self.env(), check=True,
-                       capture_output=True, timeout=START_TIMEOUT_S)
+        action_loop.scrot(path, self.display)
 
     def click(self, x, y):
         return action_loop.click(x, y)
@@ -329,15 +327,6 @@ def attempt(surfaces, scene, instruction, expect, tmp, row, browser, extra):
 # --- footprint -------------------------------------------------------------------------
 
 
-def ipv4_routes(proc=Path("/proc")):
-    """How many IPv4 routes this machine has; none means the suite ran without a network."""
-    try:
-        rows = (proc / "net/route").read_text().splitlines()[1:]
-    except OSError:
-        return None
-    return len([row for row in rows if row.strip()])
-
-
 def memory_max(proc=Path("/proc"), base=Path("/sys/fs/cgroup")):
     """The memory cap of our own cgroup, when it has one; None when it is unlimited."""
     try:
@@ -421,12 +410,9 @@ class TreeFootprint:
 
     def summary(self):
         samples = [self._first, *self._samples, self._last]
-        machine = dict(action_footprint.machine())
-        machine["cpus_available"] = len(os.sched_getaffinity(0))
-        machine["cgroup_memory_max_bytes"] = memory_max()
-        machine["ipv4_routes"] = ipv4_routes()
-        machine["offline"] = machine["ipv4_routes"] == 0
-        cpus = machine["cpus_available"]  # the CPU cap is the pin, not the host's size
+        machine = action_loop_budget.machine()
+        machine["cgroup_memory_max_bytes"] = memory_max()  # this scope, not the cgroup root
+        cpus = machine["cpus"]  # the limit the loop really runs under
 
         def percent(a, b):
             wall = b[0] - a[0]
@@ -535,6 +521,7 @@ def run(tasks, controls, browser, extra=(), only=()):
     receipt = {"schema": action_tasks.TASK_SUITE_SCHEMA, "prov": "measured",
                "screen": list(action_tasks.SCREEN),
                "surfaces": sorted(surfaces),
+               "interfaces": sorted(name for _, name in socket.if_nameindex()),
                "tools": tool_versions(surfaces),
                "tasks": results,
                "negative_controls": control_rows,

@@ -407,9 +407,9 @@ class Footprint(unittest.TestCase):
         summary = meter.summary()
         self.assertGreater(summary["peak_ram_bytes"], 0)
         self.assertGreaterEqual(summary["cpu_pct"], 0.0)
-        self.assertIn("cpus_available", summary["machine"])
+        self.assertIn("cpus", summary["machine"])
 
-    def test_memory_max_and_routes_read_the_files_they_are_given(self):
+    def test_the_memory_cap_of_the_scope_is_read_from_the_files_it_is_given(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp) / "proc"
             (proc / "self").mkdir(parents=True)
@@ -420,11 +420,6 @@ class Footprint(unittest.TestCase):
             self.assertEqual(suite.memory_max(proc, Path(tmp) / "cgroup"), 8589934592)
             (base / "memory.max").write_text("max\n")
             self.assertIsNone(suite.memory_max(proc, Path(tmp) / "cgroup"))
-            (proc / "net").mkdir()
-            (proc / "net/route").write_text("Iface\tDestination\n")
-            self.assertEqual(suite.ipv4_routes(proc), 0)
-            (proc / "net/route").write_text("Iface\tDestination\neth0\t00000000\n")
-            self.assertEqual(suite.ipv4_routes(proc), 1)
         self.assertIsNone(suite.memory_max(Path("/nonexistent")))
 
 
@@ -498,7 +493,11 @@ class CommittedReceipt(unittest.TestCase):
         footprint = self.receipt["footprint"]
         self.assertGreater(footprint["peak_ram_bytes"], 0)
         self.assertGreater(footprint["cpu_pct"], 0)
-        self.assertEqual(footprint["machine"]["offline"], True)
+        # The run the receipt records: no network but loopback, four CPUs, an 8 GiB scope.
+        self.assertEqual(self.receipt["interfaces"], ["lo"])
+        machine = footprint["machine"]
+        self.assertLessEqual(machine["cpus"], 4)
+        self.assertEqual(machine["cgroup_memory_max_bytes"], 8 * 1024 ** 3)
 
     def test_the_gate_passes_against_the_committed_baseline(self):
         verdict = action_tasks.gate(self.receipt, self.baseline)
