@@ -4,6 +4,11 @@
 
 ### Added
 
+- A pull request cannot merge into main while a G12 check is red or missing. The repository
+  ruleset "main: G12 checks must pass" requires `pytest`, `g12/skip-and-exit-parity` and
+  `g12/xray-macos-no-skips`, and `tests/test_skip_gate.py` fails when one of those jobs is
+  renamed or can be skipped.
+
 - The spec v1 spill/occupancy pack now judges ANE programs as well as GPU shaders (G14).
   `ANE-SPILL-CEILING` holds a program's external-scratch spill tiles to the reviewed per-program
   ceiling carried in its evidence, and `ANE-OCCUPANCY-CEILING` does the same for workspace
