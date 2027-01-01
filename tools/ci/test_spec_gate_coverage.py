@@ -23,7 +23,7 @@ jobs:
         with:
           repository: joshuaswarren/coreglass
           ref: {SHA}
-      - run: python3 check.py
+      - run: python3 check-specs.py
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
@@ -51,7 +51,8 @@ class SpecGateCoverageTest(unittest.TestCase):
             manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                status = checker.main(["--manifest", str(manifest)], load_workflow=load)
+                status = checker.main(["--manifest", str(manifest)], load_workflow=load,
+                                      validate_self_sha=lambda sha: True)
         return status, out.getvalue(), err.getvalue()
 
     def assert_rejected(self, problem, **kwargs):
@@ -60,6 +61,32 @@ class SpecGateCoverageTest(unittest.TestCase):
         self.assertIn("Enforced: 0/5 repos", out)
         self.assertIn(f"{REPO}: not enforced", out)
         self.assertIn(problem, err)
+
+    def test_noop_gate_is_rejected(self):
+        self.assert_rejected("no run step exercises a spec check",
+                             workflow=WORKFLOW.replace("python3 check-specs.py", "echo hi"))
+
+    def test_self_pin_must_be_an_ancestor(self):
+        gate = dict(self.gate, workflow=".github/workflows/python-tests.yml", pin_source="self")
+        self.manifest["repos"] = {repo: [] for repo in checker.REPOS}
+        self.manifest["repos"][checker.COREGLASS].append(gate)
+        workflow = """\
+on: [pull_request]
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+"""
+        calls = []
+        coverage, errors = checker.check(
+            self.manifest,
+            load_workflow=lambda repo, path: workflow,
+            validate_self_sha=lambda sha: calls.append(sha) or False)
+        self.assertEqual(calls, [SHA])
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f"self pin {SHA} is not an ancestor", errors[0])
 
     def test_valid_and_no_gate(self):
         status, out, err = self.cli()
@@ -94,7 +121,7 @@ class SpecGateCoverageTest(unittest.TestCase):
         for flag, problem in (("if: false", "skipped"), ("continue-on-error: true", "allowed to fail")):
             with self.subTest(flag=flag):
                 self.assert_rejected(f"run step may be {problem}", workflow=WORKFLOW.replace(
-                    "      - run: python3 check.py", f"      - run: python3 check.py\n        {flag}"))
+                    "      - run: python3 check-specs.py", f"      - run: python3 check-specs.py\n        {flag}"))
 
     def test_filtered_pull_request(self):
         self.assert_rejected("unfiltered pull_request", workflow=WORKFLOW.replace(
@@ -120,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: git fetch https://github.com/joshuaswarren/coreglass.git "$COREGLASS_PIN_SHA"
-      - run: python3 check.py
+      - run: python3 check-specs.py
 """
         self.assertEqual(self.cli(workflow=workflow)[0], 0)
         self.assert_rejected("expected COREGLASS_PIN_SHA=", workflow=workflow.replace(

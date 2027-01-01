@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError
@@ -41,8 +43,25 @@ def read_workflow(repo, path):
     if repo == COREGLASS:
         return (ROOT / path).read_text(encoding="utf-8")
     url = f"https://raw.githubusercontent.com/{repo}/main/{path}"
-    with urlopen(url, timeout=15) as response:
-        return response.read().decode("utf-8")
+    for attempt in range(3):
+        try:
+            with urlopen(url, timeout=15) as response:
+                return response.read().decode("utf-8")
+        except HTTPError:
+            raise
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def verify_self_sha(sha):
+    """The `self` pin records the Coreglass revision under audit: it must be an
+    ancestor of the commit being tested, so a stale or invented pin fails."""
+    return subprocess.run(
+        ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+        cwd=ROOT, capture_output=True).returncode == 0
 
 
 def read_gate(gate, repo):
@@ -99,6 +118,9 @@ def check_job(workflow, job_id, sha, source):
     scripts = [step for step in steps if "run" in step]
     if not scripts or any(not isinstance(step["run"], str) or not step["run"].strip() for step in scripts):
         raise ValueError("job has no valid run steps")
+    body = "\n".join(step["run"] for step in scripts)
+    if not re.search(r"spec", body, re.IGNORECASE):
+        raise ValueError("no run step exercises a spec check; the pin alone is not a gate")
     for step in scripts:
         if "if" in step and condition(step["if"]) not in {"true", "always()"}:
             raise ValueError(f"run step may be skipped: {step.get('name', '(unnamed)')}")
@@ -137,7 +159,7 @@ def check_job(workflow, job_id, sha, source):
         raise ValueError(f"expected one Coreglass checkout with ref {sha}")
 
 
-def check(manifest, load_workflow=read_workflow):
+def check(manifest, load_workflow=read_workflow, validate_self_sha=verify_self_sha):
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise ValueError(f"expected manifest schema {SCHEMA}")
     repos = manifest.get("repos")
@@ -164,6 +186,8 @@ def check(manifest, load_workflow=read_workflow):
                     raise ValueError("duplicate gate")
                 seen.add((path, job))
                 check_job(workflow(repo, path), job, sha, source)
+                if source == "self" and validate_self_sha is not None and not validate_self_sha(sha):
+                    raise ValueError(f"self pin {sha} is not an ancestor of the tested revision")
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 absent = isinstance(exc, FileNotFoundError) or isinstance(exc, HTTPError) and exc.code == 404
                 errors.append(f"{label}: {'workflow is absent' if absent else exc}")
@@ -172,13 +196,13 @@ def check(manifest, load_workflow=read_workflow):
     return coverage, errors
 
 
-def main(argv=None, *, load_workflow=read_workflow):
+def main(argv=None, *, load_workflow=read_workflow, validate_self_sha=verify_self_sha):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     args = parser.parse_args(argv)
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"), object_pairs_hook=unique_mapping)
-        coverage, errors = check(manifest, load_workflow)
+        coverage, errors = check(manifest, load_workflow, validate_self_sha)
     except (OSError, ValueError) as exc:
         print(f"{args.manifest}: {exc}", file=sys.stderr)
         return 1
