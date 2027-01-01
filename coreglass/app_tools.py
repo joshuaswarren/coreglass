@@ -58,6 +58,9 @@ RECEIPTS = {
     "agx-counters": ("Apple GPU driver counters", "statistics file of the AGX driver"),
     "agx/xe-stats": ("Mesa shader statistics", "AGX_MESA_DEBUG=shaderdb, INTEL_DEBUG=cs or RADV_DEBUG=shaderstats"),
     "air-census": ("Metal AIR module counts", "coreglass metal-nax --emit"),
+    "air-mix": ("Metal AIR instruction mix", "xcrun metal -std=metal4.0 -S -emit-llvm shader.metal -o shader.ll"),
+    "apple-layers": ("Metal, Vulkan and ANE dispatches by layer",
+                     "one coreglass/apple-layers/v1 capture per device and workload"),
     "analyze": ("Kernel analysis", "cuda-xray analyze or metal-xray analyze"),
     "ane-counters": ("ANE driver counters", "statistics file of the Neural Engine driver"),
     "anec-package": ("ANE package", "mil-hwxc package manifest"),
@@ -102,7 +105,7 @@ RECEIPTS = {
     "mem-cliff": ("Memory saturation and cache cliff", "coreglass mem-cliff --emit"),
     "model-roofline": ("Model roofline", "coreglass roofline --model --json"),
     "ncu-counters": ("Nsight Compute launch counters", "ncu --csv --page details --metrics METRICS"),
-    "ncu-source-counters": ("Nsight Compute warp and bank hotspots", "ncu --csv --page source --print-source sass"),
+    "ncu-source-counters": ("Nsight Compute warp, bank and L2 sector hotspots", "ncu --csv --page source --print-source sass"),
     "odr-elfmap": ("Duplicate symbols", "coreglass/odr-elfmap receipt"),
     "onedisp-trace": ("Single-dispatch trace", "one-dispatch trace text"),
     "op-census": ("Op census", "omarchy-mlx analysis-*.json"),
@@ -130,6 +133,7 @@ RECEIPTS = {
     "sme2-latency": ("ARM64 SME2 load latency", "Arm C1 membench CSV with CME counters"),
     "spill-cliff": ("Spill cliff", "coreglass/spill-cliff receipt"),
     "spirv": ("Vulkan compute shader", "SPIR-V assembly or .spv with spirv-dis on PATH"),
+    "spirv-coopmat": ("Vulkan cooperative matrices", "SPIR-V .spv or spirv-dis text with VK_KHR_cooperative_matrix"),
     "splitk-trace": ("Split-K trace", "split-K dispatch records"),
     "stat": ("perf counters", "perf stat"),
     "stream-xray": ("Metal stream report", "metal-xray stream-xray"),
@@ -503,7 +507,7 @@ def _hears_interrupt():
 def _family(pid):
     """`pid` and every process below it. Commands such as abab start a benchmark in a session of its own, so a signal to
     their process group misses it, and a benchmark that keeps running spoils the next measurement."""
-    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False).stdout.split()
     below = {}
     for child, parent in zip(map(int, rows[::2]), map(int, rows[1::2])):
         below.setdefault(parent, []).append(child)

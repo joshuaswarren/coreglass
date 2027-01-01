@@ -10,7 +10,6 @@ import statistics
 from coreglass import (
     bench_gates,
     kernel_counters,
-    kernel_roofline,
     ncu_counters,
     ncu_source,
 )
@@ -25,6 +24,7 @@ from coreglass.xray_common import (
     _src,
     _us_to_ms,
 )
+from coreglass.xray_cuda_l2 import _sector_row
 
 # ---------------------------------------------------------------------------
 # cuda-xray
@@ -104,16 +104,15 @@ def cuda_resources(text):
 
     for number, line in enumerate(text.splitlines(), 1):
         ll = line.lower()
+        if ("arch" in ll or "compiling" in ll or "function" in ll) and structural(line, number):
+            continue  # a structural token shares the line: it wins
         if "/*" in line and (m := _CU_SASS_LINE.match(line)):
-            if "arch" in ll or "compiling" in ll or "function" in ll:
-                if structural(line, number):
-                    continue  # a structural token shares the line: it wins
             if cur is None:
                 continue
             k = kernels[cur]
             op = m.group(1)
             k["sass_instrs"] += 1
-            if op.startswith("LDL") or op.startswith("STL"):
+            if op.startswith(("LDL", "STL")):
                 k["sass_local_ops"] += 1
             elif op.startswith("BAR"):
                 k["sass_barriers"] += 1
@@ -128,9 +127,6 @@ def cuda_resources(text):
             if "used" in ll or "bytes" in ll or "compile" in ll:
                 counters(k, line)
             continue
-        if "arch" in ll or "compiling" in ll or "function" in ll:
-            if structural(line, number):
-                continue
         if cur is None:
             continue
         if "used" in ll or "bytes" in ll or "compile" in ll:
@@ -238,15 +234,14 @@ def _cuda_ptxas_sass_text(text, path):
         if not k["sass_instrs"]:
             unknowns.append({"what": "SASS instruction mix",
                              "kernel": label,
-                             "values": ["analysis not run — no dump-sass "
-                                        "section for this kernel"]})
+                             "values": ["analysis not run — no dump-sass section for this kernel"]})
         if k.get("registers") is None:
             # A dump-sass section alone carries no register count. Say so
             # rather than let the absent key read as a measured zero.
             unknowns.append({"what": "register count",
                              "kernel": label,
-                             "values": ["unmeasured — no ptxas -v block or "
-                                        "cuobjdump resource table for this kernel"]})
+                             "values": [("unmeasured — no ptxas -v block or "
+                                         "cuobjdump resource table for this kernel")]})
     if unknowns or limitations:
         limitations.append("opcode model reads LDL/STL and BAR only; every "
                            "other SASS mnemonic is recorded verbatim under "
@@ -416,33 +411,15 @@ def _ncu_source_csv(text, path):
     if not scopes:
         return None
     src = _src(path)
-    flags = [f"{scope.name} [source {i}]: repeated PCs in {scope.duplicate_pcs} row(s); counted the first observation"
-             for i, scope in enumerate(scopes, 1) if scope.duplicate_pcs]
     return {"tool": "nsight-compute", "kind": "ncu-source-counters",
-            "attribution": [_att("gpu", label, value, unit, src, note=note)
-                            for label, value, unit, note in ncu_source.rows(scopes)],
-            "headroom": [], "flags": flags,
+            "attribution": [_sector_row(counter, label, value, unit, src, note)
+                            if counter else _att("gpu", label, value, unit, src, note=note)
+                            for label, value, unit, note, counter in ncu_source.rows(scopes)],
+            "headroom": [], "flags": list(ncu_source.flags(scopes)),
             "evidence": {"limitations": [
                 "Hotspots are the five highest observed PCs per counter and source table. Stalls may be charged to a waiter, not the cause.",
                 "All-cycle and not-issued samples overlap; do not add them. Shared bank conflicts are not register-file events.",
             ]}}
-
-def _kernel_roofline_report(d, path):
-    report = kernel_roofline.analyze(d)
-    src = _src(path)
-    prov = report["capture"]["prov"]
-    calibration_prov = report["capture"]["calibration"]["prov"]
-    roof_prov = "demo" if "demo" in (prov, calibration_prov) else "replay" if prov == "replay" else "modeled"
-    rows, roofs = [], []
-    for row in report["dispatches"]:
-        name = row["name"]
-        rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
-        if row["roof_gflops"]:
-            roofs.append(_head(f"{name} · {row['ideal_roof']} roof", row["achieved_gflops"], row["roof_gflops"],
-                               "GFLOP/s", src, prov=roof_prov,
-                               note="Compute and off-chip traffic only, not an occupancy scaling estimate"))
-    return {"tool": "coreglass", "kind": "kernel-roofline", "attribution": rows, "headroom": roofs,
-            "flags": [line.strip() for line in kernel_roofline.describe(report).splitlines()]}
 
 def _cuda_trace(d, path):
     """cuda-xray `analyze-trace --out`: the profile's hotspots mapped to source files."""
@@ -472,11 +449,7 @@ def _cuda_width_total(inst, key):
     """The `total` of a width-bucketed counter (`global_loads`, `shared_stores`, ...) or None."""
     if not isinstance(inst, dict):
         return None
-    bucket = inst.get(key)
-    if not isinstance(bucket, dict):
-        return None
-    v = bucket.get("total")
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
+    return _cuda_inst_count(inst.get(key), "total")
 
 def _cuda_analyze(d, path):
     """cuda-xray `analyze --out` (`cuda-xray-analyze/1`): per-kernel resources, the SASS instruction
@@ -1137,8 +1110,7 @@ def _cuda_tile_ir(d, path):
                                            k["sass_instrs"], "instrs", src, share=None))
         else:
             unknowns.append({"what": "SASS instruction mix", "kernel": label,
-                             "values": ["analysis not run — no dump-sass section "
-                                        "for this kernel"]})
+                             "values": ["analysis not run — no dump-sass section for this kernel"]})
     if kernels:
         out["headroom"].append(_head(
             "Tile IR provenance share", tile_ir_count, len(kernels), "kernels", src,
@@ -1150,8 +1122,8 @@ def _cuda_tile_ir(d, path):
         out["flags"].append("tile-ir receipt lists no kernels — cubin visibility unavailable")
     if unknowns:
         out["evidence"] = {"unknowns": unknowns,
-                           "limitations": ["opcode mix is not dumped per kernel; only "
-                                           "SASS instruction and local-op counts are carried"]}
+                           "limitations": [("opcode mix is not dumped per kernel; only "
+                                            "SASS instruction and local-op counts are carried")]}
     if d.get("compile_ms"):
         out["compile"] = [_comp("gpu", "Tile IR compile time", d["compile_ms"], "ms", src)]
     return out

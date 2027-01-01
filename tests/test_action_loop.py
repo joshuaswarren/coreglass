@@ -48,6 +48,16 @@ class Locate(unittest.TestCase):
         self.assertEqual(got["box"], [64, 73, 237 + 115 - 64, 33])
         self.assertEqual(got["point"][0], (64 + 352) // 2)
 
+    def test_a_word_with_a_taller_box_stays_in_its_own_label(self):
+        # tesseract boxes a digit taller than the word beside it, so its top edge is higher.
+        # Sorting by the top would read this row as "1 Deploy 2 Deploy" and lose both labels.
+        words = [{"text": "Deploy", "conf": 95.0, "box": [149, 157, 110, 26]},
+                 {"text": "1", "conf": 95.0, "box": [244, 153, 18, 34]},
+                 {"text": "Deploy", "conf": 96.0, "box": [541, 157, 110, 26]},
+                 {"text": "2", "conf": 96.0, "box": [636, 153, 18, 34]}]
+        self.assertEqual(action_loop.locate(words, "Deploy 1")["text"], "Deploy 1")
+        self.assertEqual(action_loop.locate(words, "Deploy 2")["text"], "Deploy 2")
+
     def test_a_label_matches_whole_words_only(self):
         words = [{"text": "Applies", "conf": 99.0, "box": [10, 10, 60, 20]},
                  {"text": "Apply", "conf": 90.0, "box": [10, 100, 50, 20]}]
@@ -187,15 +197,21 @@ class Loop(unittest.TestCase):
                 if HAVE_TESSERACT else self.skipTest("needs local tesseract")
 
     def test_receipt_is_json_and_markdown_prints_the_verdict(self):
-        receipt = {"schema": action_loop.ACTION_LOOP_SCHEMA, "screen": "s.png", "text": "Apply",
-                   "match": {"text": "Apply", "conf": 96.0, "box": [1, 2, 3, 4]},
-                   "click": {"x": 2, "y": 4, "verified": [2, 4]},
-                   "stages_ms": {"ocr": 190.0, "decide": 0.1, "click": 9.0},
-                   "total_ms": 199.1, "budget_ms": 1000.0, "ok": True}
-        self.assertEqual(json.loads(json.dumps(receipt))["total_ms"], 199.1)
+        # A completed Xvfb run, not a new latency measurement on the test host.
+        path = SCREEN.parent / "desktop" / "receipt.json"
+        receipt = json.loads(path.read_text())
+        self.assertEqual(receipt["schema"], action_loop.ACTION_LOOP_SCHEMA)
+        self.assertEqual(receipt["prov"], "measured")
+        self.assertTrue((path.parent / receipt["screen"]).is_file())
+        self.assertEqual(receipt["button"], receipt["text"])
+        stages = receipt["stages_ms"]
+        self.assertEqual(set(stages), {"capture", "ocr", "decide", "click"})
+        self.assertAlmostEqual(receipt["total_ms"], sum(stages.values()), delta=0.5)
+        self.assertLess(receipt["total_ms"], 1000)
         text = action_loop.markdown(receipt)
         self.assertIn("under budget", text)
-        self.assertIn("| ocr | 190.0 |", text)
+        for stage, ms in stages.items():
+            self.assertIn(f"| {stage} | {ms} |", text)
 
     def test_over_budget_is_not_ok(self):
         slow = {"screen": "s.png", "text": "Apply",
@@ -204,6 +220,19 @@ class Loop(unittest.TestCase):
                 "stages_ms": {"ocr": 1200.0, "decide": 0.1, "click": 9.0},
                 "total_ms": 1209.1, "budget_ms": 1000.0, "ok": False}
         self.assertIn("OVER BUDGET", action_loop.markdown(slow))
+
+    def test_a_passing_total_is_not_rounded_up_to_the_budget(self):
+        # 999.96 ms passed the real-time gate; printing it as 1000.0 would read as over budget
+        # and `analyze_run` would then recompute p95 from the rounded receipt and fail the run.
+        words = [{"text": "Apply", "conf": 96.0, "box": [330, 305, 144, 50]}]
+        with (
+            mock.patch.object(action_loop.time, "perf_counter",
+                              side_effect=[0.0, 0.1, 0.2, 0.3, 0.99996]),
+            mock.patch.object(action_loop, "ocr", return_value=words),
+        ):
+            receipt = action_loop.run_action_loop("s.png", "Apply", click_fn=lambda x, y: [x, y])
+        self.assertTrue(receipt["ok"])
+        self.assertLess(receipt["total_ms"], action_loop.DEFAULT_BUDGET_MS)
 
 
 if __name__ == "__main__":

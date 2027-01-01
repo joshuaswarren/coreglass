@@ -3,6 +3,8 @@
 
     tools/browser_action_loop.py -o out/browser-action-loop.json
     tools/browser_action_loop.py --steps 3 -o out/browser-task-loop.json
+    systemd-run --user --scope -p MemoryAccounting=yes python3 tools/browser_action_loop.py \
+        --footprint -o out/footprint.json
 
 Headless Chrome shows a built-in page. The clock starts, Chrome captures one region of it, and
 `coreglass.action_loop` reads the region with local tesseract, picks the label, and clicks it.
@@ -20,6 +22,10 @@ With --steps N (N > 1), Apply moves after each click in the same tab. Each step 
 fresh capture and ends when the page confirms one new trusted click. The browser-task-loop/v1
 receipt holds the steps in order, without retries. The 1 s budget applies to each step.
 
+With --footprint, start this script alone in a fresh Linux cgroup v2 scope. Each step records
+peak RAM and CPU (average and sampled peak, 100% per core) for the whole scope, including
+Chrome and tesseract. The counters bracket capture through the page's trusted Apply click.
+
 Exit 0: all under budget. Exit 1: any over it. Exit 2: the loop did not complete, no receipt.
 """
 
@@ -33,13 +39,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from coreglass import action_loop, build
+from coreglass import action_footprint, action_loop, build
 
 CDP_TIMEOUT_S = 20
+START_TIMEOUT_S = 60  # the first command waits for the browser to start; no receipt times that
 VIEWPORT = (900, 600)
 REGION = (100, 160, 600, 200)  # x, y, width, height in page pixels
 LABEL = "Apply"
@@ -112,12 +120,12 @@ class Browser:
             self._proc.wait()
         self._log.close()
 
-    def _died(self, method):
+    def _failed(self, what):
         self._log.seek(0)
         lines = self._log.read().decode(errors="replace").strip().splitlines()
         # A crash prints its reason first and a long stack trace after it.
         why = [line for line in lines if ":FATAL:" in line][:1] or lines[-3:]
-        return action_loop.ActionLoopError(f"browser closed during {method}: {' / '.join(why)}")
+        return action_loop.ActionLoopError(f"{what}: {' / '.join(why) or 'the browser logged nothing'}")
 
     def call(self, method, **params):
         """Send one command and return its result; events that arrive meanwhile are dropped."""
@@ -130,16 +138,17 @@ class Browser:
             while data:
                 data = data[os.write(self._out, data):]
         except BrokenPipeError:
-            raise self._died(method) from None
-        deadline = time.monotonic() + CDP_TIMEOUT_S
+            raise self._failed(f"browser closed during {method}") from None
+        timeout = START_TIMEOUT_S if self._id == 1 else CDP_TIMEOUT_S
+        deadline = time.monotonic() + timeout
         while True:
             while b"\0" not in self._buf:
                 left = deadline - time.monotonic()
                 if left <= 0 or not select.select([self._in], [], [], left)[0]:
-                    raise action_loop.ActionLoopError(f"{method} timed out after {CDP_TIMEOUT_S}s")
+                    raise self._failed(f"{method} timed out after {timeout}s")
                 chunk = os.read(self._in, 1 << 20)
                 if not chunk:
-                    raise self._died(method)
+                    raise self._failed(f"browser closed during {method}")
                 self._buf += chunk
             raw, self._buf = self._buf.split(b"\0", 1)
             reply = json.loads(raw)
@@ -157,11 +166,19 @@ class Browser:
 
     def open(self, html):
         """Show `html` in a new tab, painted at VIEWPORT with one image pixel per page pixel."""
+        self.attach()
+        self.goto("data:text/html;charset=utf-8," + quote(html))
+
+    def attach(self):
+        """Open a new tab of VIEWPORT size; every later command goes to it."""
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self._session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         self.call("Emulation.setDeviceMetricsOverride", width=VIEWPORT[0], height=VIEWPORT[1],
                   deviceScaleFactor=1, mobile=False)
-        self.call("Page.navigate", url="data:text/html;charset=utf-8," + quote(html))
+
+    def goto(self, url):
+        """Load a page that sets `window.clicks`, and wait until it is painted."""
+        self.call("Page.navigate", url=url)
         deadline = time.monotonic() + CDP_TIMEOUT_S
         while not self.evaluate("document.readyState === 'complete' && Array.isArray(window.clicks)"):
             if time.monotonic() > deadline:
@@ -169,8 +186,8 @@ class Browser:
             time.sleep(0.02)
         self.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))")
 
-    def capture(self, path):
-        x, y, width, height = REGION
+    def capture(self, path, region=REGION):
+        x, y, width, height = region
         shot = self.call("Page.captureScreenshot", format="png",
                          clip={"x": x, "y": y, "width": width, "height": height, "scale": 1})
         Path(path).write_bytes(base64.b64decode(shot["data"]))
@@ -195,7 +212,8 @@ def confirmed(clicks, x, y, previous=()):
     return [x, y]
 
 
-def run(binary, extra=(), steps=1):
+def run(binary, extra=(), steps=1, footprint=False):
+    scope = action_footprint.own_scope() if footprint else None
     actions = []
     with tempfile.TemporaryDirectory(prefix="coreglass-browser-", ignore_cleanup_errors=True) as tmp:
         with Browser(binary, tmp, extra) as browser:
@@ -203,11 +221,16 @@ def run(binary, extra=(), steps=1):
             browser.open(PAGE)
             for i in range(1, steps + 1):
                 screen = Path(tmp) / ("region.png" if steps == 1 else f"region-{i}.png")
-                action = action_loop.run_action_loop(screen, LABEL, click_fn=browser.click,
-                                                     capture_fn=browser.capture, origin=REGION[:2])
+                meter = action_footprint.measure(scope) if footprint else nullcontext()
+                with meter as usage:
+                    action = action_loop.run_action_loop(screen, LABEL, click_fn=browser.click,
+                                                         capture_fn=browser.capture, origin=REGION[:2])
                 action["screen"] = screen.name  # no private paths in the public receipt
+                if footprint:
+                    action["footprint"] = usage
                 if steps > 1:
                     action["step"] = len(browser.clicks)
+                if steps > 1 or footprint:
                     action["click"].update(browser.clicks[-1])
                 actions.append(action)
     surface = {"surface": "browser", "browser": product, "region": list(REGION)}
@@ -223,6 +246,8 @@ def main(argv=None):
     parser.add_argument("-o", "--out", help="write the JSON receipt here instead of stdout")
     parser.add_argument("--steps", type=int, default=1, metavar="N",
                         help="consecutive capture-to-Apply clicks in one tab (default: 1)")
+    parser.add_argument("--footprint", action="store_true",
+                        help="measure RAM and CPU per click in a dedicated Linux cgroup v2 scope")
     parser.add_argument("--browser", default=build.browser(),
                         help="Chrome or Chromium binary (default: the first one on PATH)")
     parser.add_argument("--browser-arg", action="append", default=[], metavar="ARG",
@@ -233,7 +258,7 @@ def main(argv=None):
     if args.steps < 1:
         parser.error("--steps must be positive")
     try:
-        receipt = run(args.browser, args.browser_arg, args.steps)
+        receipt = run(args.browser, args.browser_arg, args.steps, args.footprint)
         text = json.dumps(receipt, indent=1)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)

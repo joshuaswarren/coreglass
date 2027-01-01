@@ -37,6 +37,8 @@ Python 3.11+, standard library only. Chrome or Chromium is needed only for `--pn
 | Throughput-per-dollar TCO regression diff between two receipts | `coreglass tco-diff baseline.json candidate.json` (`--json`, `--fail-on-regression PCT`); reads price lists and the JSON of `tco`, `eval --device`, `xray --device` |
 | Read a screen image with local OCR, click the match, receipt the round trip | `coreglass action-loop screen.png --text Apply` (`--json`; exit 1 over the 1 s budget) |
 | Browser screen-to-action latency: capture a page region, click once, receipt it | `tools/browser_action_loop.py -o out/browser-action-loop.json` (needs Chrome and tesseract; exit 1 over the 1 s budget) |
+| Twenty fixed screen tasks: capture, OCR, target choice, click, on-screen result check, gate | `tools/action_task_suite.py -o out/action-task-suite.json` (needs tesseract, xdotool, scrot, Xvfb, Tk and Chrome; exit 1 when p95 is 1 s or more, a task is missing or skipped, the completion rate is under `receipts/action-task-suite/baseline.json`, or a negative control is accepted) |
+| How well does local tesseract read fixed images of interface text (eight languages, 12 px text, icons)? | `tools/bench_ocr_accuracy.py -o out/ocr-accuracy-receipt.json` (needs tesseract with the language data; exit 1 when a case is read too badly, exit 2 when an image or the language data is missing or changed, or tesseract is missing or reports a fault; that run writes no receipt, so check the exit status before you read one) |
 | Did a build use more registers, spill, or lose occupancy (Vulkan, Metal, CUDA) | `coreglass xray --diff before after --compare --counter-gate 5` (exit 3 when worse) |
 | tok/s and tokens per dollar of two runs, also on different devices | `coreglass xray --diff before.json after.json --device BEFORE --device AFTER --compare` |
 | Noise threshold and stability of repeat runs (I-MR chart, Western Electric rules 1-4) | `coreglass spc series.json` (`--baseline N`; exit 1 on findings) |
@@ -108,6 +110,8 @@ still missing.
 - The page shows what the command prints. Give a new receipt type an example in `tests/fixtures/receipts`, and a new view in
   `RENDER` a report in `views` of `tests/test_gui_output.py`. That test finds each field that the text shows and the view
   does not.
+- A new receipt kind needs a `Case` in `tests/xray/test_kind_exit_parity.py`: a valid receipt and a malformed one that end
+  alike in the app and in a shell. `tests/test_xray_kind_parity_gate.py` names each kind without one.
 
 ## Review and merge rule (2026-10-10)
 
