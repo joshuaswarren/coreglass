@@ -77,12 +77,14 @@ class Case(unittest.TestCase):
 
     def with_tesseract(self, run):
         pins = {lang: hashlib.sha256(lang.encode()).hexdigest() for lang in LANGUAGES}
-        with mock.patch.object(bench, "tesseract", run), mock.patch.object(bench, "LANGUAGE_DATA", pins):
+        def process(command, *_args):
+            return run(*command[1:])
+        with mock.patch.object(action_loop, "_run", process), mock.patch.object(bench, "LANGUAGE_DATA", pins):
             return self.main()
 
-    def stubbed(self, read=perfect, **answers):
+    def stubbed(self, read=perfect, stderr="", **answers):
         with mock.patch.object(bench, "read_image", read):
-            return self.with_tesseract(lambda *args: mock.Mock(stdout=self.answer(args, **answers)))
+            return self.with_tesseract(lambda *args: mock.Mock(stdout=self.answer(args, **answers), stderr=stderr))
 
     def fake_tesseract(self, text="Hello", tsv=f"{HEADER}\n{START}\t96.5\tHello\n", stderr=""):
         def run(*args):
@@ -206,6 +208,14 @@ class Benchmark(Case):
     def test_tesseract_without_a_version_leaves_no_receipt(self):
         self.assert_refused(self.stubbed(version=""), "states no version")
 
+    def test_a_fault_of_the_first_calls_leaves_no_receipt(self):
+        self.assert_refused(self.stubbed(stderr="ERROR: ld.so: object cannot be preloaded"), "reports a fault: ERROR")
+
+    def test_a_link_beside_the_receipt_is_not_written_through(self):
+        self.out.with_name("receipt.json.part").symlink_to("receipt.json")
+        self.assertEqual(self.stubbed(), 0)
+        self.assertTrue(self.receipt()["ok"])
+
     def test_malformed_tesseract_output_leaves_no_receipt(self):
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
         for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "different words"),
@@ -216,7 +226,9 @@ class Benchmark(Case):
                             (f"{HEADER}\n4{START[1:]}\t96\tHello\n", "is not a word")):
             with self.subTest(tsv=tsv):
                 self.assert_refused(self.fake_tesseract(tsv=tsv), reason)
-        self.assert_refused(self.fake_tesseract(text=""), "different words")
+        for text in ("", "Hel lo"):
+            with self.subTest(text=text):
+                self.assert_refused(self.fake_tesseract(text=text), "different words")
 
     def test_one_badly_read_case_fails_the_run(self):
         def read(data, language):

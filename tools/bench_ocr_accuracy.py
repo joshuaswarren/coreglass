@@ -130,12 +130,17 @@ def read_cases(folder):
 
 
 def tesseract(*args):
-    return action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr")
+    """What one run of tesseract prints. Any line on stderr beside its known notices is a fault."""
+    proc = action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr")
+    faults = [line for line in proc.stderr.splitlines() if line.strip() and not NOTICE.fullmatch(line.strip())]
+    if faults:
+        raise InputError(f"tesseract reports a fault: {'; '.join(faults)}")
+    return proc.stdout
 
 
 def check_language_data(languages):
     """Each language is installed and its data is the pinned one."""
-    header, *installed = tesseract("--list-langs").stdout.splitlines() or [""]
+    header, *installed = tesseract("--list-langs").splitlines() or [""]
     missing = set(languages) - {line.strip() for line in installed}
     if missing:
         raise InputError(f"tesseract has no language data for {', '.join(sorted(missing))}")
@@ -158,7 +163,7 @@ def word_confidences(table, text):
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
         raise ValueError("a TSV row with text is not a word")
-    if "".join("".join(row[11].split()) for row in words) != "".join(text.split()):
+    if normalize(" ".join(row[11] for row in words)) != normalize(text):
         raise ValueError("the text and the TSV hold different words")
     found = [float(row[10]) for row in words]
     if not all(math.isfinite(value) and 0 <= value <= 100 for value in found):
@@ -173,11 +178,8 @@ def read_image(data, language):
         image, base = Path(tmp) / "image.png", Path(tmp) / "read"
         image.write_bytes(data)
         start = time.perf_counter()
-        proc = tesseract(str(image), str(base), "-l", language, "--psm", PSM, *OUTPUTS)
+        tesseract(str(image), str(base), "-l", language, "--psm", PSM, *OUTPUTS)
         ms = (time.perf_counter() - start) * 1000
-        faults = [line for line in proc.stderr.splitlines() if line.strip() and not NOTICE.fullmatch(line.strip())]
-        if faults:
-            raise InputError(f"tesseract reports a fault with {language}: {'; '.join(faults)}")
         try:
             text = base.with_suffix(".txt").read_text(encoding="utf-8")
             confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"), text)
@@ -191,7 +193,7 @@ def run(folder):
     cases = read_cases(folder)
     languages = sorted({lang for case, _ in cases for lang in case["language"].split("+")})
     check_language_data(languages)
-    version = tesseract("--version").stdout.split("\n")[0].strip()
+    version = tesseract("--version").split("\n")[0].strip()
     if not re.match(r"tesseract v?\d", version):
         raise InputError(f"tesseract states no version: {version!r}")
     rows = []
@@ -301,6 +303,7 @@ def generate(folder, fonts):
 def write_whole(path, text):
     """Write `path` in one step, so that a full disk leaves no part of a receipt there."""
     part = path.with_name(path.name + ".part")
+    part.unlink(missing_ok=True)  # a link left there would be written through
     try:
         part.write_text(text, encoding="utf-8")
         part.replace(path)
