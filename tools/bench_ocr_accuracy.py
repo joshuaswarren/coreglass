@@ -133,9 +133,9 @@ def read_cases(folder):
 
 def tesseract(*args):
     """What one run of tesseract prints. Any line on stderr beside its known notices is a fault."""
-    # One OpenMP thread, as in action_loop.ocr, and not the settings of OpenMP on stderr.
-    env = {"OMP_THREAD_LIMIT": "1", **os.environ, "OMP_DISPLAY_ENV": "FALSE"}
-    proc = action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr", env)
+    # One OpenMP thread, and no setting of the caller: some make OpenMP print on stderr.
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("OMP_", "GOMP_", "KMP_"))}
+    proc = action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr", env | {"OMP_THREAD_LIMIT": "1"})
     faults = [line for line in proc.stderr.splitlines() if line.strip() and not NOTICE.fullmatch(line.strip())]
     if faults:
         raise InputError(f"tesseract reports a fault: {'; '.join(faults)}")
@@ -164,8 +164,8 @@ def word_confidences(table, text):
         raise ValueError("a TSV row does not have 12 columns")
     for row in rows:
         level, *numbers = [int(cell) for cell in row[:10]]
-        # An image is page 1. A word is in a block, a paragraph and a line, each counted from 1.
-        low = min(numbers[:5]) - 1 if level == 5 else 0
+        # An image is page 1. A word has a size, and its block, paragraph and line are counted from 1.
+        low = min(*numbers[:5], *numbers[7:]) - 1 if level == 5 else 0
         if level not in range(1, 6) or numbers[0] != 1 or min(low, *numbers) < 0 or not -1 <= float(row[10]) <= 100:
             raise ValueError("a TSV row has a number out of range")
     words = [row for row in rows if row[11].strip()]

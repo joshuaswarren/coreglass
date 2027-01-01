@@ -247,6 +247,7 @@ class Benchmark(Case):
                             (f"{HEADER}\n{START}\t-1\tHello\n", "has no confidence"),
                             (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n{START[:-3]}0\t1\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n5\t2{START[3:]}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n5\t1\t0{START[5:]}\t96\tHello\n", "out of range"),
@@ -307,7 +308,9 @@ class RealTesseract(Case):
 
     def test_english_is_read(self):
         self.english()
-        with mock.patch.dict(os.environ, {"OMP_DISPLAY_ENV": "TRUE"}):  # OpenMP prints that, and it is no fault
+        # OpenMP prints both of these on stderr, and neither is a fault.
+        prints = {"OMP_DISPLAY_ENV": "TRUE", "OMP_DISPLAY_AFFINITY": "TRUE", "OMP_THREAD_LIMIT": "2"}
+        with mock.patch.dict(os.environ, prints):
             self.assertEqual(self.main(), 0, self.err.getvalue())
         self.assertGreater(len({row["confidence"] for row in self.receipt()["cases"]}), 1)
 
