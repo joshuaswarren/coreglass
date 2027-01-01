@@ -21,6 +21,7 @@ as one that landed at the right place.
 
 `tools/browser_action_loop.py` runs the same loop on a browser: it passes a `capture_fn`, so
 the clock starts before the screen is captured, and an `origin`, because it captures a region.
+`coreglass.action_profile` passes `on_stage` and accounts RAM and CPU to each stage.
 
 `measure()` repeats the desktop loop and `analyze_run()` gates the run: p95 latency under a
 second and peak RAM under 2 GiB on a 4-core / 8 GiB machine. One fast turn is not a p95, and a
@@ -185,24 +186,36 @@ def click(x, y):
     return at
 
 
-def run_action_loop(image, text, click_fn=click, capture_fn=None, origin=(0, 0)):
+def run_action_loop(image, text, click_fn=click, capture_fn=None, origin=(0, 0), on_stage=None):
     """Read `image`, click the OCR match for `text`, return the timed receipt.
 
     With `capture_fn`, the loop first calls it to write `image`, and times that as the `capture`
     stage. `origin` is where the image's top-left corner sits on the surface that is clicked:
     `match.box` stays in image pixels, `click` is in surface pixels.
+
+    `on_stage`, when given, is called with the name of each stage as it begins, in order
+    (`capture` only with `capture_fn`): a profiler uses it to attribute its readings to a stage.
+    It is not part of the receipt and does not change the loop.
     """
     start = time.perf_counter()
     if capture_fn:
+        if on_stage:
+            on_stage("capture")
         capture_fn(image)
     t_capture = time.perf_counter()
+    if on_stage:
+        on_stage("ocr")
     words = ocr(image)
     t_ocr = time.perf_counter()
 
+    if on_stage:
+        on_stage("decide")
     match = locate(words, text)
     t_decide = time.perf_counter()
 
     x, y = match["point"][0] + origin[0], match["point"][1] + origin[1]
+    if on_stage:
+        on_stage("click")
     at = click_fn(x, y)
     t_click = time.perf_counter()
 

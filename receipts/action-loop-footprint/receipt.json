@@ -1,0 +1,8415 @@
+{
+ "schema": "coreglass/action-profile/v1",
+ "prov": "measured",
+ "timestamp": "2027-01-01T16:42:05+00:00",
+ "surface": "desktop",
+ "screen": [
+  800,
+  520
+ ],
+ "display": {
+  "server": "Xvfb",
+  "width": 800,
+  "height": 520
+ },
+ "tasks": [
+  "d01",
+  "d02",
+  "d03",
+  "d04",
+  "d05",
+  "d06",
+  "d07",
+  "d08",
+  "d09",
+  "d10"
+ ],
+ "rounds": 3,
+ "warmup_rounds": 1,
+ "interfaces": [
+  "eth0",
+  "lo",
+  "podman0",
+  "veth0"
+ ],
+ "machine": {
+  "cpus": 4.0,
+  "cpu_limit": "cgroup v2 cpu.max",
+  "memory_bytes": 8589934592,
+  "memory_limit": "cgroup v2 memory.max",
+  "host_cpus": 6,
+  "host_memory_bytes": 19327352832,
+  "cpu": "AMD FX-8370 Eight-Core Processor",
+  "kernel": "7.0.14-32-pve",
+  "os": "Debian GNU/Linux 12 (bookworm)",
+  "python": "3.11.2"
+ },
+ "tools": {
+  "tesseract": "tesseract 5.3.0",
+  "scrot": "scrot version 1.8.1",
+  "xdotool": "xdotool version 3.20160805.1",
+  "xvfb": "2:21.1.7-3+deb12u13",
+  "tk": "Tk 8.6",
+  "python": "3.11.2"
+ },
+ "loadavg_at_start": [
+  5.65,
+  5.93,
+  7.18
+ ],
+ "turns": [
+  {
+   "task": "d01",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Applied",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 34.0,
+     "self_cpu_ms": 3.194,
+     "children_cpu_ms": 26.796,
+     "profiler_cpu_ms": 2.256,
+     "cpu_ms": 27.734,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91271168,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       3.3,
+       28549120
+      ],
+      [
+       29.2,
+       30846976
+      ],
+      [
+       34.00274598971009,
+       25047040
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 228.77,
+     "self_cpu_ms": 8.231,
+     "children_cpu_ms": 226.359,
+     "profiler_cpu_ms": 6.74,
+     "cpu_ms": 227.85,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91271168,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       21.4,
+       43220992
+      ],
+      [
+       47.4,
+       55037952
+      ],
+      [
+       73.2,
+       55037952
+      ],
+      [
+       99.0,
+       56217600
+      ],
+      [
+       124.7,
+       56872960
+      ],
+      [
+       150.5,
+       61739008
+      ],
+      [
+       176.3,
+       62889984
+      ],
+      [
+       202.0,
+       63021056
+      ],
+      [
+       227.7,
+       25047040
+      ],
+      [
+       228.77143183723092,
+       25047040
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.62,
+     "self_cpu_ms": 0.625,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.486,
+     "cpu_ms": 0.139,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91271168,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.621558167040348,
+       25047040
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 110.27,
+     "self_cpu_ms": 4.129,
+     "children_cpu_ms": 6.22,
+     "profiler_cpu_ms": 3.063,
+     "cpu_ms": 7.286,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91533312,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       24.2,
+       28381184
+      ],
+      [
+       50.0,
+       28381184
+      ],
+      [
+       75.9,
+       28381184
+      ],
+      [
+       101.6,
+       28381184
+      ],
+      [
+       110.26913579553366,
+       25047040
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 413.83,
+     "self_cpu_ms": 13.267,
+     "children_cpu_ms": 258.989,
+     "profiler_cpu_ms": 10.425,
+     "cpu_ms": 261.831,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91533312,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       17.1,
+       25047040
+      ],
+      [
+       42.7,
+       25047040
+      ],
+      [
+       68.4,
+       25047040
+      ],
+      [
+       94.1,
+       25047040
+      ],
+      [
+       119.9,
+       25047040
+      ],
+      [
+       145.6,
+       25047040
+      ],
+      [
+       171.2,
+       30982144
+      ],
+      [
+       197.1,
+       40828928
+      ],
+      [
+       222.8,
+       55037952
+      ],
+      [
+       248.6,
+       55037952
+      ],
+      [
+       274.4,
+       56217600
+      ],
+      [
+       300.3,
+       56872960
+      ],
+      [
+       326.2,
+       61546496
+      ],
+      [
+       351.9,
+       63086592
+      ],
+      [
+       377.6,
+       63217664
+      ],
+      [
+       403.4,
+       63348736
+      ],
+      [
+       413.8316879980266,
+       25047040
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 787.5,
+   "latency_ms": 373.6,
+   "stages_ms": {
+    "capture": 34.0,
+    "ocr": 228.8,
+    "decide": 0.6,
+    "click": 110.2
+   },
+   "clicked_label": "Apply",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Report Status Applied Apply Cancel Applies Reapply"
+  },
+  {
+   "task": "d02",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Run Bench",
+   "expect": "Running",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 31.15,
+     "self_cpu_ms": 2.039,
+     "children_cpu_ms": 26.671,
+     "profiler_cpu_ms": 1.185,
+     "cpu_ms": 27.525,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91660288,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       23.0,
+       30965760
+      ],
+      [
+       31.151259317994118,
+       25047040
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 253.73,
+     "self_cpu_ms": 8.741,
+     "children_cpu_ms": 248.544,
+     "profiler_cpu_ms": 7.168,
+     "cpu_ms": 250.117,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91660288,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       17.6,
+       33308672
+      ],
+      [
+       43.5,
+       52195328
+      ],
+      [
+       69.3,
+       54947840
+      ],
+      [
+       95.2,
+       55865344
+      ],
+      [
+       120.9,
+       56520704
+      ],
+      [
+       146.6,
+       61435904
+      ],
+      [
+       172.3,
+       62599168
+      ],
+      [
+       198.2,
+       62992384
+      ],
+      [
+       223.9,
+       63123456
+      ],
+      [
+       249.7,
+       63254528
+      ],
+      [
+       253.72698158025742,
+       25047040
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.56,
+     "self_cpu_ms": 0.565,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.429,
+     "cpu_ms": 0.136,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91660288,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.5628513172268867,
+       25047040
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.08,
+     "self_cpu_ms": 3.99,
+     "children_cpu_ms": 6.036,
+     "profiler_cpu_ms": 2.929,
+     "cpu_ms": 7.097,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91922432,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       21.2,
+       28532736
+      ],
+      [
+       46.9,
+       28532736
+      ],
+      [
+       72.7,
+       28532736
+      ],
+      [
+       98.4,
+       28532736
+      ],
+      [
+       108.07880479842424,
+       25047040
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 443.05,
+     "self_cpu_ms": 14.866,
+     "children_cpu_ms": 287.211,
+     "profiler_cpu_ms": 11.822,
+     "cpu_ms": 290.255,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91922432,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       16.1,
+       25047040
+      ],
+      [
+       41.8,
+       25047040
+      ],
+      [
+       67.5,
+       25047040
+      ],
+      [
+       93.3,
+       25047040
+      ],
+      [
+       118.9,
+       25047040
+      ],
+      [
+       144.7,
+       25047040
+      ],
+      [
+       170.5,
+       30969856
+      ],
+      [
+       196.5,
+       34066432
+      ],
+      [
+       222.3,
+       54808576
+      ],
+      [
+       248.1,
+       54939648
+      ],
+      [
+       273.9,
+       55988224
+      ],
+      [
+       299.7,
+       56643584
+      ],
+      [
+       325.5,
+       61431808
+      ],
+      [
+       352.9,
+       62595072
+      ],
+      [
+       378.8,
+       62988288
+      ],
+      [
+       404.6,
+       63250432
+      ],
+      [
+       430.4,
+       63250432
+      ],
+      [
+       443.04640917107463,
+       25047040
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 836.6,
+   "latency_ms": 393.5,
+   "stages_ms": {
+    "capture": 31.1,
+    "ocr": 253.7,
+    "decide": 0.6,
+    "click": 108.1
+   },
+   "clicked_label": "Run Bench",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bench Status Running Run Bench Stop Bench Reset Bench Marks"
+  },
+  {
+   "task": "d03",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "export",
+   "expect": "Exported",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.49,
+     "self_cpu_ms": 1.732,
+     "children_cpu_ms": 26.071,
+     "profiler_cpu_ms": 1.064,
+     "cpu_ms": 26.739,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91484160,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       5.9,
+       30404608
+      ],
+      [
+       29.490891844034195,
+       25047040
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 272.35,
+     "self_cpu_ms": 10.578,
+     "children_cpu_ms": 269.861,
+     "profiler_cpu_ms": 8.898,
+     "cpu_ms": 271.541,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91484160,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       2.1,
+       27881472
+      ],
+      [
+       28.7,
+       49778688
+      ],
+      [
+       54.6,
+       55046144
+      ],
+      [
+       80.3,
+       55046144
+      ],
+      [
+       106.1,
+       56094720
+      ],
+      [
+       131.9,
+       56487936
+      ],
+      [
+       157.7,
+       59551744
+      ],
+      [
+       183.6,
+       62115840
+      ],
+      [
+       209.4,
+       62959616
+      ],
+      [
+       235.1,
+       63090688
+      ],
+      [
+       261.0,
+       63090688
+      ],
+      [
+       272.35125191509724,
+       25047040
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.65,
+     "self_cpu_ms": 0.652,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.517,
+     "cpu_ms": 0.135,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91484160,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.6498410366475582,
+       25047040
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.58,
+     "self_cpu_ms": 4.214,
+     "children_cpu_ms": 6.129,
+     "profiler_cpu_ms": 3.072,
+     "cpu_ms": 7.271,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91746304,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       13.8,
+       28233728
+      ],
+      [
+       39.6,
+       28233728
+      ],
+      [
+       65.4,
+       28233728
+      ],
+      [
+       91.1,
+       28233728
+      ],
+      [
+       108.58259815722704,
+       25047040
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 419.16,
+     "self_cpu_ms": 14.064,
+     "children_cpu_ms": 264.125,
+     "profiler_cpu_ms": 11.208,
+     "cpu_ms": 266.981,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91746304,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       8.3,
+       25047040
+      ],
+      [
+       33.9,
+       25047040
+      ],
+      [
+       59.5,
+       25047040
+      ],
+      [
+       85.2,
+       25047040
+      ],
+      [
+       110.9,
+       25047040
+      ],
+      [
+       136.5,
+       25047040
+      ],
+      [
+       162.2,
+       30953472
+      ],
+      [
+       188.1,
+       31666176
+      ],
+      [
+       214.2,
+       50585600
+      ],
+      [
+       240.4,
+       55042048
+      ],
+      [
+       266.2,
+       55959552
+      ],
+      [
+       292.0,
+       56614912
+      ],
+      [
+       317.8,
+       58028032
+      ],
+      [
+       343.6,
+       62464000
+      ],
+      [
+       369.4,
+       63021056
+      ],
+      [
+       395.1,
+       63152128
+      ],
+      [
+       419.1556582227349,
+       25047040
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 830.2,
+   "latency_ms": 411.1,
+   "stages_ms": {
+    "capture": 29.5,
+    "ocr": 272.4,
+    "decide": 0.7,
+    "click": 108.6
+   },
+   "clicked_label": "Export",
+   "click": {
+    "x": 205,
+    "y": 170,
+    "verified": [
+     205,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bundle Status Exported Export Import Exports Print"
+  },
+  {
+   "task": "d04",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Save",
+   "expect": "Saved",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 33.39,
+     "self_cpu_ms": 2.446,
+     "children_cpu_ms": 26.303,
+     "profiler_cpu_ms": 1.757,
+     "cpu_ms": 26.992,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91316224,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       4.9,
+       28831744
+      ],
+      [
+       30.7,
+       30818304
+      ],
+      [
+       33.39359210804105,
+       25047040
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 222.27,
+     "self_cpu_ms": 8.048,
+     "children_cpu_ms": 221.062,
+     "profiler_cpu_ms": 6.52,
+     "cpu_ms": 222.59,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91316224,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       23.1,
+       47837184
+      ],
+      [
+       49.1,
+       54939648
+      ],
+      [
+       74.9,
+       55463936
+      ],
+      [
+       100.8,
+       56381440
+      ],
+      [
+       126.6,
+       59838464
+      ],
+      [
+       152.6,
+       62332928
+      ],
+      [
+       178.4,
+       62918656
+      ],
+      [
+       204.2,
+       62918656
+      ],
+      [
+       222.2711779177189,
+       25047040
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.6,
+     "self_cpu_ms": 0.599,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.469,
+     "cpu_ms": 0.13,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91316224,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.5967612378299236,
+       25047040
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 107.84,
+     "self_cpu_ms": 3.944,
+     "children_cpu_ms": 5.774,
+     "profiler_cpu_ms": 2.843,
+     "cpu_ms": 6.875,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91709440,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       7.2,
+       28532736
+      ],
+      [
+       32.8,
+       28532736
+      ],
+      [
+       58.6,
+       28532736
+      ],
+      [
+       84.3,
+       28532736
+      ],
+      [
+       107.83539805561304,
+       25047040
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 433.42,
+     "self_cpu_ms": 15.41,
+     "children_cpu_ms": 276.527,
+     "profiler_cpu_ms": 12.061,
+     "cpu_ms": 279.876,
+     "surface_cpu_ms": 20.0,
+     "surface_rss_bytes": 91709440,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       2.3,
+       25047040
+      ],
+      [
+       27.8,
+       25047040
+      ],
+      [
+       53.4,
+       25047040
+      ],
+      [
+       79.3,
+       25047040
+      ],
+      [
+       105.0,
+       25047040
+      ],
+      [
+       130.8,
+       25047040
+      ],
+      [
+       156.5,
+       30445568
+      ],
+      [
+       182.8,
+       29188096
+      ],
+      [
+       214.0,
+       52383744
+      ],
+      [
+       239.8,
+       54820864
+      ],
+      [
+       265.7,
+       55083008
+      ],
+      [
+       291.6,
+       56000512
+      ],
+      [
+       317.7,
+       56655872
+      ],
+      [
+       344.2,
+       61587456
+      ],
+      [
+       370.2,
+       62734336
+      ],
+      [
+       396.0,
+       62996480
+      ],
+      [
+       421.7,
+       62996480
+      ],
+      [
+       433.4245678037405,
+       25047040
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 797.5,
+   "latency_ms": 364.1,
+   "stages_ms": {
+    "capture": 33.4,
+    "ocr": 222.3,
+    "decide": 0.6,
+    "click": 107.8
+   },
+   "clicked_label": "Save",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Draft Status Saved Save Saves Autosave Discard"
+  },
+  {
+   "task": "d05",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Start 2",
+   "expect": "Started",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.46,
+     "self_cpu_ms": 1.779,
+     "children_cpu_ms": 25.784,
+     "profiler_cpu_ms": 1.109,
+     "cpu_ms": 26.454,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91312128,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       3.9,
+       28831744
+      ],
+      [
+       29.460208024829626,
+       25047040
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 228.73,
+     "self_cpu_ms": 8.333,
+     "children_cpu_ms": 226.31,
+     "profiler_cpu_ms": 6.686,
+     "cpu_ms": 227.957,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91312128,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.2,
+       25047040
+      ],
+      [
+       27.1,
+       50941952
+      ],
+      [
+       52.8,
+       55025664
+      ],
+      [
+       78.7,
+       55681024
+      ],
+      [
+       104.4,
+       56467456
+      ],
+      [
+       130.2,
+       57827328
+      ],
+      [
+       156.0,
+       62234624
+      ],
+      [
+       181.7,
+       62947328
+      ],
+      [
+       207.4,
+       63078400
+      ],
+      [
+       228.72842103242874,
+       25047040
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.67,
+     "self_cpu_ms": 0.669,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.531,
+     "cpu_ms": 0.138,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91312128,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       0.6657810881733894,
+       25047040
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.12,
+     "self_cpu_ms": 5.884,
+     "children_cpu_ms": 6.042,
+     "profiler_cpu_ms": 3.504,
+     "cpu_ms": 8.422,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91574272,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       3.7,
+       28532736
+      ],
+      [
+       29.4,
+       28532736
+      ],
+      [
+       55.1,
+       28532736
+      ],
+      [
+       80.8,
+       28532736
+      ],
+      [
+       106.5,
+       28667904
+      ],
+      [
+       108.11869008466601,
+       25047040
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 441.12,
+     "self_cpu_ms": 14.696,
+     "children_cpu_ms": 284.34,
+     "profiler_cpu_ms": 11.653,
+     "cpu_ms": 287.383,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91574272,
+     "runner_rss_bytes": 25047040,
+     "rss": [
+      [
+       0,
+       25047040
+      ],
+      [
+       24.3,
+       25047040
+      ],
+      [
+       50.0,
+       25047040
+      ],
+      [
+       75.6,
+       25047040
+      ],
+      [
+       101.2,
+       25047040
+      ],
+      [
+       126.8,
+       25047040
+      ],
+      [
+       152.4,
+       26599424
+      ],
+      [
+       178.1,
+       25047040
+      ],
+      [
+       203.9,
+       49946624
+      ],
+      [
+       229.8,
+       55083008
+      ],
+      [
+       255.7,
+       55083008
+      ],
+      [
+       281.6,
+       56000512
+      ],
+      [
+       307.5,
+       56524800
+      ],
+      [
+       333.2,
+       57049088
+      ],
+      [
+       358.9,
+       62107648
+      ],
+      [
+       384.7,
+       63127552
+      ],
+      [
+       410.7,
+       63258624
+      ],
+      [
+       436.5,
+       25178112
+      ],
+      [
+       441.1249179393053,
+       25178112
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 808.1,
+   "latency_ms": 367.0,
+   "stages_ms": {
+    "capture": 29.5,
+    "ocr": 228.7,
+    "decide": 0.7,
+    "click": 108.1
+   },
+   "clicked_label": "Start 2",
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Queue Status Started Start 2 Start 1 Stop 2 Pause"
+  },
+  {
+   "task": "d06",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Closed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.28,
+     "self_cpu_ms": 1.808,
+     "children_cpu_ms": 25.708,
+     "profiler_cpu_ms": 1.115,
+     "cpu_ms": 26.401,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91521024,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       10.6,
+       31100928
+      ],
+      [
+       29.27572326734662,
+       25178112
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 234.37,
+     "self_cpu_ms": 7.572,
+     "children_cpu_ms": 233.025,
+     "profiler_cpu_ms": 6.125,
+     "cpu_ms": 234.472,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91521024,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       7.1,
+       29425664
+      ],
+      [
+       32.9,
+       52137984
+      ],
+      [
+       58.7,
+       55177216
+      ],
+      [
+       84.4,
+       55701504
+      ],
+      [
+       110.1,
+       56619008
+      ],
+      [
+       135.8,
+       58011648
+      ],
+      [
+       161.7,
+       62509056
+      ],
+      [
+       187.4,
+       63221760
+      ],
+      [
+       213.2,
+       63352832
+      ],
+      [
+       234.36548793688416,
+       25178112
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.65,
+     "self_cpu_ms": 0.654,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.51,
+     "cpu_ms": 0.144,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91521024,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       0.6518559530377388,
+       25178112
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 109.05,
+     "self_cpu_ms": 4.907,
+     "children_cpu_ms": 6.738,
+     "profiler_cpu_ms": 3.66,
+     "cpu_ms": 7.985,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91783168,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       3.8,
+       28798976
+      ],
+      [
+       29.6,
+       28798976
+      ],
+      [
+       55.3,
+       28798976
+      ],
+      [
+       81.0,
+       28798976
+      ],
+      [
+       106.8,
+       28540928
+      ],
+      [
+       109.04816119000316,
+       25178112
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 423.16,
+     "self_cpu_ms": 13.955,
+     "children_cpu_ms": 267.904,
+     "profiler_cpu_ms": 11.18,
+     "cpu_ms": 270.679,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91783168,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       23.6,
+       25178112
+      ],
+      [
+       49.4,
+       25178112
+      ],
+      [
+       75.3,
+       25178112
+      ],
+      [
+       101.2,
+       25178112
+      ],
+      [
+       127.1,
+       25178112
+      ],
+      [
+       152.8,
+       28499968
+      ],
+      [
+       178.5,
+       29454336
+      ],
+      [
+       204.3,
+       46407680
+      ],
+      [
+       230.1,
+       55083008
+      ],
+      [
+       255.8,
+       55607296
+      ],
+      [
+       281.5,
+       56524800
+      ],
+      [
+       307.3,
+       57049088
+      ],
+      [
+       333.1,
+       61980672
+      ],
+      [
+       359.0,
+       63127552
+      ],
+      [
+       384.7,
+       63389696
+      ],
+      [
+       411.7,
+       63389696
+      ],
+      [
+       423.1633129529655,
+       25178112
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 796.5,
+   "latency_ms": 373.3,
+   "stages_ms": {
+    "capture": 29.3,
+    "ocr": 234.4,
+    "decide": 0.7,
+    "click": 109.0
+   },
+   "clicked_label": "Apply & Close",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Dialog Status Closed Apply & Close Cancel Help Retry"
+  },
+  {
+   "task": "d07",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Sync Now",
+   "expect": "Synced",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 28.6,
+     "self_cpu_ms": 1.828,
+     "children_cpu_ms": 25.004,
+     "profiler_cpu_ms": 1.128,
+     "cpu_ms": 25.704,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91459584,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       17.8,
+       31244288
+      ],
+      [
+       28.6027230322361,
+       25178112
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 231.24,
+     "self_cpu_ms": 7.957,
+     "children_cpu_ms": 229.807,
+     "profiler_cpu_ms": 6.522,
+     "cpu_ms": 231.242,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91459584,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       15.0,
+       38682624
+      ],
+      [
+       40.8,
+       55111680
+      ],
+      [
+       66.6,
+       55111680
+      ],
+      [
+       92.5,
+       56291328
+      ],
+      [
+       118.2,
+       56946688
+      ],
+      [
+       144.0,
+       61509632
+      ],
+      [
+       169.8,
+       62963712
+      ],
+      [
+       195.5,
+       63094784
+      ],
+      [
+       221.5,
+       63094784
+      ],
+      [
+       231.2364443205297,
+       25178112
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.58,
+     "self_cpu_ms": 0.587,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.455,
+     "cpu_ms": 0.132,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91459584,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       0.584704801440239,
+       25178112
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.74,
+     "self_cpu_ms": 4.384,
+     "children_cpu_ms": 6.147,
+     "profiler_cpu_ms": 3.182,
+     "cpu_ms": 7.349,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91852800,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       15.4,
+       28545024
+      ],
+      [
+       41.2,
+       28545024
+      ],
+      [
+       67.0,
+       28545024
+      ],
+      [
+       92.9,
+       28545024
+      ],
+      [
+       108.73898304998875,
+       25178112
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 425.5,
+     "self_cpu_ms": 15.251,
+     "children_cpu_ms": 269.355,
+     "profiler_cpu_ms": 12.019,
+     "cpu_ms": 272.587,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91852800,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       10.0,
+       25178112
+      ],
+      [
+       35.8,
+       25178112
+      ],
+      [
+       61.4,
+       25178112
+      ],
+      [
+       87.1,
+       25178112
+      ],
+      [
+       112.8,
+       25178112
+      ],
+      [
+       138.6,
+       25178112
+      ],
+      [
+       164.4,
+       30838784
+      ],
+      [
+       190.1,
+       31764480
+      ],
+      [
+       215.9,
+       46764032
+      ],
+      [
+       241.8,
+       55173120
+      ],
+      [
+       268.0,
+       55959552
+      ],
+      [
+       293.8,
+       56614912
+      ],
+      [
+       319.7,
+       58290176
+      ],
+      [
+       345.4,
+       62595072
+      ],
+      [
+       371.2,
+       63021056
+      ],
+      [
+       397.1,
+       63283200
+      ],
+      [
+       423.0,
+       25178112
+      ],
+      [
+       425.49519101157784,
+       25178112
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 794.7,
+   "latency_ms": 369.1,
+   "stages_ms": {
+    "capture": 28.6,
+    "ocr": 231.2,
+    "decide": 0.6,
+    "click": 108.7
+   },
+   "clicked_label": "Sync Now",
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Sync Status Synced Sync Now Sync Later Offline Retry"
+  },
+  {
+   "task": "d08",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Rename",
+   "expect": "Renamed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 30.57,
+     "self_cpu_ms": 1.936,
+     "children_cpu_ms": 26.764,
+     "profiler_cpu_ms": 1.23,
+     "cpu_ms": 27.47,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91463680,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       19.5,
+       30969856
+      ],
+      [
+       30.569395050406456,
+       25178112
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 231.77,
+     "self_cpu_ms": 7.925,
+     "children_cpu_ms": 226.533,
+     "profiler_cpu_ms": 6.295,
+     "cpu_ms": 228.163,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91463680,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       14.8,
+       38096896
+      ],
+      [
+       40.5,
+       53358592
+      ],
+      [
+       66.3,
+       55062528
+      ],
+      [
+       92.1,
+       56111104
+      ],
+      [
+       117.8,
+       56897536
+      ],
+      [
+       143.5,
+       61554688
+      ],
+      [
+       172.7,
+       62873600
+      ],
+      [
+       198.4,
+       63135744
+      ],
+      [
+       224.1,
+       63135744
+      ],
+      [
+       231.7696767859161,
+       25178112
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.78,
+     "self_cpu_ms": 0.744,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.611,
+     "cpu_ms": 0.133,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91463680,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       0.7837340235710144,
+       25178112
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 110.21,
+     "self_cpu_ms": 4.452,
+     "children_cpu_ms": 6.18,
+     "profiler_cpu_ms": 3.233,
+     "cpu_ms": 7.399,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91725824,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       17.4,
+       28516352
+      ],
+      [
+       43.4,
+       28516352
+      ],
+      [
+       69.2,
+       28516352
+      ],
+      [
+       95.1,
+       28516352
+      ],
+      [
+       110.21036608144641,
+       25178112
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 433.98,
+     "self_cpu_ms": 15.195,
+     "children_cpu_ms": 271.713,
+     "profiler_cpu_ms": 12.231,
+     "cpu_ms": 274.677,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91725824,
+     "runner_rss_bytes": 25178112,
+     "rss": [
+      [
+       0,
+       25178112
+      ],
+      [
+       10.7,
+       25178112
+      ],
+      [
+       36.4,
+       25178112
+      ],
+      [
+       62.0,
+       25178112
+      ],
+      [
+       87.8,
+       25178112
+      ],
+      [
+       113.8,
+       25178112
+      ],
+      [
+       139.5,
+       25178112
+      ],
+      [
+       165.8,
+       31174656
+      ],
+      [
+       191.6,
+       29458432
+      ],
+      [
+       217.4,
+       46612480
+      ],
+      [
+       243.2,
+       55066624
+      ],
+      [
+       269.1,
+       55853056
+      ],
+      [
+       296.2,
+       56508416
+      ],
+      [
+       322.0,
+       57163776
+      ],
+      [
+       348.8,
+       62263296
+      ],
+      [
+       374.7,
+       63135744
+      ],
+      [
+       401.9,
+       63397888
+      ],
+      [
+       427.8,
+       63397888
+      ],
+      [
+       433.97976690903306,
+       25178112
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 807.3,
+   "latency_ms": 373.3,
+   "stages_ms": {
+    "capture": 30.6,
+    "ocr": 231.8,
+    "decide": 0.8,
+    "click": 110.2
+   },
+   "clicked_label": "Rename",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Files Status Renamed Rename Copy Move Delete Open"
+  },
+  {
+   "task": "d09",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Maximise",
+   "expect": "Maximised",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 76.51,
+     "self_cpu_ms": 4.642,
+     "children_cpu_ms": 30.85,
+     "profiler_cpu_ms": 3.53,
+     "cpu_ms": 31.961,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91553792,
+     "runner_rss_bytes": 25309184,
+     "rss": [
+      [
+       0,
+       25309184
+      ],
+      [
+       15.1,
+       31244288
+      ],
+      [
+       41.1,
+       31375360
+      ],
+      [
+       69.5,
+       31375360
+      ],
+      [
+       76.50980213657022,
+       25309184
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 375.43,
+     "self_cpu_ms": 15.348,
+     "children_cpu_ms": 324.488,
+     "profiler_cpu_ms": 13.109,
+     "cpu_ms": 326.727,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91553792,
+     "runner_rss_bytes": 25309184,
+     "rss": [
+      [
+       0,
+       25309184
+      ],
+      [
+       21.7,
+       37023744
+      ],
+      [
+       48.6,
+       45981696
+      ],
+      [
+       76.2,
+       55222272
+      ],
+      [
+       102.3,
+       55222272
+      ],
+      [
+       128.9,
+       56139776
+      ],
+      [
+       156.7,
+       56401920
+      ],
+      [
+       187.3,
+       56664064
+      ],
+      [
+       214.0,
+       56926208
+      ],
+      [
+       247.4,
+       61534208
+      ],
+      [
+       274.6,
+       63119360
+      ],
+      [
+       320.8,
+       63250432
+      ],
+      [
+       347.3,
+       63250432
+      ],
+      [
+       375.42621325701475,
+       25309184
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.8,
+     "self_cpu_ms": 0.799,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.646,
+     "cpu_ms": 0.153,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91553792,
+     "runner_rss_bytes": 25309184,
+     "rss": [
+      [
+       0,
+       25309184
+      ],
+      [
+       0.7969317957758904,
+       25309184
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 115.54,
+     "self_cpu_ms": 7.877,
+     "children_cpu_ms": 7.052,
+     "profiler_cpu_ms": 6.245,
+     "cpu_ms": 8.684,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91947008,
+     "runner_rss_bytes": 25309184,
+     "rss": [
+      [
+       0,
+       25309184
+      ],
+      [
+       2.8,
+       28483584
+      ],
+      [
+       28.9,
+       28794880
+      ],
+      [
+       54.8,
+       28794880
+      ],
+      [
+       82.9,
+       28794880
+      ],
+      [
+       109.2,
+       25309184
+      ],
+      [
+       115.53887976333499,
+       25309184
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 618.03,
+     "self_cpu_ms": 21.896,
+     "children_cpu_ms": 353.612,
+     "profiler_cpu_ms": 17.825,
+     "cpu_ms": 357.683,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91947008,
+     "runner_rss_bytes": 25309184,
+     "rss": [
+      [
+       0,
+       25309184
+      ],
+      [
+       19.5,
+       25309184
+      ],
+      [
+       45.3,
+       25309184
+      ],
+      [
+       71.1,
+       25309184
+      ],
+      [
+       96.9,
+       25309184
+      ],
+      [
+       122.8,
+       25309184
+      ],
+      [
+       148.6,
+       25309184
+      ],
+      [
+       177.9,
+       31375360
+      ],
+      [
+       203.9,
+       29458432
+      ],
+      [
+       229.8,
+       40988672
+      ],
+      [
+       259.6,
+       47177728
+      ],
+      [
+       293.9,
+       54865920
+      ],
+      [
+       319.8,
+       54996992
+      ],
+      [
+       352.9,
+       55783424
+      ],
+      [
+       379.8,
+       56569856
+      ],
+      [
+       423.3,
+       59453440
+      ],
+      [
+       457.8,
+       61890560
+      ],
+      [
+       490.8,
+       63066112
+      ],
+      [
+       516.7,
+       63197184
+      ],
+      [
+       546.0,
+       63459328
+      ],
+      [
+       573.8,
+       63459328
+      ],
+      [
+       606.0,
+       63459328
+      ],
+      [
+       618.0270044133067,
+       25309184
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 1186.3,
+   "latency_ms": 568.8,
+   "stages_ms": {
+    "capture": 77.0,
+    "ocr": 375.4,
+    "decide": 0.8,
+    "click": 115.5
+   },
+   "clicked_label": "Maximise",
+   "click": {
+    "x": 205,
+    "y": 167,
+    "verified": [
+     205,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Window Status Maximised Maximise Minimise Restore Close"
+  },
+  {
+   "task": "d10",
+   "round": 0,
+   "surface": "desktop",
+   "instruction": "Confirm Order",
+   "expect": "Confirmed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 30.81,
+     "self_cpu_ms": 2.087,
+     "children_cpu_ms": 26.791,
+     "profiler_cpu_ms": 1.221,
+     "cpu_ms": 27.657,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91762688,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       16.9,
+       31768576
+      ],
+      [
+       30.811206437647343,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 263.09,
+     "self_cpu_ms": 9.898,
+     "children_cpu_ms": 260.295,
+     "profiler_cpu_ms": 8.178,
+     "cpu_ms": 262.015,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91762688,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       11.9,
+       32497664
+      ],
+      [
+       37.7,
+       50356224
+      ],
+      [
+       63.7,
+       55861248
+      ],
+      [
+       89.5,
+       56778752
+      ],
+      [
+       115.4,
+       57303040
+      ],
+      [
+       141.2,
+       57896960
+      ],
+      [
+       167.2,
+       63123456
+      ],
+      [
+       193.2,
+       63709184
+      ],
+      [
+       219.1,
+       64102400
+      ],
+      [
+       245.0,
+       64233472
+      ],
+      [
+       263.08781560510397,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.64,
+     "self_cpu_ms": 0.638,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.49,
+     "cpu_ms": 0.148,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91762688,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.6350413896143436,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 116.11,
+     "self_cpu_ms": 5.663,
+     "children_cpu_ms": 6.939,
+     "profiler_cpu_ms": 4.084,
+     "cpu_ms": 8.518,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 92024832,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       7.0,
+       29196288
+      ],
+      [
+       32.9,
+       29196288
+      ],
+      [
+       58.7,
+       29196288
+      ],
+      [
+       84.5,
+       29196288
+      ],
+      [
+       111.4,
+       29061120
+      ],
+      [
+       116.1120836623013,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 498.58,
+     "self_cpu_ms": 20.609,
+     "children_cpu_ms": 328.397,
+     "profiler_cpu_ms": 16.554,
+     "cpu_ms": 332.452,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92024832,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       21.2,
+       25886720
+      ],
+      [
+       46.9,
+       25886720
+      ],
+      [
+       72.6,
+       25886720
+      ],
+      [
+       98.7,
+       25886720
+      ],
+      [
+       124.9,
+       25886720
+      ],
+      [
+       152.5,
+       26447872
+      ],
+      [
+       178.3,
+       31522816
+      ],
+      [
+       204.3,
+       31862784
+      ],
+      [
+       230.5,
+       52920320
+      ],
+      [
+       256.4,
+       55635968
+      ],
+      [
+       285.0,
+       55635968
+      ],
+      [
+       311.0,
+       56684544
+      ],
+      [
+       336.8,
+       57339904
+      ],
+      [
+       362.9,
+       61075456
+      ],
+      [
+       389.0,
+       63123456
+      ],
+      [
+       414.9,
+       63811584
+      ],
+      [
+       440.7,
+       64073728
+      ],
+      [
+       466.6,
+       64073728
+      ],
+      [
+       492.4,
+       64073728
+      ],
+      [
+       498.5785009339452,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 909.2,
+   "latency_ms": 410.6,
+   "stages_ms": {
+    "capture": 30.8,
+    "ocr": 263.1,
+    "decide": 0.6,
+    "click": 116.1
+   },
+   "clicked_label": "Confirm Order",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Order Status Confirmed Confirm Order Cancel Order Edit Order Hold"
+  },
+  {
+   "task": "d01",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Applied",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.14,
+     "self_cpu_ms": 1.947,
+     "children_cpu_ms": 25.501,
+     "profiler_cpu_ms": 1.174,
+     "cpu_ms": 26.274,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91738112,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.0,
+       31657984
+      ],
+      [
+       29.13739299401641,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 230.53,
+     "self_cpu_ms": 8.407,
+     "children_cpu_ms": 226.611,
+     "profiler_cpu_ms": 6.894,
+     "cpu_ms": 228.124,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91738112,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       19.6,
+       45240320
+      ],
+      [
+       45.6,
+       55881728
+      ],
+      [
+       71.5,
+       55881728
+      ],
+      [
+       97.3,
+       57061376
+      ],
+      [
+       123.1,
+       57716736
+      ],
+      [
+       148.9,
+       62386176
+      ],
+      [
+       174.7,
+       63795200
+      ],
+      [
+       200.5,
+       63926272
+      ],
+      [
+       226.4,
+       63926272
+      ],
+      [
+       230.52953509613872,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.71,
+     "self_cpu_ms": 0.715,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.573,
+     "cpu_ms": 0.142,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91738112,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.7115849293768406,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 110.01,
+     "self_cpu_ms": 4.822,
+     "children_cpu_ms": 5.999,
+     "profiler_cpu_ms": 3.251,
+     "cpu_ms": 7.57,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 92000256,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       21.0,
+       29372416
+      ],
+      [
+       46.9,
+       29372416
+      ],
+      [
+       72.7,
+       29372416
+      ],
+      [
+       98.6,
+       29372416
+      ],
+      [
+       110.01026397570968,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 409.75,
+     "self_cpu_ms": 13.639,
+     "children_cpu_ms": 254.453,
+     "profiler_cpu_ms": 10.793,
+     "cpu_ms": 257.299,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92000256,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       14.4,
+       25886720
+      ],
+      [
+       40.3,
+       25886720
+      ],
+      [
+       65.9,
+       25886720
+      ],
+      [
+       91.6,
+       25886720
+      ],
+      [
+       117.3,
+       25886720
+      ],
+      [
+       143.1,
+       25886720
+      ],
+      [
+       168.8,
+       31985664
+      ],
+      [
+       194.9,
+       39895040
+      ],
+      [
+       221.0,
+       55586816
+      ],
+      [
+       246.7,
+       55586816
+      ],
+      [
+       272.5,
+       56766464
+      ],
+      [
+       298.2,
+       57421824
+      ],
+      [
+       323.9,
+       62083072
+      ],
+      [
+       349.7,
+       63631360
+      ],
+      [
+       375.5,
+       63762432
+      ],
+      [
+       401.2,
+       63893504
+      ],
+      [
+       409.7494902089238,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 780.1,
+   "latency_ms": 370.4,
+   "stages_ms": {
+    "capture": 29.1,
+    "ocr": 230.5,
+    "decide": 0.7,
+    "click": 110.0
+   },
+   "clicked_label": "Apply",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Report Status Applied Apply Cancel Applies Reapply"
+  },
+  {
+   "task": "d02",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Run Bench",
+   "expect": "Running",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 28.74,
+     "self_cpu_ms": 1.951,
+     "children_cpu_ms": 25.22,
+     "profiler_cpu_ms": 1.89,
+     "cpu_ms": 25.281,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91480064,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       25.2,
+       31985664
+      ],
+      [
+       28.736805077642202,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 242.96,
+     "self_cpu_ms": 7.663,
+     "children_cpu_ms": 240.254,
+     "profiler_cpu_ms": 6.119,
+     "cpu_ms": 241.798,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91480064,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       22.4,
+       46723072
+      ],
+      [
+       48.2,
+       55791616
+      ],
+      [
+       73.9,
+       56315904
+      ],
+      [
+       99.7,
+       57233408
+      ],
+      [
+       125.4,
+       59723776
+      ],
+      [
+       151.2,
+       62992384
+      ],
+      [
+       177.0,
+       63709184
+      ],
+      [
+       202.7,
+       63971328
+      ],
+      [
+       228.4,
+       64102400
+      ],
+      [
+       242.96017922461033,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.66,
+     "self_cpu_ms": 0.674,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.518,
+     "cpu_ms": 0.156,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91480064,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.6613149307668209,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.04,
+     "self_cpu_ms": 4.058,
+     "children_cpu_ms": 5.98,
+     "profiler_cpu_ms": 2.925,
+     "cpu_ms": 7.113,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91873280,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       10.5,
+       29507584
+      ],
+      [
+       36.3,
+       29507584
+      ],
+      [
+       62.1,
+       29507584
+      ],
+      [
+       87.8,
+       29507584
+      ],
+      [
+       108.03501307964325,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 427.18,
+     "self_cpu_ms": 13.934,
+     "children_cpu_ms": 271.785,
+     "profiler_cpu_ms": 10.881,
+     "cpu_ms": 274.838,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91873280,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       5.6,
+       25886720
+      ],
+      [
+       31.1,
+       25886720
+      ],
+      [
+       56.7,
+       25886720
+      ],
+      [
+       82.4,
+       25886720
+      ],
+      [
+       108.0,
+       25886720
+      ],
+      [
+       133.6,
+       25886720
+      ],
+      [
+       159.3,
+       31555584
+      ],
+      [
+       185.2,
+       29982720
+      ],
+      [
+       211.1,
+       47194112
+      ],
+      [
+       236.9,
+       55865344
+      ],
+      [
+       262.7,
+       56782848
+      ],
+      [
+       288.4,
+       57438208
+      ],
+      [
+       314.1,
+       60555264
+      ],
+      [
+       339.9,
+       63451136
+      ],
+      [
+       365.7,
+       63844352
+      ],
+      [
+       391.5,
+       64106496
+      ],
+      [
+       417.3,
+       64106496
+      ],
+      [
+       427.18220269307494,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 807.6,
+   "latency_ms": 380.4,
+   "stages_ms": {
+    "capture": 28.7,
+    "ocr": 242.9,
+    "decide": 0.7,
+    "click": 108.0
+   },
+   "clicked_label": "Run Bench",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bench Status Running Run Bench Stop Bench Reset Bench Marks"
+  },
+  {
+   "task": "d03",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "export",
+   "expect": "Exported",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 28.86,
+     "self_cpu_ms": 1.819,
+     "children_cpu_ms": 25.261,
+     "profiler_cpu_ms": 1.168,
+     "cpu_ms": 25.912,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91639808,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       7.7,
+       31821824
+      ],
+      [
+       28.857818339020014,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 231.94,
+     "self_cpu_ms": 7.641,
+     "children_cpu_ms": 227.529,
+     "profiler_cpu_ms": 6.222,
+     "cpu_ms": 228.948,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91639808,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       4.7,
+       29990912
+      ],
+      [
+       30.5,
+       54665216
+      ],
+      [
+       56.3,
+       55869440
+      ],
+      [
+       82.0,
+       56524800
+      ],
+      [
+       107.8,
+       57311232
+      ],
+      [
+       133.6,
+       59195392
+      ],
+      [
+       159.3,
+       62943232
+      ],
+      [
+       185.1,
+       63787008
+      ],
+      [
+       210.9,
+       63918080
+      ],
+      [
+       231.9378056563437,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.62,
+     "self_cpu_ms": 0.619,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.486,
+     "cpu_ms": 0.133,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91639808,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.617010984569788,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.01,
+     "self_cpu_ms": 4.334,
+     "children_cpu_ms": 5.75,
+     "profiler_cpu_ms": 3.245,
+     "cpu_ms": 6.839,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91901952,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       4.0,
+       29372416
+      ],
+      [
+       29.7,
+       29372416
+      ],
+      [
+       55.4,
+       29372416
+      ],
+      [
+       81.1,
+       29372416
+      ],
+      [
+       106.8,
+       29188096
+      ],
+      [
+       108.01276238635182,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 412.44,
+     "self_cpu_ms": 14.216,
+     "children_cpu_ms": 256.695,
+     "profiler_cpu_ms": 10.709,
+     "cpu_ms": 260.202,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91901952,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       24.6,
+       25886720
+      ],
+      [
+       50.2,
+       25886720
+      ],
+      [
+       75.9,
+       25886720
+      ],
+      [
+       101.6,
+       25886720
+      ],
+      [
+       127.2,
+       25886720
+      ],
+      [
+       152.8,
+       27602944
+      ],
+      [
+       178.7,
+       29855744
+      ],
+      [
+       204.5,
+       48492544
+      ],
+      [
+       230.3,
+       55644160
+      ],
+      [
+       256.2,
+       56168448
+      ],
+      [
+       282.2,
+       57085952
+      ],
+      [
+       308.0,
+       59969536
+      ],
+      [
+       333.8,
+       62976000
+      ],
+      [
+       359.7,
+       63692800
+      ],
+      [
+       385.5,
+       63823872
+      ],
+      [
+       411.6,
+       25886720
+      ],
+      [
+       412.44139382615685,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 781.9,
+   "latency_ms": 369.4,
+   "stages_ms": {
+    "capture": 28.9,
+    "ocr": 231.9,
+    "decide": 0.6,
+    "click": 108.0
+   },
+   "clicked_label": "Export",
+   "click": {
+    "x": 205,
+    "y": 170,
+    "verified": [
+     205,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bundle Status Exported Export Import Exports Print"
+  },
+  {
+   "task": "d04",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Save",
+   "expect": "Saved",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 30.12,
+     "self_cpu_ms": 2.47,
+     "children_cpu_ms": 25.521,
+     "profiler_cpu_ms": 2.303,
+     "cpu_ms": 25.688,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91590656,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       25.4,
+       31797248
+      ],
+      [
+       30.116351787000895,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 223.82,
+     "self_cpu_ms": 7.617,
+     "children_cpu_ms": 222.061,
+     "profiler_cpu_ms": 6.05,
+     "cpu_ms": 223.628,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91590656,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       21.1,
+       45465600
+      ],
+      [
+       47.0,
+       55635968
+      ],
+      [
+       72.8,
+       55767040
+      ],
+      [
+       98.6,
+       56946688
+      ],
+      [
+       124.5,
+       57602048
+      ],
+      [
+       150.3,
+       62836736
+      ],
+      [
+       176.1,
+       63549440
+      ],
+      [
+       201.9,
+       63680512
+      ],
+      [
+       223.8223310559988,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.59,
+     "self_cpu_ms": 0.594,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.467,
+     "cpu_ms": 0.127,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91590656,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.5918219685554504,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.8,
+     "self_cpu_ms": 4.751,
+     "children_cpu_ms": 6.357,
+     "profiler_cpu_ms": 3.586,
+     "cpu_ms": 7.522,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91983872,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       3.2,
+       29110272
+      ],
+      [
+       29.0,
+       29110272
+      ],
+      [
+       54.8,
+       29110272
+      ],
+      [
+       80.5,
+       29110272
+      ],
+      [
+       106.2,
+       28798976
+      ],
+      [
+       108.80189714953303,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 417.06,
+     "self_cpu_ms": 13.742,
+     "children_cpu_ms": 256.303,
+     "profiler_cpu_ms": 10.97,
+     "cpu_ms": 259.075,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91983872,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.3,
+       25886720
+      ],
+      [
+       48.9,
+       25886720
+      ],
+      [
+       74.6,
+       25886720
+      ],
+      [
+       100.2,
+       25886720
+      ],
+      [
+       125.9,
+       25886720
+      ],
+      [
+       151.5,
+       26562560
+      ],
+      [
+       177.3,
+       31862784
+      ],
+      [
+       203.1,
+       46440448
+      ],
+      [
+       229.4,
+       55902208
+      ],
+      [
+       255.3,
+       56295424
+      ],
+      [
+       281.1,
+       57212928
+      ],
+      [
+       307.0,
+       57737216
+      ],
+      [
+       332.8,
+       62668800
+      ],
+      [
+       358.5,
+       63815680
+      ],
+      [
+       384.2,
+       63946752
+      ],
+      [
+       410.0,
+       63946752
+      ],
+      [
+       417.05779265612364,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 780.4,
+   "latency_ms": 363.3,
+   "stages_ms": {
+    "capture": 30.1,
+    "ocr": 223.8,
+    "decide": 0.6,
+    "click": 108.8
+   },
+   "clicked_label": "Save",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Draft Status Saved Save Saves Autosave Discard"
+  },
+  {
+   "task": "d05",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Start 2",
+   "expect": "Started",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.25,
+     "self_cpu_ms": 3.156,
+     "children_cpu_ms": 24.945,
+     "profiler_cpu_ms": 2.351,
+     "cpu_ms": 25.75,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91385856,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.2,
+       25886720
+      ],
+      [
+       27.1,
+       31952896
+      ],
+      [
+       29.253413900732994,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 223.41,
+     "self_cpu_ms": 7.505,
+     "children_cpu_ms": 221.072,
+     "profiler_cpu_ms": 6.163,
+     "cpu_ms": 222.414,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91385856,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.6,
+       49172480
+      ],
+      [
+       49.7,
+       55881728
+      ],
+      [
+       75.5,
+       56406016
+      ],
+      [
+       101.3,
+       57323520
+      ],
+      [
+       127.1,
+       57511936
+      ],
+      [
+       152.9,
+       63344640
+      ],
+      [
+       178.7,
+       63795200
+      ],
+      [
+       204.5,
+       63926272
+      ],
+      [
+       223.41009275987744,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.62,
+     "self_cpu_ms": 0.622,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.485,
+     "cpu_ms": 0.137,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91385856,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.6199721246957779,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 107.36,
+     "self_cpu_ms": 3.874,
+     "children_cpu_ms": 5.409,
+     "profiler_cpu_ms": 2.814,
+     "cpu_ms": 6.469,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91779072,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       6.2,
+       29372416
+      ],
+      [
+       31.9,
+       29372416
+      ],
+      [
+       57.7,
+       29372416
+      ],
+      [
+       83.5,
+       29372416
+      ],
+      [
+       107.35877929255366,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 415.25,
+     "self_cpu_ms": 14.322,
+     "children_cpu_ms": 259.432,
+     "profiler_cpu_ms": 11.207,
+     "cpu_ms": 262.547,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91779072,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       1.8,
+       25886720
+      ],
+      [
+       27.5,
+       25886720
+      ],
+      [
+       53.1,
+       25886720
+      ],
+      [
+       78.9,
+       25886720
+      ],
+      [
+       104.6,
+       25886720
+      ],
+      [
+       130.2,
+       25886720
+      ],
+      [
+       155.9,
+       29851648
+      ],
+      [
+       181.8,
+       26959872
+      ],
+      [
+       207.7,
+       50663424
+      ],
+      [
+       233.5,
+       55795712
+      ],
+      [
+       259.2,
+       56320000
+      ],
+      [
+       285.0,
+       57237504
+      ],
+      [
+       310.7,
+       57761792
+      ],
+      [
+       336.5,
+       62820352
+      ],
+      [
+       362.2,
+       63840256
+      ],
+      [
+       388.1,
+       63971328
+      ],
+      [
+       413.9,
+       25886720
+      ],
+      [
+       415.2489099651575,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 775.9,
+   "latency_ms": 360.6,
+   "stages_ms": {
+    "capture": 29.3,
+    "ocr": 223.4,
+    "decide": 0.6,
+    "click": 107.3
+   },
+   "clicked_label": "Start 2",
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Queue Status Started Start 2 Start 1 Stop 2 Pause"
+  },
+  {
+   "task": "d06",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Closed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 30.32,
+     "self_cpu_ms": 1.827,
+     "children_cpu_ms": 26.701,
+     "profiler_cpu_ms": 1.119,
+     "cpu_ms": 27.409,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91500544,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.2,
+       31555584
+      ],
+      [
+       30.316091142594814,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 252.85,
+     "self_cpu_ms": 9.013,
+     "children_cpu_ms": 248.057,
+     "profiler_cpu_ms": 7.443,
+     "cpu_ms": 249.627,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91500544,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       18.7,
+       41541632
+      ],
+      [
+       44.6,
+       55750656
+      ],
+      [
+       70.5,
+       55750656
+      ],
+      [
+       96.3,
+       56799232
+      ],
+      [
+       122.2,
+       57323520
+      ],
+      [
+       148.0,
+       61575168
+      ],
+      [
+       173.8,
+       63401984
+      ],
+      [
+       199.5,
+       63795200
+      ],
+      [
+       225.2,
+       63926272
+      ],
+      [
+       251.0,
+       25886720
+      ],
+      [
+       252.8468407690525,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.63,
+     "self_cpu_ms": 0.634,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.494,
+     "cpu_ms": 0.14,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91500544,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.631215050816536,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 107.95,
+     "self_cpu_ms": 4.319,
+     "children_cpu_ms": 5.887,
+     "profiler_cpu_ms": 3.195,
+     "cpu_ms": 7.011,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91893760,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.4,
+       29507584
+      ],
+      [
+       49.2,
+       29507584
+      ],
+      [
+       75.0,
+       29507584
+      ],
+      [
+       100.9,
+       29507584
+      ],
+      [
+       107.95310232788324,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 415.42,
+     "self_cpu_ms": 13.623,
+     "children_cpu_ms": 259.683,
+     "profiler_cpu_ms": 10.681,
+     "cpu_ms": 262.625,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91893760,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       18.7,
+       25886720
+      ],
+      [
+       44.4,
+       25886720
+      ],
+      [
+       70.1,
+       25886720
+      ],
+      [
+       95.8,
+       25886720
+      ],
+      [
+       121.5,
+       25886720
+      ],
+      [
+       147.1,
+       25886720
+      ],
+      [
+       172.8,
+       31625216
+      ],
+      [
+       198.6,
+       43806720
+      ],
+      [
+       224.6,
+       55758848
+      ],
+      [
+       250.5,
+       55758848
+      ],
+      [
+       276.3,
+       56938496
+      ],
+      [
+       302.0,
+       57593856
+      ],
+      [
+       327.8,
+       62521344
+      ],
+      [
+       353.6,
+       63803392
+      ],
+      [
+       379.3,
+       64065536
+      ],
+      [
+       405.4,
+       64065536
+      ],
+      [
+       415.42211174964905,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 807.2,
+   "latency_ms": 391.7,
+   "stages_ms": {
+    "capture": 30.3,
+    "ocr": 252.8,
+    "decide": 0.6,
+    "click": 107.9
+   },
+   "clicked_label": "Apply & Close",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Dialog Status Closed Apply & Close Cancel Help Retry"
+  },
+  {
+   "task": "d07",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Sync Now",
+   "expect": "Synced",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.67,
+     "self_cpu_ms": 2.093,
+     "children_cpu_ms": 25.907,
+     "profiler_cpu_ms": 1.38,
+     "cpu_ms": 26.62,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91717632,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       6.7,
+       32796672
+      ],
+      [
+       29.671805910766125,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 232.8,
+     "self_cpu_ms": 8.725,
+     "children_cpu_ms": 231.031,
+     "profiler_cpu_ms": 7.161,
+     "cpu_ms": 232.595,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91717632,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       3.0,
+       28909568
+      ],
+      [
+       28.9,
+       51949568
+      ],
+      [
+       54.9,
+       55775232
+      ],
+      [
+       80.8,
+       56430592
+      ],
+      [
+       106.6,
+       57217024
+      ],
+      [
+       132.5,
+       61280256
+      ],
+      [
+       158.4,
+       63102976
+      ],
+      [
+       184.2,
+       63844352
+      ],
+      [
+       210.0,
+       63844352
+      ],
+      [
+       232.7950783073902,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.6,
+     "self_cpu_ms": 0.65,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.456,
+     "cpu_ms": 0.194,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91717632,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.6018746644258499,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.05,
+     "self_cpu_ms": 4.568,
+     "children_cpu_ms": 5.872,
+     "profiler_cpu_ms": 3.342,
+     "cpu_ms": 7.098,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92110848,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       2.4,
+       29368320
+      ],
+      [
+       28.1,
+       29507584
+      ],
+      [
+       53.8,
+       29507584
+      ],
+      [
+       79.6,
+       29507584
+      ],
+      [
+       105.4,
+       29093888
+      ],
+      [
+       108.04575402289629,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 419.21,
+     "self_cpu_ms": 13.408,
+     "children_cpu_ms": 263.464,
+     "profiler_cpu_ms": 10.526,
+     "cpu_ms": 266.346,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92110848,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.1,
+       25886720
+      ],
+      [
+       48.6,
+       25886720
+      ],
+      [
+       74.3,
+       25886720
+      ],
+      [
+       100.0,
+       25886720
+      ],
+      [
+       125.6,
+       25886720
+      ],
+      [
+       151.3,
+       26431488
+      ],
+      [
+       177.0,
+       31997952
+      ],
+      [
+       202.8,
+       47714304
+      ],
+      [
+       228.5,
+       55865344
+      ],
+      [
+       254.4,
+       56389632
+      ],
+      [
+       280.1,
+       57307136
+      ],
+      [
+       305.8,
+       57831424
+      ],
+      [
+       331.6,
+       62758912
+      ],
+      [
+       357.4,
+       63778816
+      ],
+      [
+       383.1,
+       64040960
+      ],
+      [
+       409.3,
+       64040960
+      ],
+      [
+       419.2094150930643,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 790.3,
+   "latency_ms": 371.1,
+   "stages_ms": {
+    "capture": 29.7,
+    "ocr": 232.8,
+    "decide": 0.7,
+    "click": 108.0
+   },
+   "clicked_label": "Sync Now",
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Sync Status Synced Sync Now Sync Later Offline Retry"
+  },
+  {
+   "task": "d08",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Rename",
+   "expect": "Renamed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 37.34,
+     "self_cpu_ms": 2.374,
+     "children_cpu_ms": 29.93,
+     "profiler_cpu_ms": 1.416,
+     "cpu_ms": 30.888,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91414528,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       15.5,
+       31854592
+      ],
+      [
+       37.342552561312914,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 510.56,
+     "self_cpu_ms": 19.679,
+     "children_cpu_ms": 316.362,
+     "profiler_cpu_ms": 16.966,
+     "cpu_ms": 319.075,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91414528,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       4.3,
+       25886720
+      ],
+      [
+       32.7,
+       41705472
+      ],
+      [
+       59.5,
+       52088832
+      ],
+      [
+       88.1,
+       53030912
+      ],
+      [
+       115.3,
+       55783424
+      ],
+      [
+       156.2,
+       56176640
+      ],
+      [
+       182.4,
+       56963072
+      ],
+      [
+       215.2,
+       57356288
+      ],
+      [
+       243.6,
+       57618432
+      ],
+      [
+       269.8,
+       60321792
+      ],
+      [
+       296.9,
+       62287872
+      ],
+      [
+       323.2,
+       62984192
+      ],
+      [
+       349.0,
+       63275008
+      ],
+      [
+       375.5,
+       63434752
+      ],
+      [
+       402.2,
+       63565824
+      ],
+      [
+       429.2,
+       63827968
+      ],
+      [
+       455.3,
+       63827968
+      ],
+      [
+       493.9,
+       63827968
+      ],
+      [
+       510.5628534220159,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.83,
+     "self_cpu_ms": 0.829,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.658,
+     "cpu_ms": 0.171,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91414528,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.8259308524429798,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 124.46,
+     "self_cpu_ms": 5.339,
+     "children_cpu_ms": 7.619,
+     "profiler_cpu_ms": 3.679,
+     "cpu_ms": 9.279,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91676672,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       8.8,
+       29372416
+      ],
+      [
+       34.8,
+       29372416
+      ],
+      [
+       62.8,
+       29372416
+      ],
+      [
+       102.4,
+       29372416
+      ],
+      [
+       124.45636093616486,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 518.09,
+     "self_cpu_ms": 19.971,
+     "children_cpu_ms": 290.864,
+     "profiler_cpu_ms": 16.223,
+     "cpu_ms": 294.612,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91676672,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       31.1,
+       25886720
+      ],
+      [
+       57.0,
+       25886720
+      ],
+      [
+       87.5,
+       25886720
+      ],
+      [
+       113.2,
+       25886720
+      ],
+      [
+       139.0,
+       25886720
+      ],
+      [
+       165.1,
+       25886720
+      ],
+      [
+       192.3,
+       31424512
+      ],
+      [
+       218.2,
+       31817728
+      ],
+      [
+       248.3,
+       27090944
+      ],
+      [
+       274.2,
+       45240320
+      ],
+      [
+       300.1,
+       52342784
+      ],
+      [
+       326.1,
+       55881728
+      ],
+      [
+       352.1,
+       56537088
+      ],
+      [
+       379.3,
+       57323520
+      ],
+      [
+       405.6,
+       57847808
+      ],
+      [
+       431.4,
+       62709760
+      ],
+      [
+       457.3,
+       63860736
+      ],
+      [
+       483.2,
+       64122880
+      ],
+      [
+       509.2,
+       64122880
+      ],
+      [
+       518.0854620411992,
+       25886720
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 1191.3,
+   "latency_ms": 673.2,
+   "stages_ms": {
+    "capture": 37.3,
+    "ocr": 510.6,
+    "decide": 0.8,
+    "click": 124.4
+   },
+   "clicked_label": "Rename",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Files Status Renamed Rename Copy Move Delete Open"
+  },
+  {
+   "task": "d09",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Maximise",
+   "expect": "Maximised",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 32.67,
+     "self_cpu_ms": 2.882,
+     "children_cpu_ms": 27.782,
+     "profiler_cpu_ms": 2.054,
+     "cpu_ms": 28.61,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91410432,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       4.3,
+       29667328
+      ],
+      [
+       30.1,
+       31952896
+      ],
+      [
+       32.66803082078695,
+       25886720
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 256.06,
+     "self_cpu_ms": 8.521,
+     "children_cpu_ms": 254.735,
+     "profiler_cpu_ms": 6.274,
+     "cpu_ms": 256.982,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91410432,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       23.3,
+       46534656
+      ],
+      [
+       49.2,
+       55865344
+      ],
+      [
+       74.9,
+       55996416
+      ],
+      [
+       100.7,
+       57044992
+      ],
+      [
+       126.4,
+       57569280
+      ],
+      [
+       152.1,
+       62353408
+      ],
+      [
+       177.9,
+       63909888
+      ],
+      [
+       203.6,
+       64040960
+      ],
+      [
+       229.4,
+       64040960
+      ],
+      [
+       255.1,
+       25886720
+      ],
+      [
+       256.0588982887566,
+       25886720
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.67,
+     "self_cpu_ms": 0.718,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.718,
+     "cpu_ms": 0.0,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91410432,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       0.6662518717348576,
+       25886720
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 109.74,
+     "self_cpu_ms": 4.261,
+     "children_cpu_ms": 6.509,
+     "profiler_cpu_ms": 3.116,
+     "cpu_ms": 7.654,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91803648,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       24.6,
+       29224960
+      ],
+      [
+       50.5,
+       29224960
+      ],
+      [
+       76.3,
+       29224960
+      ],
+      [
+       102.1,
+       29224960
+      ],
+      [
+       109.7360197454691,
+       25886720
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 432.43,
+     "self_cpu_ms": 14.612,
+     "children_cpu_ms": 275.735,
+     "profiler_cpu_ms": 11.614,
+     "cpu_ms": 278.733,
+     "surface_cpu_ms": 20.0,
+     "surface_rss_bytes": 91803648,
+     "runner_rss_bytes": 25886720,
+     "rss": [
+      [
+       0,
+       25886720
+      ],
+      [
+       18.1,
+       25886720
+      ],
+      [
+       43.8,
+       25886720
+      ],
+      [
+       69.5,
+       25886720
+      ],
+      [
+       95.2,
+       25886720
+      ],
+      [
+       121.0,
+       25886720
+      ],
+      [
+       146.7,
+       25886720
+      ],
+      [
+       172.3,
+       31600640
+      ],
+      [
+       199.0,
+       35102720
+      ],
+      [
+       224.8,
+       54620160
+      ],
+      [
+       250.7,
+       55930880
+      ],
+      [
+       276.5,
+       56979456
+      ],
+      [
+       302.3,
+       57634816
+      ],
+      [
+       328.0,
+       62423040
+      ],
+      [
+       353.8,
+       64004096
+      ],
+      [
+       379.7,
+       64135168
+      ],
+      [
+       405.6,
+       64397312
+      ],
+      [
+       431.4,
+       26017792
+      ],
+      [
+       432.4267921037972,
+       26017792
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 831.6,
+   "latency_ms": 399.1,
+   "stages_ms": {
+    "capture": 32.7,
+    "ocr": 256.1,
+    "decide": 0.7,
+    "click": 109.7
+   },
+   "clicked_label": "Maximise",
+   "click": {
+    "x": 205,
+    "y": 167,
+    "verified": [
+     205,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Window Status Maximised Maximise Minimise Restore Close"
+  },
+  {
+   "task": "d10",
+   "round": 1,
+   "surface": "desktop",
+   "instruction": "Confirm Order",
+   "expect": "Confirmed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 28.88,
+     "self_cpu_ms": 1.739,
+     "children_cpu_ms": 25.412,
+     "profiler_cpu_ms": 1.093,
+     "cpu_ms": 26.058,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91697152,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       22.8,
+       31948800
+      ],
+      [
+       28.876065276563168,
+       26017792
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 244.66,
+     "self_cpu_ms": 8.952,
+     "children_cpu_ms": 242.836,
+     "profiler_cpu_ms": 7.533,
+     "cpu_ms": 244.255,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91697152,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       19.7,
+       43962368
+      ],
+      [
+       45.7,
+       55914496
+      ],
+      [
+       71.6,
+       55914496
+      ],
+      [
+       97.5,
+       57094144
+      ],
+      [
+       123.3,
+       57749504
+      ],
+      [
+       149.1,
+       62676992
+      ],
+      [
+       174.9,
+       63827968
+      ],
+      [
+       200.7,
+       64090112
+      ],
+      [
+       226.5,
+       64352256
+      ],
+      [
+       244.66296983882785,
+       26017792
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.65,
+     "self_cpu_ms": 0.663,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.519,
+     "cpu_ms": 0.144,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91697152,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       0.6542010232806206,
+       26017792
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 107.91,
+     "self_cpu_ms": 3.727,
+     "children_cpu_ms": 5.731,
+     "profiler_cpu_ms": 2.689,
+     "cpu_ms": 6.769,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91959296,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       6.9,
+       29499392
+      ],
+      [
+       32.7,
+       29499392
+      ],
+      [
+       58.3,
+       29499392
+      ],
+      [
+       84.0,
+       29499392
+      ],
+      [
+       107.91451297700405,
+       26017792
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 454.85,
+     "self_cpu_ms": 14.741,
+     "children_cpu_ms": 294.002,
+     "profiler_cpu_ms": 11.537,
+     "cpu_ms": 297.206,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91959296,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       1.9,
+       26017792
+      ],
+      [
+       27.4,
+       26017792
+      ],
+      [
+       53.0,
+       26017792
+      ],
+      [
+       78.7,
+       26017792
+      ],
+      [
+       104.3,
+       26017792
+      ],
+      [
+       130.0,
+       26017792
+      ],
+      [
+       155.6,
+       29667328
+      ],
+      [
+       181.5,
+       31784960
+      ],
+      [
+       207.4,
+       41660416
+      ],
+      [
+       233.3,
+       55607296
+      ],
+      [
+       259.2,
+       56000512
+      ],
+      [
+       284.9,
+       57049088
+      ],
+      [
+       310.7,
+       57704448
+      ],
+      [
+       336.5,
+       62377984
+      ],
+      [
+       362.2,
+       63655936
+      ],
+      [
+       387.9,
+       64180224
+      ],
+      [
+       413.7,
+       64442368
+      ],
+      [
+       439.5,
+       64442368
+      ],
+      [
+       454.8531211912632,
+       26017792
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 837.0,
+   "latency_ms": 382.1,
+   "stages_ms": {
+    "capture": 28.9,
+    "ocr": 244.7,
+    "decide": 0.7,
+    "click": 107.9
+   },
+   "clicked_label": "Confirm Order",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Order Status Confirmed Confirm Order Cancel Order Edit Order Hold"
+  },
+  {
+   "task": "d01",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Applied",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 33.69,
+     "self_cpu_ms": 2.13,
+     "children_cpu_ms": 27.655,
+     "profiler_cpu_ms": 1.356,
+     "cpu_ms": 28.429,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91701248,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       9.5,
+       31809536
+      ],
+      [
+       33.686270006000996,
+       26017792
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 284.69,
+     "self_cpu_ms": 10.689,
+     "children_cpu_ms": 270.272,
+     "profiler_cpu_ms": 8.894,
+     "cpu_ms": 272.067,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91701248,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       1.9,
+       27357184
+      ],
+      [
+       27.8,
+       47378432
+      ],
+      [
+       53.7,
+       56053760
+      ],
+      [
+       79.6,
+       56053760
+      ],
+      [
+       105.5,
+       56840192
+      ],
+      [
+       131.4,
+       57495552
+      ],
+      [
+       157.4,
+       57888768
+      ],
+      [
+       184.5,
+       62427136
+      ],
+      [
+       210.4,
+       63676416
+      ],
+      [
+       236.5,
+       63938560
+      ],
+      [
+       262.4,
+       64069632
+      ],
+      [
+       284.68654304742813,
+       26017792
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.61,
+     "self_cpu_ms": 0.618,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.489,
+     "cpu_ms": 0.129,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91701248,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       0.6134752184152603,
+       26017792
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 124.24,
+     "self_cpu_ms": 5.719,
+     "children_cpu_ms": 8.869,
+     "profiler_cpu_ms": 4.351,
+     "cpu_ms": 10.237,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91963392,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       2.9,
+       29224960
+      ],
+      [
+       28.7,
+       29491200
+      ],
+      [
+       55.0,
+       29491200
+      ],
+      [
+       80.8,
+       29491200
+      ],
+      [
+       106.6,
+       29491200
+      ],
+      [
+       124.23508195206523,
+       26017792
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 429.3,
+     "self_cpu_ms": 14.831,
+     "children_cpu_ms": 265.323,
+     "profiler_cpu_ms": 11.473,
+     "cpu_ms": 268.681,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91963392,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       8.2,
+       26017792
+      ],
+      [
+       33.9,
+       26017792
+      ],
+      [
+       59.5,
+       26017792
+      ],
+      [
+       85.4,
+       26017792
+      ],
+      [
+       111.1,
+       26017792
+      ],
+      [
+       136.8,
+       26017792
+      ],
+      [
+       162.5,
+       32002048
+      ],
+      [
+       189.9,
+       30134272
+      ],
+      [
+       215.8,
+       46952448
+      ],
+      [
+       241.9,
+       55816192
+      ],
+      [
+       267.8,
+       55816192
+      ],
+      [
+       293.6,
+       56995840
+      ],
+      [
+       319.3,
+       57651200
+      ],
+      [
+       345.1,
+       62582784
+      ],
+      [
+       370.8,
+       63860736
+      ],
+      [
+       396.5,
+       63991808
+      ],
+      [
+       422.3,
+       64122880
+      ],
+      [
+       429.29623182862997,
+       26017792
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 872.5,
+   "latency_ms": 443.2,
+   "stages_ms": {
+    "capture": 33.7,
+    "ocr": 284.7,
+    "decide": 0.6,
+    "click": 124.2
+   },
+   "clicked_label": "Apply",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Report Status Applied Apply Cancel Applies Reapply"
+  },
+  {
+   "task": "d02",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Run Bench",
+   "expect": "Running",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.44,
+     "self_cpu_ms": 2.502,
+     "children_cpu_ms": 26.023,
+     "profiler_cpu_ms": 1.823,
+     "cpu_ms": 26.702,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91729920,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       1.7,
+       27140096
+      ],
+      [
+       27.5,
+       31789056
+      ],
+      [
+       29.435137286782265,
+       26017792
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 240.13,
+     "self_cpu_ms": 8.135,
+     "children_cpu_ms": 239.022,
+     "profiler_cpu_ms": 6.696,
+     "cpu_ms": 240.461,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91729920,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       23.9,
+       49549312
+      ],
+      [
+       50.0,
+       55996416
+      ],
+      [
+       75.9,
+       56651776
+      ],
+      [
+       101.7,
+       57438208
+      ],
+      [
+       127.5,
+       60059648
+      ],
+      [
+       153.3,
+       63328256
+      ],
+      [
+       179.1,
+       63913984
+      ],
+      [
+       204.9,
+       64176128
+      ],
+      [
+       230.5,
+       64307200
+      ],
+      [
+       240.12520164251328,
+       26017792
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.62,
+     "self_cpu_ms": 0.626,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.488,
+     "cpu_ms": 0.138,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91729920,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       0.6244922988116741,
+       26017792
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.89,
+     "self_cpu_ms": 4.451,
+     "children_cpu_ms": 6.117,
+     "profiler_cpu_ms": 3.114,
+     "cpu_ms": 7.454,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91992064,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       15.5,
+       29331456
+      ],
+      [
+       41.5,
+       29331456
+      ],
+      [
+       67.3,
+       29331456
+      ],
+      [
+       93.1,
+       29331456
+      ],
+      [
+       108.88909781351686,
+       26017792
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 435.87,
+     "self_cpu_ms": 14.306,
+     "children_cpu_ms": 279.929,
+     "profiler_cpu_ms": 11.147,
+     "cpu_ms": 283.088,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91992064,
+     "runner_rss_bytes": 26017792,
+     "rss": [
+      [
+       0,
+       26017792
+      ],
+      [
+       10.0,
+       26017792
+      ],
+      [
+       35.6,
+       26017792
+      ],
+      [
+       61.3,
+       26017792
+      ],
+      [
+       87.0,
+       26017792
+      ],
+      [
+       112.7,
+       26017792
+      ],
+      [
+       138.3,
+       26017792
+      ],
+      [
+       164.0,
+       31817728
+      ],
+      [
+       189.7,
+       32759808
+      ],
+      [
+       215.7,
+       48300032
+      ],
+      [
+       241.5,
+       56184832
+      ],
+      [
+       267.2,
+       56971264
+      ],
+      [
+       293.0,
+       57757696
+      ],
+      [
+       318.7,
+       60071936
+      ],
+      [
+       344.5,
+       63680512
+      ],
+      [
+       370.5,
+       64233472
+      ],
+      [
+       396.3,
+       64495616
+      ],
+      [
+       422.1,
+       64495616
+      ],
+      [
+       435.87080016732216,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 814.9,
+   "latency_ms": 379.0,
+   "stages_ms": {
+    "capture": 29.4,
+    "ocr": 240.1,
+    "decide": 0.6,
+    "click": 108.9
+   },
+   "clicked_label": "Run Bench",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bench Status Running Run Bench Stop Bench Reset Bench Marks"
+  },
+  {
+   "task": "d03",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "export",
+   "expect": "Exported",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.28,
+     "self_cpu_ms": 1.885,
+     "children_cpu_ms": 25.288,
+     "profiler_cpu_ms": 1.212,
+     "cpu_ms": 25.961,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       13.3,
+       32129024
+      ],
+      [
+       29.282755218446255,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 254.77,
+     "self_cpu_ms": 11.954,
+     "children_cpu_ms": 249.431,
+     "profiler_cpu_ms": 10.292,
+     "cpu_ms": 251.093,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       9.9,
+       32768000
+      ],
+      [
+       35.7,
+       49623040
+      ],
+      [
+       61.5,
+       56045568
+      ],
+      [
+       87.3,
+       56963072
+      ],
+      [
+       113.2,
+       57618432
+      ],
+      [
+       139.1,
+       60567552
+      ],
+      [
+       165.1,
+       63242240
+      ],
+      [
+       191.4,
+       63959040
+      ],
+      [
+       218.1,
+       64090112
+      ],
+      [
+       244.0,
+       64090112
+      ],
+      [
+       254.77250991389155,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.76,
+     "self_cpu_ms": 0.765,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.603,
+     "cpu_ms": 0.162,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.7618130184710026,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 120.14,
+     "self_cpu_ms": 5.33,
+     "children_cpu_ms": 9.547,
+     "profiler_cpu_ms": 3.617,
+     "cpu_ms": 11.26,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91963392,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       16.0,
+       29634560
+      ],
+      [
+       41.8,
+       29634560
+      ],
+      [
+       67.8,
+       29634560
+      ],
+      [
+       93.8,
+       29634560
+      ],
+      [
+       120.13774970546365,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 420.89,
+     "self_cpu_ms": 15.524,
+     "children_cpu_ms": 264.343,
+     "profiler_cpu_ms": 12.516,
+     "cpu_ms": 267.351,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91963392,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       1.0,
+       26148864
+      ],
+      [
+       26.6,
+       26148864
+      ],
+      [
+       52.3,
+       26148864
+      ],
+      [
+       78.0,
+       26148864
+      ],
+      [
+       103.6,
+       26148864
+      ],
+      [
+       129.3,
+       26148864
+      ],
+      [
+       154.9,
+       29974528
+      ],
+      [
+       180.8,
+       27488256
+      ],
+      [
+       206.7,
+       53760000
+      ],
+      [
+       232.8,
+       56139776
+      ],
+      [
+       258.6,
+       56795136
+      ],
+      [
+       284.5,
+       57581568
+      ],
+      [
+       310.2,
+       61825024
+      ],
+      [
+       336.2,
+       63406080
+      ],
+      [
+       362.1,
+       64122880
+      ],
+      [
+       387.9,
+       64253952
+      ],
+      [
+       413.9,
+       64385024
+      ],
+      [
+       420.89397134259343,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 825.8,
+   "latency_ms": 404.9,
+   "stages_ms": {
+    "capture": 29.3,
+    "ocr": 254.8,
+    "decide": 0.8,
+    "click": 120.1
+   },
+   "clicked_label": "Export",
+   "click": {
+    "x": 205,
+    "y": 170,
+    "verified": [
+     205,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Bundle Status Exported Export Import Exports Print"
+  },
+  {
+   "task": "d04",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Save",
+   "expect": "Saved",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 67.69,
+     "self_cpu_ms": 3.369,
+     "children_cpu_ms": 59.875,
+     "profiler_cpu_ms": 2.442,
+     "cpu_ms": 60.802,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       11.4,
+       31031296
+      ],
+      [
+       37.2,
+       31965184
+      ],
+      [
+       63.0,
+       32096256
+      ],
+      [
+       67.68968608230352,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 258.4,
+     "self_cpu_ms": 12.696,
+     "children_cpu_ms": 254.48,
+     "profiler_cpu_ms": 10.691,
+     "cpu_ms": 256.485,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       21.3,
+       46682112
+      ],
+      [
+       48.4,
+       56143872
+      ],
+      [
+       74.0,
+       56274944
+      ],
+      [
+       100.0,
+       57323520
+      ],
+      [
+       126.4,
+       57716736
+      ],
+      [
+       154.0,
+       60739584
+      ],
+      [
+       181.6,
+       63602688
+      ],
+      [
+       207.5,
+       63897600
+      ],
+      [
+       233.5,
+       64028672
+      ],
+      [
+       258.3989780396223,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.72,
+     "self_cpu_ms": 0.725,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.575,
+     "cpu_ms": 0.15,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91570176,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.7209926843643188,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 109.53,
+     "self_cpu_ms": 5.919,
+     "children_cpu_ms": 6.179,
+     "profiler_cpu_ms": 4.537,
+     "cpu_ms": 7.561,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91832320,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.3,
+       26148864
+      ],
+      [
+       27.1,
+       29769728
+      ],
+      [
+       53.0,
+       29769728
+      ],
+      [
+       78.7,
+       29769728
+      ],
+      [
+       104.5,
+       26148864
+      ],
+      [
+       109.52916229143739,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 414.5,
+     "self_cpu_ms": 14.749,
+     "children_cpu_ms": 259.308,
+     "profiler_cpu_ms": 11.646,
+     "cpu_ms": 262.411,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91832320,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       20.8,
+       26148864
+      ],
+      [
+       46.5,
+       26148864
+      ],
+      [
+       72.2,
+       26148864
+      ],
+      [
+       97.9,
+       26148864
+      ],
+      [
+       123.6,
+       26148864
+      ],
+      [
+       149.2,
+       26148864
+      ],
+      [
+       174.9,
+       32063488
+      ],
+      [
+       200.7,
+       46678016
+      ],
+      [
+       227.2,
+       56135680
+      ],
+      [
+       253.0,
+       56135680
+      ],
+      [
+       278.8,
+       57315328
+      ],
+      [
+       304.6,
+       57970688
+      ],
+      [
+       330.3,
+       62529536
+      ],
+      [
+       356.1,
+       63983616
+      ],
+      [
+       382.0,
+       64245760
+      ],
+      [
+       408.1,
+       64245760
+      ],
+      [
+       414.49609864503145,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 850.8,
+   "latency_ms": 436.3,
+   "stages_ms": {
+    "capture": 67.7,
+    "ocr": 258.4,
+    "decide": 0.7,
+    "click": 109.5
+   },
+   "clicked_label": "Save",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Draft Status Saved Save Saves Autosave Discard"
+  },
+  {
+   "task": "d05",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Start 2",
+   "expect": "Started",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.82,
+     "self_cpu_ms": 1.824,
+     "children_cpu_ms": 25.963,
+     "profiler_cpu_ms": 1.148,
+     "cpu_ms": 26.639,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91541504,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       18.7,
+       32079872
+      ],
+      [
+       29.82213394716382,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 235.03,
+     "self_cpu_ms": 7.938,
+     "children_cpu_ms": 231.52,
+     "profiler_cpu_ms": 6.413,
+     "cpu_ms": 233.045,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91541504,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       14.7,
+       34119680
+      ],
+      [
+       40.5,
+       54910976
+      ],
+      [
+       66.4,
+       56221696
+      ],
+      [
+       92.3,
+       57270272
+      ],
+      [
+       118.0,
+       57925632
+      ],
+      [
+       143.8,
+       62623744
+      ],
+      [
+       169.6,
+       63946752
+      ],
+      [
+       195.2,
+       64208896
+      ],
+      [
+       221.1,
+       64208896
+      ],
+      [
+       235.0298729725182,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.65,
+     "self_cpu_ms": 0.658,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.516,
+     "cpu_ms": 0.142,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91541504,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.6504561752080917,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.36,
+     "self_cpu_ms": 4.292,
+     "children_cpu_ms": 6.099,
+     "profiler_cpu_ms": 3.132,
+     "cpu_ms": 7.259,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91803648,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       11.1,
+       29634560
+      ],
+      [
+       37.0,
+       29634560
+      ],
+      [
+       62.8,
+       29634560
+      ],
+      [
+       88.6,
+       29634560
+      ],
+      [
+       108.35644602775574,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 408.35,
+     "self_cpu_ms": 14.419,
+     "children_cpu_ms": 253.171,
+     "profiler_cpu_ms": 11.193,
+     "cpu_ms": 256.397,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91803648,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       6.0,
+       26148864
+      ],
+      [
+       31.6,
+       26148864
+      ],
+      [
+       57.3,
+       26148864
+      ],
+      [
+       83.0,
+       26148864
+      ],
+      [
+       108.6,
+       26148864
+      ],
+      [
+       134.2,
+       26148864
+      ],
+      [
+       160.0,
+       32096256
+      ],
+      [
+       186.0,
+       30265344
+      ],
+      [
+       211.8,
+       47734784
+      ],
+      [
+       237.7,
+       56143872
+      ],
+      [
+       263.5,
+       57061376
+      ],
+      [
+       289.3,
+       57716736
+      ],
+      [
+       315.1,
+       62541824
+      ],
+      [
+       341.1,
+       63864832
+      ],
+      [
+       367.0,
+       64258048
+      ],
+      [
+       392.8,
+       64258048
+      ],
+      [
+       408.35285605862737,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 782.2,
+   "latency_ms": 373.8,
+   "stages_ms": {
+    "capture": 29.8,
+    "ocr": 235.0,
+    "decide": 0.7,
+    "click": 108.3
+   },
+   "clicked_label": "Start 2",
+   "click": {
+    "x": 203,
+    "y": 167,
+    "verified": [
+     203,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Queue Status Started Start 2 Start 1 Stop 2 Pause"
+  },
+  {
+   "task": "d06",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Apply",
+   "expect": "Closed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.3,
+     "self_cpu_ms": 1.998,
+     "children_cpu_ms": 25.226,
+     "profiler_cpu_ms": 1.272,
+     "cpu_ms": 25.952,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91336704,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       16.2,
+       32215040
+      ],
+      [
+       29.29753763601184,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 232.74,
+     "self_cpu_ms": 8.355,
+     "children_cpu_ms": 230.965,
+     "profiler_cpu_ms": 6.936,
+     "cpu_ms": 232.384,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91336704,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       12.7,
+       32866304
+      ],
+      [
+       38.6,
+       56012800
+      ],
+      [
+       64.6,
+       56143872
+      ],
+      [
+       90.4,
+       57192448
+      ],
+      [
+       116.2,
+       57847808
+      ],
+      [
+       142.0,
+       62537728
+      ],
+      [
+       167.8,
+       63729664
+      ],
+      [
+       193.6,
+       64253952
+      ],
+      [
+       219.4,
+       64253952
+      ],
+      [
+       232.73521522060037,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.61,
+     "self_cpu_ms": 0.614,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.481,
+     "cpu_ms": 0.133,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91336704,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.6112568080425262,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.58,
+     "self_cpu_ms": 4.132,
+     "children_cpu_ms": 6.052,
+     "profiler_cpu_ms": 2.923,
+     "cpu_ms": 7.261,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91729920,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       11.9,
+       29634560
+      ],
+      [
+       37.6,
+       29634560
+      ],
+      [
+       63.3,
+       29634560
+      ],
+      [
+       89.0,
+       29634560
+      ],
+      [
+       108.57937438413501,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 477.57,
+     "self_cpu_ms": 17.136,
+     "children_cpu_ms": 297.709,
+     "profiler_cpu_ms": 13.965,
+     "cpu_ms": 300.88,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91729920,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       6.2,
+       26148864
+      ],
+      [
+       31.9,
+       26148864
+      ],
+      [
+       57.5,
+       26148864
+      ],
+      [
+       83.1,
+       26148864
+      ],
+      [
+       108.8,
+       26148864
+      ],
+      [
+       134.5,
+       26148864
+      ],
+      [
+       160.1,
+       32083968
+      ],
+      [
+       185.9,
+       31617024
+      ],
+      [
+       211.7,
+       47439872
+      ],
+      [
+       237.6,
+       55894016
+      ],
+      [
+       263.3,
+       56811520
+      ],
+      [
+       289.2,
+       57335808
+      ],
+      [
+       315.3,
+       57729024
+      ],
+      [
+       341.2,
+       59121664
+      ],
+      [
+       367.8,
+       63356928
+      ],
+      [
+       393.8,
+       64069632
+      ],
+      [
+       419.7,
+       64331776
+      ],
+      [
+       445.8,
+       64331776
+      ],
+      [
+       472.5,
+       26148864
+      ],
+      [
+       477.57484996691346,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 848.8,
+   "latency_ms": 371.2,
+   "stages_ms": {
+    "capture": 29.3,
+    "ocr": 232.7,
+    "decide": 0.6,
+    "click": 108.6
+   },
+   "clicked_label": "Apply & Close",
+   "click": {
+    "x": 203,
+    "y": 170,
+    "verified": [
+     203,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Dialog Status Closed Apply & Close Cancel Help Retry"
+  },
+  {
+   "task": "d07",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Sync Now",
+   "expect": "Synced",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 43.48,
+     "self_cpu_ms": 3.078,
+     "children_cpu_ms": 29.45,
+     "profiler_cpu_ms": 2.109,
+     "cpu_ms": 30.419,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91770880,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       7.1,
+       30113792
+      ],
+      [
+       33.0,
+       32247808
+      ],
+      [
+       43.48232503980398,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 348.29,
+     "self_cpu_ms": 13.715,
+     "children_cpu_ms": 292.132,
+     "profiler_cpu_ms": 11.558,
+     "cpu_ms": 294.289,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91770880,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       15.4,
+       30277632
+      ],
+      [
+       41.5,
+       47435776
+      ],
+      [
+       68.8,
+       55783424
+      ],
+      [
+       96.9,
+       55914496
+      ],
+      [
+       122.8,
+       56438784
+      ],
+      [
+       151.2,
+       57094144
+      ],
+      [
+       177.1,
+       57487360
+      ],
+      [
+       203.1,
+       57880576
+      ],
+      [
+       229.0,
+       62406656
+      ],
+      [
+       256.6,
+       63832064
+      ],
+      [
+       284.8,
+       63963136
+      ],
+      [
+       311.5,
+       63963136
+      ],
+      [
+       338.4,
+       64524288
+      ],
+      [
+       348.2883018441498,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.74,
+     "self_cpu_ms": 0.742,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.578,
+     "cpu_ms": 0.164,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91770880,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.7378188893198967,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 126.71,
+     "self_cpu_ms": 6.064,
+     "children_cpu_ms": 7.423,
+     "profiler_cpu_ms": 4.455,
+     "cpu_ms": 9.032,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92033024,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       16.2,
+       29515776
+      ],
+      [
+       42.1,
+       29515776
+      ],
+      [
+       68.0,
+       29515776
+      ],
+      [
+       93.8,
+       29515776
+      ],
+      [
+       119.7,
+       28127232
+      ],
+      [
+       126.71372015029192,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 420.02,
+     "self_cpu_ms": 14.439,
+     "children_cpu_ms": 262.906,
+     "profiler_cpu_ms": 11.429,
+     "cpu_ms": 265.916,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 92033024,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       19.4,
+       26148864
+      ],
+      [
+       46.0,
+       26148864
+      ],
+      [
+       71.9,
+       26148864
+      ],
+      [
+       97.6,
+       26148864
+      ],
+      [
+       123.3,
+       26148864
+      ],
+      [
+       149.0,
+       26148864
+      ],
+      [
+       174.8,
+       32198656
+      ],
+      [
+       200.7,
+       46579712
+      ],
+      [
+       226.6,
+       56041472
+      ],
+      [
+       252.4,
+       56434688
+      ],
+      [
+       278.3,
+       57352192
+      ],
+      [
+       304.1,
+       58318848
+      ],
+      [
+       330.0,
+       63172608
+      ],
+      [
+       355.8,
+       63889408
+      ],
+      [
+       382.1,
+       64151552
+      ],
+      [
+       408.1,
+       64151552
+      ],
+      [
+       420.02042615786195,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 939.2,
+   "latency_ms": 519.2,
+   "stages_ms": {
+    "capture": 43.5,
+    "ocr": 348.3,
+    "decide": 0.7,
+    "click": 126.7
+   },
+   "clicked_label": "Sync Now",
+   "click": {
+    "x": 204,
+    "y": 170,
+    "verified": [
+     204,
+     170
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Sync Status Synced Sync Now Sync Later Offline Retry"
+  },
+  {
+   "task": "d08",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Rename",
+   "expect": "Renamed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 29.71,
+     "self_cpu_ms": 2.435,
+     "children_cpu_ms": 26.145,
+     "profiler_cpu_ms": 1.727,
+     "cpu_ms": 26.853,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91181056,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       2.2,
+       27701248
+      ],
+      [
+       27.9,
+       30371840
+      ],
+      [
+       29.71165021881461,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 224.9,
+     "self_cpu_ms": 7.169,
+     "children_cpu_ms": 223.538,
+     "profiler_cpu_ms": 5.726,
+     "cpu_ms": 224.981,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91181056,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       24.0,
+       50089984
+      ],
+      [
+       49.7,
+       56143872
+      ],
+      [
+       75.5,
+       56799232
+      ],
+      [
+       101.2,
+       57585664
+      ],
+      [
+       127.1,
+       58605568
+      ],
+      [
+       152.9,
+       63406080
+      ],
+      [
+       178.6,
+       64122880
+      ],
+      [
+       204.3,
+       64122880
+      ],
+      [
+       224.90077279508114,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.68,
+     "self_cpu_ms": 0.702,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.527,
+     "cpu_ms": 0.175,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91181056,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.6847642362117767,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.96,
+     "self_cpu_ms": 5.292,
+     "children_cpu_ms": 6.594,
+     "profiler_cpu_ms": 3.836,
+     "cpu_ms": 8.05,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91443200,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       4.5,
+       29634560
+      ],
+      [
+       30.4,
+       29634560
+      ],
+      [
+       56.3,
+       29634560
+      ],
+      [
+       82.1,
+       29634560
+      ],
+      [
+       107.8,
+       29765632
+      ],
+      [
+       108.96129813045263,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 417.52,
+     "self_cpu_ms": 13.173,
+     "children_cpu_ms": 261.68,
+     "profiler_cpu_ms": 10.166,
+     "cpu_ms": 264.687,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91443200,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       24.5,
+       26148864
+      ],
+      [
+       50.2,
+       26148864
+      ],
+      [
+       75.8,
+       26148864
+      ],
+      [
+       101.4,
+       26148864
+      ],
+      [
+       127.1,
+       26148864
+      ],
+      [
+       152.7,
+       29462528
+      ],
+      [
+       178.6,
+       26148864
+      ],
+      [
+       205.2,
+       51216384
+      ],
+      [
+       231.0,
+       56090624
+      ],
+      [
+       256.8,
+       56745984
+      ],
+      [
+       282.5,
+       57532416
+      ],
+      [
+       308.2,
+       60596224
+      ],
+      [
+       333.9,
+       63352832
+      ],
+      [
+       359.8,
+       64069632
+      ],
+      [
+       385.6,
+       64331776
+      ],
+      [
+       411.3,
+       64331776
+      ],
+      [
+       417.5191749818623,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 781.8,
+   "latency_ms": 364.2,
+   "stages_ms": {
+    "capture": 29.7,
+    "ocr": 224.9,
+    "decide": 0.7,
+    "click": 108.9
+   },
+   "clicked_label": "Rename",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Files Status Renamed Rename Copy Move Delete Open"
+  },
+  {
+   "task": "d09",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Maximise",
+   "expect": "Maximised",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 28.5,
+     "self_cpu_ms": 1.818,
+     "children_cpu_ms": 25.0,
+     "profiler_cpu_ms": 1.144,
+     "cpu_ms": 25.674,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91488256,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       14.7,
+       32083968
+      ],
+      [
+       28.499410022050142,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 230.01,
+     "self_cpu_ms": 7.886,
+     "children_cpu_ms": 228.536,
+     "profiler_cpu_ms": 6.456,
+     "cpu_ms": 229.966,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91488256,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       12.0,
+       32858112
+      ],
+      [
+       37.7,
+       54378496
+      ],
+      [
+       63.5,
+       56082432
+      ],
+      [
+       89.4,
+       57131008
+      ],
+      [
+       115.1,
+       57917440
+      ],
+      [
+       140.8,
+       62476288
+      ],
+      [
+       166.5,
+       64061440
+      ],
+      [
+       192.3,
+       64192512
+      ],
+      [
+       218.1,
+       64192512
+      ],
+      [
+       230.00918282195926,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.66,
+     "self_cpu_ms": 0.656,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.467,
+     "cpu_ms": 0.189,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91488256,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.661918893456459,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 109.58,
+     "self_cpu_ms": 4.006,
+     "children_cpu_ms": 7.033,
+     "profiler_cpu_ms": 2.859,
+     "cpu_ms": 8.18,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91750400,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       13.3,
+       29614080
+      ],
+      [
+       39.0,
+       29614080
+      ],
+      [
+       64.8,
+       29614080
+      ],
+      [
+       90.5,
+       29614080
+      ],
+      [
+       109.58055639639497,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 427.88,
+     "self_cpu_ms": 14.432,
+     "children_cpu_ms": 272.118,
+     "profiler_cpu_ms": 11.493,
+     "cpu_ms": 275.057,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91750400,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       6.6,
+       26148864
+      ],
+      [
+       32.2,
+       26148864
+      ],
+      [
+       57.9,
+       26148864
+      ],
+      [
+       83.5,
+       26148864
+      ],
+      [
+       109.1,
+       26148864
+      ],
+      [
+       134.7,
+       26148864
+      ],
+      [
+       160.3,
+       31944704
+      ],
+      [
+       186.1,
+       30396416
+      ],
+      [
+       212.0,
+       47996928
+      ],
+      [
+       237.8,
+       56143872
+      ],
+      [
+       263.6,
+       56930304
+      ],
+      [
+       289.5,
+       57585664
+      ],
+      [
+       315.3,
+       58740736
+      ],
+      [
+       341.3,
+       63803392
+      ],
+      [
+       367.1,
+       64258048
+      ],
+      [
+       392.9,
+       64520192
+      ],
+      [
+       418.7,
+       64520192
+      ],
+      [
+       427.8779746964574,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 796.6,
+   "latency_ms": 368.7,
+   "stages_ms": {
+    "capture": 28.5,
+    "ocr": 230.0,
+    "decide": 0.7,
+    "click": 109.6
+   },
+   "clicked_label": "Maximise",
+   "click": {
+    "x": 205,
+    "y": 167,
+    "verified": [
+     205,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Window Status Maximised Maximise Minimise Restore Close"
+  },
+  {
+   "task": "d10",
+   "round": 2,
+   "surface": "desktop",
+   "instruction": "Confirm Order",
+   "expect": "Confirmed",
+   "passed": true,
+   "stages": {
+    "capture": {
+     "wall_ms": 30.08,
+     "self_cpu_ms": 2.469,
+     "children_cpu_ms": 25.287,
+     "profiler_cpu_ms": 1.713,
+     "cpu_ms": 26.043,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91586560,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       1.2,
+       26824704
+      ],
+      [
+       26.9,
+       32247808
+      ],
+      [
+       30.084685888141394,
+       26148864
+      ]
+     ]
+    },
+    "ocr": {
+     "wall_ms": 250.05,
+     "self_cpu_ms": 7.58,
+     "children_cpu_ms": 246.132,
+     "profiler_cpu_ms": 6.082,
+     "cpu_ms": 247.63,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91586560,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       22.5,
+       47378432
+      ],
+      [
+       48.3,
+       56053760
+      ],
+      [
+       74.1,
+       56315904
+      ],
+      [
+       99.8,
+       57364480
+      ],
+      [
+       125.5,
+       57888768
+      ],
+      [
+       151.2,
+       62951424
+      ],
+      [
+       177.0,
+       63967232
+      ],
+      [
+       202.7,
+       64360448
+      ],
+      [
+       228.5,
+       64491520
+      ],
+      [
+       250.04777871072292,
+       26148864
+      ]
+     ]
+    },
+    "decide": {
+     "wall_ms": 0.67,
+     "self_cpu_ms": 0.676,
+     "children_cpu_ms": 0.0,
+     "profiler_cpu_ms": 0.525,
+     "cpu_ms": 0.151,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91586560,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       0.6731562316417694,
+       26148864
+      ]
+     ]
+    },
+    "click": {
+     "wall_ms": 108.87,
+     "self_cpu_ms": 5.182,
+     "children_cpu_ms": 5.952,
+     "profiler_cpu_ms": 3.897,
+     "cpu_ms": 7.237,
+     "surface_cpu_ms": 10.0,
+     "surface_rss_bytes": 91848704,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       3.5,
+       29769728
+      ],
+      [
+       29.3,
+       29769728
+      ],
+      [
+       55.0,
+       29769728
+      ],
+      [
+       80.8,
+       29769728
+      ],
+      [
+       106.6,
+       29462528
+      ],
+      [
+       108.86543383821845,
+       26148864
+      ]
+     ]
+    },
+    "verify": {
+     "wall_ms": 437.94,
+     "self_cpu_ms": 13.738,
+     "children_cpu_ms": 281.413,
+     "profiler_cpu_ms": 10.842,
+     "cpu_ms": 284.309,
+     "surface_cpu_ms": 0.0,
+     "surface_rss_bytes": 91848704,
+     "runner_rss_bytes": 26148864,
+     "rss": [
+      [
+       0,
+       26148864
+      ],
+      [
+       23.7,
+       26148864
+      ],
+      [
+       49.5,
+       26148864
+      ],
+      [
+       75.1,
+       26148864
+      ],
+      [
+       100.7,
+       26148864
+      ],
+      [
+       126.5,
+       26148864
+      ],
+      [
+       152.1,
+       27004928
+      ],
+      [
+       177.9,
+       31907840
+      ],
+      [
+       203.8,
+       50798592
+      ],
+      [
+       229.9,
+       56061952
+      ],
+      [
+       255.7,
+       56586240
+      ],
+      [
+       281.5,
+       57372672
+      ],
+      [
+       310.4,
+       60256256
+      ],
+      [
+       336.1,
+       63393792
+      ],
+      [
+       362.0,
+       64241664
+      ],
+      [
+       387.7,
+       64503808
+      ],
+      [
+       413.4,
+       64503808
+      ],
+      [
+       437.93978402391076,
+       26148864
+      ]
+     ]
+    }
+   },
+   "cycle_ms": 827.6,
+   "latency_ms": 389.6,
+   "stages_ms": {
+    "capture": 30.1,
+    "ocr": 250.0,
+    "decide": 0.7,
+    "click": 108.8
+   },
+   "clicked_label": "Confirm Order",
+   "click": {
+    "x": 204,
+    "y": 167,
+    "verified": [
+     204,
+     167
+    ]
+   },
+   "verify_attempts": 1,
+   "result_text": "Order Status Confirmed Confirm Order Cancel Order Edit Order Hold"
+  }
+ ],
+ "processes": {
+  "scrot": {
+   "command": [
+    "/usr/bin/scrot",
+    "-o",
+    "census.png"
+   ],
+   "runs": 5,
+   "exit": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ram_source": "/proc/PID/status VmHWM of the child, read until it exited",
+   "peak_rss_bytes": {
+    "max": 7397376,
+    "mean": 7371981
+   },
+   "cpu_ms": {
+    "max": 26.107,
+    "mean": 25.608
+   }
+  },
+  "tesseract": {
+   "command": [
+    "/usr/bin/tesseract",
+    "census.png",
+    "-",
+    "--psm",
+    "11",
+    "tsv"
+   ],
+   "runs": 5,
+   "exit": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ram_source": "/proc/PID/status VmHWM of the child, read until it exited",
+   "peak_rss_bytes": {
+    "max": 39464960,
+    "mean": 39383859
+   },
+   "cpu_ms": {
+    "max": 324.32,
+    "mean": 305.544
+   }
+  },
+  "xdotool click": {
+   "command": [
+    "/usr/bin/xdotool",
+    "mousemove",
+    "204",
+    "167",
+    "click",
+    "1"
+   ],
+   "runs": 5,
+   "exit": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ram_source": "/proc/PID/status VmHWM of the child, read until it exited",
+   "peak_rss_bytes": {
+    "max": 3592192,
+    "mean": 3551232
+   },
+   "cpu_ms": {
+    "max": 3.788,
+    "mean": 3.454
+   }
+  },
+  "xdotool pointer": {
+   "command": [
+    "/usr/bin/xdotool",
+    "getmouselocation",
+    "--shell"
+   ],
+   "runs": 5,
+   "exit": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ram_source": "/proc/PID/status VmHWM of the child, read until it exited",
+   "peak_rss_bytes": {
+    "max": 3661824,
+    "mean": 3642982
+   },
+   "cpu_ms": {
+    "max": 3.515,
+    "mean": 3.243
+   }
+  },
+  "runner": {
+   "command": [
+    "/usr/bin/python3",
+    "-o",
+    "receipts/action-loop-footprint/receipt.json"
+   ],
+   "runs": null,
+   "peak_rss_bytes": {
+    "max": 27197440
+   },
+   "ram_source": "/proc/self/status VmHWM of the runner at the end",
+   "cpu_ms": null
+  }
+ },
+ "stages": {
+  "capture": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 29.71,
+    "p95": 67.69,
+    "mean": 33.64,
+    "max": 76.51
+   },
+   "share": 0.0399,
+   "cpu_ms": {
+    "p50": 26.64,
+    "p95": 31.96,
+    "mean": 28.22,
+    "max": 60.8
+   },
+   "cpu_pct": 83.89,
+   "surface_cpu_ms": {
+    "p50": 0.0,
+    "p95": 10.0,
+    "mean": 3.33,
+    "max": 10.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 1.27,
+    "p95": 2.44,
+    "mean": 1.58,
+    "max": 3.53
+   },
+   "rss_bytes": {
+    "mean": 27802544,
+    "peak": 32796672
+   }
+  },
+  "ocr": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 235.03,
+    "p95": 375.43,
+    "mean": 258.35,
+    "max": 510.56
+   },
+   "share": 0.3066,
+   "cpu_ms": {
+    "p50": 234.47,
+    "p95": 319.07,
+    "mean": 247.08,
+    "max": 326.73
+   },
+   "cpu_pct": 95.64,
+   "surface_cpu_ms": {
+    "p50": 0.0,
+    "p95": 0.0,
+    "mean": 0.0,
+    "max": 0.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 6.7,
+    "p95": 13.11,
+    "mean": 7.76,
+    "max": 16.97
+   },
+   "rss_bytes": {
+    "mean": 51435894,
+    "peak": 64524288
+   }
+  },
+  "decide": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 0.65,
+    "p95": 0.8,
+    "mean": 0.66,
+    "max": 0.83
+   },
+   "share": 0.0008,
+   "cpu_ms": {
+    "p50": 0.14,
+    "p95": 0.19,
+    "mean": 0.14,
+    "max": 0.19
+   },
+   "cpu_pct": 21.49,
+   "surface_cpu_ms": {
+    "p50": 0.0,
+    "p95": 0.0,
+    "mean": 0.0,
+    "max": 0.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 0.51,
+    "p95": 0.66,
+    "mean": 0.53,
+    "max": 0.72
+   },
+   "rss_bytes": {
+    "mean": 25739674,
+    "peak": 26148864
+   }
+  },
+  "click": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 108.87,
+    "p95": 124.46,
+    "mean": 111.22,
+    "max": 126.71
+   },
+   "share": 0.132,
+   "cpu_ms": {
+    "p50": 7.4,
+    "p95": 10.24,
+    "mean": 7.79,
+    "max": 11.26
+   },
+   "cpu_pct": 7.01,
+   "surface_cpu_ms": {
+    "p50": 0.0,
+    "p95": 10.0,
+    "mean": 4.0,
+    "max": 10.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 3.23,
+    "p95": 4.54,
+    "mean": 3.48,
+    "max": 6.25
+   },
+   "rss_bytes": {
+    "mean": 28044109,
+    "peak": 29769728
+   }
+  },
+  "verify": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 425.5,
+    "p95": 518.09,
+    "mean": 438.71,
+    "max": 618.03
+   },
+   "share": 0.5207,
+   "cpu_ms": {
+    "p50": 270.68,
+    "p95": 332.45,
+    "mean": 277.89,
+    "max": 357.68
+   },
+   "cpu_pct": 63.34,
+   "surface_cpu_ms": {
+    "p50": 0.0,
+    "p95": 20.0,
+    "mean": 3.0,
+    "max": 20.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 11.43,
+    "p95": 16.55,
+    "mean": 11.93,
+    "max": 17.82
+   },
+   "rss_bytes": {
+    "mean": 42031485,
+    "peak": 64520192
+   }
+  },
+  "turn": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 373.86,
+    "p95": 568.28,
+    "mean": 403.87,
+    "max": 673.19
+   },
+   "share": 0.4793,
+   "cpu_ms": {
+    "p50": 269.0,
+    "p95": 359.41,
+    "mean": 283.24,
+    "max": 367.53
+   },
+   "cpu_pct": 70.13,
+   "surface_cpu_ms": {
+    "p50": 10.0,
+    "p95": 20.0,
+    "mean": 7.33,
+    "max": 20.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 11.89,
+    "p95": 22.72,
+    "mean": 13.35,
+    "max": 23.53
+   },
+   "rss_bytes": {
+    "mean": 42912642,
+    "peak": 64524288
+   }
+  },
+  "cycle": {
+   "turns": 30,
+   "wall_ms": {
+    "p50": 807.58,
+    "p95": 1186.31,
+    "mean": 842.58,
+    "max": 1191.28
+   },
+   "share": 1.0,
+   "cpu_ms": {
+    "p50": 549.19,
+    "p95": 654.02,
+    "mean": 561.13,
+    "max": 725.21
+   },
+   "cpu_pct": 66.6,
+   "surface_cpu_ms": {
+    "p50": 10.0,
+    "p95": 20.0,
+    "mean": 10.33,
+    "max": 20.0
+   },
+   "profiler_cpu_ms": {
+    "p50": 23.37,
+    "p95": 38.94,
+    "mean": 25.28,
+    "max": 41.36
+   },
+   "rss_bytes": {
+    "mean": 42471122,
+    "peak": 64524288
+   }
+  }
+ },
+ "curve": {
+  "bucket_ms": 25,
+  "stages": {
+   "capture": [
+    [
+     0,
+     28041710
+    ],
+    [
+     25,
+     31612587
+    ],
+    [
+     50,
+     31735808
+    ]
+   ],
+   "ocr": [
+    [
+     0,
+     31876437
+    ],
+    [
+     25,
+     52998709
+    ],
+    [
+     50,
+     55593036
+    ],
+    [
+     75,
+     56362325
+    ],
+    [
+     100,
+     57047625
+    ],
+    [
+     125,
+     59715111
+    ],
+    [
+     150,
+     62049758
+    ],
+    [
+     175,
+     62827813
+    ],
+    [
+     200,
+     63080236
+    ],
+    [
+     225,
+     61081720
+    ],
+    [
+     250,
+     52315282
+    ],
+    [
+     275,
+     63125504
+    ],
+    [
+     300,
+     63399253
+    ],
+    [
+     325,
+     63683243
+    ],
+    [
+     375,
+     63434752
+    ],
+    [
+     400,
+     63565824
+    ],
+    [
+     425,
+     63827968
+    ],
+    [
+     450,
+     63827968
+    ],
+    [
+     475,
+     63827968
+    ]
+   ],
+   "decide": [
+    [
+     0,
+     25739674
+    ]
+   ],
+   "click": [
+    [
+     0,
+     27396574
+    ],
+    [
+     25,
+     29226277
+    ],
+    [
+     50,
+     29187390
+    ],
+    [
+     75,
+     29192051
+    ],
+    [
+     100,
+     28633856
+    ]
+   ],
+   "verify": [
+    [
+     0,
+     25737181
+    ],
+    [
+     25,
+     25744725
+    ],
+    [
+     50,
+     25745115
+    ],
+    [
+     75,
+     25729170
+    ],
+    [
+     100,
+     25739674
+    ],
+    [
+     125,
+     25734603
+    ],
+    [
+     150,
+     30011392
+    ],
+    [
+     175,
+     31705819
+    ],
+    [
+     200,
+     47709116
+    ],
+    [
+     225,
+     54005906
+    ],
+    [
+     250,
+     55550225
+    ],
+    [
+     275,
+     56950930
+    ],
+    [
+     300,
+     58247662
+    ],
+    [
+     325,
+     62023327
+    ],
+    [
+     350,
+     62997751
+    ],
+    [
+     375,
+     63380233
+    ],
+    [
+     400,
+     59488841
+    ],
+    [
+     425,
+     54175232
+    ],
+    [
+     450,
+     53993472
+    ],
+    [
+     475,
+     63754240
+    ],
+    [
+     500,
+     63660032
+    ],
+    [
+     525,
+     63459328
+    ],
+    [
+     550,
+     63459328
+    ],
+    [
+     600,
+     63459328
+    ]
+   ]
+  }
+ },
+ "gate": {
+  "ok": true,
+  "failures": [],
+  "turns": 30,
+  "passed": 30,
+  "peak_rss_bytes": 64524288,
+  "cycle_ms": 842.58,
+  "cycle_cpu_pct": 66.6,
+  "profiler_share": 0.0431,
+  "budgets": {
+   "ram_bytes": 2147483648.0,
+   "cpus": 4.0,
+   "memory_bytes": 8589934592.0,
+   "min_turns": 20,
+   "ram_headroom": 1.0
+  },
+  "baseline": null
+ }
+}

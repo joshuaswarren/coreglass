@@ -353,6 +353,59 @@ jobs:
           path: ${{ runner.temp }}/action-task-suite/receipt.json
           if-no-files-found: error
 
+  # G26: the RAM and CPU profile of the screen-seeing loop — capture, OCR, decide, click and the
+  # on-screen check — over the ten desktop tasks, thirty turns, on 4 CPUs and 8 GiB with no network.
+  # The gate makes the stage summary and the curve again from the turns of its own receipt and fails
+  # on a turn that did not pass, on a machine bigger than the budget, on a peak over 2 GiB, and on a
+  # stage or a program that peaks above the committed baseline (receipts/action-loop-footprint/
+  # receipt.json, a mid-range desktop CPU) by more than 100%. CPU and wall time are not compared
+  # with the baseline: they belong to the machine they ran on. The script exits 2 when the profile
+  # could not run, and the upload step then fails for want of a receipt.
+  profile:
+    name: RAM and CPU profile of the desktop loop (4 CPUs, 8 GiB, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: the gate, the readings and the committed receipt
+        run: python3 -m unittest discover -s tests -p "test_action_profile.py"
+      - name: OCR, an X desktop and Tk, installed while there is a network
+        run: docker build -q -t action-profile -f tools/ci/action-profile.Dockerfile tools/ci
+      - name: thirty turns, the census, the gate and the baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/action-profile"
+          status=0
+          docker run --rm --network none --cpus=4 --memory=8g --memory-swap=8g \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/action-profile:/out" -w /repo action-profile \
+            python3 tools/bench_action_profile.py --baseline receipts/action-loop-footprint/receipt.json \
+              -o /out/receipt.json > gate.txt 2>&1 || status=$?
+          cat gate.txt
+          cat gate.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: the run was offline, inside the budget, and the gate passed
+        run: |
+          python3 - "$RUNNER_TEMP/action-profile/receipt.json" <<'PY'
+          import json, sys
+          receipt = json.load(open(sys.argv[1]))
+          machine = receipt["machine"]
+          assert receipt["prov"] == "measured", receipt["prov"]
+          assert receipt["interfaces"] == ["lo"], receipt["interfaces"]
+          assert machine["cpus"] <= 4, machine
+          assert machine["memory_bytes"] <= 8 * 1024 ** 3, machine
+          assert receipt["gate"]["ok"], receipt["gate"]["failures"]
+          cycle = receipt["stages"]["cycle"]
+          print("cycle", cycle["wall_ms"]["mean"], "ms, CPU", cycle["cpu_pct"], "%")
+          print("peak RAM", receipt["gate"]["peak_rss_bytes"], "bytes; profiler share",
+                receipt["gate"]["profiler_share"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: action-profile-receipt
+          path: ${{ runner.temp }}/action-profile/receipt.json
+          if-no-files-found: error
+
   ocr-accuracy:
     name: OCR accuracy on thirteen fixed images (eight languages)
     # Exit 1: a case was read too badly. Exit 2: an image, a language or tesseract is missing, and

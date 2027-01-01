@@ -158,6 +158,10 @@ class Desktop:
     def click(self, x, y):
         return action_loop.click(x, y)
 
+    def pids(self):
+        """The X server and the window: the surface the loop acts on, apart from the loop."""
+        return {proc.pid for proc in (self._xvfb, self._window) if proc is not None}
+
     def stop_window(self):
         if self._window is not None:
             self._window.terminate()

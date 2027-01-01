@@ -213,6 +213,24 @@ class Loop(unittest.TestCase):
         for stage, ms in stages.items():
             self.assertIn(f"| {stage} | {ms} |", text)
 
+    def test_the_stage_hook_names_each_stage_as_it_begins(self):
+        seen = []
+
+        def capture(path):
+            seen.append("captured")
+
+        def click_at(x, y):
+            seen.append("clicked")
+            return [x, y]
+
+        with mock.patch.object(action_loop, "ocr", side_effect=lambda image: seen.append("read") or [
+                {"text": "Apply", "conf": 96.0, "box": [330, 305, 144, 50]}]):
+            action_loop.run_action_loop("s.png", "Apply", click_fn=click_at, capture_fn=capture,
+                                        on_stage=seen.append)
+            action_loop.run_action_loop("s.png", "Apply", click_fn=click_at, on_stage=seen.append)
+        self.assertEqual(seen, ["capture", "captured", "ocr", "read", "decide", "click", "clicked",
+                                "ocr", "read", "decide", "click", "clicked"])
+
     def test_over_budget_is_not_ok(self):
         slow = {"screen": "s.png", "text": "Apply",
                 "match": {"text": "Apply", "conf": 96.0, "box": [1, 2, 3, 4]},

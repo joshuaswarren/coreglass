@@ -188,6 +188,9 @@ producer contract for the GPU and ANE drivers. [docs/RESULTS.md](docs/RESULTS.md
 an M1, an M1 Max, and an M2 Max on one software stack, four LLM engines each.
 [docs/BY-FEATURE.md](docs/BY-FEATURE.md) lists each measured feature against macOS where a same-Mac pair exists.
 Every row names its driver commit and its source record.
+[docs/ACTION-LOOP-FOOTPRINT.md](docs/ACTION-LOOP-FOOTPRINT.md) is the RAM and CPU baseline of the local
+screen-seeing loop (`coreglass action-loop`: capture, OCR, click, and the on-screen check) on a mid-range desktop
+CPU held to 4 CPUs and 8 GiB, stage by stage; `receipts/action-loop-footprint/receipt.json` is its receipt.
 
 ## Daily ledger
 
