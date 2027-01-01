@@ -29,6 +29,9 @@ import tempfile
 from pathlib import Path
 
 from coreglass import litertlm, metal_counters, xray_coopmat
+from coreglass.xray_air import (  # noqa: F401 - re-exported for existing callers
+    _air_mix, _air_profile_metrics, _matrix_densities, _metal_air_mix, _metal_nax,
+)
 from coreglass.xray_ane import (  # noqa: F401 - re-exported for existing callers
     _ANEC_SCHEMA, _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw,
     _ane_text, _anec_package, _anep_package, _hwxc_benchmark, _hwxc_plan, _latency_rows,
@@ -72,8 +75,8 @@ from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing call
     CODE_SIZE_CLIFF_FLOOR_BYTES, CODE_SIZE_CLIFF_RATIO, CODE_SIZE_LABEL, METAL_SHAPE_LABELS, METAL_TOOL,
     PSO_THREADS_LABEL, SPILL_LABEL, TG_LABELS, TG_RESIDENCY_TIERS, _HKFA_COMPUTE, _HKFA_END, _HKFA_HEADER,
     _HKFA_PRE, _HKFA_PROG, _HKFA_RENDER, _HKFA_SUBMIT, _HKFA_TSNS, _HKFA_UNMODELED, _HKFA_US, _TG_PER_CORE,
-    _gpudebug_profiles, _hk_anatomy, _metal_air_mix, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
-    _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_nax, _metal_occupancy, _metal_shader_profile,
+    _gpudebug_profiles, _hk_anatomy, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
+    _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_occupancy, _metal_shader_profile,
     _metal_shape_row, _metal_spill_total, _metal_stream_xray, _shader_profile_ab, _tg_residency_tier,
 )
 from coreglass.xray_mlx import (  # noqa: F401 - re-exported for existing callers
