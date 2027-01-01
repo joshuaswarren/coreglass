@@ -141,6 +141,34 @@ class BrowserLoop(unittest.TestCase):
                 self.assertIn(error, err)
                 self.assertFalse(path.exists())
 
+    def test_press_type_and_close_speak_the_protocol_without_confirming(self):
+        fake = self.root / "chrome"
+        fake.write_text(FAKE.format(python=sys.executable, mode="ok"))
+        fake.chmod(0o755)
+        sent = []
+        original = loop.Browser.call
+
+        def record(browser, method, **params):
+            sent.append(method)
+            return original(browser, method, **params)
+
+        with mock.patch.object(loop.Browser, "call", record), loop.Browser(str(fake), self.root) as browser:
+            browser.open(loop.PAGE)
+            browser.press(5, 6)  # three mouse events, no confirmation read
+            browser.type("GLM-5")  # a keyDown and a keyUp per character
+            browser.close()
+        self.assertEqual(sent[-14:], ["Input.dispatchMouseEvent"] * 3 + ["Input.dispatchKeyEvent"] * 10
+                         + ["Target.closeTarget"])
+        self.assertEqual((browser._session, browser._target, browser.clicks), (None, None, []))
+        with mock.patch.object(loop.Browser, "call", record), loop.Browser(str(fake), self.root) as browser:
+            browser.open(loop.PAGE)
+            browser.close()
+            browser.open(loop.PAGE, ready="window.clicks.length === 0")  # a fresh tab after a close
+            browser.capture(self.root / "other.png", (1, 2, 3, 4))  # another region than REGION
+            clip = json.loads((self.root / "other.png").read_text())
+        self.assertLess(sent.index("Target.closeTarget"), max(i for i, m in enumerate(sent) if m == "Target.createTarget"))
+        self.assertEqual(clip, {"x": 1, "y": 2, "width": 3, "height": 4, "scale": 1})
+
     def test_three_steps_in_one_tab(self):
         path = self.root / "task.json"
         code, out, err = self.main(extra=["--steps", "3", "-o", str(path)])

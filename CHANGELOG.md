@@ -4,6 +4,31 @@
 
 ### Added
 
+- `tools/action_latency_bench.py` (G26): the screen-to-action latency benchmark over six GUI
+  workflows on two surfaces, each a capture-to-confirmed-action loop timed from the screen
+  capture. On a desktop (Xvfb, no window manager): click Apply, not Cancel, in a GTK dialog
+  (yad), which must exit 0; answer a GTK entry dialog (yad) by clicking the entry below its
+  label, typing a line and pressing Return, which yad must print; answer an xterm prompt by
+  clicking after it, typing and pressing Return, which the shell must write to a file. In
+  headless Chrome on built-in pages: click Apply next to a Cancel with a decoy Apply outside
+  the region; click the "Full name" placeholder of a two-field form and type, which the field
+  must hold as trusted input; click File then Open in a menu bar, which the page must record as
+  trusted clicks. The `coreglass/action-latency-bench/v1` receipt holds every run's steps as
+  `coreglass/action-loop/v1` receipts (with `action`, `region` and, for typing, `typed`), the
+  min, median and max of each scenario's end-to-end time and the per-stage medians, over
+  `--reps` recorded runs after `--warmup` unrecorded ones. Exit 0 under the 1 s budget on every
+  recorded step, 1 over it with the receipt still written, 2 when a scenario did not complete.
+  A measured receipt is committed at `tests/fixtures/action-loop/latency.json`, and the `bench`
+  job of `.github/workflows/action-loop.yml` runs the same command on every pull request.
+  `Browser` in `tools/browser_action_loop.py` gains `press` (a click without the Apply page's
+  confirmation), `type` (a keyDown and keyUp per character) and `close` (the tab `attach`
+  opened), and `open` and `goto` take the readiness expression of a page other than the Apply one.
+
+- `coreglass action-loop` clicks the centre of the words that matched, not of the whole label
+  they sit in (G26). `locate` still groups words into labels of neighbours on one baseline and
+  matches the label as a run of whole words, but the box, the point and the confidence are now
+  those of the run. Before, "Apply" next to "Cancel" on one button row, or "Edit" in a menu
+  bar, matched the whole label and the click went between the buttons.
 - `coreglass/action_profile.py` and `tools/bench_action_profile.py` (G26): the RAM and CPU profile
   of the local screen-seeing loop, stage by stage (capture, OCR, decide, click and the on-screen
   check), as a `coreglass/action-profile/v1` receipt. Wall time comes from an `on_stage` hook of
