@@ -379,7 +379,7 @@ jobs:
             --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/action-profile:/out" -w /repo action-profile \
             python3 tools/bench_action_profile.py --baseline receipts/action-loop-footprint/receipt.json \
-              -o /out/receipt.json > gate.txt 2>&1 || status=$?
+              --rounds 3 --min-turns 30 -o /out/receipt.json > gate.txt 2>&1 || status=$?
           cat gate.txt
           cat gate.txt >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

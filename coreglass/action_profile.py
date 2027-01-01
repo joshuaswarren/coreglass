@@ -23,7 +23,8 @@ How each number is made:
 
 - `wall_ms` is the time between two stage boundaries (`on_stage` of the loop, then the
   driver's own boundary for `verify`). Each stage's wall includes the reading the profiler
-  makes at its start, under a millisecond.
+  makes at its start, and a boundary waits for a reading of the sampler that is under way, so
+  that no reading is split between two stages. A reading is about half a millisecond.
 - `cpu_ms` is the CPU of the runner's threads and of every child it waited for in the stage:
   the deltas of getrusage(RUSAGE_SELF) and getrusage(RUSAGE_CHILDREN) between the boundaries.
   scrot, tesseract and xdotool are waited for inside their stage, so none of their CPU is lost
@@ -40,11 +41,12 @@ How each number is made:
   the surface — read every 25 ms and at each boundary: `[[ms since the stage began, bytes],
   ...]`, from the reading at the start to the reading at the end. `stages.*.rss_bytes` and
   `curve` are made from these lists, so the gate can make them again. A process shorter than the
-  interval may never be sampled: its exact peak is in the census.
+  interval may never be sampled: its peak is in the census.
 - `processes` is a census: each program the loop ran runs once more on the last screen. Its
   CPU is ru_utime+ru_stime of wait4. Its peak is the VmHWM of its own /proc/PID/status, read
   again and again until it exited: the kernel's high-water mark of that process, which
-  ru_maxrss only floors at the resident set of the process that spawned it. The runner's own
+  ru_maxrss only floors at the resident set of the process that spawned it. It is a lower bound:
+  what a program allocates between the last reading and its exit is not in it. The runner's own
   peak is its VmHWM at the end.
 - 100% CPU is one logical CPU. `cpu_pct` of a stage is its summed CPU over its summed wall.
 
@@ -53,7 +55,8 @@ capture through the verified result; `share` is a stage's part of the cycle's wa
 
 `analyze()` is the gate: it makes the stage summary and the curve again from the turns and fails
 on a stage a turn left out, a number a stopwatch could not have produced, a turn that did not
-pass, a profiler that cost more than a tenth of the loop, a machine bigger than the budget, a
+pass or whose click and result text do not show that it did, a baseline without its peaks, a
+profiler that cost more than a tenth of the loop, a machine bigger than the budget, a
 peak over the RAM budget, and — given the committed receipt as `baseline` — a stage or a program
 whose peak RAM is more than `ram_headroom` above the baseline's. CPU and wall time are not
 compared with the baseline: they belong to the machine they ran on.
@@ -73,7 +76,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import action_loop, cgroup
+from . import action_loop, action_tasks, cgroup
 
 SCHEMA = "coreglass/action-profile/v1"
 STAGES = ("capture", "ocr", "decide", "click", "verify")
@@ -247,6 +250,7 @@ class Profiler:
         self.marks = []  # the boundaries of the turn being measured
         self.sampler_ns = 0  # the sampler thread's own CPU so far
         self.lost = None  # why the sampler stopped, when it did
+        self._lock = threading.Lock()  # a boundary never falls inside a reading of the sampler
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._poll, daemon=True)
 
@@ -269,15 +273,16 @@ class Profiler:
 
     def _poll(self):
         while not self._stop.wait(self.interval):
-            moment = time.perf_counter()
-            cpu = time.thread_time_ns()
-            try:
-                loop, surface, _ = self._read()
-            except (OSError, ValueError) as exc:  # /proc is not there: stop, and say so
-                self.lost = str(exc)
-                return
-            self.sampler_ns += time.thread_time_ns() - cpu
-            self.samples.append((moment, self.stage, loop, surface))
+            with self._lock:
+                moment = time.perf_counter()
+                cpu = time.thread_time_ns()
+                try:
+                    loop, surface, _ = self._read()
+                except (OSError, ValueError) as exc:  # /proc is not there: stop, and say so
+                    self.lost = str(exc)
+                    return
+                self.samples.append((moment, self.stage, loop, surface))
+                self.sampler_ns += time.thread_time_ns() - cpu
 
     def __enter__(self):
         self._thread.start()
@@ -297,12 +302,12 @@ class Profiler:
 
     def enter(self, stage):
         """`stage` begins now; the counters are read before anything of the stage runs."""
-        own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-        moment, sampler = time.perf_counter(), self.sampler_ns
+        with self._lock:
+            own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+            moment, sampler, self.stage = time.perf_counter(), self.sampler_ns, stage
         cpu = time.thread_time_ns()
         loop, surface, ticks = self._read()
         overhead = time.thread_time_ns() - cpu
-        self.stage = stage
         self.marks.append(Mark(moment, stage, own.ru_utime + own.ru_stime,
                                children.ru_utime + children.ru_stime, loop, surface, ticks,
                                sampler, overhead))
@@ -418,7 +423,7 @@ def _rank(values, quantile):
 
 
 def _mean_rss(row):
-    return row["mean_rss"] if "mean_rss" in row else sum(loop for _offset, loop in row["rss"]) / len(row["rss"])
+    return sum(loop for _offset, loop in row["rss"]) / len(row["rss"])
 
 
 def _window(row, names):
@@ -461,7 +466,7 @@ def summarize(turns, stages=STAGES):
                 else [_window(row, LOOP_STAGES if name == "turn" else stages) for row in turns])
         walls = [r["wall_ms"] for r in rows]
         wall = math.fsum(walls)
-        means = [_mean_rss(r) for r in rows]
+        means = [_mean_rss(r) if name in stages else r["mean_rss"] for r in rows]
         peaks = [max(loop for _offset, loop in r["rss"]) for r in rows]
         summary[name] = {
             "turns": len(rows), "wall_ms": _stats(walls),
@@ -529,8 +534,11 @@ def _check_stage(where, stage, cpus):
     if surface > cpus * wall + 1 + SURFACE_SLACK_TICKS * TICK_S * 1000:
         raise ValueError(f"{where} surface_cpu_ms: {surface} over wall_ms {wall} is more than "
                          f"{cpus:g} CPUs can do")
+    ticks = surface / (TICK_S * 1000)
+    if abs(ticks - round(ticks)) > 1e-3:
+        raise ValueError(f"{where} surface_cpu_ms: {surface} is not a whole number of {TICK_S * 1000:g} ms ticks")
     for key in ("surface_rss_bytes", "runner_rss_bytes"):
-        _number(stage.get(key), f"{where} {key}")
+        _number(stage.get(key), f"{where} {key}", positive=True)
     rss = stage.get("rss")
     if not isinstance(rss, list) or len(rss) < 2:
         raise ValueError(f"{where} rss: it needs a reading at the start and at the end of the stage")
@@ -539,12 +547,49 @@ def _check_stage(where, stage, cpus):
         if not isinstance(point, list) or len(point) != 2:
             raise ValueError(f"{where} rss[{i}]: not [ms since the stage began, bytes]")
         offset = _number(point[0], f"{where} rss[{i}] offset")
-        _number(point[1], f"{where} rss[{i}] bytes")
+        _number(point[1], f"{where} rss[{i}] bytes", positive=True)
         if offsets and offset < offsets[-1]:
             raise ValueError(f"{where} rss[{i}]: it begins before rss[{i - 1}]")
         offsets.append(offset)
     if offsets[0] != 0 or abs(offsets[-1] - wall) > 0.05:
         raise ValueError(f"{where} rss: it runs {offsets[0]} to {offsets[-1]} ms, the stage 0 to {wall} ms")
+    if stage["runner_rss_bytes"] != rss[0][1]:
+        raise ValueError(f"{where} runner_rss_bytes: {stage['runner_rss_bytes']} is not the first reading, {rss[0][1]}")
+
+
+def _check_result(where, row):
+    """A turn marked as passed shows it: it clicked the label of its task and read the result."""
+    try:
+        scene = action_tasks.task(row.get("task"))
+    except KeyError:
+        raise ValueError(f"{where} task: {row.get('task')!r} is not a task of the suite") from None
+    for key, needle in (("clicked_label", scene["instruction"]), ("result_text", scene["expect"])):
+        text = row.get(key)
+        if not isinstance(text, str) or not action_tasks.holds(text, needle):
+            raise ValueError(f"{where} {key}: {text!r} does not show {needle!r}")
+    click = row.get("click")
+    if not isinstance(click, dict) or click.get("x") is None or click.get("verified") != [click["x"], click.get("y")]:
+        raise ValueError(f"{where} click: the pointer was not read back where it was sent: {click!r}")
+
+
+def _baseline_peaks(baseline):
+    """({stage: peak bytes}, {program: peak bytes}) of a baseline; ValueError when one is missing."""
+    if not isinstance(baseline, dict) or baseline.get("schema") != SCHEMA:
+        raise ValueError(f"the baseline is not a {SCHEMA} receipt")
+
+    def peak(*keys):
+        value = baseline
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return _number(value, f"the baseline's {' '.join(keys)}", positive=True)
+
+    processes = baseline.get("processes")
+    programs = {name: peak("processes", name, "peak_rss_bytes", "max")
+                for name in (processes if isinstance(processes, dict) else ())}
+    for name in (*PROGRAMS, RUNNER):
+        if not any(key == name or key.startswith(name + " ") for key in programs):
+            raise ValueError(f"the baseline has no measurement of {name}")
+    return {name: peak("stages", name, "rss_bytes", "peak") for name in STAGES}, programs
 
 
 def _brief(value):
@@ -628,6 +673,11 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
             failures.append(f"stage-missing: {where} ({row.get('task')}) has no {', '.join(missing)}")
             continue
         try:
+            _check_result(where, row)
+        except ValueError as exc:
+            failures.append(f"turn-unproven: {exc}")
+            continue
+        try:
             for name in STAGES:
                 _check_stage(f"{where} {name}", stages[name], machine_cpus)
             # The loop's clock starts a few instructions before the profiler's first boundary, and a
@@ -670,6 +720,13 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
         failures.append(f"profiler-too-costly: the profiler used {cycle['profiler_cpu_ms']['mean']:.1f} ms of "
                         f"every {gross:.1f} ms of cycle CPU, more than a tenth")
 
+    stage_peaks = program_peaks = None
+    if baseline is not None:
+        try:
+            stage_peaks, program_peaks = _baseline_peaks(baseline)
+        except ValueError as exc:
+            failures.append(f"baseline-unreadable: {exc}")
+
     processes = receipt.get("processes")
     if not isinstance(processes, dict):
         failures.append("census-missing: processes is missing")
@@ -680,7 +737,7 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
         if not keys:
             failures.append(f"census-missing: no measurement of {name}")
         for key in keys:
-            row = processes[key]
+            row = processes[key] if isinstance(processes[key], dict) else {}
             try:
                 peak_here = _number((row.get("peak_rss_bytes") or {}).get("max"), f"processes {key} peak",
                                     positive=True)
@@ -695,24 +752,21 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
             except ValueError as exc:
                 failures.append(f"census-failed: {exc}")
                 continue
-            before = (((baseline.get("processes") or {}).get(key) or {}).get("peak_rss_bytes") or {}).get("max") \
-                if isinstance(baseline, dict) else None
-            if isinstance(before, (int, float)) and before > 0 and peak_here > before * (1 + headroom):
+            if program_peaks is None:
+                continue
+            before = program_peaks.get(key)
+            if before is None:
+                failures.append(f"baseline-unreadable: the baseline has no measurement of {key}")
+            elif peak_here > before * (1 + headroom):
                 failures.append(f"ram-regression: {key} peaks at {_mib(peak_here)} MiB; the baseline's "
                                 f"{_mib(before)} MiB plus {headroom:.0%} is {_mib(before * (1 + headroom))} MiB")
 
-    if baseline:
-        if not isinstance(baseline, dict) or baseline.get("schema") != SCHEMA:
-            failures.append("baseline-unreadable: the baseline is not a coreglass/action-profile/v1 receipt")
-        else:
-            for name in STAGES:
-                theirs = (((baseline.get("stages") or {}).get(name) or {}).get("rss_bytes") or {}).get("peak")
-                mine = (made.get(name) or {}).get("rss_bytes", {}).get("peak")
-                if mine is None:
-                    continue
-                if isinstance(theirs, (int, float)) and theirs > 0 and mine > theirs * (1 + headroom):
-                    failures.append(f"ram-regression: {name} peaks at {_mib(mine)} MiB; the baseline's "
-                                    f"{_mib(theirs)} MiB plus {headroom:.0%} is {_mib(theirs * (1 + headroom))} MiB")
+    if stage_peaks and made:
+        for name, theirs in stage_peaks.items():
+            mine = made[name]["rss_bytes"]["peak"]
+            if mine > theirs * (1 + headroom):
+                failures.append(f"ram-regression: {name} peaks at {_mib(mine)} MiB; the baseline's "
+                                f"{_mib(theirs)} MiB plus {headroom:.0%} is {_mib(theirs * (1 + headroom))} MiB")
 
     return {"ok": not failures, "failures": failures, "turns": len(turns), "passed": len(good),
             "peak_rss_bytes": peak, "cycle_ms": cycle["wall_ms"]["mean"], "cycle_cpu_pct": cycle["cpu_pct"],

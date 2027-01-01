@@ -21,6 +21,7 @@ Exit 1: the gate failed; the receipt is written and says why.
 Exit 2: the profile could not run. No receipt is written, and an earlier one at the path is gone.
 The receipt goes to `out/action-profile.json` unless `-o` names another file: the committed
 baseline under `receipts/` is written only by name.
+Wrong arguments are exit 2 too, before anything is touched: an earlier receipt stays.
 """
 
 from __future__ import annotations
@@ -114,7 +115,8 @@ def attempt(surface, scene, round_number, tmp, profiler):
     except (suite.SuiteError, action_loop.ActionLoopError, OSError, ValueError,
             subprocess.SubprocessError) as exc:
         profiler.discard()
-        row["error"] = f"{type(exc).__name__}: {exc}"
+        # The result may have been read before the turn broke: without its stages it did not pass.
+        row.update(passed=False, error=f"{type(exc).__name__}: {exc}")
         return row
 
 
@@ -243,6 +245,7 @@ def main(argv=None):
                         help="rounds to run and leave out of the receipt, so the first load of the OCR "
                              "model is not counted (default 1)")
     parser.add_argument("--task", action="append", default=[], metavar="ID",
+                        choices=[scene["id"] for scene in DESKTOP_TASKS],
                         help="profile only these desktop tasks (repeatable)")
     parser.add_argument("--census-runs", type=int, default=5,
                         help="runs of each program under wait4 (default 5)")
@@ -263,8 +266,8 @@ def main(argv=None):
         parser.error("--rounds and --census-runs must be 1 or more, and --warmup 0 or more")
 
     baseline = load_baseline(args.baseline) if args.baseline else None
-    args.out.unlink(missing_ok=True)
     try:
+        args.out.unlink(missing_ok=True)
         receipt = run(args)
         gate = dict(ram_budget_bytes=args.ram_budget_bytes, cpus=args.cpus, memory_bytes=args.memory_bytes,
                     min_turns=args.min_turns, baseline=baseline, ram_headroom=args.ram_headroom)

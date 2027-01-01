@@ -62,7 +62,8 @@ the loop's process tree: the runner and the program of the stage, not the X serv
 
 The census runs each program the loop ran once more, five times, under `wait4`: the peak is the
 program's own `VmHWM`, read from `/proc/PID/status` until it exited, and the CPU is the kernel's
-`ru_utime+ru_stime` of the run.
+`ru_utime+ru_stime` of the run. The peak is a lower bound: what a program allocates between the last
+reading and its exit is not in it.
 
 | program | command | runs | peak RSS MiB (max / mean) | CPU ms (mean / max) |
 |---|---|---:|---:|---:|
@@ -88,19 +89,21 @@ the stage began (mean over the turns that reached the bucket):
 **Memory.** The loop is a 26 MiB Python runner that, twice per cycle, becomes a 61 MiB tree for
 the lifetime of one tesseract: the OCR model is loaded, the resident set climbs to 61 MiB over the
 first 175 ms of the read, and the whole 37.6 MiB is gone when tesseract exits. Nothing is held
-between turns — the runner's own resident set is 24.5 MiB at every boundary and 25.9 MiB at its
-peak — and scrot and xdotool are under 8 MiB each. The peak the gate sees, 61.5 MiB, is 3% of the
-2 GiB budget. The desktop the loop acts on (Xvfb and the Tk window, which are the harness here)
+between turns — the runner's own resident set is 23.9 to 24.9 MiB at every boundary and 25.9 MiB
+at its peak — and scrot and xdotool are under 8 MiB each. The peak the gate sees, 61.5 MiB, is 3%
+of the 2 GiB budget. The desktop the loop acts on (Xvfb and the Tk window, which are the harness here)
 holds another 87 MiB and is counted apart, as `surface_rss_bytes`.
 
-**CPU.** A cycle uses 561 ms of CPU over 843 ms of wall: 67% of one core, and never more than
+**CPU.** A cycle uses 561 ms of CPU over 843 ms of wall: 67% of one core, and no more than about
 one core at a time, because every stage is the runner waiting on one single-threaded program
 (the highest stage, OCR, averages 96%). Where it goes:
 
-- tesseract is 94% of the loop's CPU: 247 ms in `ocr` and 278 ms in `verify`, each at 96% and 63%
-  of a core while it runs (one OpenMP thread, `OMP_THREAD_LIMIT=1`). The verification read is the
-  larger half of the cycle's CPU and more than half of its wall.
-- scrot takes 28 ms of CPU for a 30 ms capture: 84% of a core, 5% of the cycle's CPU.
+- the two stages that read the screen are 94% of the loop's CPU: 247 ms in `ocr` and 278 ms in
+  `verify`, at 96% and 63% of a core (one OpenMP thread, `OMP_THREAD_LIMIT=1`). `verify` also holds
+  the second capture and the settle. With that capture taken out at the cost of the first,
+  tesseract itself is about 88%. `verify` is half of the cycle's CPU and more than half of its wall.
+- scrot takes 28 ms of CPU for a 30 ms capture: 84% of a core, 5% of the cycle's CPU, and about as
+  much again inside `verify`.
 - the click is waiting, not work: 109 ms of wall for 7.8 ms of CPU (7%). The two xdotool runs
   cost 6.5 ms together. Starting xdotool and connecting to the display takes 43 ms here
   (`xdotool version`), and `xdotool click 1` takes 146 ms on its own against 44 ms with
@@ -126,16 +129,18 @@ a run in which the profiler used more than a tenth of the loop.
 trust: the stage summary and the curve are made again from the per-turn rows, and every stage
 number must be one a stopwatch could have produced. It fails when:
 
-- a turn left a stage out, did not click its label, or did not read the result on screen;
+- a turn left a stage out, did not click its label, or did not read the result on screen, by its
+  own verdict or by the label, the pointer and the result text it recorded;
 - a stage's `cpu_ms` is not its runner's and children's CPU minus the profiler's, exceeds what the
   machine's CPUs can do in its wall, or its resident-set readings do not run from 0 to its wall
-  (the surface's CPU may be 4 ticks above that, because the kernel counts it in whole ticks);
+  (the surface's CPU is a whole number of 10 ms ticks, and may be 4 of them above that);
+- a resident-set reading is zero;
 - fewer than 20 turns were recorded, or the receipt is not `measured`;
 - the machine is bigger than 4 CPUs or 8 GiB, or the loop's tree reached 2 GiB;
 - the census lacks a program of the loop or one of its runs failed;
 - given `--baseline`, a stage or a program peaks above the baseline's RAM by more than
-  `--ram-headroom` (default 100%). CPU and wall time are not compared with the baseline: they
-  belong to the machine they ran on.
+  `--ram-headroom` (default 100%), or the baseline lacks one of those peaks. CPU and wall time
+  are not compared with the baseline: they belong to the machine they ran on.
 
 ## Reproducing it
 

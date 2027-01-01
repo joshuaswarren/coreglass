@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -62,16 +63,17 @@ def turn(index, walls=(30.0, 230.0, 0.6, 108.0, 420.0), scale=1.0, task=None):
     """
     cpus = (0.9 * walls[0], 0.87 * walls[1], 0.15, 0.07 * walls[3], 0.6 * walls[4])
     rss = [(25 * MIB, 30 * MIB), (25 * MIB, 60 * MIB), (25 * MIB, 25 * MIB), (25 * MIB, 28 * MIB), (25 * MIB, 60 * MIB)]
+    scene = bench.action_tasks.task(task or f"d{index % 10 + 1:02d}")
     stages = {name: stage(wall * scale, cpu * scale, (a, round(b * scale)),
                           middle=[wall * scale / 2, (a + b * scale) // 2] if wall > 50 else None)
               for name, wall, cpu, (a, b) in zip(ap.STAGES, walls, cpus, rss)}
-    return {"task": task or f"d{index % 10 + 1:02d}", "round": index // 10, "surface": "desktop",
-            "instruction": "Apply", "expect": "Applied", "passed": True, "stages": stages,
+    return {"task": scene["id"], "round": index // 10, "surface": "desktop",
+            "instruction": scene["instruction"], "expect": scene["expect"], "passed": True, "stages": stages,
             "cycle_ms": round(sum(walls) * scale, 1), "latency_ms": round(sum(walls[:4]) * scale, 1),
             "stages_ms": {"capture": walls[0] * scale, "ocr": walls[1] * scale, "decide": walls[2] * scale,
                           "click": walls[3] * scale},
-            "clicked_label": "Apply", "click": {"x": 203, "y": 170, "verified": [203, 170]},
-            "verify_attempts": 1, "result_text": "Report Status Applied"}
+            "clicked_label": scene["instruction"], "click": {"x": 203, "y": 170, "verified": [203, 170]},
+            "verify_attempts": 1, "result_text": f"Report Status {scene['expect']}"}
 
 
 def census():
@@ -148,7 +150,8 @@ class Readings(unittest.TestCase):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.proc / "meminfo").write_text("MemTotal:       18874368 kB\nMemFree:        17047745 kB\n")
         (self.proc / "cpuinfo").write_text("processor\t: 0\nmodel name\t: AMD FX-8370 Eight-Core Processor\n")
-        affinity = float(len(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else float(os.cpu_count())
+        self.enterContext(mock.patch.object(ap.os, "sched_getaffinity", return_value={0, 1}, create=True))
+        affinity = 2.0  # a quota of one CPU narrows it, also where the test itself has only one
         whole = ap.machine(self.proc, base, os_release=str(self.proc / "none"))  # no cgroup: the machine
         self.assertEqual((whole["cpus"], whole["cpu_limit"], whole["memory_limit"]), (affinity, "affinity", "MemTotal"))
         (self.proc / "self").mkdir()
@@ -228,6 +231,9 @@ class Marks(unittest.TestCase):
         row = ap.turn_rows([first, last], [])["stages"]["decide"]
         self.assertAlmostEqual(row["surface_cpu_ms"], ap.TICK_S * 1000)
         ap._check_stage("decide", row, 4)
+        row["surface_cpu_ms"] = 3.5 * ap.TICK_S * 1000
+        with self.assertRaisesRegex(ValueError, "not a whole number"):
+            ap._check_stage("decide", row, 4)
         row["surface_cpu_ms"] = 10 * ap.TICK_S * 1000
         with self.assertRaisesRegex(ValueError, "4 CPUs can do"):
             ap._check_stage("decide", row, 4)
@@ -266,6 +272,29 @@ class ProfilerOnAFakeProc(unittest.TestCase):
         # The cycle is the whole span; the stages are rounded one by one, so the sum may differ by a tenth.
         self.assertAlmostEqual(row["cycle_ms"], sum(s["wall_ms"] for s in row["stages"].values()), delta=0.2)
         self.assertEqual((profiler.marks, profiler.stage), ([], None))
+
+    def test_a_boundary_waits_for_the_reading_under_way(self):
+        # A reading that spans a boundary would leave its CPU to the stage after the one it ran in.
+        profiler = ap.Profiler(outside={8}, proc=self.proc, root=7, interval=0.001)
+        reading, go_on, read = threading.Event(), threading.Event(), profiler._read
+
+        def slow():
+            if threading.current_thread() is profiler._thread and not go_on.is_set():
+                reading.set()
+                go_on.wait(10)
+            return read()
+
+        profiler.stage = "capture"
+        with mock.patch.object(profiler, "_read", side_effect=slow), profiler:
+            self.assertTrue(reading.wait(10))
+            timer = threading.Timer(0.05, go_on.set)
+            timer.start()
+            profiler.enter("ocr")
+            self.assertTrue(go_on.is_set())
+            timer.join()
+        self.assertEqual(profiler.samples[0][1], "capture")
+        self.assertLess(profiler.samples[0][0], profiler.marks[0].t)
+        self.assertGreater(profiler.marks[0].sampler_ns, 0)
 
     def test_a_turn_that_broke_is_not_profiled_and_a_lost_sampler_is_named(self):
         profiler = ap.Profiler(proc=self.proc, root=7)
@@ -455,7 +484,9 @@ class Gate(unittest.TestCase):
         broken(lambda s: s.update(rss=[[5, 1], [10, 2]]), "rss", "it runs 5.0 to 10.0 ms")
         broken(lambda s: s.update(rss=[[0, 1], [200, 2], [100, 3]]), "rss[2]", "begins before")
         broken(lambda s: s.update(rss=[[0, 1]]), "rss", "a reading at the start and at the end")
-        broken(lambda s: s.update(rss=[[0, -1], [230, 2]]), "rss[0] bytes", "non-negative")
+        broken(lambda s: s.update(rss=[[0, -1], [230, 2]]), "rss[0] bytes", "positive")
+        broken(lambda s: s.update(rss=[[0, 0], [230, 0]]), "rss[0] bytes", "positive")
+        broken(lambda s: s.update(runner_rss_bytes=7), "runner_rss_bytes", "not the first reading")
         broken(lambda s: s.update(surface_rss_bytes=None), "surface_rss_bytes", "a number")
         broken(lambda s: s["rss"].__setitem__(-1, [229.0, 2]), "rss", "it runs 0.0 to 229.0 ms, the stage 0 to 230.0 ms")
         broken(lambda s: s["rss"].__setitem__(-1, [230.06, 2]), "rss", "the stage 0 to 230.0 ms")
@@ -540,6 +571,35 @@ class Gate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--ram-headroom"):
             ap.analyze(receipt(), ram_headroom=-1)
 
+    def test_a_mean_written_into_a_stage_is_not_read(self):
+        doc = receipt()
+        doc["turns"][0]["stages"]["ocr"]["mean_rss"] = 10 * GIB
+        self.assertEqual(ap.summarize(doc["turns"]), doc["stages"])
+
+    def test_a_passed_turn_shows_its_click_and_its_result(self):
+        for change, text in (({"clicked_label": "Cancel"}, "clicked_label: 'Cancel' does not show 'Apply'"),
+                             ({"result_text": "Report Cancelled"}, "does not show 'Applied'"),
+                             ({"result_text": None}, "result_text: None does not show 'Applied'"),
+                             ({"click": {"x": 1, "y": 2, "verified": [3, 4]}}, "the pointer was not read back"),
+                             ({"click": None}, "the pointer was not read back"),
+                             ({"task": "d99"}, "task: 'd99' is not a task of the suite")):
+            doc = receipt()
+            doc["turns"][0].update(change)
+            found = failures(doc)
+            self.assertTrue(any(f.startswith("turn-unproven: turns[0]") and text in f for f in found), found)
+
+    def test_a_baseline_without_a_peak_is_unreadable(self):
+        self.assertEqual(failures(receipt(), baseline={}),
+                         ["baseline-unreadable: the baseline is not a coreglass/action-profile/v1 receipt"])
+        for change in (lambda b: b.pop("stages"), lambda b: b.update(stages=["ocr"]), lambda b: b.pop("processes"),
+                       lambda b: b["stages"].pop("ocr"), lambda b: b["stages"]["ocr"]["rss_bytes"].update(peak=0),
+                       lambda b: b["processes"].pop("runner"), lambda b: b["processes"].update(scrot=[]),
+                       lambda b: b["processes"].pop("xdotool pointer")):
+            baseline = receipt()
+            change(baseline)
+            found = failures(receipt(), baseline=baseline)
+            self.assertEqual([f.split(":")[0] for f in found], ["baseline-unreadable"], found)
+
     def test_a_baseline_admits_twice_its_ram_and_no_more(self):
         baseline = receipt(path="receipts/action-loop-footprint/receipt.json")
         self.assertEqual(failures(receipt(), baseline=baseline), [])
@@ -557,10 +617,11 @@ class Gate(unittest.TestCase):
         self.assertIn("baseline-unreadable: the baseline is not a coreglass/action-profile/v1 receipt",
                       failures(receipt(), baseline={"path": "x.json", "error": "no such file"}))
         self.assertEqual(ap.analyze(receipt(), baseline=baseline)["baseline"], {"path": baseline["path"]})
-        # A leaf that is null in the baseline is no number to compare with, not a crash.
+        # A leaf that is null in the baseline is no number to compare with: the gate says so and does not pass.
         sparse = {"schema": ap.SCHEMA, "stages": {"ocr": {"rss_bytes": None}},
                   "processes": {"scrot": None, "tesseract": {"peak_rss_bytes": None}}}
-        self.assertEqual(failures(receipt(), baseline=sparse), [])
+        self.assertEqual(failures(receipt(), baseline=sparse), [
+            "baseline-unreadable: the baseline's processes scrot peak_rss_bytes max: expected a number, got None"])
 
     def test_markdown_prints_every_stage_the_census_and_the_verdict(self):
         doc = receipt()
@@ -720,6 +781,15 @@ class Turn(unittest.TestCase):
         self.assertEqual((row["task"], row["round"]), ("d01", 1))
         self.assertIn("the desktop fixture exited", row["error"])
 
+    def test_a_turn_that_breaks_after_its_result_was_read_did_not_pass(self):
+        def breaks(surface, scene, tmp, profiler, row):
+            row["passed"] = True
+            raise ValueError("cannot read the resident set of pid 7")
+
+        with mock.patch.object(bench, "turn", side_effect=breaks):
+            row = bench.attempt(FakeSurface(), bench.action_tasks.task("d01"), 0, ".", FakeProfiler())
+        self.assertEqual((row["passed"], row["error"]), (False, "ValueError: cannot read the resident set of pid 7"))
+
     def test_the_census_runs_each_program_of_the_loop(self):
         with mock.patch.object(bench.action_profile, "census",
                                side_effect=lambda cmd, runs, env: {"command": cmd, "runs": runs}) as census, \
@@ -835,6 +905,12 @@ class Driver(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
             bench.main(["--rounds", "0"])
         self.assertEqual(stopped.exception.code, 2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+            bench.main(["--task", "d99"])
+        self.assertEqual(stopped.exception.code, 2)
+        with mock.patch.object(bench, "run") as run, redirect_stderr(io.StringIO()):
+            self.assertEqual(bench.main(["-o", str(self.tmp)]), 2)  # a folder cannot be replaced by a receipt
+        run.assert_not_called()
 
     def test_the_ten_desktop_tasks_are_the_workflow(self):
         self.assertEqual([scene["id"] for scene in bench.DESKTOP_TASKS], [f"d{n:02d}" for n in range(1, 11)])
