@@ -35,21 +35,21 @@
       {
         "workflow": ".github/workflows/coreglass-hw-spec.yml",
         "job": "hw-spec",
-        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "coreglass_sha": "4a2145e3316cf4b7d05d3e7576f43f13d27858f6",
         "pin_source": "COREGLASS_PIN",
         "families": ["ane-hardware"]
       },
       {
         "workflow": ".github/workflows/coreglass-ane-safety-spec.yml",
         "job": "coreglass-ane-safety-spec",
-        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "coreglass_sha": "4a2145e3316cf4b7d05d3e7576f43f13d27858f6",
         "pin_source": "COREGLASS_PIN",
         "families": ["ane-safety"]
       },
       {
         "workflow": ".github/workflows/coreglass-numerics-spec.yml",
         "job": "coreglass-numerics-spec",
-        "coreglass_sha": "1b3dafdd0673f2ba0adc4a0899d12054b6f2d79b",
+        "coreglass_sha": "4a2145e3316cf4b7d05d3e7576f43f13d27858f6",
         "pin_source": "COREGLASS_PIN",
         "families": ["numerics"]
       }

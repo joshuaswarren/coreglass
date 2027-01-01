@@ -24,6 +24,7 @@ from coreglass import (
     xray_common,
     xray_cpu,
     xray_cuda,
+    xray_cuda_l2,
     xray_diff,
     xray_metal,
     xray_mlx,
@@ -44,6 +45,7 @@ MODULES = {
     "ane": xray_ane,
     "ane_mil": xray_ane_mil,
     "cuda": xray_cuda,
+    "cuda_l2": xray_cuda_l2,
     "metal": xray_metal,
     "roofline": xray_roofline,
     "spirv": xray_spirv,
@@ -66,6 +68,7 @@ SAMPLE = {
     "ane": ("_ane_text", "_ane_call_rows", "_hwxc_benchmark"),
     "ane_mil": ("_hwxc_plan", "_anec_package", "_anep_package"),
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
+    "cuda_l2": ("_sector_metric", "_sector_counter", "_sector_flag", "_sector_row"),
     "metal": ("_metal_analyze", "_metal_shader_profile", "_metal_dispatch_profile",
               "_metal_alarm", "_metal_counters"),
     "roofline": ("_roofline_report", "_model_roofline_report", "_kernel_roofline_report",
@@ -221,6 +224,18 @@ class DirectModuleCalls(unittest.TestCase):
         records = xray_cuda.cuda_resources(text)
         self.assertIn(("kernel", "sm_80"), records)
         self.assertEqual(records[("kernel", "sm_80")].get("registers"), 32)
+
+    def test_cuda_l2_sector_columns_and_the_pc_with_the_most_excess(self):
+        excess = ("L2 Theoretical Sectors Global Excessive", "sectors")
+        raw = "derived__memory_l2_theoretical_sectors_global_excessive"
+        for column in (excess[0], excess[0].upper(), raw):
+            self.assertEqual(xray_cuda_l2._sector_metric(column), excess)
+        self.assertEqual(xray_cuda_l2._sector_counter(excess[0]), raw)
+        self.assertIsNone(xray_cuda_l2._sector_metric("register file bank conflicts"))
+        flag = xray_cuda_l2._sector_flag("gather", {excess: [(128, -0x30, "STG"), (1792, -0x20, "LDG")]})
+        self.assertIn("gather: 0x20 has 1792 excessive theoretical L2 sectors", flag)
+        self.assertIsNone(xray_cuda_l2._sector_flag("gather", {}))  # no PC with an excess, no flag
+        self.assertEqual(xray_cuda_l2._sector_row(raw, "gather", 1792, "sectors", "s.csv", None)["prov"], "modeled")
 
     def test_metal_byte_count_and_residency_tier(self):
         self.assertIsNone(xray_metal._metal_byte_count(True))

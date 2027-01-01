@@ -11,7 +11,7 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, metal, mlx, roofline, spirv, vulkan
+  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, cuda_l2, metal, mlx, roofline, spirv, vulkan
   xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
@@ -59,15 +59,14 @@ from coreglass.xray_cpu import (  # noqa: F401 - re-exported for existing caller
     _sme_event, _sme_key,
 )
 from coreglass.xray_cuda import (  # noqa: F401 - re-exported for existing callers
-    _CUDA_TEXT_TOKENS, _CU_BARRIERS, _CU_BYTES, _CU_CMEM, _CU_COMPILING, _CU_CTIME, _CU_PROPS, _CU_REGS,
-    _CU_SASS_ARCH, _CU_SASS_FN, _CU_SASS_LINE, _GEMM_NAME, _MEMSET_NAME, _SPLITK_NAME, _STALL_HINT,
-    _apply_verify_sync_gate, _attach_dally_tax, _bytes_note, _coda_dma, _coda_smcopy, _cuda_analyze,
-    _cuda_dev_check, _cuda_diff_receipt, _cuda_dossier, _cuda_inst_count, _cuda_llmprobe, _cuda_pick,
-    _cuda_pick_cache, _cuda_profile, _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir, _cuda_trace,
-    _cuda_verify_sync, _cuda_wall, _cuda_width_total, _cuda_world, _cuverflo_scan, _dally_tax_receipt,
-    _gemm_split_k, _is_memset_launch, _lachesis_verify_flags, _llmprobe_completions, _ncu_csv, _ncu_source_csv,
-    _pick_speedup, _ptx_gate_report, _splitk_trace, _stall_rows, cuda_resources, splitk_injections,
+    _apply_verify_sync_gate, _attach_dally_tax, _bytes_note, _coda_dma, _coda_smcopy, _cuda_analyze, _cuda_dev_check,
+    _cuda_diff_receipt, _cuda_dossier, _cuda_inst_count, _cuda_llmprobe, _cuda_pick, _cuda_pick_cache, _cuda_profile,
+    _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir, _cuda_trace, _cuda_verify_sync, _cuda_wall,
+    _cuda_width_total, _cuda_world, _cuverflo_scan, _dally_tax_receipt, _gemm_split_k, _is_memset_launch,
+    _lachesis_verify_flags, _llmprobe_completions, _ncu_csv, _ncu_source_csv, _pick_speedup, _ptx_gate_report,
+    _splitk_trace, _stall_rows, cuda_resources, splitk_injections,
 )
+from coreglass.xray_cuda_l2 import _sector_counter, _sector_flag, _sector_metric, _sector_row  # noqa: F401 - re-exported
 from coreglass.xray_diff import (  # noqa: F401 - re-exported for existing callers
     DIFF_SCHEMA, _TIME_DIFF_UNITS, _diff_alarms, _diff_direction, _diff_fold, _diff_groups, _diff_key, _diff_row,
     _diff_tco, _diff_tco_markdown, _gate_worst, _is_rate_unit, _is_time_unit, _range_direction, counter_gate,
