@@ -154,16 +154,120 @@ print("'proof' does not depend on any axioms")
     def test_the_committed_manifest_matches_the_checked_in_proofs(self):
         assert bench.manifest_problems(ROOT / "proofs" / "lean", ROOT / "proofs" / "lean" / "manifest.json") == []
 
+    def test_an_incomplete_manifest_missing_a_suite_proof_is_reported(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
+        doc["proofs"].pop("03_three.lean")
+        manifest.write_text(json.dumps(doc), encoding="utf-8")
+        problems = bench.manifest_problems(suite, manifest)
+        assert any("incomplete proof manifest" in p and "03_three.lean" in p for p in problems), problems
+
+    def test_an_empty_or_malformed_or_missing_manifest_is_reported_cleanly(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        missing = folder / "no-such-manifest.json"
+        assert any("missing proof manifest" in p for p in bench.manifest_problems(suite, missing))
+        empty = folder / "empty.json"
+        empty.write_text('{"proofs": {}}', encoding="utf-8")
+        problems = bench.manifest_problems(suite, empty)
+        assert any("incomplete proof manifest" in p for p in problems), problems
+        malformed = folder / "malformed.json"
+        malformed.write_text("{}", encoding="utf-8")
+        assert bench.main(["--suite", str(suite), "--manifest", str(malformed),
+                           "--lean", str(folder / "no-such-lean"), "--out", str(folder / "out.json")]) == 1
+        traversal = folder / "traversal.json"
+        traversal.write_text(json.dumps({"proofs": {"../escape.lean": "0" * 64}}), encoding="utf-8")
+        assert any("invalid proof manifest entry" in p for p in bench.manifest_problems(suite, traversal))
+
+    def test_verify_receipt_accepts_a_fresh_complete_receipt(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        out = folder / "evidence.json"
+        assert bench.main(["--suite", str(suite), "--manifest", str(manifest),
+                           "--lean", str(self.fake_lean(folder)), "--out", str(out)]) == 0
+        assert bench.receipt_problems(out, suite, manifest) == []
+        assert bench.main(["--suite", str(suite), "--manifest", str(manifest),
+                           "--verify-receipt", str(out)]) == 0
+
+    def test_verify_receipt_fails_when_receipt_is_missing_stale_or_incomplete(self):
+        folder = self.tmp()
+        suite = self.suite(folder)
+        manifest = bench.write_manifest(suite, folder / "manifest.json")
+        out = folder / "evidence.json"
+        evidence = bench.run_suite(suite, str(self.fake_lean(folder)), 5)
+        bench.write_evidence(evidence, out)
+
+        # Missing receipt
+        missing = folder / "missing.json"
+        assert any("missing proof receipt" in p for p in bench.receipt_problems(missing, suite, manifest))
+        assert bench.main(["--suite", str(suite), "--manifest", str(manifest),
+                           "--verify-receipt", str(missing)]) == 1
+
+        # Stale suite digest
+        stale_suite = folder / "stale_suite.json"
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        doc["suite"]["sha256"] = "0" * 64
+        stale_suite.write_text(json.dumps(doc), encoding="utf-8")
+        assert any("stale proof receipt" in p for p in bench.receipt_problems(stale_suite, suite, manifest))
+
+        # Stale case digest
+        stale_case = folder / "stale_case.json"
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        doc["cases"][0]["sha256"] = "f" * 64
+        stale_case.write_text(json.dumps(doc), encoding="utf-8")
+        assert any("stale proof receipt" in p for p in bench.receipt_problems(stale_case, suite, manifest))
+
+        # Incomplete: dropped proof case even with forged summary counts
+        dropped_case = folder / "dropped_case.json"
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        doc["cases"] = doc["cases"][:-1]
+        dropped_case.write_text(json.dumps(doc), encoding="utf-8")
+        assert any("incomplete proof receipt" in p for p in bench.receipt_problems(dropped_case, suite, manifest))
+
+        # Incomplete: missing or forged or sorryAx axiom report for a declared theorem
+        for bad_report in ([], ["'proof' not an axiom report"], ["'proof' depends on axioms: [sorryAx]"]):
+            bad_axioms = folder / "bad_axioms.json"
+            doc = json.loads(out.read_text(encoding="utf-8"))
+            doc["cases"][0]["axiom_report"] = bad_report
+            bad_axioms.write_text(json.dumps(doc), encoding="utf-8")
+            assert any("incomplete proof receipt" in p for p in bench.receipt_problems(bad_axioms, suite, manifest))
+
+        # Incomplete: missing PROOF-LEAN4-KERNEL-PASS observation
+        no_obs = folder / "no_obs.json"
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        doc["observations"] = [{"invariant": "NUM-KL-TOP-K", "values": {"kl_nats": 0.01, "top_k": 20}}]
+        no_obs.write_text(json.dumps(doc), encoding="utf-8")
+        assert any("incomplete proof receipt" in p for p in bench.receipt_problems(no_obs, suite, manifest))
+
+        # Incomplete: non-measured prov
+        demo_prov = folder / "demo_prov.json"
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        doc["prov"] = "demo"
+        demo_prov.write_text(json.dumps(doc), encoding="utf-8")
+        assert any("incomplete proof receipt" in p for p in bench.receipt_problems(demo_prov, suite, manifest))
+
     def test_the_spec_gate_job_runs_the_bench_and_fails_on_a_missing_or_stale_proof(self):
         workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
-        gate = workflow.split("  coreglass-spec-gate:", 1)[1]
+        gate = workflow.split("  coreglass-spec-gate:", 1)[1].split("\n  coreglass-numeric-spec:", 1)[0]
         run = ("python3 tools/lean_proof_bench.py --manifest proofs/lean/manifest.json "
                "--out out/lean-proof-evidence.json")
         judge = "python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json"
+        verify = ("python3 tools/lean_proof_bench.py --verify-receipt out/lean-proof-evidence.json "
+                  "--manifest proofs/lean/manifest.json")
         assert "lean-4.5.0-linux.tar.zst" in gate
         assert "54d43593431452809096b24d3588b222feb20c1f77367fb69a7ed3a34569affb" in gate
         assert run in gate
-        assert gate.index(run) < gate.index(judge)
+        assert judge in gate
+        assert verify in gate
+        assert gate.index(run) < gate.index(judge) < gate.index(verify)
+        assert "missing proof receipt" in gate
+        assert "stale proof receipt" in gate
+        assert "incomplete proof receipt" in gate
+        assert "incomplete proof manifest" in gate
+        assert "if-no-files-found: error" in gate
 
     def test_ci_installs_the_pinned_lean_and_judges_the_generated_evidence(self):
         workflow = (ROOT / ".github" / "workflows" / "lean-proof-bench.yml").read_text(encoding="utf-8")

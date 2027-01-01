@@ -581,11 +581,46 @@ jobs:
           echo "54d43593431452809096b24d3588b222feb20c1f77367fb69a7ed3a34569affb  $archive" | sha256sum -c -
           tar --zstd -xf "$archive" -C "$work"
           echo "$work/lean-4.5.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Lean 4 kernel proof bench (a missing or stale proof fails)
+      - name: Lean 4 kernel proof bench (missing, stale, or incomplete fails)
         run: python3 tools/lean_proof_bench.py --manifest proofs/lean/manifest.json --out out/lean-proof-evidence.json
       - name: check-specs (kernel proof evidence)
         if: always()
         run: python3 -m coreglass check-specs --specs specs out/lean-proof-evidence.json
+      - name: verify kernel proof receipt (missing, stale, or incomplete fails)
+        run: python3 tools/lean_proof_bench.py --verify-receipt out/lean-proof-evidence.json --manifest proofs/lean/manifest.json
+      - name: "negative controls: missing, stale, or incomplete proof receipt fails"
+        run: |
+          set -euo pipefail
+          must_fail() {
+            expected="$1"
+            shift
+            code=0
+            "$@" 2> "$RUNNER_TEMP/lean-proof-neg.log" || code=$?
+            sed 's/^::error:://' "$RUNNER_TEMP/lean-proof-neg.log"
+            if [ "$code" -ne 1 ] || ! grep -q "$expected" "$RUNNER_TEMP/lean-proof-neg.log"; then
+              echo "::error::expected exit 1 and '$expected' (exit $code)"
+              exit 1
+            fi
+          }
+          must_fail 'missing proof receipt' \
+            python3 tools/lean_proof_bench.py --verify-receipt out/no-such-receipt.json --manifest proofs/lean/manifest.json
+          python3 -c 'import json, pathlib; p = pathlib.Path("out/lean-proof-evidence.json"); d = json.loads(p.read_text()); d["suite"]["sha256"] = "0" * 64; pathlib.Path("out/stale-receipt.json").write_text(json.dumps(d))'
+          must_fail 'stale proof receipt' \
+            python3 tools/lean_proof_bench.py --verify-receipt out/stale-receipt.json --manifest proofs/lean/manifest.json
+          python3 -c 'import json, pathlib; p = pathlib.Path("out/lean-proof-evidence.json"); d = json.loads(p.read_text()); d["cases"] = d["cases"][:-1]; pathlib.Path("out/incomplete-receipt.json").write_text(json.dumps(d))'
+          must_fail 'incomplete proof receipt' \
+            python3 tools/lean_proof_bench.py --verify-receipt out/incomplete-receipt.json --manifest proofs/lean/manifest.json
+          python3 -c 'import json, pathlib; d = json.loads(pathlib.Path("proofs/lean/manifest.json").read_text()); d["proofs"].pop("03_memory_bounds.lean"); pathlib.Path("out/incomplete-manifest.json").write_text(json.dumps(d))'
+          must_fail 'incomplete proof manifest' \
+            python3 tools/lean_proof_bench.py --manifest out/incomplete-manifest.json --out out/should-not-write.json
+          rm -f out/stale-receipt.json out/incomplete-receipt.json out/incomplete-manifest.json out/should-not-write.json
+      - name: publish kernel proof receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spec-gate-lean-proof-evidence-${{ github.sha }}
+          path: out/lean-proof-evidence.json
+          if-no-files-found: error
       - name: spec bundle version present
         run: |
           python3 - <<'EOF'
