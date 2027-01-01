@@ -22,10 +22,11 @@ HEADER = "\t".join(bench.TSV_HEADER)
 START = "\t".join(["5", *"111111111"])
 
 
-def perfect(path, _language):
+def perfect(data, _language):
     """Stands in for tesseract: reads each image as the text that the manifest expects."""
-    cases = json.loads((path.parent / "manifest.json").read_text(encoding="utf-8"))["cases"]
-    return next("\n".join(case["lines"]) for case in cases if case["image"] == path.name), 95.0, 1.0
+    cases = json.loads((bench.CASE_DIR / "manifest.json").read_text(encoding="utf-8"))["cases"]
+    digest = hashlib.sha256(data).hexdigest()
+    return next("\n".join(case["lines"]) for case in cases if case["sha256"] == digest), 95.0, 1.0
 
 
 class Rates(unittest.TestCase):
@@ -59,15 +60,24 @@ class Case(unittest.TestCase):
         self.manifest = self.dir / "manifest.json"
         self.out = Path(tmp.name) / "receipt.json"
         self.out.write_text('{"ok": true}', encoding="utf-8")
+        self.data = Path(tmp.name) / "tessdata"
+        self.data.mkdir()
+        for lang in LANGUAGES:
+            (self.data / f"{lang}.traineddata").write_text(lang, encoding="utf-8")
 
     def main(self):
         self.err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err):
             return bench.main(["--test-dir", str(self.dir), "-o", str(self.out)])
 
-    def stubbed(self, read=perfect, languages=LANGUAGES, version="tesseract 5.3.0"):
+    def answer(self, args, languages=LANGUAGES, version="tesseract 5.3.0"):
+        if "--version" in args:
+            return version
+        return "\n".join([f'List of available languages in "{self.data}/" (8):', *sorted(languages)])
+
+    def stubbed(self, read=perfect, **answers):
         def run(*args):
-            return mock.Mock(stdout=version if "--version" in args else "\n".join(["languages:", *sorted(languages)]))
+            return mock.Mock(stdout=self.answer(args, **answers))
         with mock.patch.object(bench, "tesseract", run), mock.patch.object(bench, "read_image", read):
             return self.main()
 
@@ -76,8 +86,7 @@ class Case(unittest.TestCase):
             if "tsv" in args:
                 Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
                 Path(f"{args[1]}.tsv").write_text(tsv, encoding="utf-8")
-            stdout = "tesseract 5.3.0" if "--version" in args else "\n".join(["languages:", *sorted(LANGUAGES)])
-            return mock.Mock(stdout=stdout, stderr=stderr)
+            return mock.Mock(stdout=self.answer(args), stderr=stderr)
         with mock.patch.object(bench, "tesseract", run):
             return self.main()
 
@@ -155,6 +164,22 @@ class Benchmark(Case):
     def test_a_missing_language_leaves_no_receipt(self):
         self.assert_refused(self.stubbed(languages=LANGUAGES - {"chi_sim"}), "no language data for chi_sim")
 
+    def test_one_data_file_under_two_names_leaves_no_receipt(self):
+        shutil.copy(self.data / "fra.traineddata", self.data / "eng.traineddata")
+        self.assert_refused(self.stubbed(), "have the same data")
+
+    def test_output_that_is_no_text_leaves_no_receipt(self):
+        error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        with mock.patch.object(action_loop.subprocess, "run", side_effect=error):
+            self.assert_refused(self.main(), "invalid start byte")
+
+    def test_an_image_changed_after_its_check_is_not_read(self):
+        def read(data, language):
+            for image in self.dir.glob("*.png"):
+                image.write_bytes(b"changed")
+            return perfect(data, language)
+        self.assertEqual(self.stubbed(read), 0)
+
     def test_a_language_that_does_not_load_leaves_no_receipt(self):
         self.assert_refused(self.fake_tesseract(stderr="Failed loading language 'chi_sim'"), "could not load")
 
@@ -178,15 +203,17 @@ class Benchmark(Case):
         self.assert_refused(self.fake_tesseract(text=""), "different words")
 
     def test_one_badly_read_case_fails_the_run(self):
-        def read(path, language):
-            return ("D000 000000", 20.0, 1.0) if language == "chi_sim" else perfect(path, language)
+        def read(data, language):
+            return ("D000 000000", 20.0, 1.0) if language == "chi_sim" else perfect(data, language)
         self.assertEqual(self.stubbed(read), 1)
         receipt = self.receipt()
         self.assertEqual((receipt["ok"], receipt["gate"]["failed"]), (False, ["chinese_text"]))
 
     def test_a_lost_icon_label_fails_the_run_under_the_error_limit(self):
-        def read(path, language):
-            return ("OK Next Back", 90.0, 1.0) if "icon" in path.name else perfect(path, language)
+        icons = (self.dir / "test_13_icon_buttons.png").read_bytes()
+
+        def read(data, language):
+            return ("OK Next Back", 90.0, 1.0) if data == icons else perfect(data, language)
         self.assertEqual(self.stubbed(read), 1)
         row = self.receipt()["cases"][-1]
         self.assertLess(row["char_error_rate"], row["max_char_error_rate"])
@@ -217,17 +244,17 @@ class RealTesseract(Case):
 
     def test_the_english_model_is_over_the_limit_on_every_other_language(self):
         # So language data under a wrong name fails the run.
-        others = [case for case in bench.read_cases(bench.CASE_DIR) if case["language"] != "eng"]
+        others = [(case, data) for case, data in bench.read_cases(bench.CASE_DIR) if case["language"] != "eng"]
         self.assertEqual(len(others), 8)
-        for case in others:
+        for case, data in others:
             with self.subTest(case["name"]):
-                text, _, _ = bench.read_image(bench.CASE_DIR / case["image"], "eng")
+                text, _, _ = bench.read_image(data, "eng")
                 self.assertGreater(bench.error_rates(" ".join(case["lines"]), text)[0], bench.MAX_CER)
 
 
 class Committed(unittest.TestCase):
     def test_the_receipt_is_of_the_committed_images(self):
-        cases = bench.read_cases(bench.CASE_DIR)
+        cases = [case for case, _ in bench.read_cases(bench.CASE_DIR)]
         self.assertEqual({lang for case in cases for lang in case["language"].split("+")}, LANGUAGES)
         receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
         self.assertTrue(receipt["ok"])

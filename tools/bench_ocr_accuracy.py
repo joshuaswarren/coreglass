@@ -17,6 +17,9 @@ never gets as far as a score. Each case may have a character error rate of 0.04;
 the image of any other language is over that. Tesseract reads an icon as a letter or a sign, and those
 count as errors: the case with icons has a limit of 0.5, and each of its labels must be read exactly.
 
+A language is the data file that tesseract has under that name. The receipt holds the SHA-256 of each, and
+two names for the same data are refused; what else a file was trained on, this tool cannot tell.
+
 Exit 0: every case is at or under its limit and no icon label is missing.
 Exit 1: a case read worse than that. The receipt says `"ok": false` and names it.
 Exit 2: the manifest, an image, a language or tesseract itself is missing or broken. No receipt is
@@ -104,23 +107,29 @@ def read_pinned(path, sha256):
 
 
 def read_cases(folder):
-    """The cases of the pinned manifest, once each of their images is the committed one."""
+    """(case, bytes of its image) for each case of the pinned manifest, all of them the committed ones."""
     cases = json.loads(read_pinned(Path(folder) / "manifest.json", MANIFEST_SHA256))["cases"]
-    for case in cases:
-        read_pinned(Path(folder) / case["image"], case["sha256"])
-    return cases
+    return [(case, read_pinned(Path(folder) / case["image"], case["sha256"])) for case in cases]
 
 
 def tesseract(*args):
     return action_loop._run(["tesseract", *args], TIMEOUT_S, "ocr")
 
 
-def check_languages(cases):
-    """tesseract only warns about a missing language when another one of `eng+chi_sim` loads."""
-    installed = {line.strip() for line in tesseract("--list-langs").stdout.splitlines()[1:]}
-    missing = {lang for case in cases for lang in case["language"].split("+")} - installed
+def language_data(languages):
+    """The SHA-256 of the data file of each language. tesseract only warns about a missing one in `eng+chi_sim`."""
+    header, *installed = tesseract("--list-langs").stdout.splitlines() or [""]
+    missing = set(languages) - {line.strip() for line in installed}
     if missing:
         raise InputError(f"tesseract has no language data for {', '.join(sorted(missing))}")
+    folder = re.search(r'"(.+)"', header)
+    if not folder:
+        raise InputError("tesseract does not name its language data folder; version 5 does")
+    found = {lang: hashlib.sha256((Path(folder[1]) / f"{lang}.traineddata").read_bytes()).hexdigest()
+             for lang in sorted(languages)}
+    if len(set(found.values())) != len(found):
+        raise InputError(f"two languages of {', '.join(found)} have the same data in {folder[1]}")
+    return found
 
 
 def word_confidences(table, text):
@@ -143,35 +152,40 @@ def word_confidences(table, text):
     return found
 
 
-def read_image(path, language):
-    """(text, mean word confidence or None, milliseconds) from one tesseract run."""
+def read_image(data, language):
+    """(text, mean word confidence or None, milliseconds) from one tesseract run on the bytes of an image."""
     with tempfile.TemporaryDirectory() as tmp:
-        base = Path(tmp) / "read"
+        # A copy of its own, so that tesseract reads the bytes that were checked.
+        image, base = Path(tmp) / "image.png", Path(tmp) / "read"
+        image.write_bytes(data)
         start = time.perf_counter()
-        proc = tesseract(str(path), str(base), "-l", language, "--psm", PSM, "txt", "tsv")
+        proc = tesseract(str(image), str(base), "-l", language, "--psm", PSM, "txt", "tsv")
         ms = (time.perf_counter() - start) * 1000
         # Broken language data is only a warning while another language of the case loads.
         if "Failed loading language" in proc.stderr:
-            raise InputError(f"{path}: tesseract could not load {language}: {proc.stderr.strip()}")
+            raise InputError(f"tesseract could not load {language}: {proc.stderr.strip()}")
         try:
             text = base.with_suffix(".txt").read_text(encoding="utf-8")
             confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"), text)
         except (OSError, ValueError) as error:
-            raise InputError(f"{path}: tesseract left no readable result: {error}") from None
+            raise InputError(f"tesseract left no readable result: {error}") from None
     return text, sum(confidences) / len(confidences) if confidences else None, ms
 
 
 def run(folder):
     """The receipt of one run over every case of the manifest."""
     cases = read_cases(folder)
-    check_languages(cases)
+    languages = language_data({lang for case, _ in cases for lang in case["language"].split("+")})
     version = tesseract("--version").stdout.split("\n")[0].strip()
     if not re.match(r"tesseract v?\d", version):
         raise InputError(f"tesseract states no version: {version!r}")
     rows = []
-    for case in cases:
+    for case, data in cases:
         expected = "\n".join(case["lines"])
-        text, confidence, ms = read_image(Path(folder) / case["image"], case["language"])
+        try:
+            text, confidence, ms = read_image(data, case["language"])
+        except (InputError, action_loop.ActionLoopError) as error:
+            raise InputError(f"{case['name']}: {error}") from None
         cer, wer = error_rates(expected, text)
         limit = MAX_CER_ICONS if case.get("icons") else MAX_CER
         lost = [line for line in case["lines"] if line not in text.split()] if case.get("icons") else []
@@ -197,10 +211,11 @@ def run(folder):
             "mean_char_error_rate": round(sum(rates) / len(rates), 4), "worst_char_error_rate": max(rates),
             "mean_word_error_rate": round(sum(words) / len(words), 4) if words else None,
             "mean_ms": round(sum(row["ms"] for row in rows) / len(rows), 2),
-            "languages": sorted({lang for row in rows for lang in row["language"].split("+")}),
+            "languages": list(languages),
         },
         "cases": rows,
-        "system": {"tesseract": version, "psm": int(PSM), "platform": f"{platform.system()} {platform.machine()}"},
+        "system": {"tesseract": version, "language_data_sha256": languages, "psm": int(PSM),
+                   "platform": f"{platform.system()} {platform.machine()}"},
     }
 
 
@@ -286,7 +301,7 @@ def main(argv=None):
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
                                encoding="utf-8")
-    except (InputError, action_loop.ActionLoopError, OSError) as error:
+    except (InputError, action_loop.ActionLoopError, OSError, ValueError) as error:
         print(f"bench_ocr_accuracy: {error}", file=sys.stderr)
         return 2
     for row in receipt["cases"]:

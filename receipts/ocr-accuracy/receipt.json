@@ -2,7 +2,7 @@
   "schema": "coreglass/ocr-accuracy/v1",
   "prov": "measured",
   "ok": true,
-  "timestamp": "2027-01-01T12:55:12+00:00",
+  "timestamp": "2027-01-01T13:01:45+00:00",
   "manifest_sha256": "4603af03f8a7068e5313381b12998ce8d0087ed890a8de8a5d06ea4d9f9d6abd",
   "gate": {
     "failed": []
@@ -13,7 +13,7 @@
     "mean_char_error_rate": 0.0324,
     "worst_char_error_rate": 0.4211,
     "mean_word_error_rate": 0.1,
-    "mean_ms": 206.54,
+    "mean_ms": 297.51,
     "languages": [
       "ara",
       "chi_sim",
@@ -38,7 +38,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.0,
-      "ms": 145.77,
+      "ms": 137.58,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -55,7 +55,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 153.4,
+      "ms": 190.2,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -72,7 +72,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 96.24,
-      "ms": 203.58,
+      "ms": 249.91,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -89,7 +89,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 93.95,
-      "ms": 415.88,
+      "ms": 330.53,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -106,7 +106,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 90.35,
-      "ms": 48.27,
+      "ms": 164.92,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -123,7 +123,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.66,
-      "ms": 115.69,
+      "ms": 89.13,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -140,7 +140,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.36,
-      "ms": 170.46,
+      "ms": 169.17,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -157,7 +157,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 152.94,
+      "ms": 184.85,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -174,7 +174,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 156.87,
+      "ms": 194.91,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -191,7 +191,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 96.03,
-      "ms": 544.95,
+      "ms": 1185.84,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -208,7 +208,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.38,
-      "ms": 253.64,
+      "ms": 311.29,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -225,7 +225,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 92.59,
-      "ms": 157.67,
+      "ms": 457.94,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -242,7 +242,7 @@
       "char_error_rate": 0.4211,
       "word_error_rate": 1.0,
       "confidence": 87.45,
-      "ms": 165.91,
+      "ms": 201.39,
       "max_char_error_rate": 0.5,
       "labels_missing": [],
       "ok": true
@@ -250,6 +250,16 @@
   ],
   "system": {
     "tesseract": "tesseract 5.3.0",
+    "language_data_sha256": {
+      "ara": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+      "chi_sim": "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
+      "deu": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+      "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "fra": "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca",
+      "jpn": "1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d",
+      "rus": "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225",
+      "spa": "6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464"
+    },
     "psm": 6,
     "platform": "Linux x86_64"
   }
