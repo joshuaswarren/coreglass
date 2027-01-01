@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -184,6 +185,18 @@ class Benchmark(Case):
             self.assert_refused(self.stubbed(), "no space left")
         self.assertEqual(list(self.out.parent.glob("receipt*")), [])
 
+    def test_a_log_in_ascii_does_not_change_the_exit_status(self):
+        self.out = self.out.with_name("réceipt.json")
+        log = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+        with mock.patch.object(io, "StringIO", lambda: log):
+            self.assertEqual(self.stubbed(), 0)
+        self.assertIn(b"r\\xe9ceipt.json", log.buffer.getvalue())
+
+    def test_a_pipe_for_an_image_leaves_no_receipt(self):
+        (self.dir / "test_08_french.png").unlink()
+        os.mkfifo(self.dir / "test_08_french.png")
+        self.assert_refused(self.stubbed(), "cannot read .*test_08_french.png")
+
     @unittest.skipUnless(Path("/dev/full").exists(), "needs /dev/full")
     def test_a_full_log_does_not_change_the_exit_status(self):
         (self.dir / "test_08_french.png").unlink()
@@ -235,6 +248,7 @@ class Benchmark(Case):
                             (f"{HEADER}\n{START}\t-1\tHello\n", "has no confidence"),
                             (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START}\t96\n", "12 columns"),
                             (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),

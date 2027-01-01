@@ -114,6 +114,8 @@ def error_rates(expected, read):
 
 def read_pinned(path, sha256):
     """The bytes of a file, when they are the ones that `sha256` names."""
+    if not Path(path).is_file():  # a pipe would block the read
+        raise InputError(f"cannot read {path}: no such file")
     try:
         data = Path(path).read_bytes()
     except OSError as error:
@@ -159,9 +161,9 @@ def word_confidences(table, text):
     if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
     for row in rows:
-        level, *_, width, height = [int(cell) for cell in row[:10]]
-        if level not in range(1, 6) or min(width, height) < 0 or not -1 <= float(row[10]) <= 100:
-            raise ValueError("a TSV row has a level, a size or a confidence out of range")
+        level, *numbers = [int(cell) for cell in row[:10]]
+        if level not in range(1, 6) or min(numbers) < 0 or not -1 <= float(row[10]) <= 100:
+            raise ValueError("a TSV row has a number out of range")
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
         raise ValueError("a TSV row with text is not a word")
@@ -317,6 +319,8 @@ def write_whole(path, text):
 def say(text, stream=None):
     """Print a line. The receipt and the exit status are the result; a full log must not change them."""
     stream = stream or sys.stdout
+    encoding = stream.encoding or "utf-8"
+    text = text.encode(encoding, "backslashreplace").decode(encoding)
     try:
         print(text, file=stream, flush=True)
     except OSError:
