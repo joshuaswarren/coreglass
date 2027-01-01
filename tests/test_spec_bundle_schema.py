@@ -11,9 +11,11 @@ import contextlib
 import copy
 import io
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from coreglass import gate
 from tools.ci import validate_spec_bundle as validator
@@ -153,10 +155,79 @@ class SpecBundleSchemaTest(unittest.TestCase):
         doc["numerics"]["tolerance_ulp"] = True
         cases.append(("boolean treated as integer", doc))
 
+        doc = copy.deepcopy(self.sample)
+        doc["refreshed"] = "٢٠٢٧-٠١-٠١"
+        cases.append(("unicode digits in refreshed", doc))
+
+        doc = copy.deepcopy(self.sample)
+        doc["refreshed"] = "2027-99-99"
+        cases.append(("out-of-range calendar date in refreshed", doc))
+
+        doc = copy.deepcopy(self.sample)
+        doc["bundle_id"] = "sample-cuda-sm120-gemm-v1\n"
+        cases.append(("trailing newline in bundle_id", doc))
+
+        doc = copy.deepcopy(self.sample)
+        doc["kernel"]["source_sha256"] = self.sample["kernel"]["source_sha256"] + "\n"
+        cases.append(("trailing newline in source_sha256", doc))
+
+        doc = copy.deepcopy(self.sample)
+        doc["spec_pack_refs"] = {"a/../b.json": self.sample["kernel"]["source_sha256"]}
+        cases.append(("path traversal in spec_pack_refs", doc))
+
+        doc = copy.deepcopy(self.sample)
+        doc["numerics"]["ane_accumulator"] = {
+            "b_min": -1, "b_max": 31, "overflow_exponent": 31, "product_unit_exponent": 48,
+        }
+        cases.append(("negative ane_accumulator bound", doc))
+
         for label, bad in cases:
             with self.subTest(case=label):
                 errors = validator.validate_bundle(self.schema, bad)
                 self.assertTrue(errors, f"expected validation errors for: {label}")
+
+    def test_optional_spec_pack_refs_and_ane_accumulator_validate(self):
+        doc = copy.deepcopy(self.sample)
+        doc["spec_pack_refs"] = {
+            "numerics.json": self.sample["kernel"]["source_sha256"],
+            "bundles/ane-safety.json": self.sample["kernel"]["source_sha256"],
+        }
+        doc["numerics"]["ane_accumulator"] = {
+            "b_min": 4, "b_max": 31, "overflow_exponent": 31, "product_unit_exponent": 48,
+        }
+        self.assertEqual(validator.validate_bundle(self.schema, doc), [])
+
+    def test_validator_handles_ref_siblings_chains_and_non_finite_schema_bounds(self):
+        schema_with_sibling = {
+            "$schema": validator.DRAFT_2020_12,
+            "$defs": {"base": {"type": "integer", "minimum": 0}, "alias": {"$ref": "#/$defs/base"}},
+            "$ref": "#/$defs/alias",
+            "minimum": 10,
+        }
+        self.assertEqual(validator.check_schema(schema_with_sibling), [])
+        self.assertEqual(validator.validate_bundle(schema_with_sibling, 12), [])
+        self.assertTrue(validator.validate_bundle(schema_with_sibling, 5))
+        self.assertTrue(validator.validate_bundle(schema_with_sibling, "bad"))
+
+        nan_schema = {"$schema": validator.DRAFT_2020_12, "type": "number", "minimum": math.nan}
+        self.assertTrue(validator.check_schema(nan_schema))
+
+    def test_cli_rejects_non_standard_json_constants_and_missing_jsonschema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nan_path = Path(tmpdir) / "nan.json"
+            nan_path.write_text('{"schema": "coreglass/spec-bundle/v1", "x": NaN}', encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = validator.main(["--schema", str(SCHEMA_PATH), "--bundle", str(nan_path)])
+            self.assertEqual(code, 2)
+            self.assertIn("NaN", err.getvalue())
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(validator, "_load_jsonschema", return_value=(None, None)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = validator.main(["--require-jsonschema", "--schema", str(SCHEMA_PATH), "--bundle", str(SAMPLE_PATH)])
+        self.assertEqual(code, 2)
+        self.assertIn("jsonschema", err.getvalue())
 
     def test_cli_exit_codes(self):
         out, err = io.StringIO(), io.StringIO()

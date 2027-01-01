@@ -15,7 +15,6 @@
     "source": "kernels/sample_gemm_bf16.cu",
     "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "smem_budget_bytes": 49152,
-    "prov": "policy",
     "invariants": [
       "GPU-SMEM-BUDGET"
     ]
@@ -53,7 +52,6 @@
         }
       ]
     },
-    "prov": "policy",
     "invariants": [
       "NUM-BIT-DETERMINISM",
       "NUM-ULP-ACCURACY",
@@ -66,10 +64,8 @@
   },
   "spill_occupancy": {
     "spill": {
-      "max_spills": 0,
       "max_spill_stores_bytes": 0,
-      "max_spill_loads_bytes": 0,
-      "max_scratch_bytes": 0
+      "max_spill_loads_bytes": 0
     },
     "occupancy": {
       "mode": "table",
@@ -82,7 +78,6 @@
       "min_resident": 48
     },
     "smem_max_bytes": 49152,
-    "prov": "documented",
     "invariants": [
       "GPU-SPILL-NVIDIA",
       "GPU-OCC-NVIDIA",

@@ -29,6 +29,30 @@ _SUPPORTED_KEYWORDS = {
     "required", "properties", "additionalProperties", "minProperties", "propertyNames",
     "minimum", "maximum", "minLength", "pattern", "items", "minItems", "uniqueItems", "oneOf",
 }
+_VALID_TYPES = {"object", "array", "string", "boolean", "integer", "number", "null"}
+
+
+def _compile_ecma_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile an ECMA-262-style regex with ASCII classes and strict end-of-string `$` (no trailing newline)."""
+    out, in_class, escaped = [], False, False
+    for ch in pattern:
+        if escaped:
+            out.append(ch)
+            escaped = False
+        elif ch == "\\":
+            out.append(ch)
+            escaped = True
+        elif ch == "[" and not in_class:
+            in_class = True
+            out.append(ch)
+        elif ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+        elif ch == "$" and not in_class:
+            out.append(r"\Z")
+        else:
+            out.append(ch)
+    return re.compile("".join(out), re.ASCII)
 
 
 def _load_jsonschema():
@@ -88,9 +112,14 @@ def _check_schema_node(node: dict, root: dict, path: str, errors: list[str]) -> 
             _resolve_ref(root, node["$ref"])
         except ValueError as exc:
             errors.append(f"{path}: {exc}")
+    if "type" in node and node["type"] not in _VALID_TYPES:
+        errors.append(f"{path}.type: invalid type {node['type']!r}")
+    for key in ("minimum", "maximum"):
+        if key in node and not _is_number(node[key]):
+            errors.append(f"{path}.{key}: expected a finite number, got {node[key]!r}")
     if "pattern" in node:
         try:
-            re.compile(node["pattern"])
+            _compile_ecma_pattern(node["pattern"])
         except (TypeError, re.error) as exc:
             errors.append(f"{path}.pattern: invalid regex: {exc}")
     for key in ("properties", "$defs"):
@@ -103,8 +132,12 @@ def _check_schema_node(node: dict, root: dict, path: str, errors: list[str]) -> 
     for key in ("items", "propertyNames"):
         if key in node:
             _check_schema_node(node[key], root, f"{path}.{key}", errors)
-    if isinstance(node.get("additionalProperties"), dict):
-        _check_schema_node(node["additionalProperties"], root, f"{path}.additionalProperties", errors)
+    if "additionalProperties" in node:
+        addl = node["additionalProperties"]
+        if isinstance(addl, dict):
+            _check_schema_node(addl, root, f"{path}.additionalProperties", errors)
+        elif not isinstance(addl, bool):
+            errors.append(f"{path}.additionalProperties: expected boolean or schema object")
     if "oneOf" in node:
         if not isinstance(node["oneOf"], list) or not node["oneOf"]:
             errors.append(f"{path}.oneOf: expected a non-empty list")
@@ -133,9 +166,15 @@ def check_schema(schema: dict, *, require_jsonschema: bool = False) -> list[str]
     return errors
 
 
-def _validate_node(schema: dict, instance, root: dict, path: str, errors: list[str]) -> None:
+def _validate_node(
+    schema: dict, instance, root: dict, path: str, errors: list[str], seen_refs: frozenset[str] = frozenset()
+) -> None:
     if "$ref" in schema:
-        schema = _resolve_ref(root, schema["$ref"])
+        ref = schema["$ref"]
+        if ref in seen_refs:
+            errors.append(f"{path}: cyclic $ref {ref!r}")
+            return
+        _validate_node(_resolve_ref(root, ref), instance, root, path, errors, seen_refs | {ref})
 
     if "type" in schema and not _matches_type(instance, schema["type"]):
         errors.append(f"{path}: expected type {schema['type']}, got {type(instance).__name__}")
@@ -148,7 +187,7 @@ def _validate_node(schema: dict, instance, root: dict, path: str, errors: list[s
     if isinstance(instance, str):
         if "minLength" in schema and len(instance) < schema["minLength"]:
             errors.append(f"{path}: length {len(instance)} is below minLength {schema['minLength']}")
-        if "pattern" in schema and re.search(schema["pattern"], instance) is None:
+        if "pattern" in schema and _compile_ecma_pattern(schema["pattern"]).search(instance) is None:
             errors.append(f"{path}: {instance!r} does not match pattern {schema['pattern']!r}")
 
     if _is_number(instance):
@@ -221,9 +260,13 @@ def validate_bundle(schema: dict, bundle, *, require_jsonschema: bool = False) -
     return errors
 
 
+def _reject_constant(token: str):
+    raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
+
+
 def _read_json(path: Path) -> object:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
 

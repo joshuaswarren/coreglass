@@ -575,3 +575,7 @@ jobs:
             echo "::error::expected exit 1 on bundle missing spill_occupancy (exit $code)"
             exit 1
           fi
+          grep -q 'spill_occupancy' "$RUNNER_TEMP/schema-neg.log" || {
+            echo '::error::the failure output did not identify missing spill_occupancy'
+            exit 1
+          }
