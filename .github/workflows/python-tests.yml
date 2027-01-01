@@ -103,6 +103,10 @@ jobs:
           sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
             "$(command -v python3)" -m tools.ci.airgap_audit \
             --require-isolated-network --out out/airgap-audit-receipt.json
+      - name: G16 smoke (the receipt names this commit and counts zero outbound cloud calls)
+        # Also after a failed audit, so that a missing receipt or a counted call fails by this name.
+        if: ${{ !cancelled() }}
+        run: python3 -m tools.ci.airgap_smoke out/airgap-audit-receipt.json --commit "$GITHUB_SHA"
       - name: "Negative control: with the guard off, the same audit must fail"
         # The audit is only evidence if it can see egress: with COREGLASS_AIR_GAPPED unset every
         # scenario reaches for the network, the hook records and aborts each attempt, and the run
@@ -118,6 +122,13 @@ jobs:
           fi
           # exit 1 alone is not the evidence: a child that never ran also ends there
           python3 -c 'import json, sys; r = json.load(open("out/airgap-audit-guard-off.json")); sys.exit("the guard-off receipt lists no external call" if not r["external_calls"] else 0)'
+          # The G16 smoke must refuse that receipt, and a missing one. Its errors are expected here.
+          for receipt in out/airgap-audit-guard-off.json out/no-such-receipt.json; do
+            if python3 -m tools.ci.airgap_smoke "$receipt" --commit "$GITHUB_SHA" > /dev/null; then
+              echo "::error::the G16 smoke passed $receipt"
+              exit 1
+            fi
+          done
       - name: publish egress audit receipt
         if: always()
         uses: actions/upload-artifact@v4

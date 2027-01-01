@@ -3,6 +3,7 @@
 import ast
 import inspect
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,6 +39,49 @@ class Receipt(unittest.TestCase):
             self.assertEqual(record["external_calls"], [])
             self.assertEqual(record["untraceable"], [])
             self.assertEqual(record["events"], [], f"{record['name']} opened a socket")
+
+    def test_the_receipt_names_the_tested_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                # Some hosts' git guard refuses a commit by any other identity (see test_ledger_commit).
+                return subprocess.run(["git", "-c", "user.name=Joshua Warren",
+                                       "-c", "user.email=816217+joshuaswarren@users.noreply.github.com",
+                                       "-c", "commit.gpgsign=false", *args],
+                                      cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+            with mock.patch.object(audit, "REPO", repo):
+                git("init", "-q")
+                self.assertIsNone(audit._checkout()["commit"])  # no commit yet
+                (repo / "a").write_text("1")
+                git("add", "a")
+                git("commit", "-qm", "a")
+                head = git("rev-parse", "HEAD")
+                self.assertEqual(audit._checkout(), {"commit": head, "modified": False})
+                (repo / "a").write_text("22")
+                self.assertEqual(audit._checkout(), {"commit": head, "modified": True})
+        checkout = {"commit": "a" * 40, "modified": False}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(audit, "_checkout", return_value=checkout):
+            out = Path(tmp) / "receipt.json"
+            audit.audit(out)
+            written = json.loads(out.read_text())
+        self.assertEqual({key: written[key] for key in checkout}, checkout)
+
+    def test_a_checkout_that_git_cannot_describe_is_not_called_unmodified(self):
+        failed = subprocess.CompletedProcess(["git"], 128, stdout="", stderr="fatal")
+        for result in ({"return_value": failed}, {"side_effect": OSError("no git")}):
+            with self.subTest(result), mock.patch.object(audit.subprocess, "run", **result):
+                self.assertEqual(audit._checkout(), {"commit": None, "modified": None})
+
+    def test_an_interrupted_audit_leaves_no_earlier_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(audit, "_spawn", side_effect=KeyboardInterrupt):
+            out = Path(tmp) / "receipt.json"
+            out.write_text("an earlier pass")
+            with self.assertRaises(KeyboardInterrupt):
+                audit.audit(out)
+            self.assertFalse(out.exists())
 
     def test_the_control_proves_the_audit_can_see_egress(self):
         with tempfile.TemporaryDirectory() as tmp:

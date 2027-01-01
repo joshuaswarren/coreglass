@@ -62,6 +62,13 @@ namespace (`--require-isolated-network`) and publishes the receipt. `servestep.p
 scope: it runs on the target as its own process, and its live endpoint is a `hosts.toml` choice,
 not a Coreglass call.
 
+The receipt names the checkout it audited (`commit`, and `modified` when tracked files differ from
+it) and the number of outbound calls (`external_calls`). The job's `G16 smoke` step,
+`python3 -m tools.ci.airgap_smoke out/airgap-audit-receipt.json --commit SHA`, fails when that
+receipt is missing, counts a call or has no count, did not pass, or is for another commit or a
+checkout whose tracked files were changed.
+On a pull request the tested commit is GitHub's merge commit, not the head of the branch.
+
 The same CI job then runs SelfForge, Remnic, Darkhorse, Coreglass and NeuralSplice together in one
 network namespace with no way out, with SelfForge's `tools/airgap_stack_smoke.py`, and
 `python3 -m tools.ci.airgap_stack_receipt RUN.json --coreglass-audit out/airgap-audit-receipt.json`
