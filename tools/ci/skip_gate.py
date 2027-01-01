@@ -1,11 +1,12 @@
 """Fail unless every skip of a pytest run is declared, by test and by reason.
 
 `pytest -q` exits 0 with skipped tests and prints only their number. This reads the JUnit file of the run and compares
-it with tests/declared_skips.json. Standard library only.
+it with tests/declared_skips.json (or requires zero skips with `--zero-skips`). Standard library only.
 
     python3 -m pytest tests --junitxml=out/pytest.xml && python3 -m tools.ci.skip_gate out/pytest.xml
+    python3 -m tools.ci.skip_gate --zero-skips out/g12-parity.xml
 
-Exit 0: the run passed and its skips are the declared ones. Exit 1: a finding. Exit 2: a file that cannot be read.
+Exit 0: the run passed and its skips are allowed. Exit 1: a finding. Exit 2: usage or unreadable file.
 """
 
 from __future__ import annotations
@@ -16,12 +17,17 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 DECLARED = Path(__file__).resolve().parents[2] / "tests" / "declared_skips.json"
+# Tests in the G12 strict parity suites may never be declared as skips.
+STRICT_PREFIXES = ("tests.xray.", "tests.roofline.", "tests.receipt.")
 
 
 def findings(root: ET.Element, declared: dict) -> tuple[list[str], str]:
     """What is wrong with the run, and one line that counts it."""
     cases = list(root.iter("testcase"))
     found, seen, skipped, bad = [], set(), 0, 0
+    for name in sorted(declared):
+        if name.startswith(STRICT_PREFIXES):
+            found.append(f"strict suite skip may not be declared: {name}")
     for case in cases:
         name = f"{case.get('classname')}::{case.get('name')}"
         for tag in ("failure", "error"):
@@ -49,12 +55,17 @@ def findings(root: ET.Element, declared: dict) -> tuple[list[str], str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: python3 -m tools.ci.skip_gate JUNIT.xml", file=sys.stderr)
+    zero_skips = False
+    if len(argv) == 2 and argv[0] == "--zero-skips":
+        zero_skips, junit_path = True, argv[1]
+    elif len(argv) == 1 and not argv[0].startswith("-"):
+        junit_path = argv[0]
+    else:
+        print("usage: python3 -m tools.ci.skip_gate [--zero-skips] JUNIT.xml", file=sys.stderr)
         return 2
     try:
-        root = ET.parse(argv[0]).getroot()
-        declared = json.loads(DECLARED.read_text(encoding="utf-8"))
+        root = ET.parse(junit_path).getroot()
+        declared = {} if zero_skips else json.loads(DECLARED.read_text(encoding="utf-8"))
         found, counts = findings(root, declared)
     except (OSError, ET.ParseError, ValueError, KeyError, TypeError) as error:
         print(f"skip-gate: {type(error).__name__}: {error}", file=sys.stderr)

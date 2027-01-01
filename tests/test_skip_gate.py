@@ -1,8 +1,9 @@
-"""G12: the pytest job fails on a skip that tests/declared_skips.json does not name."""
+"""G12: the pytest and parity CI jobs fail on undeclared or strict-suite skips."""
 
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -23,13 +24,23 @@ def skip(name="tests.test_a.A::test_gpu", reason="needs a GPU", kind="pytest.ski
 
 
 def suite(*cases, skipped=None):
-    count = sum("<skipped" in case for case in cases) if skipped is None else skipped
+    count = sum(case.count("<skipped") for case in cases) if skipped is None else skipped
     return f'<testsuites><testsuite name="pytest" skipped="{count}">{"".join(cases)}</testsuite></testsuites>'
 
 
+def job_block(workflow: str, job_id: str) -> str:
+    """Slice one top-level job block from a GitHub Actions workflow."""
+    marker = f"\n  {job_id}:\n"
+    if marker not in workflow:
+        raise AssertionError(f"job {job_id!r} missing from workflow")
+    rest = workflow.split(marker, 1)[1]
+    nxt = re.search(r"\n  [A-Za-z_][A-Za-z0-9_-]*:\n", rest)
+    return rest[:nxt.start()] if nxt else rest
+
+
 class SkipGate(unittest.TestCase):
-    def found(self, *cases, **kw):
-        return skip_gate.findings(ET.fromstring(suite(*cases, **kw)), DECLARED)[0]
+    def found(self, *cases, declared=DECLARED, **kw):
+        return skip_gate.findings(ET.fromstring(suite(*cases, **kw)), declared)[0]
 
     def test_a_declared_skip_passes(self):
         self.assertEqual(self.found(OK, skip()), [])
@@ -53,6 +64,44 @@ class SkipGate(unittest.TestCase):
     def test_an_empty_run_is_a_finding(self):
         self.assertIn("no test ran", self.found())
 
+    def test_strict_suites_cannot_be_declared(self):
+        for prefix in ("tests.xray", "tests.roofline", "tests.receipt"):
+            name = f"{prefix}.test_sample.S::test_one"
+            declared = {name: {"reason": "slow", "why": "never allowed"}}
+            with self.subTest(prefix=prefix):
+                self.assertIn(f"strict suite skip may not be declared: {name}",
+                              self.found(OK, skip(name, "slow"), declared=declared))
+        live = json.loads(skip_gate.DECLARED.read_text(encoding="utf-8"))
+        for name in live:
+            self.assertFalse(name.startswith(skip_gate.STRICT_PREFIXES), name)
+
+    def test_zero_skips_rejects_every_skip_including_subtests_and_declared(self):
+        declared = json.loads(skip_gate.DECLARED.read_text(encoding="utf-8"))
+        real = [skip(name, entry["reason"]) for name, entry in declared.items()]
+        subtest_skips = (
+            '<testcase classname="tests.xray.T" name="test_sub">'
+            '<skipped type="pytest.skip" message="s1"/>'
+            '<skipped type="pytest.skip" message="s2"/>'
+            '</testcase>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "g12.xml"
+            for label, text, code in (
+                ("clean", suite(OK), 0),
+                ("declared skip still fails", suite(OK, *real), 1),
+                ("subtest skips fail", suite(OK, subtest_skips), 1),
+                ("xfail fails", suite(OK, skip("tests.xray.T::test_x", "", "pytest.xfail")), 1),
+                ("empty run fails", suite(), 1),
+                ("missing file", None, 2),
+            ):
+                with self.subTest(label=label), contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    if text is not None:
+                        path.write_text(text, encoding="utf-8")
+                    elif path.exists():
+                        path.unlink()
+                    self.assertEqual(skip_gate.main(["--zero-skips", str(path)]), code)
+
     def test_exit_status(self):
         declared = json.loads(skip_gate.DECLARED.read_text(encoding="utf-8"))
         real = [skip(name, entry["reason"]) for name, entry in declared.items()]
@@ -67,13 +116,45 @@ class SkipGate(unittest.TestCase):
 
     def test_the_pytest_job_uses_the_gate(self):
         workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
-        job = workflow.split("\n  pytest:\n", 1)[1].split("\n  xray-macos:\n", 1)[0]
+        job = job_block(workflow, "pytest")
         for needed in ("--junitxml=out/pytest.xml", "python3 -m tools.ci.skip_gate out/pytest.xml",
+                       "-o xfail_strict=true",
                        "error::pytest.PytestUnhandledThreadExceptionWarning",
                        "error::pytest.PytestUnraisableExceptionWarning"):
             self.assertIn(needed, job)
         for silencer in ("continue-on-error", "|| true"):
             self.assertNotIn(silencer, job)
+
+    def test_the_g12_parity_jobs_enforce_zero_skips_and_cli_app_parity(self):
+        workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
+        linux = job_block(workflow, "g12-parity-zero-skips")
+        macos = job_block(workflow, "xray-macos")
+        shared = (
+            "--strict-markers",
+            "--strict",
+            "-o xfail_strict=true",
+            "error::pytest.PytestUnhandledThreadExceptionWarning",
+            "error::pytest.PytestUnraisableExceptionWarning",
+            "tests/xray/",
+            "tests/roofline/",
+            "tests/receipt/",
+            "tests/test_app_cli_runs.py",
+            "tests/test_suite_is_unittest.py",
+            "python3 -m tools.ci.skip_gate --zero-skips",
+        )
+        for name, job in (("g12-parity-zero-skips", linux), ("xray-macos", macos)):
+            with self.subTest(job=name):
+                for needed in shared:
+                    self.assertIn(needed, job)
+                for silencer in ("continue-on-error", "|| true"):
+                    self.assertNotIn(silencer, job)
+        for extra in ("tests/test_app_xray_cost.py", "tests/test_xray_diff_json_parity.py",
+                      "tests/test_xray_kind_parity_gate.py", "tests/test_skip_gate.py"):
+            self.assertIn(extra, linux)
+        # Negative controls prove the gate fails on both a silent skip and a CLI/app exit-code divergence.
+        self.assertIn("negative control", linux.lower())
+        self.assertIn("skip_gate --zero-skips", linux)
+        self.assertIn("test_roofline_exit_parity.py", linux)
 
 
 if __name__ == "__main__":
