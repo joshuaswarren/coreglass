@@ -245,8 +245,7 @@ class Profiler:
         self.proc, self.root = Path(proc), os.getpid() if root is None else root
         self.outside = set(outside)
         self.interval = interval
-        self.stage = None  # the stage the sampler tags its readings with
-        self.samples = []  # (time, stage, loop rss, surface rss) of every sample
+        self.samples = []  # (time, loop rss) of every sample; its time says which stage it is in
         self.marks = []  # the boundaries of the turn being measured
         self.sampler_ns = 0  # the sampler thread's own CPU so far
         self.lost = None  # why the sampler stopped, when it did
@@ -277,11 +276,11 @@ class Profiler:
                 moment = time.perf_counter()
                 cpu = time.thread_time_ns()
                 try:
-                    loop, surface, _ = self._read()
+                    loop = self._read()[0]
                 except (OSError, ValueError) as exc:  # /proc is not there: stop, and say so
                     self.lost = str(exc)
                     return
-                self.samples.append((moment, self.stage, loop, surface))
+                self.samples.append((moment, loop))
                 self.sampler_ns += time.thread_time_ns() - cpu
 
     def __enter__(self):
@@ -298,14 +297,13 @@ class Profiler:
     def start(self):
         """A turn begins: forget the boundaries of the last one."""
         self.marks = []
-        self.stage = None
 
     def enter(self, stage):
         """`stage` begins now; the counters are read before anything of the stage runs."""
         moment = time.perf_counter()  # before the wait for the sampler, which the loop's own clock does not see
         with self._lock:
             own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-            sampler, self.stage = self.sampler_ns, stage
+            sampler = self.sampler_ns
         cpu = time.thread_time_ns()
         loop, surface, ticks = self._read()
         overhead = time.thread_time_ns() - cpu
@@ -316,12 +314,12 @@ class Profiler:
     def finish(self):
         """The turn ends; returns {"stages", "cycle_ms"} of it (`turn_rows` of the marks)."""
         self.enter(None)
-        marks, self.marks, self.stage = self.marks, [], None
+        marks, self.marks = self.marks, []
         return turn_rows(marks, self.samples)
 
     def discard(self):
         """A turn that broke before its end is not profiled."""
-        self.marks, self.stage = [], None
+        self.marks = []
 
 
 def _stage_row(first, last, samples):
@@ -331,7 +329,7 @@ def _stage_row(first, last, samples):
     children_cpu = (last.children_s - first.children_s) * 1000
     measured = (last.sampler_ns - first.sampler_ns) / 1e6 + first.overhead_ns / 1e6
     cpu = max(0.0, self_cpu + children_cpu - measured)
-    inside = [(t, loop) for t, stage, loop, _ in samples if first.t <= t <= last.t and stage == first.stage]
+    inside = [(t, loop) for t, loop in samples if first.t <= t < last.t]
     rss = [[0, first.loop_rss],
            # Rounded up, a reading just before the end would lie behind it.
            *[[min(round((t - first.t) * 1000, 1), wall_ms), loop] for t, loop in inside],

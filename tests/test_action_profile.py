@@ -210,18 +210,21 @@ class Marks(unittest.TestCase):
     def test_rss_runs_from_the_start_reading_to_the_end_reading_with_the_samples_inside(self):
         marks = self.marks()
         start = marks[1].t
-        samples = [(start - 0.001, "ocr", 99, 0), (start + 0.005, "ocr", 40 * MIB, 0), (start + 0.008, "ocr", 50 * MIB, 0),
-                   (start + 0.009, "decide", 60 * MIB, 0), (start + 0.02, "ocr", 70 * MIB, 0)]
+        # One before the turn, two in OCR, one at the very boundary of OCR and decide, one after the turn.
+        samples = [(-0.001, 99), (start + 0.005, 40 * MIB), (start + 0.008, 50 * MIB), (marks[2].t, 60 * MIB),
+                   (marks[-1].t + 0.01, 70 * MIB)]
         rows = ap.turn_rows(marks, samples)["stages"]
         self.assertEqual([[[round(o, 6), b] for o, b in rows[name]["rss"]] for name in ("ocr", "capture")],
                          [[[0, 20 * MIB], [5.0, 40 * MIB], [8.0, 50 * MIB], [10.0, 20 * MIB]],
                           [[0, 20 * MIB], [1.0, 20 * MIB]]])  # the reading at each boundary
+        self.assertEqual(rows["decide"]["rss"][1], [0.0, 60 * MIB])  # a boundary begins the next stage
+        self.assertEqual(sum(len(row["rss"]) - 2 for row in rows.values()), 3)  # each reading is in one stage
         self.assertEqual((rows["ocr"]["surface_rss_bytes"], rows["ocr"]["runner_rss_bytes"]), (80 * MIB, 20 * MIB))
 
     def test_a_reading_just_before_the_end_of_a_stage_does_not_lie_behind_it(self):
         first, last = (ap.Mark(t, name, 0, 0, 20 * MIB, 80 * MIB, 0, 0, 0)
                        for t, name in ((0.0, "ocr"), (0.10007, None)))
-        row = ap.turn_rows([first, last], [(0.10006, "ocr", 30 * MIB, 0)])["stages"]["ocr"]  # 100.06 rounds to 100.1
+        row = ap.turn_rows([first, last], [(0.10006, 30 * MIB)])["stages"]["ocr"]  # 100.06 rounds to 100.1
         self.assertEqual([round(offset, 6) for offset, _ in row["rss"]], [0, 100.07, 100.07])
         ap._check_stage("ocr", row, 4)
 
@@ -257,7 +260,8 @@ class ProfilerOnAFakeProc(unittest.TestCase):
             profiler.enter("capture")
             time.sleep(0.06)
             deadline = time.monotonic() + 10  # a busy machine may wake the sampler late
-            while sum(sample[1] == "capture" for sample in profiler.samples) < 2 and time.monotonic() < deadline:
+            begun = profiler.marks[0].t
+            while sum(t >= begun for t, _ in list(profiler.samples)) < 2 and time.monotonic() < deadline:
                 time.sleep(0.005)
             profiler.enter("ocr")
             profiler.enter("verify")
@@ -271,7 +275,7 @@ class ProfilerOnAFakeProc(unittest.TestCase):
         self.assertEqual(row["stages"]["ocr"]["surface_rss_bytes"], 50 * ap.PAGE)
         # The cycle is the whole span; the stages are rounded one by one, so the sum may differ by a tenth.
         self.assertAlmostEqual(row["cycle_ms"], sum(s["wall_ms"] for s in row["stages"].values()), delta=0.2)
-        self.assertEqual((profiler.marks, profiler.stage), ([], None))
+        self.assertEqual(profiler.marks, [])
 
     def test_a_boundary_waits_for_the_reading_under_way(self):
         # A reading that spans a boundary would leave its CPU to the stage after the one it ran in.
@@ -284,7 +288,6 @@ class ProfilerOnAFakeProc(unittest.TestCase):
                 go_on.wait(10)
             return read()
 
-        profiler.stage = "capture"
         with mock.patch.object(profiler, "_read", side_effect=slow), profiler:
             self.assertTrue(reading.wait(10))
             released = []
@@ -295,7 +298,6 @@ class ProfilerOnAFakeProc(unittest.TestCase):
             timer.join()
         # The stage ended when it was told so: the loop's own clock does not see the wait either.
         self.assertLess(profiler.marks[0].t, released[0])
-        self.assertEqual(profiler.samples[0][1], "capture")
         self.assertLess(profiler.samples[0][0], profiler.marks[0].t)
         self.assertGreater(profiler.marks[0].sampler_ns, 0)
 
@@ -303,7 +305,7 @@ class ProfilerOnAFakeProc(unittest.TestCase):
         profiler = ap.Profiler(proc=self.proc, root=7)
         profiler.enter("capture")
         profiler.discard()
-        self.assertEqual((profiler.marks, profiler.stage), ([], None))
+        self.assertEqual(profiler.marks, [])
         (self.proc / "7/stat").unlink()
         with self.assertRaisesRegex(ValueError, "cannot read the resident set of pid 7"):
             profiler.enter("ocr")

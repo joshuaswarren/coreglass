@@ -154,7 +154,8 @@ systemd-run --user --scope -p CPUQuota=400% -p MemoryMax=8G \
 
 Exit 0 is a profile that passed the gate and stayed within twice the baseline's RAM; exit 1 is a
 gate failure, written into the receipt; exit 2 is a run that could not happen, which leaves no
-receipt and removes an earlier one at the path.
+receipt and removes an earlier one at the path. Wrong arguments are exit 2 as well, but they
+touch nothing.
 
 The `profile` job of `.github/workflows/action-loop.yml` does the same on every pull request and
 push to `main`, in the `tools/ci/action-profile.Dockerfile` container with `--cpus=4 --memory=8g`
