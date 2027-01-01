@@ -113,7 +113,8 @@ class CudaL2RooflineReceipt(unittest.TestCase):
         self.assertEqual((row["l2"]["bytes"], row["l2"]["intensity_flops_per_byte"]), (BYTES, 1000 / BYTES))
 
     def test_double_precision_and_immediate_forms_count_as_ncu_counts_them(self):
-        for opcode, flops in (("DFMA", 2), ("DADD", 1), ("DMUL.RP", 1), ("FADD32I", 1), ("FFMA.FTZ", 2), ("IMAD", 0), ("FSETP.GT", 0), ("IMMA", 0), ("BMMA", 0), ("MUFU.RCP", 0), ("RED.E.ADD.F32", 0)):
+        for opcode, flops in (("DFMA", 2), ("DADD", 1), ("DMUL.RP", 1), ("FADD32I", 1), ("FFMA.FTZ", 2),
+                              ("IMAD", 0), ("FSETP.GT", 0), ("IMMA", 0), ("BMMA", 0), ("MUFU.RCP", 0), ("RED.E.ADD.F32", 0)):
             with self.subTest(opcode=opcode):
                 work = sass_l2.launch_work(SOURCE.replace("FFMA R9", f"{opcode} R9"))
                 self.assertEqual(work["work_flops"], flops * 1_048_576 + 524_288)
