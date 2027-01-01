@@ -4,6 +4,16 @@
 
 ### Added
 
+- The spec v1 spill/occupancy pack now judges ANE programs as well as GPU shaders (G14).
+  `ANE-SPILL-CEILING` holds a program's external-scratch spill tiles to the reviewed per-program
+  ceiling carried in its evidence, and `ANE-OCCUPANCY-CEILING` does the same for workspace
+  occupancy (I/O plus scratch, each surface rounded to 16 KiB tiles). The new `ceiling`
+  invariant kind accepts a zero ceiling, unlike a ratio, while a missing measurement or ceiling
+  still fails closed. `specs/evidence/ci.json` has passing controls for both invariants, and the
+  `coreglass-spec-gate` pull-request job rejects submitted evidence over either ceiling. Its
+  negative control submits three spill tiles against a ceiling of two and requires `check-specs`
+  to exit 1 and name `ANE-SPILL-CEILING`.
+
 - `tools/action_latency_bench.py` (G26): the screen-to-action latency benchmark over six GUI
   workflows on two surfaces, each a capture-to-confirmed-action loop timed from the screen
   capture. On a desktop (Xvfb, no window manager): click Apply, not Cancel, in a GTK dialog

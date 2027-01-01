@@ -559,9 +559,13 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # submitted evidence checks against the original Hawkeye sources
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check submitted spec evidence (over-ceiling ANE evidence fails the job)
+        run: python3 -m tools.ci.check_spec_evidence
       - name: install pinned Lean 4
         run: |
           set -euo pipefail
@@ -598,6 +602,41 @@ jobs:
           EOF
       - name: check-specs (pack + CI evidence)
         run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+      - name: "negative control: an ANE kernel over its spill ceiling must fail"
+        # The pack control above proves the clean case. This planted evidence is the failing kernel
+        # the gate exists for: three spill tiles against a reviewed ceiling of two must exit 1 and
+        # name the invariant, never pass as an unmeasured or unjudged row.
+        run: |
+          python3 - <<'EOF'
+          import json, os, pathlib
+          doc = {
+              "schema": "coreglass/spec-evidence/v1",
+              "prov": "demo",
+              "observations": [{
+                  "invariant": "ANE-SPILL-CEILING",
+                  "note": "planted failing ANE kernel",
+                  "values": {"spill_tiles": 3, "spill_ceiling_tiles": 2},
+              }],
+          }
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ane-spill-ceiling.json"
+          path.write_text(json.dumps(doc), encoding="utf-8")
+          EOF
+          code=0
+          python3 -m coreglass check-specs --specs specs "$RUNNER_TEMP/ane-spill-ceiling.json" \
+            > "$RUNNER_TEMP/ane-spill-check.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/ane-spill-check.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::an ANE kernel over its spill ceiling did not exit 1 (exit $code)"
+            exit 1
+          fi
+          grep -q 'ANE-SPILL-CEILING' "$RUNNER_TEMP/ane-spill-check.log" || {
+            echo '::error::the failure does not name ANE-SPILL-CEILING'
+            exit 1
+          }
+          grep -q 'spill_tiles is 3' "$RUNNER_TEMP/ane-spill-check.log" || {
+            echo '::error::the failure does not name the excessive spill'
+            exit 1
+          }
 
   coreglass-numeric-spec:
     # The numerics and rounding spec bundle (specs/bundles/numerics.json) is the dated copy of

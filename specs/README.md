@@ -18,12 +18,20 @@ Neural Engine. The folder is not in the wheel: outside a checkout, give it with 
 |---|---|
 | `numerics.json` | bit parity of repeated runs, ULP tolerances, the top-k KL ceiling, how fp16 and fp32 round, what a bf16 number is, and the range of the Neural Engine's accumulator |
 | `proof-coding.json` | the local Lean 4 kernel proof-coding benchmark: at least three proof files, no proof shortcuts, and every file passing |
-| `gpu-registers.json` | no spills on Apple7 to Apple10 and later, NVIDIA and AMD; the shared-memory budget; the registers that keep every resident warp on NVIDIA by compute capability, and every wave on AMD |
+| `gpu-registers.json` | no spills on Apple7 to Apple10 and later, NVIDIA and AMD; the shared-memory budget; the registers that keep every resident warp on NVIDIA by compute capability, and every wave on AMD; ANE program spill and workspace occupancy against their reviewed per-program ceilings |
 | `ane-safety.json` | the timeout range of the H13 driver and its recovery after a timeout, the watchdog of the hang test, the power gate on reads of the engine window, and the offsets that are never touched |
 | `ane-hardware.json` | the ANE hardware address facts per chip, pinned exactly: the engine-node unit address each omarchy-ane device-tree overlay creates (incl. the Ultra die-1 nodes), the first `reg` entry base of those nodes (what the kernel consumes; it legitimately differs from the unit address on the M1/M2 overlays), the ADT `engine` and `ane` register-window bases from the SoC JSON receipts, and the engine base a data-only overlay carries in `ane-reg`. joshuaswarren/omarchy-ane gates its `packaging/dt/**` and `data/ane-soc/**` changes on this pack in CI, so an address cannot drift in either repo silently |
 
 No Apple GPU family has an occupancy ceiling here, because none is published. `GPU-OCC-APPLE` says so, and an
 observation that states one is a violation.
+
+The ANE kernel ceilings are not one hardware-wide number. Following omarchy-ane's kernel gate, spill is external
+scratch and occupancy is the total I/O plus scratch allocation, each surface rounded to 16 KiB tiles; code and weights
+are not workspace. Evidence gives the measured tiles and the reviewed ceiling of that program, so
+`ANE-SPILL-CEILING` and `ANE-OCCUPANCY-CEILING` can judge programs from any repo without Coreglass knowing their
+paths or individual budgets. Counts and ceilings must be nonnegative integers. Consumers should derive the counts
+from the candidate program and take the ceilings from independently reviewed budgets, not from the candidate.
+A missing measurement or ceiling fails; it is never zero. A zero ceiling is valid.
 
 ## An invariant
 
@@ -50,6 +58,7 @@ observation that states one is a violation.
 |---|---|---|
 | `limits` | each metric is within `min`, `max`, `above` or `below` | `values`, and `class` when the invariant has `members` |
 | `relation` | `left` is at most `max_ratio` times `right` | `values` |
+| `ceiling` | `left` is at most the reviewed ceiling `right` (zero included) | `values` |
 | `ulp` | two lists are within `max_ulp` ULPs, or of the same bits with `bitwise` | `dtype`, `candidate`, `reference` |
 | `rounding` | a number is stored as the nearest of its format, ties to even | `input` as a hexadecimal float, `bits` |
 | `representable` | each number is one of the format | `numbers` |
@@ -68,6 +77,7 @@ observation that states one is a violation.
   "observations": [
     {"invariant": "GPU-OCC-NVIDIA", "class": "sm_120", "registers": 48},
     {"invariant": "GPU-SPILL-APPLE", "class": "apple9", "values": {"spills": 0, "fills": 0}},
+    {"invariant": "ANE-SPILL-CEILING", "values": {"spill_tiles": 0, "spill_ceiling_tiles": 0}},
     {"invariant": "ANE-TM-TIMEOUT-RANGE", "values": {"tm_timeout_ms": 5000}}
   ]
 }

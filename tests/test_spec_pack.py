@@ -60,6 +60,12 @@ CASES = {
                     "49 registers leave 13 of 16 resident; up to 48 leave all"),
     "GPU-OCC-APPLE": ({"class": "apple8", "registers": 120}, {"class": "apple8", "registers": 120, "occupancy": 50},
                       "evidence", "states occupancy: no public occupancy table for AGX"),
+    "ANE-SPILL-CEILING": ({"values": {"spill_tiles": 2, "spill_ceiling_tiles": 2}},
+                          {"values": {"spill_tiles": 3, "spill_ceiling_tiles": 2}}, "evidence",
+                          "spill_tiles is 3, over its ceiling spill_ceiling_tiles (2)"),
+    "ANE-OCCUPANCY-CEILING": ({"values": {"occupied_tiles": 4, "occupied_ceiling_tiles": 6}},
+                              {"values": {"occupied_tiles": 7, "occupied_ceiling_tiles": 6}}, "evidence",
+                              "occupied_tiles is 7, over its ceiling occupied_ceiling_tiles (6)"),
     "ANE-TM-TIMEOUT-RANGE": ({"values": {"tm_timeout_ms": 100}}, {"values": {"tm_timeout_ms": 10001}}, "evidence",
                              "tm_timeout_ms is 10001; max 10000"),
     "ANE-TM-HEADROOM": ({"values": {"elapsed_us": 750000, "tm_timeout_ms": 1000}},
@@ -172,8 +178,8 @@ class SpecPackTest(unittest.TestCase):
         assert report["violations"] == []
         assert report["ok"] is True and report["schema"] == "coreglass/spec-check/v1"
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 7), ("numerics", 8), ("proof-coding", 1)]
-        assert report["invariants"] == 65 == len(CASES)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 9), ("numerics", 8), ("proof-coding", 1)]
+        assert report["invariants"] == len(CASES)
 
 
     def test_every_invariant_has_a_case_here(self):
@@ -360,6 +366,8 @@ class SpecPackTest(unittest.TestCase):
              "metrics.spills: no number is within these bounds"),
             ("gpu-registers.json", "GPU-SPILL-APPLE", _set("member", ["apple7"]), ["pack"], "unknown fields: member"),
             ("gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason"), ["pack"], "reason: expected the reason"),
+            ("gpu-registers.json", "ANE-SPILL-CEILING", _set("right", "spill_tiles"), ["pack"],
+             "left and right: expected two different metrics"),
             ("numerics.json", "NUM-KL-TOP-K", lambda inv: inv["metrics"]["kl_nats"].__setitem__("max", 0.02), ["drift"],
              "coreglass.gate:DEFAULT_KL_MAX is 0.01 in the code and 0.02 in the spec"),
             ("numerics.json", "NUM-ULP-ACCURACY", _set("max_ulp", 2), ["drift"], "coreglass.gate:DEFAULT_TOLERANCE_ULP"),
@@ -394,7 +402,7 @@ class SpecPackTest(unittest.TestCase):
                 assert report["ok"] is False
                 assert [v["kind"] for v in report["violations"]] == kinds, report["violations"]
                 assert all(words in v["detail"] for v in report["violations"]), report["violations"]
-                assert report["invariants"] == (65 if kinds[0] == "drift" else 64)
+                assert report["invariants"] == len(CASES) - (kinds[0] != "drift")
 
 
     def test_representable_flags_nan_but_keeps_the_infinities(self):
@@ -473,7 +481,7 @@ class SpecPackTest(unittest.TestCase):
         def bits(bits_value):
             return lambda inv: inv["vectors"].__setitem__(0, {"input": "0x1p1024", "bits": bits_value})
         held = spec_check.check(changed(tmp_path / "held", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x7c00")))
-        assert held["violations"] == [] and held["invariants"] == 65
+        assert held["violations"] == [] and held["invariants"] == len(CASES)
         flagged = spec_check.check(changed(tmp_path / "flagged", "numerics.json", "RND-F16-NEAREST-EVEN", bits("0x3c00")))
         assert [(v["kind"], v["detail"]) for v in flagged["violations"]] == [
             ("pack", "vectors[0]: 0x1p1024 is stored as 0x7c00, not 0x3c00")]
@@ -508,7 +516,7 @@ class SpecPackTest(unittest.TestCase):
             inv["offsets"][0]["offset"] = "010"
 
         folder = changed(tmp_path, "ane-safety.json", "ANE-FORBIDDEN-ACCESS", dec)
-        assert spec_check.check(folder)["invariants"] == 65  # the offset reads as the decimal 10
+        assert spec_check.check(folder)["invariants"] == len(CASES)  # the offset reads as the decimal 10
         report = judged(tmp_path, {"invariant": "ANE-FORBIDDEN-ACCESS",
                                    "accesses": [{"offset": 10, "op": "read"}]}, specs=folder)
         assert [v["detail"] for v in report["violations"]] == ["accesses[0]: a read of engine + 0xa"]
@@ -518,9 +526,10 @@ class SpecPackTest(unittest.TestCase):
         tmp_path = self.tmp()
         report = spec_check.check(changed(tmp_path, "gpu-registers.json", "GPU-OCC-APPLE", lambda inv: inv.pop("reason")))
         assert [(pack["pack"], pack["invariants"]) for pack in report["packs"]] == [
-            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 6), ("numerics", 8), ("proof-coding", 1)]
-        assert report["invariants"] == 64
-        assert "64 valid invariants" in spec_check.describe(report) and "gpu-registers (6)" in spec_check.describe(report)
+            ("ane-hardware", 40), ("ane-safety", 9), ("gpu-registers", 8), ("numerics", 8), ("proof-coding", 1)]
+        assert report["invariants"] == len(CASES) - 1
+        assert f"{len(CASES) - 1} valid invariants" in spec_check.describe(report)
+        assert "gpu-registers (8)" in spec_check.describe(report)
 
 
     def test_evidence_for_an_invariant_that_is_wrong_is_not_judged(self):
@@ -545,7 +554,7 @@ class SpecPackTest(unittest.TestCase):
                 report = spec_check.check(folder)
                 assert [(v["kind"], v["where"]) for v in report["violations"]] == [("pack", "extra.json")]
                 assert words in report["violations"][0]["detail"]
-                assert report["invariants"] == 65
+                assert report["invariants"] == len(CASES)
 
 
     def test_a_folder_that_cannot_be_read_is_an_error_and_no_report(self):
@@ -595,7 +604,7 @@ class SpecPackTest(unittest.TestCase):
     def test_the_command_passes_on_the_shipped_pack(self):
         code, out = run()
         assert code == 0
-        assert out.out.splitlines()[0].startswith("check-specs: 65 valid invariants in ")
+        assert out.out.splitlines()[0].startswith(f"check-specs: {len(CASES)} valid invariants in ")
         assert out.out.splitlines()[-1] == "  ok"
         code, out = run("--json")
         assert code == 0
@@ -641,13 +650,14 @@ class SpecPackTest(unittest.TestCase):
         assert "### `check-specs`" in (ROOT / "docs" / "CLI.md").read_text(encoding="utf-8")
 
 
-    def test_ci_controls_cover_kernel_numerics_and_every_safety_bound(self):
+    def test_ci_controls_cover_numerics_ane_ceilings_and_every_safety_bound(self):
         path = SPECS / "evidence" / "ci.json"
         code, out = run(path, "--json")
         assert code == 0
         checked = {obs["invariant"] for obs in json.loads(out.out)["observations"]}
         expected = {key for key, inv in spec_check.load_pack(SPECS)[0].items()
                     if key.startswith("NUM-") or inv["file"] == "ane-safety.json"}
+        expected |= {"ANE-SPILL-CEILING", "ANE-OCCUPANCY-CEILING"}
         assert checked == expected
 
 
@@ -712,8 +722,8 @@ class SpecPackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bad.json"):
                 ci.check([path], set())
             for key, inv in spec_check.load_pack(SPECS)[0].items():
-                if inv["file"] == "ane-safety.json":
-                    with self.subTest(invariant=key), self.assertRaisesRegex(ValueError, key):
+                if inv["file"] == "ane-safety.json" or key in {"ANE-SPILL-CEILING", "ANE-OCCUPANCY-CEILING"}:
+                    with self.subTest(invariant=key), self.assertRaisesRegex(ValueError, rf"\[evidence\] {key}"):
                         ci.check([evidence(Path("."), {"invariant": key, **CASES[key][1]})], set())
 
 
