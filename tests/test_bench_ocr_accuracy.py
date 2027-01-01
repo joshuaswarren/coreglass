@@ -86,7 +86,7 @@ class Case(unittest.TestCase):
 
     def fake_tesseract(self, text="Hello", tsv=f"{HEADER}\n{START}\t96.5\tHello\n", stderr=""):
         def run(*args):
-            if "tsv" in args:
+            if "--psm" in args:
                 Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
                 Path(f"{args[1]}.tsv").write_text(tsv, encoding="utf-8")
             return mock.Mock(stdout=self.answer(args), stderr=stderr)
