@@ -59,7 +59,7 @@ class IngestExitCodeParity(unittest.TestCase):
         self.assertEqual(none["skipped"], [])
         return path
 
-    def test_shell_and_app_agree_for_good_empty_and_malformed(self):
+    def test_exit_code_parity_shell_and_app_agree_for_good_empty_and_malformed(self):
         for name, path, code in (("successful", GOOD, 0), ("empty", self.empty, 1),
                                  ("malformed", self.malformed, 2)):
             with self.subTest(case=name):
@@ -70,26 +70,26 @@ class IngestExitCodeParity(unittest.TestCase):
                                  f"{name}: shell {'accepted' if shell.returncode == 0 else 'refused'} "
                                  f"what the app did not")
 
-    def test_empty_receipt_is_refused_even_with_device(self):
+    def test_exit_code_parity_empty_receipt_is_refused_even_with_device(self):
         self.assertFalse(app_accepts(self.empty))
         shell = self.shell(self.empty, "--device", "gb10")
         self.assertEqual(shell.returncode, 1, shell.stderr)
         self.assertIn("not a parseable xray receipt", shell.stderr)
         self.assertEqual(shell.stdout, "")
 
-    def test_empty_receipt_error_names_the_facts_input(self):
+    def test_exit_code_parity_empty_receipt_error_names_the_facts_input(self):
         shell = self.shell("--facts", self.empty)
         self.assertEqual(shell.returncode, 1, shell.stderr)
         self.assertIn(self.empty.name, shell.stderr)
 
-    def test_receipt_warning_counts_even_with_device(self):
+    def test_exit_code_parity_receipt_warning_counts_even_with_device(self):
         path = self.folder / "warning.json"
         path.write_text(json.dumps({"schema": "cuda-xray-profile/1", "warnings": ["No GPU activity captured"]}))
         self.assertTrue(app_accepts(path))
         shell = self.shell(path, "--device", "gb10")
         self.assertEqual(shell.returncode, 0, shell.stderr)
 
-    def test_a_mix_stays_lenient_while_one_receipt_parses_rows(self):
+    def test_exit_code_parity_a_mix_stays_lenient_while_one_receipt_parses_rows(self):
         shell = self.shell(GOOD, self.malformed)
         self.assertEqual(shell.returncode, 0, shell.stderr)
         self.assertTrue(app_accepts(GOOD))
