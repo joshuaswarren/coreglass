@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import platform
 import shutil
@@ -264,6 +265,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.rounds < 1 or args.warmup < 0 or args.census_runs < 1:
         parser.error("--rounds and --census-runs must be 1 or more, and --warmup 0 or more")
+    budgets = (args.ram_budget_bytes, args.cpus, args.memory_bytes)
+    if args.min_turns < 1 or not all(math.isfinite(value) and value > 0 for value in budgets):
+        parser.error("--min-turns must be 1 or more, and --ram-budget-bytes, --cpus and --memory-bytes above 0")
+    if not (math.isfinite(args.ram_headroom) and args.ram_headroom >= 0):
+        parser.error("--ram-headroom must be 0 or more")
 
     baseline = load_baseline(args.baseline) if args.baseline else None
     try:

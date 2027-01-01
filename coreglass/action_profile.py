@@ -23,8 +23,8 @@ How each number is made:
 
 - `wall_ms` is the time between two stage boundaries (`on_stage` of the loop, then the
   driver's own boundary for `verify`). Each stage's wall includes the reading the profiler
-  makes at its start, and a boundary waits for a reading of the sampler that is under way, so
-  that no reading is split between two stages. A reading is about half a millisecond.
+  makes at its start, and the wait for a reading of the sampler that was under way, so that no
+  reading is split between two stages. A reading is about half a millisecond.
 - `cpu_ms` is the CPU of the runner's threads and of every child it waited for in the stage:
   the deltas of getrusage(RUSAGE_SELF) and getrusage(RUSAGE_CHILDREN) between the boundaries.
   scrot, tesseract and xdotool are waited for inside their stage, so none of their CPU is lost
@@ -302,9 +302,10 @@ class Profiler:
 
     def enter(self, stage):
         """`stage` begins now; the counters are read before anything of the stage runs."""
+        moment = time.perf_counter()  # before the wait for the sampler, which the loop's own clock does not see
         with self._lock:
             own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-            moment, sampler, self.stage = time.perf_counter(), self.sampler_ns, stage
+            sampler, self.stage = self.sampler_ns, stage
         cpu = time.thread_time_ns()
         loop, surface, ticks = self._read()
         overhead = time.thread_time_ns() - cpu
@@ -518,8 +519,17 @@ def _number(value, where, positive=False):
     return number
 
 
+def _leaf(value, *keys):
+    """The value under `keys`, or None where the way to it is not made of objects."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
 def _check_stage(where, stage, cpus):
     """Every number of one stage row is one a stopwatch could have produced, and they agree."""
+    if not isinstance(stage, dict):
+        raise ValueError(f"{where}: expected a stage, got {_brief(stage)}")
     wall = _number(stage.get("wall_ms"), f"{where} wall_ms", positive=True)
     self_cpu = _number(stage.get("self_cpu_ms"), f"{where} self_cpu_ms")
     children = _number(stage.get("children_cpu_ms"), f"{where} children_cpu_ms")
@@ -578,10 +588,7 @@ def _baseline_peaks(baseline):
         raise ValueError(f"the baseline is not a {SCHEMA} receipt")
 
     def peak(*keys):
-        value = baseline
-        for key in keys:
-            value = value.get(key) if isinstance(value, dict) else None
-        return _number(value, f"the baseline's {' '.join(keys)}", positive=True)
+        return _number(_leaf(baseline, *keys), f"the baseline's {' '.join(keys)}", positive=True)
 
     processes = baseline.get("processes")
     programs = {name: peak("processes", name, "peak_rss_bytes", "max")
@@ -637,7 +644,7 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
     failures = []
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
         raise ValueError(f'expected a {{"schema": "{SCHEMA}", "machine": {{...}}, "turns": [...]}} receipt')
-    prov = receipt.get("prov", "measured")
+    prov = receipt.get("prov")
     if prov not in PROVS:
         raise ValueError(f'"prov" is {prov!r}; one of {", ".join(PROVS)}')
     machine = receipt.get("machine")
@@ -739,8 +746,7 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
         for key in keys:
             row = processes[key] if isinstance(processes[key], dict) else {}
             try:
-                peak_here = _number((row.get("peak_rss_bytes") or {}).get("max"), f"processes {key} peak",
-                                    positive=True)
+                peak_here = _number(_leaf(row, "peak_rss_bytes", "max"), f"processes {key} peak", positive=True)
                 if not key.startswith(RUNNER):
                     runs = row.get("runs")
                     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
@@ -748,7 +754,7 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
                     exits = row.get("exit")
                     if not isinstance(exits, list) or len(exits) != runs or any(code != 0 for code in exits):
                         raise ValueError(f"processes {key}: a run of the census failed: {exits!r}")
-                    _number((row.get("cpu_ms") or {}).get("mean"), f"processes {key} cpu_ms")
+                    _number(_leaf(row, "cpu_ms", "mean"), f"processes {key} cpu_ms")
             except ValueError as exc:
                 failures.append(f"census-failed: {exc}")
                 continue

@@ -287,11 +287,14 @@ class ProfilerOnAFakeProc(unittest.TestCase):
         profiler.stage = "capture"
         with mock.patch.object(profiler, "_read", side_effect=slow), profiler:
             self.assertTrue(reading.wait(10))
-            timer = threading.Timer(0.05, go_on.set)
+            released = []
+            timer = threading.Timer(0.3, lambda: (released.append(time.perf_counter()), go_on.set()))
             timer.start()
             profiler.enter("ocr")
             self.assertTrue(go_on.is_set())
             timer.join()
+        # The stage ended when it was told so: the loop's own clock does not see the wait either.
+        self.assertLess(profiler.marks[0].t, released[0])
         self.assertEqual(profiler.samples[0][1], "capture")
         self.assertLess(profiler.samples[0][0], profiler.marks[0].t)
         self.assertGreater(profiler.marks[0].sampler_ns, 0)
@@ -558,6 +561,10 @@ class Gate(unittest.TestCase):
             ap.analyze({"schema": "coreglass/action-loop/v1"})
         with self.assertRaisesRegex(ValueError, '"prov" is'):
             ap.analyze(receipt(prov="guess"))
+        with self.assertRaisesRegex(ValueError, '"prov" is None'):
+            doc = receipt()
+            del doc["prov"]
+            ap.analyze(doc)
         with self.assertRaisesRegex(ValueError, '"machine" is missing'):
             ap.analyze(receipt(machine=None))
         with self.assertRaisesRegex(ValueError, 'machine "cpus"'):
@@ -570,6 +577,15 @@ class Gate(unittest.TestCase):
             ap.analyze(receipt(), min_turns=0)
         with self.assertRaisesRegex(ValueError, "--ram-headroom"):
             ap.analyze(receipt(), ram_headroom=-1)
+
+    def test_a_field_of_the_wrong_shape_is_a_finding(self):
+        doc = receipt()
+        doc["turns"][0]["stages"]["ocr"] = None
+        self.assertIn("stage-number: turns[0] ocr: expected a stage, got None", failures(doc))
+        for key in ("peak_rss_bytes", "cpu_ms"):
+            doc = receipt()
+            doc["processes"]["scrot"][key] = 5
+            self.assertEqual([f.split(":")[0] for f in failures(doc)], ["census-failed"])
 
     def test_a_mean_written_into_a_stage_is_not_read(self):
         doc = receipt()
@@ -908,6 +924,12 @@ class Driver(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
             bench.main(["--task", "d99"])
         self.assertEqual(stopped.exception.code, 2)
+        self.out.write_text("an earlier receipt")
+        for wrong in (["--min-turns", "0"], ["--ram-headroom", "-1"], ["--ram-headroom", "nan"], ["--cpus", "0"],
+                      ["--memory-bytes", "inf"], ["--ram-budget-bytes", "-5"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                bench.main(["-o", str(self.out), *wrong])
+            self.assertEqual((stopped.exception.code, self.out.read_text()), (2, "an earlier receipt"))
         with mock.patch.object(bench, "run") as run, redirect_stderr(io.StringIO()):
             self.assertEqual(bench.main(["-o", str(self.tmp)]), 2)  # a folder cannot be replaced by a receipt
         run.assert_not_called()
