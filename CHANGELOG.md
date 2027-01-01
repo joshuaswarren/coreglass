@@ -10,8 +10,9 @@
   occupancy (I/O plus scratch, each surface rounded to 16 KiB tiles). The new `ceiling`
   invariant kind accepts a zero ceiling, unlike a ratio, while a missing measurement or ceiling
   still fails closed. `specs/evidence/ci.json` has passing controls for both invariants, and the
-  `coreglass-spec-gate` pull-request job plants an ANE kernel three spill tiles over a ceiling of
-  two: the run is green only when `check-specs` exits 1 and names `ANE-SPILL-CEILING`.
+  `coreglass-spec-gate` pull-request job rejects submitted evidence over either ceiling. Its
+  negative control submits three spill tiles against a ceiling of two and requires `check-specs`
+  to exit 1 and name `ANE-SPILL-CEILING`.
 
 - `tools/action_latency_bench.py` (G26): the screen-to-action latency benchmark over six GUI
   workflows on two surfaces, each a capture-to-confirmed-action loop timed from the screen

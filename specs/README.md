@@ -29,7 +29,9 @@ The ANE kernel ceilings are not one hardware-wide number. Following omarchy-ane'
 scratch and occupancy is the total I/O plus scratch allocation, each surface rounded to 16 KiB tiles; code and weights
 are not workspace. Evidence gives the measured tiles and the reviewed ceiling of that program, so
 `ANE-SPILL-CEILING` and `ANE-OCCUPANCY-CEILING` can judge programs from any repo without Coreglass knowing their
-paths or individual budgets. A missing measurement or ceiling fails; it is never zero. A zero ceiling is valid.
+paths or individual budgets. Counts and ceilings must be nonnegative integers. Consumers should derive the counts
+from the candidate program and take the ceilings from independently reviewed budgets, not from the candidate.
+A missing measurement or ceiling fails; it is never zero. A zero ceiling is valid.
 
 ## An invariant
 

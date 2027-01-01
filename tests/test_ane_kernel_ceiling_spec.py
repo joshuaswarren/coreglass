@@ -68,8 +68,9 @@ class AneKernelCeilingSpecTest(unittest.TestCase):
         cases = (
             (SPILL, values(spill_tiles=0), "spill_ceiling_tiles: not measured"),
             (SPILL, values(spill_ceiling_tiles=0), "spill_tiles: not measured"),
-            (SPILL, values(spill_tiles=-1, spill_ceiling_tiles=0), "a measured count is 0 or more"),
-            (SPILL, values(spill_tiles=0, spill_ceiling_tiles=-1), "a ceiling is 0 or more"),
+            (SPILL, values(spill_tiles=-1, spill_ceiling_tiles=0), "a measured count must be a whole number"),
+            (SPILL, values(spill_tiles=1.5, spill_ceiling_tiles=2), "a measured count must be a whole number"),
+            (SPILL, values(spill_tiles=0, spill_ceiling_tiles=-1), "a ceiling must be a whole number"),
             (OCCUPANCY, values(occupied_tiles=4), "occupied_ceiling_tiles: not measured"),
         )
         for ident, observation, detail in cases:
@@ -90,6 +91,7 @@ class AneKernelCeilingSpecTest(unittest.TestCase):
         job = workflow.split("\n  coreglass-spec-gate:\n", 1)[1].split("\n  coreglass-numeric-spec:\n", 1)[0]
         control = 'negative control: an ANE kernel over its spill ceiling must fail'
         self.assertIn(control, job)
+        self.assertIn("run: python3 -m tools.ci.check_spec_evidence\n", job)
         self.assertIn('"invariant": "ANE-SPILL-CEILING"', job)
         self.assertIn('"spill_tiles": 3, "spill_ceiling_tiles": 2', job)
         self.assertIn("grep -q 'ANE-SPILL-CEILING'", job)

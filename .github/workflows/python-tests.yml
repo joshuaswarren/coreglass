@@ -443,9 +443,13 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # submitted evidence checks against the original Hawkeye sources
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check submitted spec evidence (over-ceiling ANE evidence fails the job)
+        run: python3 -m tools.ci.check_spec_evidence
       - name: install pinned Lean 4
         run: |
           set -euo pipefail
@@ -491,7 +495,7 @@ jobs:
           import json, os, pathlib
           doc = {
               "schema": "coreglass/spec-evidence/v1",
-              "prov": "measured",
+              "prov": "demo",
               "observations": [{
                   "invariant": "ANE-SPILL-CEILING",
                   "note": "planted failing ANE kernel",

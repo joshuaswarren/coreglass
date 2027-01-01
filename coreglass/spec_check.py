@@ -219,14 +219,13 @@ def _ceiling_judge(inv, obs):
     values, problems = _values(obs, (inv["left"], inv["right"]))
     if problems:
         return problems
-    left, right = Fraction(values[inv["left"]]), Fraction(values[inv["right"]])
-    if left < 0:
-        return [f"{inv['left']} is {_show(values[inv['left']])}; a measured count is 0 or more"]
-    if right < 0:
-        return [f"{inv['right']} is {_show(values[inv['right']])}; a ceiling is 0 or more"]
+    left, right = values[inv["left"]], values[inv["right"]]
+    if not _whole(left):
+        return [f"{inv['left']}: a measured count must be a whole number, 0 or more"]
+    if not _whole(right):
+        return [f"{inv['right']}: a ceiling must be a whole number, 0 or more"]
     if left > right:
-        return [f"{inv['left']} is {_show(values[inv['left']])}, over its ceiling {inv['right']} "
-                f"({_show(values[inv['right']])})"]
+        return [f"{inv['left']} is {left}, over its ceiling {inv['right']} ({right})"]
     return []
 
 
