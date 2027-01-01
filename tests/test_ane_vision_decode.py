@@ -187,6 +187,8 @@ def program(queue=0x40, reads=5, writes=4, tasks=3):
         following = 64 * (i + 1) if i < tasks - 1 else 0
         struct.pack_into("<I", content, 64 * i, queue << 16 | i)
         struct.pack_into("<II", content, 64 * i + 0x1C, following, surfaces)
+    # Task 0 declares its own length (word 1 bits 16:24, words less one): the 0x1F8 td_size.
+    struct.pack_into("<I", content, 4, (0x1F8 // 4 - 1) << 16)
     header = bytearray(build.HEADER_BYTES)
     struct.pack_into("<QIIQQII", header, 0, len(content), 0x1F8, tasks, len(content), 0, 1, 1)
     struct.pack_into("<II", header, 40 + 4 * 4, host.OUTPUT_BYTES // 512, host.INPUT_BYTES // 512)
@@ -206,6 +208,14 @@ class BuildTests(unittest.TestCase):
         struct.pack_into("<I", broken, build.HEADER_BYTES + 64 + 0x1C, 0)
         with self.assertRaisesRegex(ValueError, "chain does not end"):
             build.check_anec(bytes(broken))
+
+    def test_a_td_size_that_truncates_the_first_task_is_refused(self):
+        # The firmware dispatches the bootstrap task as exactly td_size bytes; a clamp shorter
+        # than task 0's declared length hangs the engine (tm completion failed -110).
+        clamped = bytearray(program())
+        struct.pack_into("<I", clamped, 8, 0x1F8 - 0x84)
+        with self.assertRaisesRegex(ValueError, "first task declares"):
+            build.check_anec(bytes(clamped))
 
 
 class GateTests(unittest.TestCase):

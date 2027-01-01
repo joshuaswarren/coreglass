@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 PORT = 5226
-PROGRAM_SHA256 = "c5fc6f2e7060c7a8b21cacbf157ed25d9c36e6e6313c0fb15dcebcc0bb479e42"
+PROGRAM_SHA256 = "e33752d916960817727c49f414990a495a7f6cbd3c55d71c864a8f03b6e9ba0f"
 # fp16 surfaces of the program: 1x3x48x320 pixels in, 40 rows of 438 scores padded to 896 bytes out.
 INPUT_BYTES = 3 * 48 * 320 * 2
 OUTPUT_BYTES = 40 * 896

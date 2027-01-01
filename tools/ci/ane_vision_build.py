@@ -15,6 +15,12 @@ Step 3 exists because the converter's own command line does not stamp the queue 
 tasks. The ANE never finishes such a program, and a second submit then wedges the engine until a
 reboot. `anec` stamps the id and refuses a program whose tasks do not form one complete chain or
 do not use the surfaces that the header describes.
+
+`anec` also sets the header's td_size to the first task's length (word 1 bits 16:24 of task 0,
+one more word). The firmware dispatches the bootstrap task from the header's td_size, so the
+converter's clamp to 0x1f8 truncated this model's 0x274-byte bootstrap and the engine never
+finished it: `tm completion failed: -110, finish lines=0`. The clamp is kept as the default;
+the true bootstrap length is passed with `td_size_override`.
 """
 
 from __future__ import annotations
@@ -37,8 +43,15 @@ def check_anec(data):
     """Raise ValueError unless every task is queued, chained and bound to the header's surfaces."""
     size, task_bytes, count, _, _, sources, targets = struct.unpack_from("<QIIQQII", data, 0)
     tiles = struct.unpack_from("<32I", data, 40)
-    if len(data) != HEADER_BYTES + size or task_bytes > 0x1F8 or (sources, targets) != (1, 1):
+    if len(data) != HEADER_BYTES + size or (sources, targets) != (1, 1):
         raise ValueError("unexpected program header")
+    # The firmware dispatches the bootstrap task as exactly td_size bytes from the stream, and
+    # task 0 declares its own length in word 1 bits 16:24 (words less one). A clamp here that is
+    # shorter than the declared task 0 truncates its register records and hangs the engine.
+    first, = struct.unpack_from("<I", data, HEADER_BYTES + 4)
+    declared = (((first >> 16) & 0x1FF) + 1) * 4
+    if task_bytes != declared:
+        raise ValueError(f"the header's td_size is {task_bytes:#x}, the first task declares {declared:#x}")
     if (tiles[INPUT_CHANNEL] * TILE_BYTES, tiles[OUTPUT_CHANNEL] * TILE_BYTES) != (INPUT_BYTES, OUTPUT_BYTES):
         raise ValueError("the header's surface sizes are not the model's")
     at, reads, writes = HEADER_BYTES, set(), set()
@@ -62,8 +75,11 @@ def anec(hwx, weights, out, converter):
     tool = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = tool
     spec.loader.exec_module(tool)
+    source = Path(hwx).read_bytes()
+    first, = struct.unpack_from("<I", source, tool.parse_hwx(source).content_offset + 4)
     image = tool.convert_hwx_file(str(hwx), str(out), INPUT_SHAPE[1], OUTPUT_SHAPE[1], in_shape=INPUT_SHAPE,
-                                  out_shape=OUTPUT_SHAPE, blob_path=str(weights))
+                                  out_shape=OUTPUT_SHAPE, blob_path=str(weights),
+                                  td_size_override=(((first >> 16) & 0x1FF) + 1) * 4)
     data = bytearray(out.read_bytes())
     tasks = data[HEADER_BYTES:]
     tool.patch_task_nid(tasks, image.task_stream_size, QUEUE_ID)
