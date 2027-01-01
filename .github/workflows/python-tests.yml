@@ -337,6 +337,16 @@ jobs:
         run: |
           python3 -m tools.ci.skip_gate --zero-skips out/g12-parity.xml
           echo 'G12: 0 skipped'
+      - name: the CUDA L2 roofline receipt is of this commit
+        run: |
+          jq -e --arg sha "$GITHUB_SHA" '.commit == $sha and .modified == false
+            and (.dispatches[0].l2 | .intensity_flops_per_byte > 0 and .achieved_gbps > 0)' out/g12-cuda-l2-roofline.json
+      - name: publish the CUDA L2 roofline receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: g12-cuda-l2-roofline-${{ github.sha }}
+          path: out/g12-cuda-l2-roofline.json
+          if-no-files-found: error
       - name: "negative controls: silent skips and CLI/app exit-code mismatch must fail the gate"
         run: |
           set -euo pipefail

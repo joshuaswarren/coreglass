@@ -1,0 +1,8 @@
+{
+  "schema": "coreglass/kernel-roofline/v1",
+  "backend": "cuda", "device": "Demo GPU", "precision": "fp32", "prov": "demo",
+  "calibration": {"peak_gflops": 1000, "dram_gbps": 1000, "l2_gbps": 2000, "prov": "demo", "source": "Example only"},
+  "dispatches": [
+    {"name": "axpy", "workload": "demo axpy", "ncu_csv": "details.csv", "ncu_source_csv": "source.csv"}
+  ]
+}

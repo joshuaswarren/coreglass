@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from . import metal_counters, ncu_counters
+from . import metal_counters, ncu_counters, sass_l2
 
 SCHEMA = "coreglass/kernel-roofline/v1"
 REPORT_SCHEMA = "coreglass/kernel-roofline-report/v1"
@@ -19,8 +19,9 @@ _DISPLAY = tuple((k, k.removesuffix("_pct").replace("_", " "), "%") for k in _PE
     ("uniform_registers", "uniform registers", ""), ("spilled_bytes", "spills", " B"),
     ("shared_bank_conflicts", "shared-memory bank conflicts", ""),
 )
-_OBSERVATIONS = ("dram_bytes", *(key for key, _, _ in _DISPLAY))
+_OBSERVATIONS = ("dram_bytes", "l2_theoretical_sectors", *(key for key, _, _ in _DISPLAY))
 _NATIVE = {"ncu_csv": "cuda", "isolated_metal_json": "metal"}
+_SOURCE_PAGE = "ncu_source_csv"  # goes with ncu_csv: the SASS table of the same launch
 
 
 def _text(row, key):
@@ -52,7 +53,7 @@ def _counter_set(doc, values):
 def _snapshot(row):
     if not isinstance(row, dict):
         raise ValueError("expected a dispatch object")
-    if row.keys() & _NATIVE.keys():
+    if row.keys() & {_SOURCE_PAGE, *_NATIVE}:
         raise ValueError("resolve native counter inputs with coreglass kernel-roofline before loading the report")
     dispatch = {key: _text(row, key) for key in ("name", "workload", "source")}
     dispatch.update({key: _number(row.get(key), key, positive=key == "gpu_us") for key in ("work_flops", "gpu_us")})
@@ -66,6 +67,23 @@ def _snapshot(row):
         if key in row:
             dispatch[key] = _counter_set(row[key], values)
     return dispatch
+
+
+def _l2_point(row, calibration):
+    """The launch on an L2 roofline. The sectors are modeled, so this is the traffic asked of L2 per measured time."""
+    flops, gpu_us = row["work_flops"], row["gpu_us"]
+    traffic = row["l2_theoretical_sectors"] * sass_l2.SECTOR_BYTES
+    point = {"bytes": traffic, "achieved_gbps": (traffic / gpu_us) / 1000,
+             "intensity_flops_per_byte": flops / traffic if traffic else None}
+    if "l2_gbps" in calibration:
+        compute_floor = (flops / calibration["peak_gflops"]) / 1000
+        l2_floor = (traffic / calibration["l2_gbps"]) / 1000
+        floor = max(compute_floor, l2_floor)
+        point.update({"compute_floor_us": compute_floor, "l2_floor_us": l2_floor,
+                      "ideal_roof": "l2" if l2_floor > compute_floor else "compute",
+                      "roof_gflops": (flops / floor) / 1000 if floor else None,
+                      "roof_utilization_pct": 100 * (floor / gpu_us) if floor else None})
+    return point
 
 
 def _analyze_dispatch(row, calibration):
@@ -85,6 +103,8 @@ def _analyze_dispatch(row, calibration):
               "roof_floor_us": floor, "roof_gflops": (flops / floor) / 1000 if floor else None,
               "ideal_roof": roof, "roof_utilization_pct": 100 * (floor / gpu_us) if floor else None,
               **{key: row[key] for key in _OBSERVATIONS if key in row}}
+    if "l2_theoretical_sectors" in row:
+        result["l2"] = _l2_point(row, calibration)
     if "residency" in row:
         limits = row["residency"]["limits"]
         cap = min(limits.values())
@@ -118,7 +138,8 @@ def analyze(doc):
     if not isinstance(calibration, dict):
         raise ValueError("calibration: expected device compute and DRAM peaks")
     capture["calibration"] = calibration = {"prov": _provenance(calibration), "source": _text(calibration, "source"),
-        **{key: _number(calibration.get(key), key, positive=True) for key in ("peak_gflops", "dram_gbps")}}
+        **{key: _number(calibration.get(key), key, positive=True) for key in ("peak_gflops", "dram_gbps", "l2_gbps")
+           if key != "l2_gbps" or key in calibration}}
     entries = doc.get("dispatches")
     if not isinstance(entries, list) or not entries:
         raise ValueError("dispatches: expected at least one profiled dispatch")
@@ -176,8 +197,19 @@ def _metal_sample(text, device):
     return result, meta["cores"]
 
 
+def _source_page(row, folder, launch):
+    """L2 sectors, and FLOPs unless the row has them, of the SASS table of the kernel that the details page timed."""
+    path = folder / _text(row, _SOURCE_PAGE)
+    work = sass_l2.launch_work(path.read_text(encoding="utf-8"), count_flops="work_flops" not in row)
+    if not sass_l2.same_kernel(work["kernel"], launch.name):
+        raise ValueError(f"{path.name} is of {work['kernel']!r}, and the timed launch is of {launch.name!r}")
+    return {key: value for key, value in work.items() if key != "kernel"}, f", SASS: {path.name}"
+
+
 def _native_dispatch(row, folder, backend, device):
     sources = row.keys() & _NATIVE.keys() if isinstance(row, dict) else set()
+    if isinstance(row, dict) and _SOURCE_PAGE in row and "ncu_csv" not in row:
+        raise ValueError(f"{_SOURCE_PAGE} needs the ncu_csv of the same launch for its duration")
     if not sources:
         return row
     if len(sources) != 1:
@@ -190,16 +222,20 @@ def _native_dispatch(row, folder, backend, device):
         raise ValueError(f"{key} supplies dispatch counters; do not mix in {', '.join(sorted(overlap))}")
     path = folder / _text(row, key)
     text = path.read_text(encoding="utf-8")
+    work = {}
     if key == "ncu_csv":
         launches = ncu_counters.parse(text)
         if len(launches) != 1:
             raise ValueError(f"{path.name}: expected one Nsight Compute launch, got {len(launches)}")
         sample = ncu_counters.kernel_sample(launches[0])
         source = f"Nsight Compute: {path.name}, launch {launches[0].ident}"
+        if _SOURCE_PAGE in row:
+            work, page = _source_page(row, folder, launches[0])
+            source += page
     else:
         sample, cores = _metal_sample(text, device)
         source = f"Metal gpudebug: {path.name}" + (f" ({cores})" if cores else "")
-    return {"source": source, **{key: row[key] for key in ("name", "workload", "work_flops") if key in row}, **sample}
+    return {"source": source, **work, **{key: row[key] for key in ("name", "workload", "work_flops") if key in row}, **sample}
 
 
 def inspect(path):
@@ -209,6 +245,18 @@ def inspect(path):
         doc = {**doc, "dispatches": [_native_dispatch(row, path.parent, doc.get("backend"), doc.get("device"))
                                      for row in doc["dispatches"]]}
     return analyze(doc)
+
+
+def _l2_line(point):
+    line = f"L2, theoretical sectors over measured time: {point['achieved_gbps']:.4g} GB/s"
+    if point["intensity_flops_per_byte"] is not None:
+        line += f", {point['intensity_flops_per_byte']:.4g} FLOP/B"
+    if point.get("roof_utilization_pct") is not None:
+        line += (f", {point['ideal_roof']} roof at {max(point['compute_floor_us'], point['l2_floor_us']):.4g} µs "
+                 f"({point['roof_utilization_pct']:.3g}% of ideal)")
+        if point["roof_utilization_pct"] > 100:
+            line += "; L1 may serve some of these sectors"
+    return line
 
 
 def describe(report):
@@ -231,6 +279,8 @@ def describe(report):
         lines.append(line)
         counters = [f"{label} {row[key]:g}{unit}" for key, label, unit in _DISPLAY if key in row]
         lines.append("  " + (", ".join(counters) or "occupancy and register counters not captured"))
+        if "l2" in row:
+            lines.append("  " + _l2_line(row["l2"]))
         if "residency" in row:
             limits = row["residency"]
             line = (f"  Lowest reported residency: {limits['lowest_reported_limit']:g} {limits['unit']} "

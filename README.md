@@ -283,6 +283,10 @@ two FLOPs if the compute calibration does). Give each dispatch a unique `name` a
 - **CUDA:** set `ncu_csv` to a single-launch `ncu --page details --csv` export next to the capture, with the
   launch duration, both DRAM byte directions (or the total), and the available occupancy and stall metrics.
   Warp stall ratios remain **warp cycles per issue-active cycle**; they are not a fraction of launch time.
+  For an L2 roofline too, set `ncu_source_csv` to the `ncu --page source --print-source sass --csv` export of the
+  same launch, and `l2_gbps` in `calibration` to the sustained L2 bandwidth. `l2` in the report then has the bytes,
+  achieved bandwidth and FLOP/B. `work_flops` is counted from the SASS table unless the dispatch gives it. The bytes
+  are **theoretical** sectors times 32, which L1 can serve, so the bandwidth is modeled and gates nothing.
 - **Vulkan:** normalize GPU timestamp query time and vendor performance counters for the same dispatch or
   isolated replay to `gpu_us`, `dram_bytes`, and the available occupancy/issue fields. Counter names from
   `VK_KHR_performance_query` are vendor-specific; a timestamp-only Vulkan trace or pipeline executable
