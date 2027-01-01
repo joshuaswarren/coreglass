@@ -4,6 +4,7 @@ A launch limit is a residency ceiling, not a multiplier on FLOP/s. No
 counter is inferred from runtime, shader registers or a wall-clock trace.
 """
 
+import csv
 import json
 import math
 from pathlib import Path
@@ -63,17 +64,21 @@ def _snapshot(row):
             if key in _PERCENT and value > 100:
                 raise ValueError(f"{key}: expected percentage points from 0 to 100")
             dispatch[key] = value
+    if "l2_scope" in row:
+        dispatch["l2_scope"] = _text(row, "l2_scope")
     for key, values in (("residency", "limits"), ("stalls", "values")):
         if key in row:
             dispatch[key] = _counter_set(row[key], values)
     return dispatch
 
 
-def _l2_point(row, calibration):
+def _l2_point(row, calibration, prov):
     """The launch on an L2 roofline. The sectors are modeled, so this is the traffic asked of L2 per measured time."""
     flops, gpu_us = row["work_flops"], row["gpu_us"]
     traffic = row["l2_theoretical_sectors"] * sass_l2.SECTOR_BYTES
-    point = {"bytes": traffic, "achieved_gbps": (traffic / gpu_us) / 1000,
+    provs = (prov, calibration["prov"])
+    point = {"prov": "demo" if "demo" in provs else "replay" if prov == "replay" else "modeled",
+             **({"scope": row["l2_scope"]} if "l2_scope" in row else {}), "bytes": traffic, "achieved_gbps": (traffic / gpu_us) / 1000,
              "intensity_flops_per_byte": flops / traffic if traffic else None}
     if "l2_gbps" in calibration:
         compute_floor = (flops / calibration["peak_gflops"]) / 1000
@@ -86,7 +91,7 @@ def _l2_point(row, calibration):
     return point
 
 
-def _analyze_dispatch(row, calibration):
+def _analyze_dispatch(row, calibration, prov):
     flops, gpu_us, traffic = row["work_flops"], row["gpu_us"], row.get("dram_bytes")
     compute_floor = (flops / calibration["peak_gflops"]) / 1000
     dram_floor = (traffic / calibration["dram_gbps"]) / 1000 if traffic is not None else None
@@ -104,7 +109,7 @@ def _analyze_dispatch(row, calibration):
               "ideal_roof": roof, "roof_utilization_pct": 100 * (floor / gpu_us) if floor else None,
               **{key: row[key] for key in _OBSERVATIONS if key in row}}
     if "l2_theoretical_sectors" in row:
-        result["l2"] = _l2_point(row, calibration)
+        result["l2"] = _l2_point(row, calibration, prov)
     if "residency" in row:
         limits = row["residency"]["limits"]
         cap = min(limits.values())
@@ -168,7 +173,7 @@ def analyze(doc):
                 **{f"{key}_delta": row[key] - before[key] for key in _OBSERVATIONS if key in row and key in before}})
     return {"schema": REPORT_SCHEMA, "ok": True, "capture": capture,
             "ridge_flops_per_byte": calibration["peak_gflops"] / calibration["dram_gbps"],
-            "dispatches": [_analyze_dispatch(row, calibration) for row in dispatches], "comparisons": comparisons}
+            "dispatches": [_analyze_dispatch(row, calibration, capture["prov"]) for row in dispatches], "comparisons": comparisons}
 
 
 def _metal_sample(text, device):
@@ -242,13 +247,17 @@ def inspect(path):
     path = Path(path)
     doc = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(doc, dict) and doc.get("schema") == SCHEMA and isinstance(doc.get("dispatches"), list):
-        doc = {**doc, "dispatches": [_native_dispatch(row, path.parent, doc.get("backend"), doc.get("device"))
-                                     for row in doc["dispatches"]]}
+        try:
+            doc = {**doc, "dispatches": [_native_dispatch(row, path.parent, doc.get("backend"), doc.get("device"))
+                                         for row in doc["dispatches"]]}
+        except csv.Error as exc:
+            raise ValueError(f"not a Nsight Compute CSV: {exc}") from exc
     return analyze(doc)
 
 
 def _l2_line(point):
-    line = f"L2, theoretical sectors over measured time: {point['achieved_gbps']:.4g} GB/s"
+    scope = f" ({point['scope']})" if "scope" in point else ""
+    line = f"L2, theoretical sectors{scope} over GPU time: {point['achieved_gbps']:.4g} GB/s"
     if point["intensity_flops_per_byte"] is not None:
         line += f", {point['intensity_flops_per_byte']:.4g} FLOP/B"
     if point.get("roof_utilization_pct") is not None:

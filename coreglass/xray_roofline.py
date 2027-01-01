@@ -60,8 +60,9 @@ def _kernel_roofline_report(d, path):
         rows.append(_att("gpu", f"{name} · GPU duration", row["gpu_us"], "µs", src, prov=prov, note=row["source"]))
         if "l2" in row:
             # Rows and no headroom: L1 can serve a theoretical sector, so this roof is not a physical bound to gate on.
-            l2_prov = prov if prov in ("demo", "replay") else "modeled"
-            note = "Theoretical sectors x 32 B, which L1 can serve"
+            l2_prov = row["l2"]["prov"]
+            scope = f" ({row['l2']['scope']})" if "scope" in row["l2"] else ""
+            note = f"Theoretical sectors{scope} x 32 B, which L1 can serve"
             rows.append(_att("gpu", f"{name} · L2 bandwidth", row["l2"]["achieved_gbps"], "GB/s", src, prov=l2_prov,
                              note=f"{note}, per profiled launch time"))
             if row["l2"]["intensity_flops_per_byte"] is not None:

@@ -82,14 +82,17 @@ class CudaL2RooflineReceipt(unittest.TestCase):
         last = SOURCE.strip().splitlines()[-1]
         cases = (
             (edited("axpy_rows<float>", "axpy_rows<double>"), "and the timed launch is of"),
-            (edited('"L2 Theoretical Sectors Local"', '"Other"'), "no 'L2 Theoretical Sectors Local' column"),
+            (edited('"L2 Theoretical Sectors Global"', '"Other"'), "no 'L2 Theoretical Sectors Global' column"),
             (edited('"Predicated-On Thread Instructions Executed"', '"Other"'), "no 'predicated-on thread"),
             (edited('"8,192"', '"N/A"'), "'L2 Theoretical Sectors Local' is not a count"),
             (edited(last, last[:30]), "is not a count"),
             (edited('"0x70"', '"0x60"'), "0x60 is repeated"),
             (edited('"0x70"', '"line 7"'), "expected a SASS address"),
             (edited("FFMA R9", "HFMA2 R9"), "the FLOPs of HFMA2 are not known; give work_flops"),
+            (edited("FFMA R9", "FFMA\0 R9"), "expected a SASS address"),
             (edited(SOURCE, SOURCE + SOURCE), "expected one kernel"),
+            (edited(SOURCE, SOURCE + "\n".join(SOURCE.splitlines()[2:])), "expected one SASS table"),
+            (edited(SOURCE, SOURCE + "x" * 200_000), "not a Nsight Compute CSV"),
             (edited(SOURCE, "\n".join(SOURCE.splitlines()[:3])), "with SASS rows"),
             (edited('"ncu_csv": "details.csv", ', "", "capture.json"), "ncu_source_csv needs the ncu_csv"),
             (edited('"l2_gbps": 2000', '"l2_gbps": 0', "capture.json"), "l2_gbps: expected a positive finite number"),
@@ -114,6 +117,59 @@ class CudaL2RooflineReceipt(unittest.TestCase):
             with self.subTest(opcode=opcode):
                 work = sass_l2.launch_work(SOURCE.replace("FFMA R9", f"{opcode} R9"))
                 self.assertEqual(work["work_flops"], flops * 1_048_576 + 524_288)
+
+    def test_arithmetic_with_no_known_count_is_refused_and_not_counted_as_0(self):
+        for opcode in ("HMMA.16816.F32", "DMMA.844", "HADD2_32I", "HMUL2.F32", "FFMA2", "FMUL2", "FADD2", "UFADD", "UFMUL",
+                       "UFFMA", "FSWZADD"):
+            with self.subTest(opcode=opcode):
+                text = SOURCE.replace("FFMA R9", f"{opcode} R9")
+                with self.assertRaisesRegex(ValueError, f"FLOPs of {opcode.split('.')[0]} are not known"):
+                    sass_l2.launch_work(text)
+                self.assertNotIn("work_flops", sass_l2.launch_work(text, count_flops=False))
+        never_ran = SOURCE.replace('FMUL.FTZ R9, R9, R6","1,048,576","524,288"', 'HMMA.16816 R9, R9, R6","1,048,576","0"')
+        self.assertNotEqual(never_ran, SOURCE)
+        self.assertEqual(sass_l2.launch_work(never_ran)["work_flops"], 2 * 1_048_576)
+
+    def test_what_ncu_and_the_compiler_write_is_read(self):
+        whole = sass_l2.launch_work(SOURCE)
+        for old, new in (("S2R R0, SR_TID.X", "@!PT LDS.B RZ, [RZ]"), (SOURCE, SOURCE + "==PROF== Report: x.ncu-rep\n")):
+            with self.subTest(new=new[-30:]):
+                self.assertEqual(sass_l2.launch_work(SOURCE.replace(old, new)), whole)
+        self.assertTrue(sass_l2.same_kernel("void f<float>(float *, int)", "void f<float>(float*,int)"))
+        self.assertFalse(sass_l2.same_kernel("void f(float*)", "void g(float*)"))
+
+    def test_a_native_export_with_no_local_column_says_so(self):
+        # public output of Nsight Compute, cited in tests/fixtures/ncu-source-hgt-NOTICE.txt
+        hgt = (FOLDER.parent / "receipts" / "ncu-source-hgt.csv").read_text(encoding="utf-8")
+        self.assertEqual(sass_l2.launch_work(hgt)["l2_scope"], "global only, local not captured")
+        with tempfile.TemporaryDirectory() as tmp:
+            app_runs.put(Path(tmp), edited('"L2 Theoretical Sectors Local"', '"Other"'))
+            report = kernel_roofline.inspect(Path(tmp) / "capture.json")
+        self.assertEqual(report["dispatches"][0]["l2"]["bytes"], BYTES - 8_192 * 32)
+        self.assertIn("(global only, local not captured)", kernel_roofline.describe(report))
+
+    def test_the_l2_numbers_of_a_measured_capture_are_modeled(self):
+        report = kernel_roofline.inspect(FOLDER / "capture.json")
+        capture = report["capture"]
+        for prov, calibration, expected in (("measured", "measured", "modeled"), ("replay", "measured", "replay"),
+                                            ("measured", "demo", "demo")):
+            with self.subTest(prov=prov, calibration=calibration), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "capture.json"
+                path.write_text(json.dumps({**capture, "prov": prov,
+                                            "calibration": {**capture["calibration"], "prov": calibration}}), encoding="utf-8")
+                self.assertEqual(kernel_roofline.inspect(path)["dispatches"][0]["l2"]["prov"], expected)
+                rows = [row for row in xray.load_report(path)["attribution"] if "L2" in row["label"]]
+                self.assertEqual([row["prov"] for row in rows], [expected] * 2)
+
+    def test_a_capture_with_an_unread_source_page_is_no_report(self):
+        row = {"name": "a", "workload": "a", "source": "a", "work_flops": 1, "gpu_us": 1, "ncu_source_csv": "source.csv"}
+        with self.assertRaisesRegex(ValueError, "resolve native counter inputs"):
+            kernel_roofline.analyze({**json.loads(FILES["capture.json"]), "dispatches": [row]})
+
+    def test_more_than_the_l2_roof_points_to_l1(self):
+        doc = kernel_roofline.inspect(FOLDER / "capture.json")["capture"]
+        doc["calibration"]["l2_gbps"] = 100
+        self.assertIn("% of ideal); L1 may serve some of these sectors", kernel_roofline.describe(kernel_roofline.analyze(doc)))
 
     def test_a_launch_with_no_l2_traffic_has_a_bandwidth_of_0_and_no_intensity(self):
         text = SOURCE.replace("131,072", "0").replace("8,192", "0")
