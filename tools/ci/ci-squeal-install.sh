@@ -15,11 +15,11 @@ mkdir -p "$work"
 # main (2026-12-23 01:23Z, curl exit 22). Retry before giving up; the
 # checksum below still guards whatever we actually downloaded.
 curl -fSL --retry 4 --retry-delay 2 --retry-all-errors -o "$work/squeal.tar.gz" \
-  "https://github.com/hearsay-tools/squeal/archive/refs/tags/squeal--v0.1.812.tar.gz"
+  "https://github.com/hearsay-tools/squeal/archive/refs/tags/squeal--v0.2.0-beta.265.tar.gz"
 (cd "$work" && printf '%s *%s\n' "$SQUEAL_PIN_SHA256" squeal.tar.gz | sha256sum -c)
 tar -xzf "$work/squeal.tar.gz" -C "$work"
 
-squeal_dir="$work/squeal-squeal-v0.1.812"
-node "$squeal_dir/plugins/claude-code/dist/cli/squeal.mjs" --version | grep -Fx "0.1.812"
+squeal_dir="$work/squeal-squeal-v0.2.0-beta.265"
+node "$squeal_dir/plugins/claude-code/dist/cli/squeal.mjs" --version | grep -Fx "0.2.0-beta.265"
 echo "SQUEAL_DIR=$squeal_dir" >> "$GITHUB_ENV"
 echo "SQUEAL_CLI=$squeal_dir/plugins/claude-code/dist/cli/squeal.mjs" >> "$GITHUB_ENV"

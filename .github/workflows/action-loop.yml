@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -81,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   # The same loop on a browser, timed from before the screen capture. The script fails the job
-  # itself: exit 1 at 1 s or more, exit 2 when the page did not see exactly one click on target.
+  # itself: exit 1 at 1 s or more on any step, exit 2 for a missing or wrong click.
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -106,3 +107,194 @@ jobs:
           name: browser-action-loop-receipt
           path: ${{ runner.temp }}/browser-action-loop.json
           if-no-files-found: ignore
+      - name: capture and click Apply three times in the same tab
+        run: |
+          python3 tools/browser_action_loop.py --browser google-chrome --steps 3 \
+            -o "$RUNNER_TEMP/browser-task-loop.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-task-loop-receipt
+          path: ${{ runner.temp }}/browser-task-loop.json
+          if-no-files-found: ignore
+
+  # The budget of the loop on a small VM: p95 latency under a second and peak RAM under 2 GiB on
+  # 4 CPUs and 8 GiB. The container is that machine: cgroup limits, and memory-swap equal to
+  # memory so nothing swaps out of the budget. One fast turn is not a p95, so this repeats the
+  # loop 30 times and gates the run's own turns. The job fails on a broken budget, on a click
+  # that did not land where OCR pointed, and on a machine bigger than the budget.
+  budget:
+    name: p95 latency and peak RAM (4 CPUs, 8 GiB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: ubuntu:24.04
+      options: --cpus=4 --memory=8g --memory-swap=8g
+    steps:
+      - name: local loop dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ca-certificates fonts-dejavu-core git python3 python3-tk scrot tesseract-ocr x11-utils xdotool xvfb
+      - uses: actions/checkout@v4
+      - name: 30 turns of capture, OCR and click, gated on p95 and peak RAM
+        # A container job runs steps with sh, which has no pipefail: keep the output in a file.
+        run: |
+          status=0
+          python3 tools/ci/action_loop_budget.py --turns 30 -o action-loop-run.json > gate.txt 2>&1 || status=$?
+          cat gate.txt
+          cat gate.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Keep the receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: action-loop-run-receipt
+          path: action-loop-run.json
+          # The gate step is the verdict; a run that wrote no receipt has already failed there.
+          if-no-files-found: warn
+
+  # G26: five browser actions in a row — navigate, type, select, click, verify — 30 times, on
+  # 4 CPUs and 8 GiB with no network. The job fails when the p95 of any action, or of all five
+  # together, is 1.5 s or more, when the process tree reaches 4 GiB, and when an action was not
+  # confirmed by the page. A hosted container, so its receipt says target=hosted, never the VM.
+  browser-workflow:
+    name: Five browser actions, p95 and peak RSS (4 CPUs, 8 GiB, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: gate unit tests
+        run: python3 -m unittest tests.test_browser_workflow
+      - name: Chrome and OCR, installed while there is a network
+        run: docker build -q -t browser-workflow -f tools/ci/browser-workflow.Dockerfile tools/ci
+      - name: 30 rounds of navigate, type, select, click and verify, offline
+        run: |
+          mkdir -p "$RUNNER_TEMP/browser-workflow"
+          status=0
+          docker run --rm --network none --cpus=4 --memory=8g --memory-swap=8g --shm-size=1g \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -e GITHUB_SHA -e GITHUB_RUN_ID \
+            -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/browser-workflow:/out" -w /repo browser-workflow \
+            python3 tools/ci/browser_workflow.py --browser google-chrome \
+              --browser-arg=--no-sandbox -o /out > gate.txt || status=$?
+          cat gate.txt
+          cat gate.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-workflow-receipt
+          path: ${{ runner.temp }}/browser-workflow/
+          if-no-files-found: warn
+
+  # The same five actions on the VM itself. Chromium is installed before the network is cut.
+  m1-browser-workflow:
+    name: Five browser actions on the offline M1 8 GiB VM
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, m1-8g-vm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Chromium, when the VM has none
+        run: |
+          if ! command -v chromium; then
+            sudo pacman-key --init
+            sudo pacman-key --populate
+            # The image has the keyring of Arch Linux, and its packages come from Arch Linux ARM.
+            # This is the build key of Arch Linux ARM, as in its archlinuxarm-keyring package.
+            key=68B3537F39A313B3E574D06777193F152BDBE6A6
+            sudo pacman-key --recv-keys "$key"
+            sudo pacman-key --lsign-key "$key"
+            sudo pacman -Sy --needed --noconfirm archlinuxarm-keyring chromium
+          fi
+          chromium --version
+      - name: 30 rounds of navigate, type, select, click and verify on the disconnected guest
+        run: |
+          rm -rf "$RUNNER_TEMP/m1-browser-workflow"
+          status=0
+          sudo --preserve-env=GITHUB_SHA,GITHUB_RUN_ID \
+            unshare --net --setgid="$(id -g)" --setuid="$(id -u)" env HOME="$HOME" \
+            "$(command -v python3)" tools/ci/browser_workflow.py --m1 --browser chromium \
+              -o "$RUNNER_TEMP/m1-browser-workflow" > gate.txt || status=$?
+          cat gate.txt
+          cat gate.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m1-8g-vm-browser-workflow-receipt
+          path: ${{ runner.temp }}/m1-browser-workflow/
+          if-no-files-found: error
+          retention-days: 30
+
+  # G26: the same loop on the target VM, at its real size — Apple M1 CPU IDs and exactly 8 GiB
+  # of guest RAM from the device tree, never MemTotal — offline: the job runs the measurement
+  # under `unshare --net` (loopback only) and the trace of the whole desktop tree must record
+  # zero outbound connect/send attempts. The wrapper exits 1 on any broken gate and 2 when the
+  # run could not happen, at which point no receipt exists and the artifact step fails.
+  m1-desktop:
+    name: Desktop Apply receipt on the offline M1 8 GiB VM
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, m1-8g-vm]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The runner is a direct-boot Linux QEMU virt guest on an M1 KVM host: `-cpu host
+      # -smp 4 -m 8G`, within the budget's 4 CPUs and exactly 8 GiB, with the packages of the
+      # `budget` job and strace preinstalled, plus passwordless sudo for `unshare --net`.
+      # The measurement itself sees no network but loopback.
+      - name: Measure capture through confirmed Apply on the disconnected M1 guest
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.action_loop_m1 --out "$RUNNER_TEMP/m1-desktop"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m1-8g-vm-desktop-action-loop-receipt
+          path: ${{ runner.temp }}/m1-desktop/
+          if-no-files-found: error
+          retention-days: 30
+
+  # The M1 job's wrapper, audit and gates on the hosted runner, so a broken audit fails every
+  # PR instead of only a dispatch. The receipt says target=smoke and is never an M1 result.
+  m1-smoke:
+    name: M1 gate smoke (hosted runner, not the M1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: local loop dependencies (the distribution's python3; standard library only)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11-utils xdotool scrot tesseract-ocr xfonts-base \
+            python3 python3-tk python3-pytest fonts-dejavu-core strace
+      - name: action loop unit tests
+        run: python3 -m pytest -q tests/test_action_loop_m1.py tests/test_action_loop_run.py
+      # A receipt that cannot see egress proves nothing: with the namespace refusing the
+      # connect, the trace must still record the attempt, and the control run must exit 1.
+      - name: "Negative control: the egress audit must see a deliberate outbound attempt"
+        run: |
+          code=0
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.action_loop_m1 --control --out "$RUNNER_TEMP/control" || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "the egress control did not count the attempt (exit $code): the audit proves nothing" >&2
+            exit 1
+          fi
+      - name: Capture and confirm Apply offline (hosted smoke, target=smoke)
+        run: |
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" \
+            "$(command -v python3)" -m tools.ci.action_loop_m1 --smoke --out "$RUNNER_TEMP/m1-smoke"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m1-smoke-desktop-action-loop-receipt
+          path: |
+            ${{ runner.temp }}/control/
+            ${{ runner.temp }}/m1-smoke/
+          if-no-files-found: warn

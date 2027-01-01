@@ -33,7 +33,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from . import kernel_counters, pipeline_stats
+from . import kernel_counters, pipeline_stats, shader_analysis
 
 AUDIT_SCHEMA = "coreglass/vulkan-stats/v1"
 DEFAULT_L3_BYTES = 96 << 20  # RDNA3-class Infinity Cache; --l3-bytes overrides
@@ -65,6 +65,7 @@ _STAGE_RE = re.compile(
 # "Spilled VGPRs: 0", "spill_stores: 0" — one key: value per line.
 _KV_RE = re.compile(
     r"^\s*(vgprs?|sgprs?|lds(?: size)?|scratch(?: ?size)?|subgroups per simd|spilled?\s*vgprs?|spilled?\s*sgprs?|"
+    rf"{'|'.join(pipeline_stats.SHADER_STATS)}|"
     r"spill(?:ed)?s?|code\s*size|wave(?:size|64|32)?|waves?(?:\s*per\s*cu)?|"
     r"max(?:imum)?\s*waves?)\s*[:=]\s*([0-9xa-f]+)\s*(bytes?|b|w(?:ave)?64|w32)?\s*$",
     re.IGNORECASE)
@@ -245,6 +246,7 @@ def _parse_xe_line(line):
 _VUID_RE = re.compile(r"\b(VUID[-\w]+)\b")
 
 _STAT_KEYS = {
+    **{key.lower(): value for key, value in pipeline_stats.SHADER_STATS.items()},
     "vgpr": "vgprs", "vgprs": "vgprs",
     "sgpr": "sgprs", "sgprs": "sgprs",
     "lds": "lds", "lds size": "lds", "scratch": "scratch", "scratchsize": "scratch", "scratch size": "scratch",
@@ -397,7 +399,9 @@ def shader_resources(isa, fields, spilled):
     if occupancy:
         occupancy.update(prov="modeled", basis=basis)
     size = fields.get("lds", fields.get("workgroup_memory_size"))
-    return kernel_counters.resources(occupancy, "LDS" if isa == "amd" else "workgroup", size, spilled)
+    resources = kernel_counters.resources(occupancy, "LDS" if isa == "amd" else "workgroup", size, spilled)
+    shader_analysis.annotate(resources, fields, spilled)
+    return resources
 
 
 def occupancy_text(occ):
@@ -515,7 +519,7 @@ def audit(paths, workset_bytes=None, l3_bytes=DEFAULT_L3_BYTES):
     return {"schema": AUDIT_SCHEMA, "files": [n for n, _ in texts],
             "ok": not findings, "shaders": shaders,
             "validation": validation, "hot_set": hot, "findings": findings,
-            "occupancy": occupancy}
+            "occupancy": occupancy, **shader_analysis.summary(shaders)}
 
 
 def audit_text(report):
@@ -526,6 +530,7 @@ def audit_text(report):
         lines.append(f"  occupancy: worst={occ['worst_pct']}% best={occ['best_pct']}% "
                      f"below-50%={occ['low']}/{occ['total']}")
     for s in report["shaders"]:
+        lines.extend(f"    {note}" for note in shader_analysis.notes(s["stage"] or "?", s))
         occ_txt = occupancy_text(s.get("occupancy"))
         if s.get("isa") == "agx":
             agx3 = []

@@ -12,17 +12,67 @@ permissions:
   contents: read
 
 jobs:
+  spec-gate-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the `self` pin must be an ancestor of the revision under test.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workflow YAML parser
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: Test the spec-gate coverage checker
+        run: python3 -m unittest -v tools.ci.test_spec_gate_coverage
+      - name: Check the committed manifest against current workflows
+        run: python3 -m tools.ci.check_spec_gate_coverage
+
+  xray-line-count:
+    # PR #452 split the xray implementation out of coreglass/xray.py. Keep the
+    # 400-line budget visible here as a cheap lint instead of relying only on a
+    # unit test inside the long pytest run.
+    name: xray.py line count (400-line budget)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint xray.py line count
+        run: |
+          lines="$(awk 'END { print NR }' coreglass/xray.py)"
+          echo "coreglass/xray.py has ${lines} lines; budget is under 400 (PR #452)."
+          if [ "$lines" -ge 400 ]; then
+            echo "::error::coreglass/xray.py has ${lines} lines, reaching the 400-line budget set after PR #452"
+            exit 1
+          fi
+
   airgap_audit_coreglass:
     # The egress audit receipt of air-gapped mode (coreglass/airgap.py): every Coreglass entry
     # point that would leave the machine runs under COREGLASS_AIR_GAPPED=1 in a child process
     # whose audit hook records each socket event, and one external call fails the job. The
     # receipt (out/airgap-audit-receipt.json) lists the external calls; coreglass is
-    # standard-library only, so nothing is installed.
+    # standard-library only, so nothing is installed for this part.
+    #
+    # Then SelfForge, NeuralSplice, Remnic, Darkhorse and this checkout of Coreglass run together
+    # in one network namespace with no way out (SelfForge's tools/airgap_stack_smoke.py), and
+    # tools/ci/airgap_stack_receipt.py writes out/airgap-stack-receipt.json. The job fails when a
+    # project's egress receipt is missing or counts a call, or when there is no stack-wide receipt.
+    #
+    # Darkhorse is private. DARKHORSE_DEPLOY_KEY is a read-only deploy key of that repository.
+    # Without it (also on a pull request from a fork) the other four run and the job fails, because
+    # Darkhorse's receipt is missing. This repository is public, so what the shared run prints stays
+    # on the runner: a failed Darkhorse step can quote its source.
     name: Air-gapped egress audit (zero external calls)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    env:
+      HAVE_DARKHORSE: ${{ secrets.DARKHORSE_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -57,6 +107,113 @@ jobs:
           path: |
             out/airgap-audit-receipt.json
             out/airgap-audit-guard-off.json
+          if-no-files-found: error
+
+      # The other four projects are pinned: a change in one of them must not fail a pull request here.
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/SelfForge-Toolkit
+          ref: b1f72d705c316045d4a3e71ad545725e6ce63e66
+          path: stack/selfforge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/remnic
+          ref: 1a9b878da2c674c876808a89cbc2ba31212f2cbc
+          path: stack/remnic
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joshuaswarren/neuralsplice
+          ref: 31a059411272fbc7c98b1dee4b01050ab9439029
+          path: stack/neuralsplice
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: env.HAVE_DARKHORSE == 'true'
+        with:
+          repository: joshuaswarren/darkhorse
+          ref: 5dc355e68a0ef0923846ad7b1e3aa5c1361eb16e
+          path: stack/darkhorse
+          ssh-key: ${{ secrets.DARKHORSE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Everything that needs the network happens before the shared run.
+      - name: install SelfForge's inference packages, and Darkhorse
+        run: |
+          python3 -m venv "$RUNNER_TEMP/stack-venv"
+          pip="$RUNNER_TEMP/stack-venv/bin/pip"
+          "$pip" install -q --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6'
+          "$pip" install -q 'transformers>=5.27.1'
+          if [ "$HAVE_DARKHORSE" = true ]; then
+            # pip can quote a private source line when a build fails.
+            if ! "$pip" install -q ./stack/darkhorse > "$RUNNER_TEMP/darkhorse-pip.log" 2>&1; then
+              echo "::error::Darkhorse did not install; pip output withheld because the project is private"
+              exit 1
+            fi
+          fi
+      # As Remnic's Dockerfile builds it: type declarations take minutes and nothing here reads them.
+      - name: build Remnic's server
+        working-directory: stack/remnic
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          REMNIC_DOCKER_RUNTIME_BUILD=1 pnpm --filter @remnic/core build
+          pnpm --filter @remnic/server exec tsup src/index.ts --format esm --target es2022 --platform node --outDir dist
+      - name: build NeuralSplice's native door with its pinned zig
+        run: |
+          curl -fsSL https://ziglang.org/download/index.json -o "$RUNNER_TEMP/zig.json"
+          release=$(jq -ce '."0.17.1"."x86_64-linux"' "$RUNNER_TEMP/zig.json")
+          curl -fsSL "$(jq -r .tarball <<< "$release")" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$(jq -r .shasum <<< "$release")  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/zig"
+          tar -C "$RUNNER_TEMP/zig" --strip-components=1 -xf "$RUNNER_TEMP/zig.tar.xz"
+          cd stack/neuralsplice
+          PATH="$RUNNER_TEMP/zig:$PATH" PYTHONPATH=composer/src \
+            python3 -c 'from hccomposer.cli import _engine_door; print(_engine_door())'
+      - name: allow unprivileged network namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Five projects in one air-gapped namespace (one outbound call fails the job)
+        # The receipt step judges a failed run too, and says which project failed.
+        run: |
+          if [ "$HAVE_DARKHORSE" = true ]; then darkhorse=(--repo darkhorse=stack/darkhorse); else darkhorse=(--without-darkhorse); fi
+          code=0
+          "$RUNNER_TEMP/stack-venv/bin/python" stack/selfforge/tools/airgap_stack_smoke.py \
+            --receipt "$RUNNER_TEMP/airgap-stack-run.json" "${darkhorse[@]}" \
+            --repo remnic=stack/remnic --repo neuralsplice=stack/neuralsplice --repo coreglass=. \
+            > "$RUNNER_TEMP/airgap-stack.log" 2>&1 || code=$?
+          echo "shared run: exit $code"
+          receipt_code=0
+          python3 -m tools.ci.airgap_stack_receipt "$RUNNER_TEMP/airgap-stack-run.json" \
+            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-receipt.json || receipt_code=$?
+          if [ "$receipt_code" -ne 0 ]; then exit "$receipt_code"; fi
+          exit "$code"
+      - name: "Negative control: one planted outbound call must fail the stack receipt"
+        # Also after a failed run: exit 1 means that a call was counted, 2 that something is missing.
+        if: ${{ !cancelled() && hashFiles('out/airgap-stack-receipt.json') != '' }}
+        run: |
+          if [ "$HAVE_DARKHORSE" = true ]; then darkhorse=(--repo darkhorse=stack/darkhorse); else darkhorse=(--without-darkhorse); fi
+          "$RUNNER_TEMP/stack-venv/bin/python" stack/selfforge/tools/airgap_stack_smoke.py --plant-outbound \
+            --receipt "$RUNNER_TEMP/airgap-stack-planted-run.json" "${darkhorse[@]}" \
+            --repo remnic=stack/remnic --repo neuralsplice=stack/neuralsplice --repo coreglass=. \
+            > "$RUNNER_TEMP/airgap-stack.log" 2>&1 || true
+          code=0
+          set -o pipefail  # the exit code of the receipt, not of sed
+          # Its error lines are expected here, so they must not become annotations.
+          python3 -m tools.ci.airgap_stack_receipt "$RUNNER_TEMP/airgap-stack-planted-run.json" \
+            --coreglass-audit out/airgap-audit-receipt.json --out out/airgap-stack-planted.json | sed 's/^::error:://' || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the planted outbound call was not counted (exit $code)"
+            exit 1
+          fi
+      - name: publish stack-wide egress receipt
+        # On its own, so that a missing stack-wide receipt fails the job.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airgap-stack-receipt-${{ github.sha }}
+          path: out/airgap-stack-receipt.json
           if-no-files-found: error
 
   local-inference:
@@ -98,9 +255,20 @@ jobs:
       - name: project venv with test deps
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install -q pytest -e '.[tensor-xray]'
+          .venv/bin/pip install -q pytest 'mlx[cpu]==0.32.5' -e '.[tensor-xray]'
+      - name: Tesseract, so the OCR tests of the action loop run
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr
       - name: whole tests/ suite
-        run: .venv/bin/python -m pytest -q tests
+        # An exception in a thread or a finalizer is only a warning to pytest. Here it fails the test.
+        run: |
+          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX \
+            -W error::pytest.PytestUnhandledThreadExceptionWarning \
+            -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml=out/pytest.xml tests
+      - name: every skip is declared in tests/declared_skips.json
+        run: python3 -m tools.ci.skip_gate out/pytest.xml
 
   xray-macos:
     # tests/test_xray_term.py asks a real Metal device for its memory limit, and
@@ -162,6 +330,77 @@ jobs:
         if: always()
         run: python3 -m tools.ci.check_spec_evidence
 
+  ane-safety-bundle:
+    # The ANE safety spec bundle (specs/bundles/ane-safety.json) is the digest-pinned copy of the ANE
+    # safety spec that omarchy-mlx vendors: the pack name and title, every invariant verbatim, and the
+    # SHA-256 of specs/ane-safety.json it was generated from. A pull request that deletes it, corrupts
+    # it, edits it by hand, or changes the spec without regenerating it fails here, and every failure
+    # names the bundle. So does one that changes both: the bundle's SHA-256 is pinned in the Coreglass
+    # spec v1 receipt (specs/receipts/spec-v1.json), which --write does not touch. Standard library
+    # only, nothing is installed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the bundle is present, pins the current ANE safety spec and matches the spec v1 receipt
+        run: python3 -m tools.ci.ane_safety_bundle --check
+      - name: "negative control: a loosened bound with a regenerated bundle must fail the receipt"
+        # The bundle is fresh here, so only the pinned digest of the spec v1 receipt can fail it.
+        run: |
+          sed -i 's/"max": 10000/"max": 10001/' specs/ane-safety.json
+          if git diff --quiet -- specs/ane-safety.json; then
+            echo '::error::the control did not loosen the bound'
+            exit 1
+          fi
+          python3 -m tools.ci.ane_safety_bundle --write
+          code=0
+          python3 -m tools.ci.ane_safety_bundle --check 2> "$RUNNER_TEMP/bundle-receipt.log" || code=$?
+          sed 's/^::error:://' "$RUNNER_TEMP/bundle-receipt.log"
+          git checkout -- specs
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the check passed with a bundle the receipt does not pin (exit $code)"
+            exit 1
+          fi
+          grep -q 'does not match the pinned Coreglass spec v1 receipt' "$RUNNER_TEMP/bundle-receipt.log" || {
+            echo '::error::the failure does not identify the receipt mismatch'
+            exit 1
+          }
+      - name: "negative control: without the bundle the check must fail and name it"
+        # A check that also passes without the bundle proves nothing: the same step runs once more
+        # with the bundle moved away, and has to exit 1 naming the missing bundle.
+        run: |
+          mv specs/bundles/ane-safety.json "$RUNNER_TEMP/ane-safety-bundle.json"
+          code=0
+          # Its error line is expected here, so it must not become an annotation.
+          python3 -m tools.ci.ane_safety_bundle --check 2> "$RUNNER_TEMP/bundle-check.log" || code=$?
+          sed 's/^::error:://' "$RUNNER_TEMP/bundle-check.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the check passed without the bundle (exit $code)"
+            exit 1
+          fi
+          grep -q 'the ANE safety spec bundle is missing' "$RUNNER_TEMP/bundle-check.log" || {
+            echo '::error::the failure does not identify the missing bundle'
+            exit 1
+          }
+      - name: "negative control: a corrupted bundle must fail the check"
+        run: |
+          mkdir -p specs/bundles
+          echo '{"schema": "coreglass/ane-safety-bund' > specs/bundles/ane-safety.json
+          code=0
+          python3 -m tools.ci.ane_safety_bundle --check 2> "$RUNNER_TEMP/bundle-corrupt.log" || code=$?
+          sed 's/^::error:://' "$RUNNER_TEMP/bundle-corrupt.log"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::the check passed with a corrupt bundle (exit $code)"
+            exit 1
+          fi
+          grep -q 'specs/bundles/ane-safety.json' "$RUNNER_TEMP/bundle-corrupt.log" || {
+            echo '::error::the failure does not identify the corrupt bundle'
+            exit 1
+          }
+
   coreglass-spec-gate:
     # Every pull request holds to the spec v1 bundle in specs/ (`specs/README.md`):
     # a spec file without its `coreglass/spec-pack/v1` version fails the first
@@ -213,3 +452,37 @@ jobs:
           EOF
       - name: check-specs (pack + CI evidence)
         run: python3 -m coreglass check-specs --specs specs specs/evidence/ci.json
+
+  coreglass-numeric-spec:
+    # The numerics and rounding spec bundle (specs/bundles/numerics.json) is the dated copy of
+    # specs/numerics.json. This job fails when the bundle is missing, when the spec changed without it,
+    # and when its last refresh is older than its refresh window (90 days): then every pull request fails
+    # until one refreshes it with `python3 -m tools.ci.numeric_spec_bundle --write`. A warning starts
+    # 14 days before. Standard library only, nothing is installed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the numerics and rounding spec bundle is present and inside its refresh window
+        run: python3 -m tools.ci.numeric_spec_bundle --check
+      - name: "negative controls: a deleted and an aged bundle must fail, each with its reason"
+        run: |
+          bundle=specs/bundles/numerics.json
+          must_fail() {
+            code=0
+            python3 -m tools.ci.numeric_spec_bundle --check 2> "$RUNNER_TEMP/numeric-spec.log" || code=$?
+            # The error line is expected here, so it must not become an annotation.
+            sed 's/^::error:://' "$RUNNER_TEMP/numeric-spec.log"
+            git checkout -- "$bundle"
+            if [ "$code" -ne 1 ] || ! grep -q "$1" "$RUNNER_TEMP/numeric-spec.log"; then
+              echo "::error::expected exit 1 and '$1' (exit $code)"
+              exit 1
+            fi
+          }
+          rm "$bundle"
+          must_fail 'spec bundle is missing'
+          sed -i 's/"refreshed": "[^"]*"/"refreshed": "2020-01-01"/' "$bundle"
+          must_fail 'its refresh window is'

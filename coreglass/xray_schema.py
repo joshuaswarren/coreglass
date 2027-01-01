@@ -39,7 +39,7 @@ to share `REPORT_SCHEMA` is safe. Keep it that way (the CLI imports both).
 
 import math
 
-from coreglass import kernel_counters, physical_bounds, tco, xray
+from coreglass import kernel_counters, physical_bounds, shader_analysis, tco, xray
 
 SCHEMA = "coreglass/xray-schema/v1"
 
@@ -257,13 +257,33 @@ def waterfall_row(findings, row, path):
     _prov(findings, row, path)
 
 
+_SHADER_STATUSES = {"subgroup_broadcast": ("reported", "zero", "candidate"),
+                    "threadgroup_bank_conflict": ("risk",),
+                    "register_spill": ("reported", "zero", "risk")}
+
+
+def _shader_analysis(findings, row, path):
+    hints = _field(findings, row, "shader_analysis", path, kinds=_OBJECT, required=False)
+    for kind in hints or {}:
+        hint = _field(findings, hints, kind, f"{path}.shader_analysis", kinds=_OBJECT)
+        if hint is None:
+            continue
+        where = f"{path}.shader_analysis.{kind}"
+        status = _field(findings, hint, "status", where, kinds=_STR)
+        if status not in _SHADER_STATUSES.get(kind, ()):
+            _finding(findings, f"{where}.status", "unknown shader analysis status")
+        prov = _prov(findings, hint, where)
+        if status in ("candidate", "risk") and prov != "modeled":
+            _finding(findings, f"{where}.prov", "a shader hypothesis must be modeled")
+
+
 def kernel_row(findings, row, path):
     if not isinstance(row, dict):
         _finding(findings, path, f"expected a kernel object, got {type(row).__name__}")
         return
     for key in ("kernel", "src"):
         _field(findings, row, key, path, kinds=_STR)
-    for key in ("tool_kind", "ident"):  # --diff pairs the kernels of two reports by these
+    for key in ("tool_kind", "ident", "isa"):
         _optional(findings, row, key, path, lambda v, p: _field(findings, {key: v}, key, path, kinds=_STR))
     occ = _field(findings, row, "occupancy", path, kinds=_OBJECT, required=False)
     if occ is not None:
@@ -287,6 +307,7 @@ def kernel_row(findings, row, path):
         if pct is not None and (limit is None or limit <= 0 or size is None or not 0 <= size < 2**64
                                 or pct != round(100 * size / limit, 1)):
             _finding(findings, f"{where}.pct_of_limit", "expected memory use as a percentage of the limit")
+    _shader_analysis(findings, row, path)
     warnings = _field(findings, row, "warnings", path, kinds=_LIST, required=False)
     for i, warning in enumerate(warnings or []):
         if not _is_str(warning, nonempty=True):
@@ -396,6 +417,9 @@ def report_findings(report, *, path="$"):
                         lambda v, p: _field(findings, {"kernels": v}, "kernels", path, kinds=_LIST))
     for i, row in enumerate(kernels or []):
         kernel_row(findings, row, f"{path}.kernels[{i}]")
+    if (not has_errors(findings)
+            and report.get("shader_summary") != shader_analysis.summary(kernels or []).get("shader_summary")):
+        _finding(findings, f"{path}.shader_summary", "expected status counts from the captured shader kernels")
     devices = _optional(findings, report, "devices", path,
                         lambda v, p: _field(findings, {"devices": v}, "devices", path, kinds=_LIST))
     for i, name in enumerate(devices or []):

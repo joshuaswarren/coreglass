@@ -1,0 +1,76 @@
+name: ANE vision decode
+
+# G26: every pull request measures the vision decode path on the offline M1 8 GiB VM, with the
+# network on the ANE, and fails when that receipt is missing or stale. The VM has no ANE of its
+# own: its host serves one pinned program over vsock (tools/ci/ane_vision_host.py).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The commit under test. A pull request checks out its merge commit, so name the head instead.
+  MEASURED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  measure:
+    name: Vision decode on the ANE (M1 8 GiB VM, offline)
+    # A fork's code never runs on the VM. Its receipt is then missing, and the gate says so.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, m1-8g-vm]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MEASURED_COMMIT }}
+          persist-credentials: false
+      - name: Measure median and p95 decode latency
+        run: |
+          rm -rf "$RUNNER_TEMP/ane-vision-decode"
+          python3 -m tools.ci.ane_vision_decode measure \
+            --commit "$(git rev-parse HEAD)" --out "$RUNNER_TEMP/ane-vision-decode"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ane-vision-decode-receipt
+          path: ${{ runner.temp }}/ane-vision-decode/
+          if-no-files-found: error
+
+  gate:
+    name: ANE vision decode receipt is present and fresh
+    needs: measure
+    # Also after a failed, skipped or timed-out measurement: that is the missing receipt.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The gate judges the PR; its code must come from the trusted branch, never the PR
+          # (a PR could otherwise weaken the very gate that checks it).
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        # Without a receipt the next step fails and names the reason.
+        continue-on-error: true
+        with:
+          name: ane-vision-decode-receipt
+          path: receipt
+      - name: Refuse a missing or stale receipt
+        run: |
+          set -o pipefail
+          if [ ! -f tools/ci/ane_vision_decode.py ]; then
+            # Bootstrap: this PR introduces the gate itself, so main has no trusted copy yet.
+            # Only this first PR gates itself with its own copy; once it lands, every later
+            # PR is judged by main's. The fetched commit is the PR head, nothing else changes.
+            echo "main has no ane_vision_decode yet: this is the bootstrap PR"
+            git fetch --depth=1 origin "$MEASURED_COMMIT"
+            git checkout --quiet FETCH_HEAD -- tools/ci/ane_vision_decode.py tools/ci/ane_vision_host.py \
+                tools/ci/ane_vision_charset.txt tools/ci/action_loop_m1.py
+          fi
+          python3 -m tools.ci.ane_vision_decode gate receipt/ane-vision-decode.json \
+            --commit "$MEASURED_COMMIT" --run-id "$GITHUB_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -202,6 +202,137 @@ class Metal(Case):
         self.assertEqual((row["kernel"], row["paired_by"]), ("kernel_a -> kernel_b", "only kernel"))
 
 
+class CrossBackend(Case):
+    agx = "-- metal4_reduce_tile: CS shader: 135 gprs, 768 threads, 1:0 spills:fills\n"
+    air = (FIXTURES.parent / "xray-counters" / "metal4-reduce.json").read_text()
+
+    def test_agx_half_registers_and_air_liveness_are_not_a_regression(self):
+        d = self.diff(self.agx, self.air)
+        block = d["kernel_counters"]
+        self.assertEqual((block["only_before"], block["only_after"], block["compared"]), (0, 0, 0))
+        row, = block["cross_backend"]["rows"]
+        self.assertEqual((row["kernel"], row["paired_by"], row["prov"]), ("metal4_reduce_tile", "name", "modeled"))
+        self.assertEqual(row["before"], {"backend": "Vulkan SPIR-V", "registers": 135, "register_unit": "AGX GPR16",
+                                         "regs32": 67.5, "occupancy_pct": 75, "occupancy_basis": "driver threads, SIMD32"})
+        self.assertEqual(row["after"], {"backend": "Metal AIR", "registers": 11, "register_unit": "live regs32",
+                                        "regs32": 11, "occupancy_pct": 50,
+                                        "occupancy_basis": "minimum workload occupancy_factor"})
+        self.assertEqual((row["occupancy_delta_pp"], row["regs32_delta"]), (-25, -56.5))
+        self.assertIsNone(xray.diff_gate(d))
+        self.assertEqual(xray.counter_gate(d), (False, None))
+        self.assertIn("cross-backend", xray.counter_gate_failure(d, 5))
+
+    def test_reverse_order_saved_reports_and_single_kernel_rename(self):
+        vk = xray.ingest([self.file("shader", self.agx.replace("metal4_reduce_tile", "tile"))])
+        air = xray.ingest([self.file("air", self.air)])
+        self.assertEqual(xray_schema.report_findings(vk), [])
+        d = self.diff(air, vk)
+        row, = d["kernel_counters"]["cross_backend"]["rows"]
+        self.assertEqual((row["kernel"], row["paired_by"]), ("metal4_reduce_tile -> tile", "only kernel"))
+        self.assertIn("metal4_reduce_tile -> tile (only kernel on each side)", xray.diff_markdown(d))
+        self.assertEqual((row["occupancy_delta_pp"], row["regs32_delta"]), (25, 56.5))
+        self.assertEqual(row["before"]["backend"], "Metal AIR")
+        del vk["kernels"][0]["isa"]  # old reports have no register width
+        row, = self.diff(air, vk)["kernel_counters"]["cross_backend"]["rows"]
+        self.assertIsNone(row["regs32_delta"])
+        self.assertEqual(row["after"]["registers"], 135)
+
+    def test_pipeline_register_files_are_not_interchangeable(self):
+        for fields, unit, delta, occupancy in [
+                ({"SGPRs": 128, "VGPRs": 16, "Subgroups per SIMD": 4}, "VGPR", -5, 25),
+                ({"GRF registers": 256, "SENDs": 2}, "GRF", None, 0),
+                ({"Register Count": 11, "Max warps/SM": 24}, "NVIDIA GPR", 0, None)]:
+            with self.subTest(unit=unit):
+                vk = "ggml_vulkan: pipeline stats for metal4_reduce_tile:\n" + "".join(
+                    f"ggml_vulkan:   {key}: {v}\n" for key, v in fields.items())
+                d = self.diff(vk, self.air)
+                row, = d["kernel_counters"]["cross_backend"]["rows"]
+                self.assertEqual(row["before"]["register_unit"], unit)
+                self.assertEqual((row["regs32_delta"], row["occupancy_delta_pp"]), (delta, occupancy))
+                if delta is None:
+                    self.assertIn("256 GRF", xray.diff_markdown(d))
+                if occupancy is None:
+                    self.assertIn("not captured", xray.diff_markdown(d))
+
+    def test_missing_invalid_or_zero_is_not_lane_fill_or_a_thread_limit(self):
+        vk = xray.ingest([self.file("vk", self.agx)])
+        air = xray.ingest([self.file("air", self.air)])
+        k, = air["kernels"]
+        k["counters"].update(max_threads=512, registers=0)
+        for value in (None, False, -1, 101, math.nan, math.inf, "50"):
+            with self.subTest(pct=value):
+                k["occupancy"]["pct"] = value
+                row, = xray.diff(vk, air)["kernel_counters"]["cross_backend"]["rows"]
+                self.assertIsNone(row["occupancy_delta_pp"])
+                self.assertIsNone(row["after"]["occupancy_pct"])
+                self.assertEqual(row["regs32_delta"], -67.5)
+        k["occupancy"]["pct"] = 0
+        for value in (None, True, -1, 1.5, 2**64, float(2**64), math.inf, "42"):
+            with self.subTest(regs=value):
+                k["counters"]["registers"] = value
+                row, = xray.diff(vk, air)["kernel_counters"]["cross_backend"]["rows"]
+                self.assertIsNone(row["regs32_delta"])
+                self.assertIsNone(row["after"]["registers"])
+                self.assertEqual(row["occupancy_delta_pp"], -75)
+        k["occupancy"]["pct"] = 100
+        d = xray.diff(vk, air)
+        self.assertIn("Metal AIR: 100%, registers not captured", xray.diff_markdown(d))
+        del k["occupancy"]
+        self.assertNotIn("cross_backend", xray.diff(vk, air)["kernel_counters"])
+        k["counters"]["registers"] = 0.0
+        row, = xray.diff(vk, air)["kernel_counters"]["cross_backend"]["rows"]
+        self.assertEqual(row["regs32_delta"], -67.5)
+
+    def test_only_unique_names_cross_backends_and_top_limits_display_not_counts(self):
+        vk = xray.ingest([self.file("vk", self.agx)])["kernels"][0]
+        air = xray.ingest([self.file("air", self.air)])["kernels"][0]
+        before = {"kernels": [dict(vk, kernel=n) for n in ("tile", "dup", "dup", "add", "vk_only")]}
+        after = {"kernels": [dict(air, kernel=n) for n in ("add", "tile", "dup", "air_only")]}
+        d = xray.diff(before, after, top=1)
+        block = d["kernel_counters"]
+        self.assertEqual((block["only_before"], block["only_after"]), (3, 2))
+        self.assertEqual(block["cross_backend"]["compared"], 2)
+        row, = block["cross_backend"]["rows"]
+        self.assertEqual(row["kernel"], "add")
+        self.assertIn("1 more kernel (--top)", xray.diff_markdown(d))
+        self.assertEqual(xray.diff(after, before)["kernel_counters"]["cross_backend"]["compared"], 2)
+
+    def test_same_tool_matches_take_precedence_and_still_gate(self):
+        before = xray.ingest([self.file("vk", self.agx), self.file("cuda", analyze(gemm()))])
+        after = xray.ingest([self.file("air", self.air), self.file("cuda2", analyze(gemm(210)))])
+        d = xray.diff(before, after)
+        self.assertEqual(d["kernel_counters"]["cross_backend"]["compared"], 1)
+        self.assertEqual(xray.counter_gate(d)[1][0], 50)
+        self.assertIn("1 kernel compared", xray.diff_markdown(d))
+        for other in (self.agx, analyze(gemm(name="metal4_reduce_tile")),
+                      "ggml_vulkan: pipeline stats for metal4_reduce_tile:\nggml_vulkan:   Register Count: 64\n"):
+            self.assertNotIn("cross_backend", self.diff(self.agx, other)["kernel_counters"])
+        self.assertNotIn("cross_backend", self.diff(self.air, self.air)["kernel_counters"])
+
+    def test_cli_json_markdown_and_gate(self):
+        args = ["xray", "--diff", self.file("vk", self.agx), self.file("metal", self.air)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            main(args)
+        self.assertEqual(json.loads(out.getvalue())["kernel_counters"]["cross_backend"]["compared"], 1)
+        with (contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err,
+              self.assertRaises(SystemExit) as cm):
+            main([*args, "--compare", "--counter-gate", "0"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertIn("checked nothing", err.getvalue())
+        text = out.getvalue()
+        self.assertIn("Vulkan SPIR-V vs Metal AIR", text)
+        self.assertIn("metal4_reduce_tile", text)
+        self.assertIn("75%", text)
+        self.assertIn("50%", text)
+        self.assertIn("-25 points", text)
+        self.assertIn("135 AGX GPR16 (67.5 regs32)", text)
+        self.assertNotIn("only kernel on each side", text)
+        self.assertNotIn("0 kernels compared", text)
+        self.assertIn("11 live regs32", text)
+        self.assertIn("-56.5 regs32", text)
+        self.assertNotIn("Not compared:", text)
+
+
 class Report(Case):
     def test_a_saved_report_diffs_like_its_receipt(self):
         report = xray.load_report(self.file("r", analyze(gemm())))

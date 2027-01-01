@@ -461,7 +461,8 @@ The last one is a macOS side of each paired run, parsed from its own receipt ins
 
 ## X-ray profiler receipts (`coreglass xray`)
 
-`coreglass xray <receipt> [...]` (`coreglass/xray.py`) is a separate path from bundle ingest: it reads the
+`coreglass xray <receipt> [...]` (`coreglass/xray.py`, with the parser, report, diff, rendering and vendor
+analyzers in `coreglass/xray_*.py`) is a separate path from bundle ingest: it reads the
 profiler receipts the fleet's `*-xray` tools emit and prints one bottleneck-attribution + roofline-headroom
 summary (`coreglass/xray-report/v2`; see README "X-ray receipts" for the receipt table). Timeline traces
 (omarchy-mlx GPU profile streams, `sushi.timeline.v1`, Chrome traces) decode to one span shape (track, name,

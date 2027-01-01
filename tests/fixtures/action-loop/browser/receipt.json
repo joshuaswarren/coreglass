@@ -1,0 +1,125 @@
+{
+ "schema": "coreglass/browser-task-loop/v1",
+ "prov": "measured",
+ "surface": "browser",
+ "browser": "HeadlessChrome/159.0.8154.112",
+ "region": [
+  100,
+  160,
+  600,
+  200
+ ],
+ "steps": [
+  {
+   "schema": "coreglass/action-loop/v1",
+   "prov": "measured",
+   "screen": "region-1.png",
+   "text": "Apply",
+   "match": {
+    "text": "Apply",
+    "conf": 96.7,
+    "box": [
+     285,
+     87,
+     89,
+     31
+    ]
+   },
+   "click": {
+    "x": 429,
+    "y": 262,
+    "verified": [
+     429,
+     262
+    ],
+    "target": "apply",
+    "trusted": true
+   },
+   "stages_ms": {
+    "capture": 40.1,
+    "ocr": 383.7,
+    "decide": 0.4,
+    "click": 8.5
+   },
+   "total_ms": 432.7,
+   "budget_ms": 1000.0,
+   "ok": true,
+   "step": 1
+  },
+  {
+   "schema": "coreglass/action-loop/v1",
+   "prov": "measured",
+   "screen": "region-2.png",
+   "text": "Apply",
+   "match": {
+    "text": "Apply",
+    "conf": 96.7,
+    "box": [
+     95,
+     87,
+     89,
+     31
+    ]
+   },
+   "click": {
+    "x": 239,
+    "y": 262,
+    "verified": [
+     239,
+     262
+    ],
+    "target": "apply",
+    "trusted": true
+   },
+   "stages_ms": {
+    "capture": 39.1,
+    "ocr": 224.7,
+    "decide": 0.1,
+    "click": 4.3
+   },
+   "total_ms": 268.1,
+   "budget_ms": 1000.0,
+   "ok": true,
+   "step": 2
+  },
+  {
+   "schema": "coreglass/action-loop/v1",
+   "prov": "measured",
+   "screen": "region-3.png",
+   "text": "Apply",
+   "match": {
+    "text": "Apply",
+    "conf": 96.7,
+    "box": [
+     420,
+     87,
+     89,
+     31
+    ]
+   },
+   "click": {
+    "x": 564,
+    "y": 262,
+    "verified": [
+     564,
+     262
+    ],
+    "target": "apply",
+    "trusted": true
+   },
+   "stages_ms": {
+    "capture": 38.9,
+    "ocr": 265.0,
+    "decide": 0.1,
+    "click": 4.4
+   },
+   "total_ms": 308.4,
+   "budget_ms": 1000.0,
+   "ok": true,
+   "step": 3
+  }
+ ],
+ "budget_ms": 1000.0,
+ "max_ms": 432.7,
+ "ok": true
+}
