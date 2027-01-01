@@ -241,7 +241,10 @@ class Benchmark(Case):
 
     def test_malformed_tesseract_output_leaves_no_receipt(self):
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
-        for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "different words"),
+        for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "one page"),
+                            (f"{PAGE}\n", "different words"),
+                            (f"{HEADER}\n{START}\t96\tHello\n", "one page"),
+                            (f"{PAGE}\n1{START[1:]}\t-1\t\n{START}\t96\tHello\n", "one page"),
                             (f"{PAGE}\n{START}\t96\tOther\n", "different words"),
                             (f"{PAGE}\n{START}\tNaN\tHello\n", "out of range"),
                             (f"{PAGE}\n{START}\t101\tHello\n", "out of range"),
@@ -254,7 +257,7 @@ class Benchmark(Case):
                             (f"{PAGE}\n5\t2{START[3:]}\t96\tHello\n", "out of range"),
                             (f"{PAGE}\n5\t1\t0{START[5:]}\t96\tHello\n", "out of range"),
                             (f"{PAGE}\n{START}\t96\n", "12 columns"),
-                            (f"{PAGE}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
+                            (f"{PAGE}\n2{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{PAGE}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
                             (f"{PAGE}\n4{START[1:]}\t96\tHello\n", "is not a word")):
             with self.subTest(tsv=tsv):

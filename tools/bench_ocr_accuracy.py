@@ -162,6 +162,8 @@ def word_confidences(table, text):
         raise ValueError("the TSV has no header")
     if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
+    if [row[0] for row in rows[:1]] != ["1"] or sum(row[0] == "1" for row in rows) != 1:
+        raise ValueError("the TSV does not start with its one page")
     for row in rows:
         level, *numbers = [int(cell) for cell in row[:10]]
         # An image is page 1. A word has a size, and its block, paragraph and line are counted from 1.
@@ -169,7 +171,7 @@ def word_confidences(table, text):
         if level not in range(1, 6) or numbers[0] != 1 or min(low, *numbers) < 0 or not -1 <= float(row[10]) <= 100:
             raise ValueError("a TSV row has a number out of range")
         left, top, width, height = numbers[5:]
-        if left + width > int(rows[0][8]) or top + height > int(rows[0][9]):  # the first row is the page
+        if left + width > int(rows[0][8]) or top + height > int(rows[0][9]):
             raise ValueError("a TSV row has a box outside the page")
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
