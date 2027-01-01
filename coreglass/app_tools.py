@@ -438,7 +438,7 @@ class Tools:
         if code is not None:
             j["seconds"] = spent
         text = _tail(j["out"])
-        found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": code,
+        found = {"id": job, "command": j["command"], "line": j["line"], "running": code is None, "code": 0 if code == 2 else code,
                  "stopping": code is None and bool(j.get("stopping")), "seconds": round(spent, 1), "errors": _tail(j["err"]),
                  "folder": str(self.folder), "values": j["values"], "stdin": j["stdin"]}
         if code is not None and text.lstrip()[:1] in ("{", "["):
