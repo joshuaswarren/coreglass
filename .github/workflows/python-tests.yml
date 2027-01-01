@@ -365,20 +365,27 @@ jobs:
               def test_xfailed(self):
                   self.assertEqual(1, 2)
           EOF
-          for case in test_silent_skip.py test_subtest_skip.py test_xfail.py; do
+          for spec in \
+            "test_silent_skip.py:undeclared skip:" \
+            "test_subtest_skip.py:undeclared skip:" \
+            "test_xfail.py:pytest.xfail:"
+          do
+            case="${spec%%:*}"
+            expect="${spec#*:}"
             .venv/bin/python -m pytest -q --strict-markers --strict -o xfail_strict=true \
               --junitxml="$ctrl/$case.xml" "$ctrl/$case"
             code=0
             python3 -m tools.ci.skip_gate --zero-skips "$ctrl/$case.xml" > "$ctrl/$case.log" 2>&1 || code=$?
             sed 's/^::error:://' "$ctrl/$case.log"
-            if [ "$code" -ne 1 ]; then
-              echo "::error::skip gate negative control $case did not fail with exit 1 (exit $code)"
+            if [ "$code" -ne 1 ] || ! grep -q "$expect" "$ctrl/$case.log" || ! grep -q 'skip-gate: FAIL:' "$ctrl/$case.log"; then
+              echo "::error::skip gate negative control $case did not fail with '$expect' (exit $code)"
               exit 1
             fi
           done
           # CLI/app exit-code divergence negative control: force app exit code 0 when CLI exits 2.
-          code=0
-          .venv/bin/python - <<'EOF' > "$ctrl/exit-parity.log" 2>&1 || code=$?
+          # Exit 0 only on a genuine parity AssertionError (zero errors, >=1 test ran); any uncaught
+          # Python exception (ImportError, AttributeError, SyntaxError) exits non-zero and fails the step.
+          if ! .venv/bin/python - <<'EOF' > "$ctrl/exit-parity.log" 2>&1
           import sys, unittest
           from unittest import mock
           sys.path.insert(0, "tests")
@@ -392,12 +399,17 @@ jobs:
           with mock.patch.object(app_tools.Tools, "status", divergent_status):
               suite = unittest.defaultTestLoader.discover("tests/roofline", pattern="test_roofline_exit_parity.py")
               result = unittest.TextTestRunner(verbosity=0).run(suite)
-          # Exit 1 only on a genuine parity AssertionError (not an error or empty discovery).
-          sys.exit(1 if result.testsRun == 1 and result.failures and not result.errors else 0)
+          ok = (
+              result.testsRun >= 1
+              and bool(result.failures)
+              and not result.errors
+              and all("AssertionError" in tb for _, tb in result.failures)
+          )
+          sys.exit(0 if ok else 1)
           EOF
-          if [ "$code" -ne 1 ]; then
+          then
             cat "$ctrl/exit-parity.log"
-            echo "::error::exit-code parity negative control did not fail when app diverged from CLI (exit $code)"
+            echo "::error::exit-code parity negative control did not catch a CLI/app exit-code divergence"
             exit 1
           fi
           echo "G12 negative controls verified (silent skip, subtest skip, xfail, CLI/app exit divergence)"
