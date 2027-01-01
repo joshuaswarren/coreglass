@@ -1,10 +1,7 @@
 name: Action loop latency
 
-# G26: the deterministic desktop action loop reads local OCR output, clicks a real desktop,
-# and proves the round trip stayed under a second — with no cloud dependency. Everything is
-# local: Xvfb is the desktop, xmessage is the one label on it, scrot captures it, tesseract
-# reads it, xdotool clicks it. The job fails when the loop missed its budget or the click
-# did not land where OCR pointed.
+# G26: time the full loop from screen capture through application acknowledgement.
+# Both surfaces run locally. Display startup and opening the dialog/page are not timed.
 on:
   push:
     branches: [main]
@@ -27,37 +24,62 @@ jobs:
       - name: local loop dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb x11-utils xdotool scrot tesseract-ocr xfonts-base
+          sudo apt-get install -y -qq xvfb xauth x11-utils xdotool scrot tesseract-ocr xfonts-base
           python3 -m pip install -q -e . pytest
       # The unit tests first: they cover the branches the live loop cannot be made to take
       # (a failed xdotool, a dropped click, a malformed OCR row) without a broken display.
       - name: action loop unit tests
         run: python3 -m pytest -q tests/test_action_loop.py
-      - name: OCR reads the desktop, the click lands, the loop receipts its latency
+      - name: Capture the desktop, click Apply and verify the dialog accepted it
         run: |
-          set -e
-          Xvfb :99 -screen 0 900x600x24 &
-          export DISPLAY=:99
-          # Fail here, not at the OCR, when the display never comes up or no window is mapped:
-          # a bare Xvfb silently drops pointer motion, so an unmapped desktop would still
-          # capture and still let the loop "succeed" at a click that never moved.
-          for _ in $(seq 1 25); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.2; done
-          xdpyinfo >/dev/null
-          xmessage -geometry 700x200+60+120 -buttons '' 'APPLY NOW' &
-          for _ in $(seq 1 25); do xdotool search --onlyvisible --class xmessage >/dev/null 2>&1 && break; sleep 0.2; done
-          xdotool search --onlyvisible --class xmessage >/dev/null
-          sleep 0.5
-          scrot -o "$RUNNER_TEMP/screen.png"
-          coreglass action-loop "$RUNNER_TEMP/screen.png" --text APPLY \
-            --json -o "$RUNNER_TEMP/action-loop.json"
-          python3 - "$RUNNER_TEMP/action-loop.json" <<'PY'
-          import json, sys
-          r = json.load(open(sys.argv[1]))
-          assert r["prov"] == "measured", r["prov"]
-          assert r["ok"] and r["total_ms"] < 1000, f"loop missed the budget: {r['total_ms']} ms"
+          cd "$RUNNER_TEMP"
+          # Keep the pointer position after xmessage (the last client) exits.
+          xvfb-run -a -s '-noreset -screen 0 900x600x24' python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          from coreglass import action_loop
+
+          def capture(path):
+              subprocess.run(["scrot", path], check=True, timeout=5)
+
+          def confirm(x, y):
+              at = action_loop.click(x, y)
+              # Pointer position alone cannot prove the application received the click.
+              if dialog.wait(timeout=3) != 0:
+                  raise RuntimeError("xmessage did not accept Apply")
+              return at
+
+          # Space the buttons so OCR reads them as separate labels.
+          cmd = ["xmessage", "-geometry", "700x200+60+120", "-xrm", "*font: 10x20",
+                 "-xrm", "*borderWidth: 0", "-xrm", "*Command.internalWidth: 48",
+                 "-xrm", "*Command.internalHeight: 20", "-buttons", "Apply:0,Cancel:1",
+                 "-print", "Use these settings?"]
+          with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as dialog:
+              try:
+                  subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--class",
+                                  "xmessage"], check=True, timeout=5)
+                  r = action_loop.run_action_loop("screen.png", "Apply", capture_fn=capture,
+                                                  click_fn=confirm)
+                  button = dialog.stdout.read().strip()
+              finally:
+                  dialog.terminate()
+          assert button == "Apply", button
+          r.update(surface="desktop", application="xmessage", button=button)
+          text = json.dumps(r, indent=2)
+          Path("desktop-action-loop.json").write_text(text + "\n")
+          print(text)
+          assert r["prov"] == "measured" and r["stages_ms"]["capture"] > 0, r
           assert r["click"]["verified"] == [r["click"]["x"], r["click"]["y"]], r["click"]
-          print("stages", r["stages_ms"], "total", r["total_ms"], "ms")
+          assert r["ok"] and r["total_ms"] < 1000, f"loop missed the budget: {r['total_ms']} ms"
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-action-loop-receipt
+          path: |
+            ${{ runner.temp }}/desktop-action-loop.json
+            ${{ runner.temp }}/screen.png
+          if-no-files-found: error
 
   # The same loop on a browser, timed from before the screen capture. The script fails the job
   # itself: exit 1 at 1 s or more on any step, exit 2 for a missing or wrong click.

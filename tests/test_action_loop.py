@@ -187,15 +187,21 @@ class Loop(unittest.TestCase):
                 if HAVE_TESSERACT else self.skipTest("needs local tesseract")
 
     def test_receipt_is_json_and_markdown_prints_the_verdict(self):
-        receipt = {"schema": action_loop.ACTION_LOOP_SCHEMA, "screen": "s.png", "text": "Apply",
-                   "match": {"text": "Apply", "conf": 96.0, "box": [1, 2, 3, 4]},
-                   "click": {"x": 2, "y": 4, "verified": [2, 4]},
-                   "stages_ms": {"ocr": 190.0, "decide": 0.1, "click": 9.0},
-                   "total_ms": 199.1, "budget_ms": 1000.0, "ok": True}
-        self.assertEqual(json.loads(json.dumps(receipt))["total_ms"], 199.1)
+        # A completed Xvfb run, not a new latency measurement on the test host.
+        path = SCREEN.parent / "desktop" / "receipt.json"
+        receipt = json.loads(path.read_text())
+        self.assertEqual(receipt["schema"], action_loop.ACTION_LOOP_SCHEMA)
+        self.assertEqual(receipt["prov"], "measured")
+        self.assertTrue((path.parent / receipt["screen"]).is_file())
+        self.assertEqual(receipt["button"], receipt["text"])
+        stages = receipt["stages_ms"]
+        self.assertEqual(set(stages), {"capture", "ocr", "decide", "click"})
+        self.assertAlmostEqual(receipt["total_ms"], sum(stages.values()), delta=0.5)
+        self.assertLess(receipt["total_ms"], 1000)
         text = action_loop.markdown(receipt)
         self.assertIn("under budget", text)
-        self.assertIn("| ocr | 190.0 |", text)
+        for stage, ms in stages.items():
+            self.assertIn(f"| {stage} | {ms} |", text)
 
     def test_over_budget_is_not_ok(self):
         slow = {"screen": "s.png", "text": "Apply",
