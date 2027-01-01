@@ -4,6 +4,19 @@
 
 ### Added
 
+- `coreglass/action_profile.py` and `tools/bench_action_profile.py` (G26): the RAM and CPU profile
+  of the local screen-seeing loop, stage by stage (capture, OCR, decide, click and the on-screen
+  check), as a `coreglass/action-profile/v1` receipt. Wall time comes from an `on_stage` hook of
+  `coreglass.action_loop`, CPU from `getrusage` deltas between the boundaries with the profiler's
+  own readings taken back out, the resident set from `/proc` every 25 ms, and the peak of each
+  program from its own `VmHWM` under `wait4`. The gate makes the summary again from the turns and
+  fails on a missing stage, a number a stopwatch could not have produced, a failed turn, a machine
+  over 4 CPUs or 8 GiB, a peak over 2 GiB, a failed census run, and a stage or program above twice
+  the RAM of `--baseline`. The committed baseline of a mid-range desktop CPU is
+  `receipts/action-loop-footprint/receipt.json` (a cycle: 67% of one core, 61.5 MiB at its peak),
+  documented in `docs/ACTION-LOOP-FOOTPRINT.md`; the `profile` job of
+  `.github/workflows/action-loop.yml` re-measures it on every pull request. Exit 1 when the gate
+  fails (receipt written); exit 2 when the profile could not run (no receipt).
 - `tools/bench_ocr_accuracy.py` (G26): character and word error rates of local tesseract on thirteen
   fixed images of interface text in eight languages, with 12 px text and labels beside icons. The
   images are synthetic. Exit 1 when a case is read too badly; exit 2 when an image or the language
