@@ -168,6 +168,9 @@ def word_confidences(table, text):
         low = min(*numbers[:5], *numbers[7:]) - 1 if level == 5 else 0
         if level not in range(1, 6) or numbers[0] != 1 or min(low, *numbers) < 0 or not -1 <= float(row[10]) <= 100:
             raise ValueError("a TSV row has a number out of range")
+        left, top, width, height = numbers[5:]
+        if left + width > int(rows[0][8]) or top + height > int(rows[0][9]):  # the first row is the page
+            raise ValueError("a TSV row has a box outside the page")
     words = [row for row in rows if row[11].strip()]
     if any(row[0] != "5" for row in words):
         raise ValueError("a TSV row with text is not a word")
@@ -256,7 +259,7 @@ def pick_font(paths, size, text):
             continue
         try:
             font.set_variation_by_name("Regular")  # a variable font opens at its thinnest weight
-        except OSError:
+        except (OSError, ValueError):  # not a variable font, or one without that name
             pass
         absent = bytes(font.getmask("\U0010ffff"))
         if all(bytes(font.getmask(sign)) != absent for sign in set(text) - {" "}):

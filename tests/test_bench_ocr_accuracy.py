@@ -23,6 +23,7 @@ RECEIPT = bench.ROOT / "receipts/ocr-accuracy/receipt.json"
 LANGUAGES = {"ara", "chi_sim", "deu", "eng", "fra", "jpn", "rus", "spa"}
 HEADER = "\t".join(bench.TSV_HEADER)
 START = "\t".join(["5", *"111111111"])
+PAGE = f"{HEADER}\n" + "\t".join(["1", "1", *"000000", "700", "100", "-1", ""])
 
 
 def perfect(data, _language):
@@ -89,7 +90,7 @@ class Case(unittest.TestCase):
         with mock.patch.object(bench, "read_image", read):
             return self.with_tesseract(lambda *args: mock.Mock(stdout=self.answer(args, **answers), stderr=stderr))
 
-    def fake_tesseract(self, text="Hello", tsv=f"{HEADER}\n{START}\t96.5\tHello\n", stderr=""):
+    def fake_tesseract(self, text="Hello", tsv=f"{PAGE}\n{START}\t96.5\tHello\n", stderr=""):
         def run(*args):
             if "--psm" in args:
                 Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
@@ -241,20 +242,21 @@ class Benchmark(Case):
     def test_malformed_tesseract_output_leaves_no_receipt(self):
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
         for tsv, reason in (("", "no header"), ("conf\ttext\n", "no header"), (f"{HEADER}\n", "different words"),
-                            (f"{HEADER}\n{START}\t96\tOther\n", "different words"),
-                            (f"{HEADER}\n{START}\tNaN\tHello\n", "out of range"),
-                            (f"{HEADER}\n{START}\t101\tHello\n", "out of range"),
-                            (f"{HEADER}\n{START}\t-1\tHello\n", "has no confidence"),
-                            (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n{START[:-3]}0\t1\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n5\t2{START[3:]}\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n5\t1\t0{START[5:]}\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n{START}\t96\n", "12 columns"),
-                            (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
-                            (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
-                            (f"{HEADER}\n4{START[1:]}\t96\tHello\n", "is not a word")):
+                            (f"{PAGE}\n{START}\t96\tOther\n", "different words"),
+                            (f"{PAGE}\n{START}\tNaN\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START}\t101\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START}\t-1\tHello\n", "has no confidence"),
+                            (f"{PAGE}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START[:-3]}0\t1\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START[:-3]}700\t1\t96\tHello\n", "outside the page"),
+                            (f"{PAGE}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n5\t2{START[3:]}\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n5\t1\t0{START[5:]}\t96\tHello\n", "out of range"),
+                            (f"{PAGE}\n{START}\t96\n", "12 columns"),
+                            (f"{PAGE}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
+                            (f"{PAGE}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
+                            (f"{PAGE}\n4{START[1:]}\t96\tHello\n", "is not a word")):
             with self.subTest(tsv=tsv):
                 self.assert_refused(self.fake_tesseract(tsv=tsv), reason)
         for text in ("", "Hel lo"):
@@ -330,6 +332,17 @@ class RealTesseract(Case):
             with self.subTest(case["name"]):
                 text, _, _ = bench.read_image(data, "eng")
                 self.assertGreater(bench.error_rates(" ".join(case["lines"]), text)[0], bench.MAX_CER)
+
+
+class Fonts(unittest.TestCase):
+    def test_a_font_without_a_regular_instance_is_still_used(self):
+        font = mock.Mock()
+        font.set_variation_by_name.side_effect = ValueError("b'Regular' is not in list")
+        font.getmask.side_effect = str.encode
+        pil = mock.Mock()
+        pil.ImageFont.truetype.return_value = font
+        with mock.patch.dict(sys.modules, {"PIL": pil}):
+            self.assertIs(bench.pick_font(["italic.ttf"], 24, "Hello World"), font)
 
 
 class Committed(unittest.TestCase):
