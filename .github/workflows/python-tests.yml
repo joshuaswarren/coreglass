@@ -29,6 +29,25 @@ jobs:
         run: python3 -m unittest -v tools.ci.test_spec_gate_coverage
       - name: Check the committed manifest against current workflows
         run: python3 -m tools.ci.check_spec_gate_coverage
+  spec-pin-currency:
+    # The offline half of the G14 currency checker (the live half is spec-pin-currency.yml, off
+    # pull requests: its result does not depend on the pull request, and a failing pin must not
+    # red every PR in this repository). These tests plant stale, missing, divergent and unknown
+    # pins and require the checker to refuse each one.
+    name: Spec pin currency checker (offline tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workflow YAML parser
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: Test the spec pin currency checker
+        run: python3 -m unittest -v tools.ci.test_spec_pin_currency
 
   xray-line-count:
     # PR #452 split the xray implementation out of coreglass/xray.py. Keep the

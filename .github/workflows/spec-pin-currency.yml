@@ -1,0 +1,56 @@
+name: Spec pins on the current bundle
+
+# The live half of goal G14 (the offline tests of the checker run in python-tests.yml). The five
+# repos of the goal — coreglass, omarchy-ane, omarchy-mlx, neuralsplice and
+# spark-pubmed-navigator — must pin the current Coreglass spec bundle. This job does not run on
+# pull requests on purpose: its result does not depend on the pull request (the pins live in the
+# other repos' mains, and the current bundle is main), so a failing pin would red every pull
+# request in this repository without any of them being able to fix it here. It runs on pushes to
+# main, once a day, and on demand; after a bundle change lands on main it stays red until the
+# consumer pin bumps land, and a workflow_dispatch run turns it green again once they have.
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 05:41 UTC daily: the net that sees a repo fall behind without a Coreglass push.
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: spec-pin-currency
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  spec-pin-currency:
+    name: All five repos pin the current bundle (stale or missing fails)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The current bundle is main itself — a checkout of the default branch, not of this ref.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-checkout
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workflow YAML parser
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: All five repos pin the current spec bundle (stale or missing fails)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -m tools.ci.check_spec_pin_currency --specs main-checkout/specs --out out/spec-pin-currency.json
+      - name: publish spec pin currency receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spec-pin-currency-${{ github.sha }}
+          path: out/spec-pin-currency.json
+          if-no-files-found: error
