@@ -2,7 +2,7 @@
   "schema": "coreglass/ocr-accuracy/v1",
   "prov": "measured",
   "ok": true,
-  "timestamp": "2027-01-01T14:19:30+00:00",
+  "timestamp": "2027-01-01T14:29:56+00:00",
   "manifest_sha256": "4603af03f8a7068e5313381b12998ce8d0087ed890a8de8a5d06ea4d9f9d6abd",
   "gate": {
     "failed": []
@@ -13,7 +13,7 @@
     "mean_char_error_rate": 0.0324,
     "worst_char_error_rate": 0.4211,
     "mean_word_error_rate": 0.1,
-    "mean_ms": 3746.93,
+    "mean_ms": 192.79,
     "languages": [
       "ara",
       "chi_sim",
@@ -38,7 +38,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.0,
-      "ms": 466.25,
+      "ms": 329.82,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -55,7 +55,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 256.74,
+      "ms": 119.1,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -72,7 +72,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 96.24,
-      "ms": 8814.16,
+      "ms": 174.5,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -89,7 +89,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 93.95,
-      "ms": 431.48,
+      "ms": 255.15,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -106,7 +106,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 90.35,
-      "ms": 615.8,
+      "ms": 53.36,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -123,7 +123,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.66,
-      "ms": 78.7,
+      "ms": 97.12,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -140,7 +140,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.36,
-      "ms": 975.33,
+      "ms": 186.76,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -157,7 +157,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 504.88,
+      "ms": 137.68,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -174,7 +174,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.46,
-      "ms": 1998.55,
+      "ms": 230.44,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -191,7 +191,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": null,
       "confidence": 96.03,
-      "ms": 27672.59,
+      "ms": 278.09,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -208,7 +208,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 96.38,
-      "ms": 817.41,
+      "ms": 246.72,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -225,7 +225,7 @@
       "char_error_rate": 0.0,
       "word_error_rate": 0.0,
       "confidence": 92.59,
-      "ms": 4875.78,
+      "ms": 217.03,
       "max_char_error_rate": 0.04,
       "labels_missing": [],
       "ok": true
@@ -242,7 +242,7 @@
       "char_error_rate": 0.4211,
       "word_error_rate": 1.0,
       "confidence": 87.45,
-      "ms": 1202.46,
+      "ms": 180.51,
       "max_char_error_rate": 0.5,
       "labels_missing": [],
       "ok": true

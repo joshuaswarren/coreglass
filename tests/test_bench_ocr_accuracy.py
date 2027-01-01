@@ -248,7 +248,8 @@ class Benchmark(Case):
                             (f"{HEADER}\n9{START[1:]}\t-1\t\n{START}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START[:-1]}-1\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n5\t-1{START[3:]}\t96\tHello\n", "out of range"),
-                            (f"{HEADER}\n5\t0{START[3:]}\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n5\t2{START[3:]}\t96\tHello\n", "out of range"),
+                            (f"{HEADER}\n5\t1\t0{START[5:]}\t96\tHello\n", "out of range"),
                             (f"{HEADER}\n{START}\t96\n", "12 columns"),
                             (f"{HEADER}\n1{START[1:]}\tno\t\n{START}\t96\tHello\n", "could not convert"),
                             (f"{HEADER}\nX{START[1:]}\t96\tHello\n", "invalid literal"),
@@ -306,7 +307,8 @@ class RealTesseract(Case):
 
     def test_english_is_read(self):
         self.english()
-        self.assertEqual(self.main(), 0, self.err.getvalue())
+        with mock.patch.dict(os.environ, {"OMP_DISPLAY_ENV": "TRUE"}):  # OpenMP prints that, and it is no fault
+            self.assertEqual(self.main(), 0, self.err.getvalue())
         self.assertGreater(len({row["confidence"] for row in self.receipt()["cases"]}), 1)
 
     def test_bad_images_fail_also_when_they_are_the_pinned_ones(self):
