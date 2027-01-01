@@ -1,0 +1,344 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:coreglass:spec:kernel-spec-bundle:v1",
+  "title": "Coreglass kernel, numerics, and spill/occupancy spec bundle v1",
+  "description": "The v1 contract for one kernel specification bundle. A bundle binds one immutable kernel implementation to its numerics contract and to the spill, shared-memory, register, and occupancy ceilings a producer must evidence. One file describes one kernel; use one bundle per kernel.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "bundle_id", "created_at", "kernel", "numerics", "spill_occupancy"],
+  "properties": {
+    "schema": {
+      "const": "coreglass/kernel-spec-bundle/v1",
+      "description": "Versioned document marker. Consumers must reject every other value."
+    },
+    "bundle_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{2,127}$",
+      "description": "Stable lowercase identifier for this bundle."
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+      "description": "UTC RFC 3339 timestamp with a Z suffix. Freshness gates compare this field."
+    },
+    "kernel": { "$ref": "#/$defs/kernelBundle" },
+    "numerics": { "$ref": "#/$defs/numericsBundle" },
+    "spill_occupancy": { "$ref": "#/$defs/spillOccupancyBundle" },
+    "notes": {
+      "type": "string",
+      "description": "Optional human note. Never use it to relax a machine-checkable requirement."
+    }
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prov", "source"],
+      "properties": {
+        "prov": {
+          "enum": ["documented", "measured", "modeled", "policy"],
+          "description": "Where the requirement comes from. `policy` is a Coreglass choice; `documented`, `measured`, and `modeled` name external or hardware evidence."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Document, receipt, command, or repository path that substantiates the requirement."
+        },
+        "captured_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$"
+        },
+        "receipt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional path or URI of a machine receipt behind this provenance claim."
+        }
+      }
+    },
+    "dimensionList": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1 },
+      "minItems": 1,
+      "maxItems": 3
+    },
+    "kernelBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "implementation", "target", "launch", "provenance"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$",
+          "description": "Kernel symbol or stable logical name."
+        },
+        "implementation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "language", "entrypoint"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Repository-relative or producer-local path of the kernel source. It is a locator, not a network fetch instruction."
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "Lowercase SHA-256 of the exact source bytes when the producer pins them."
+            },
+            "language": {
+              "enum": ["cuda", "metal", "glsl", "spirv", "wgsl", "opencl", "sycl", "cpp", "c", "assembly", "mil"],
+              "description": "Source language or kernel-authoring dialect."
+            },
+            "entrypoint": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Exported kernel entrypoint inside the source."
+            }
+          }
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["backend", "arch"],
+          "properties": {
+            "backend": {
+              "enum": ["cuda", "metal", "vulkan", "rocm", "opencl", "sycl", "cpu", "ane"],
+              "description": "Execution backend the resource contract applies to."
+            },
+            "arch": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._+-]{1,63}$",
+              "description": "Architecture class such as sm_120, gfx1200, apple9, or apple10+."
+            },
+            "compiler": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Compiler or driver front end, for example nvcc, clang, metal, or glslang."
+            },
+            "compiler_version": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "launch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["grid", "block"],
+          "properties": {
+            "grid": { "$ref": "#/$defs/dimensionList" },
+            "block": { "$ref": "#/$defs/dimensionList" },
+            "shared_memory_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Requested static or dynamic shared/threadgroup memory at launch, when fixed by the contract."
+            }
+          }
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "dtype", "role"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "dtype": { "$ref": "#/$defs/dtype" },
+              "role": { "enum": ["input", "output", "input-output", "scratch", "uniform"] },
+              "shape": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 1 },
+                "minItems": 1
+              }
+            }
+          },
+          "default": []
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "dtype": {
+      "enum": ["f64", "f32", "f16", "bf16", "i32", "i16", "i8", "u32", "u16", "u8"],
+      "description": "Storage dtype vocabulary shared with Coreglass numerical gates."
+    },
+    "numericsBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dtype", "reference_dtype", "rounding", "tolerances", "required_checks", "provenance"],
+      "properties": {
+        "dtype": { "$ref": "#/$defs/dtype" },
+        "reference_dtype": { "$ref": "#/$defs/dtype" },
+        "rounding": {
+          "enum": ["nearest-even", "truncate", "stochastic", "unspecified"],
+          "description": "Required rounding mode. `unspecified` is explicit, not a missing value."
+        },
+        "tolerances": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["accuracy_ulp", "batch_invariance_ulp", "determinism_ulp", "kl_max_nats", "kl_top_k"],
+          "properties": {
+            "accuracy_ulp": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Maximum ULP distance from the reference output."
+            },
+            "batch_invariance_ulp": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Maximum ULP distance between a row run alone and the same row in a batch."
+            },
+            "determinism_ulp": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 0,
+              "description": "Repeated-run tolerance. v1 requires bitwise determinism, so this is pinned at zero."
+            },
+            "kl_max_nats": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Maximum forward KL divergence in nats over the required top-k support."
+            },
+            "kl_top_k": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of reference tokens included in the top-k KL check."
+            }
+          }
+        },
+        "required_checks": {
+          "type": "array",
+          "items": { "enum": ["static", "accuracy", "determinism", "kl", "batch"] },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Coreglass gate checks a producer must run for this kernel."
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "spillOccupancyBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "limits", "occupancy", "provenance"],
+      "properties": {
+        "unit": {
+          "enum": ["warp", "wave32", "wave64", "simdgroup", "thread"],
+          "description": "Scheduling unit whose residency the occupancy clause describes."
+        },
+        "register_file": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registers", "allocation_grain", "threads_per_unit", "resident_unit_cap"],
+          "properties": {
+            "registers": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Architected registers available to the allocator domain, per the unit model."
+            },
+            "allocation_grain": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Register allocation granularity."
+            },
+            "threads_per_unit": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Threads in one warp/wave/simdgroup; use 1 where the unit model is already per-thread."
+            },
+            "resident_unit_cap": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum resident units of this kind that the occupancy model can hold."
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 4,
+          "anyOf": [
+            { "required": ["spill_stores_bytes", "spill_loads_bytes"] },
+            { "required": ["spill_count", "fill_count"] },
+            { "required": ["spilled_vgprs", "spilled_sgprs"] },
+            { "required": ["scratch_bytes"] }
+          ],
+          "properties": {
+            "registers_per_thread": { "type": "integer", "minimum": 1 },
+            "spill_stores_bytes": { "type": "integer", "minimum": 0 },
+            "spill_loads_bytes": { "type": "integer", "minimum": 0 },
+            "spill_count": { "type": "integer", "minimum": 0 },
+            "fill_count": { "type": "integer", "minimum": 0 },
+            "spilled_vgprs": { "type": "integer", "minimum": 0 },
+            "spilled_sgprs": { "type": "integer", "minimum": 0 },
+            "scratch_bytes": { "type": "integer", "minimum": 0 },
+            "local_memory_bytes": { "type": "integer", "minimum": 0 },
+            "shared_memory_bytes": { "type": "integer", "minimum": 0 }
+          },
+          "description": "Upper ceilings for resource use. Every present metric is a maximum; an omitted metric is not certified by this bundle. Include every spill representation the target compiler can report."
+        },
+        "occupancy": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "minimum_resident_units", "minimum_ratio"],
+              "properties": {
+                "mode": { "const": "full-residency" },
+                "minimum_resident_units": { "type": "integer", "minimum": 1 },
+                "minimum_ratio": { "type": "number", "const": 1 }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "minimum_resident_units", "minimum_ratio"],
+              "properties": {
+                "mode": { "const": "minimum" },
+                "minimum_resident_units": { "type": "integer", "minimum": 1 },
+                "minimum_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "reason"],
+              "properties": {
+                "mode": { "const": "no-public-ceiling" },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Why no occupancy ceiling is stated, for example the absence of a public Apple GPU table."
+                }
+              }
+            }
+          ],
+          "description": "Occupancy requirement. Apple GPUs normally use `no-public-ceiling` rather than an invented table."
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "occupancy": {
+                "properties": {
+                  "mode": { "enum": ["full-residency", "minimum"] }
+                },
+                "required": ["mode"]
+              }
+            },
+            "required": ["occupancy"]
+          },
+          "then": {
+            "required": ["register_file"],
+            "properties": {
+              "limits": {
+                "required": ["registers_per_thread"]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

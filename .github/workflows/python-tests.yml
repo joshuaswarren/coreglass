@@ -12,7 +12,22 @@ permissions:
   contents: read
 
 jobs:
+  spec-bundle-schema:
+    # The v1 kernel/numerics/spill-occupancy schema is a CI contract, not only
+    # documentation: validate the shipped sample with the same standard-library
+    # validator producers can run locally.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: validate the sample kernel spec bundle
+        run: python3 tools/ci/validate_spec_bundle.py
+
   pytest:
+    needs: spec-bundle-schema
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

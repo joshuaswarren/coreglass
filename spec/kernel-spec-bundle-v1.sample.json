@@ -1,0 +1,86 @@
+{
+  "schema": "coreglass/kernel-spec-bundle/v1",
+  "bundle_id": "sample-sm120-decode-qkv-matmul",
+  "created_at": "2027-01-01T00:00:00Z",
+  "kernel": {
+    "name": "decode_qkv_matmul",
+    "implementation": {
+      "path": "examples/decode_qkv_matmul.cu",
+      "language": "cuda",
+      "entrypoint": "decode_qkv_matmul"
+    },
+    "target": {
+      "backend": "cuda",
+      "arch": "sm_120",
+      "compiler": "nvcc",
+      "compiler_version": "12.4"
+    },
+    "launch": {
+      "grid": [4096, 1, 1],
+      "block": [128, 1, 1],
+      "shared_memory_bytes": 16384
+    },
+    "arguments": [
+      {
+        "name": "activations",
+        "dtype": "f16",
+        "role": "input",
+        "shape": [4096, 4096]
+      },
+      {
+        "name": "qkv",
+        "dtype": "f16",
+        "role": "output",
+        "shape": [4096, 12288]
+      }
+    ],
+    "provenance": {
+      "prov": "policy",
+      "source": "spec/kernel-spec-bundle-v1.sample.json; illustrative contract, not a shipped kernel"
+    }
+  },
+  "numerics": {
+    "dtype": "f16",
+    "reference_dtype": "f32",
+    "rounding": "nearest-even",
+    "tolerances": {
+      "accuracy_ulp": 1,
+      "batch_invariance_ulp": 1,
+      "determinism_ulp": 0,
+      "kl_max_nats": 0.01,
+      "kl_top_k": 20
+    },
+    "required_checks": ["static", "accuracy", "determinism", "kl", "batch"],
+    "provenance": {
+      "prov": "policy",
+      "source": "specs/numerics.json: NUM-ULP-ACCURACY, NUM-ULP-BATCH, NUM-BIT-DETERMINISM, NUM-KL-TOP-K"
+    }
+  },
+  "spill_occupancy": {
+    "unit": "warp",
+    "register_file": {
+      "registers": 65536,
+      "allocation_grain": 8,
+      "threads_per_unit": 32,
+      "resident_unit_cap": 48
+    },
+    "limits": {
+      "registers_per_thread": 40,
+      "spill_stores_bytes": 0,
+      "spill_loads_bytes": 0,
+      "scratch_bytes": 0,
+      "local_memory_bytes": 0,
+      "shared_memory_bytes": 49152
+    },
+    "occupancy": {
+      "mode": "full-residency",
+      "minimum_resident_units": 48,
+      "minimum_ratio": 1.0
+    },
+    "provenance": {
+      "prov": "documented",
+      "source": "CUDA Programming Guide, SM occupancy table for compute capability 12.0; specs/gpu-registers.json GPU-OCC-NVIDIA"
+    }
+  },
+  "notes": "Sample only: it demonstrates the v1 shape and the strict zero-spill/full-residency contract for an sm_120 CUDA kernel."
+}
