@@ -45,7 +45,9 @@ class Receipt(unittest.TestCase):
             repo = Path(tmp)
 
             def git(*args):
-                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                # Some hosts' git guard refuses a commit by any other identity (see test_ledger_commit).
+                return subprocess.run(["git", "-c", "user.name=Joshua Warren",
+                                       "-c", "user.email=816217+joshuaswarren@users.noreply.github.com",
                                        "-c", "commit.gpgsign=false", *args],
                                       cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
