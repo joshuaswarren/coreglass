@@ -156,6 +156,19 @@ class SkipGate(unittest.TestCase):
         self.assertIn("skip_gate --zero-skips", linux)
         self.assertIn("test_roofline_exit_parity.py", linux)
 
+    def test_the_required_checks_keep_their_names_and_always_run(self):
+        # The ruleset "main: G12 checks must pass" requires these three names. A renamed check never
+        # reports, which blocks every merge: change the ruleset together with the name here. GitHub
+        # counts a skipped job as a pass, so a job-level `if:` or `needs:` would turn the gate off.
+        workflow = (ROOT / ".github" / "workflows" / "python-tests.yml").read_text(encoding="utf-8")
+        for job, check in (("pytest", "pytest"), ("g12-parity-zero-skips", "g12/skip-and-exit-parity"),
+                           ("xray-macos", "g12/xray-macos-no-skips")):
+            with self.subTest(job=job):
+                block = job_block(workflow, job)
+                name = re.search(r"^    name: (.+)$", block, re.M)
+                self.assertEqual(name.group(1) if name else job, check)
+                self.assertNotRegex(block, r"(?m)^    (if|needs|strategy):")
+
 
 if __name__ == "__main__":
     unittest.main()
