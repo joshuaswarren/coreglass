@@ -90,7 +90,11 @@
   tree is 4 GiB or more, when an action fails, on a machine over 4 CPUs or 8 GiB, and when any network
   interface but loopback is up. The `browser-workflow` job runs it on every pull request in a
   4-CPU / 8 GiB container without a network; `m1-browser-workflow` (dispatch on main only) runs it
-  on the M1 8 GiB VM.
+  on the M1 8 GiB VM. That job installs Chromium when the VM has none, and trusts the Arch Linux ARM
+  build key by its full fingerprint, because the image has only the Arch Linux keyring.
+- `tools/browser_action_loop.py` and `tools/ci/browser_workflow.py` (G26) give the browser 60 s to
+  start, and every later command 20 s as before. No receipt times the start. A timeout now ends with the
+  last lines of the browser's own log.
 
 - The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
   the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and

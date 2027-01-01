@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from coreglass import action_footprint, action_loop, build
 
 CDP_TIMEOUT_S = 20
+START_TIMEOUT_S = 60  # the first command waits for the browser to start; no receipt times that
 VIEWPORT = (900, 600)
 REGION = (100, 160, 600, 200)  # x, y, width, height in page pixels
 LABEL = "Apply"
@@ -119,12 +120,12 @@ class Browser:
             self._proc.wait()
         self._log.close()
 
-    def _died(self, method):
+    def _failed(self, what):
         self._log.seek(0)
         lines = self._log.read().decode(errors="replace").strip().splitlines()
         # A crash prints its reason first and a long stack trace after it.
         why = [line for line in lines if ":FATAL:" in line][:1] or lines[-3:]
-        return action_loop.ActionLoopError(f"browser closed during {method}: {' / '.join(why)}")
+        return action_loop.ActionLoopError(f"{what}: {' / '.join(why) or 'the browser logged nothing'}")
 
     def call(self, method, **params):
         """Send one command and return its result; events that arrive meanwhile are dropped."""
@@ -137,16 +138,17 @@ class Browser:
             while data:
                 data = data[os.write(self._out, data):]
         except BrokenPipeError:
-            raise self._died(method) from None
-        deadline = time.monotonic() + CDP_TIMEOUT_S
+            raise self._failed(f"browser closed during {method}") from None
+        timeout = START_TIMEOUT_S if self._id == 1 else CDP_TIMEOUT_S
+        deadline = time.monotonic() + timeout
         while True:
             while b"\0" not in self._buf:
                 left = deadline - time.monotonic()
                 if left <= 0 or not select.select([self._in], [], [], left)[0]:
-                    raise action_loop.ActionLoopError(f"{method} timed out after {CDP_TIMEOUT_S}s")
+                    raise self._failed(f"{method} timed out after {timeout}s")
                 chunk = os.read(self._in, 1 << 20)
                 if not chunk:
-                    raise self._died(method)
+                    raise self._failed(f"browser closed during {method}")
                 self._buf += chunk
             raw, self._buf = self._buf.split(b"\0", 1)
             reply = json.loads(raw)
