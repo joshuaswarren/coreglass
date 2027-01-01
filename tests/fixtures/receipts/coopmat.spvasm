@@ -1,0 +1,48 @@
+; SPIR-V
+OpCapability Shader
+OpCapability Float16
+OpCapability VulkanMemoryModel
+OpCapability CooperativeMatrixKHR
+OpExtension "SPV_KHR_cooperative_matrix"
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %main "gemm" %left %right %out
+OpExecutionMode %main LocalSize 32 1 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%half = OpTypeFloat 16
+%float = OpTypeFloat 32
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%subgroup = OpConstant %uint 3
+%k = OpConstant %uint 4
+%m = OpConstant %uint 8
+%n = OpConstant %uint 16
+%size = OpConstant %uint 128
+%f0 = OpConstant %float 0
+%A = OpTypeCooperativeMatrixKHR %half %subgroup %m %k %zero
+%B = OpTypeCooperativeMatrixKHR %half %subgroup %k %n %one
+%C = OpTypeCooperativeMatrixKHR %float %subgroup %m %n %two
+%initial = OpConstantComposite %C %f0
+%inputs = OpTypeArray %half %size
+%outputs = OpTypeArray %float %size
+%pin = OpTypePointer Workgroup %inputs
+%pout = OpTypePointer Workgroup %outputs
+%ph = OpTypePointer Workgroup %half
+%pf = OpTypePointer Workgroup %float
+%left = OpVariable %pin Workgroup
+%right = OpVariable %pin Workgroup
+%out = OpVariable %pout Workgroup
+%main = OpFunction %void None %fn
+%start = OpLabel
+%pa = OpAccessChain %ph %left %zero
+%pb = OpAccessChain %ph %right %zero
+%pc = OpAccessChain %pf %out %zero
+%len = OpCooperativeMatrixLengthKHR %uint %C
+%a = OpCooperativeMatrixLoadKHR %A %pa %zero %k
+%b = OpCooperativeMatrixLoadKHR %B %pb %zero %n
+%d = OpCooperativeMatrixMulAddKHR %C %a %b %initial
+OpCooperativeMatrixStoreKHR %pc %d %zero %n
+OpReturn
+OpFunctionEnd

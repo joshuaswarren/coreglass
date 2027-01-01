@@ -1,0 +1,36 @@
+{
+  "schema": "coreglass/action-loop/v1",
+  "prov": "measured",
+  "screen": "screen.png",
+  "text": "Apply",
+  "match": {
+    "text": "Apply",
+    "conf": 95.9,
+    "box": [
+      113,
+      279,
+      48,
+      17
+    ]
+  },
+  "click": {
+    "x": 137,
+    "y": 287,
+    "verified": [
+      137,
+      287
+    ]
+  },
+  "stages_ms": {
+    "capture": 32.0,
+    "ocr": 128.7,
+    "decide": 0.3,
+    "click": 106.2
+  },
+  "total_ms": 267.1,
+  "budget_ms": 1000.0,
+  "ok": true,
+  "surface": "desktop",
+  "application": "xmessage",
+  "button": "Apply"
+}

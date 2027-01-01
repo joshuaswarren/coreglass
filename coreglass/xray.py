@@ -11,7 +11,8 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, cpu, cuda, metal, mlx, vulkan, and `xray_reports` for coreglass's own schemas
+  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, cuda_l2, metal, mlx, roofline, spirv, vulkan
+  xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
 Every row keeps `prov`/`src` per docs/DESIGN.md. Derived numbers (headroom
@@ -27,10 +28,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from coreglass import litertlm, metal_counters
+from coreglass import litertlm, metal_counters, xray_coopmat
+from coreglass.xray_air import (  # noqa: F401 - re-exported for existing callers
+    _air_mix, _air_profile_metrics, _matrix_densities, _metal_air_mix, _metal_nax,
+)
 from coreglass.xray_ane import (  # noqa: F401 - re-exported for existing callers
-    _ANEC_SCHEMA, _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw,
-    _ane_text, _anec_package, _anep_package, _hwxc_benchmark, _hwxc_plan, _latency_rows,
+    _ANE_CALL, _ANE_EXEC, _ANE_WALL, _HWXC, _ane_call_rows, _ane_calls, _ane_islands, _ane_raw, _ane_text,
+    _hwxc_benchmark, _latency_rows,
+)
+from coreglass.xray_ane_mil import (  # noqa: F401 - re-exported for existing callers
+    _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan,
+)
+from coreglass.xray_apple import (  # noqa: F401 - re-exported for existing callers
+    SCHEMA as APPLE_LAYERS_SCHEMA, analyze as apple_layers,
 )
 from coreglass.xray_build import (  # noqa: F401 - re-exported for existing callers
     REPORT_SCHEMA, SUMMARY_SCHEMA, _NO_TCO_ROWS, _part_name, _record_device, _tok_s_rate, _workload_meta,
@@ -49,16 +59,14 @@ from coreglass.xray_cpu import (  # noqa: F401 - re-exported for existing caller
     _sme_event, _sme_key,
 )
 from coreglass.xray_cuda import (  # noqa: F401 - re-exported for existing callers
-    _CUDA_TEXT_TOKENS, _CU_BARRIERS, _CU_BYTES, _CU_CMEM, _CU_COMPILING, _CU_CTIME, _CU_PROPS, _CU_REGS,
-    _CU_SASS_ARCH, _CU_SASS_FN, _CU_SASS_LINE, _GEMM_NAME, _MEMSET_NAME, _SPLITK_NAME, _STALL_HINT,
-    _apply_verify_sync_gate, _attach_dally_tax, _bytes_note, _coda_dma, _coda_smcopy, _cuda_analyze,
-    _cuda_dev_check, _cuda_diff_receipt, _cuda_dossier, _cuda_inst_count, _cuda_llmprobe, _cuda_pick,
-    _cuda_pick_cache, _cuda_profile, _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir, _cuda_trace,
-    _cuda_verify_sync, _cuda_wall, _cuda_width_total, _cuda_world, _cuverflo_scan, _dally_tax_receipt,
-    _gemm_split_k, _is_memset_launch, _kernel_roofline_report, _lachesis_verify_flags, _llmprobe_completions,
-    _ncu_csv, _ncu_source_csv, _pick_speedup, _ptx_gate_report, _splitk_trace, _stall_rows, cuda_resources,
-    splitk_injections,
+    _apply_verify_sync_gate, _attach_dally_tax, _bytes_note, _coda_dma, _coda_smcopy, _cuda_analyze, _cuda_dev_check,
+    _cuda_diff_receipt, _cuda_dossier, _cuda_inst_count, _cuda_llmprobe, _cuda_pick, _cuda_pick_cache, _cuda_profile,
+    _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir, _cuda_trace, _cuda_verify_sync, _cuda_wall,
+    _cuda_width_total, _cuda_world, _cuverflo_scan, _dally_tax_receipt, _gemm_split_k, _is_memset_launch,
+    _lachesis_verify_flags, _llmprobe_completions, _ncu_csv, _ncu_source_csv, _pick_speedup, _ptx_gate_report,
+    _splitk_trace, _stall_rows, cuda_resources, splitk_injections,
 )
+from coreglass.xray_cuda_l2 import _sector_counter, _sector_flag, _sector_metric, _sector_row  # noqa: F401 - re-exported
 from coreglass.xray_diff import (  # noqa: F401 - re-exported for existing callers
     DIFF_SCHEMA, _TIME_DIFF_UNITS, _diff_alarms, _diff_direction, _diff_fold, _diff_groups, _diff_key, _diff_row,
     _diff_tco, _diff_tco_markdown, _gate_worst, _is_rate_unit, _is_time_unit, _range_direction, counter_gate,
@@ -69,7 +77,7 @@ from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing call
     PSO_THREADS_LABEL, SPILL_LABEL, TG_LABELS, TG_RESIDENCY_TIERS, _HKFA_COMPUTE, _HKFA_END, _HKFA_HEADER,
     _HKFA_PRE, _HKFA_PROG, _HKFA_RENDER, _HKFA_SUBMIT, _HKFA_TSNS, _HKFA_UNMODELED, _HKFA_US, _TG_PER_CORE,
     _gpudebug_profiles, _hk_anatomy, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
-    _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_nax, _metal_occupancy, _metal_shader_profile,
+    _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_occupancy, _metal_shader_profile,
     _metal_shape_row, _metal_spill_total, _metal_stream_xray, _shader_profile_ab, _tg_residency_tier,
 )
 from coreglass.xray_mlx import (  # noqa: F401 - re-exported for existing callers
@@ -88,20 +96,26 @@ from coreglass.xray_render import (  # noqa: F401 - re-exported for existing cal
 from coreglass.xray_reports import (  # noqa: F401 - re-exported for existing callers
     _attune_handoff, _attunekv_report, _bw_profile, _cp_kv, _dump_num, _exl3_kslab_bench, _gate_report,
     _ggml_matmuls, _ggml_timings, _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe,
-    _mem_cliff_report, _model_roofline_report, _odr_elfmap, _optimizer_facts, _physical_bounds_report,
-    _quant_manifest, _rank_timeline_report, _roofline_report, _sandwich_norm_bench, _spill_cliff,
-    _split_crossover_report, _torch_compile_report, _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
+    _mem_cliff_report, _odr_elfmap, _optimizer_facts, _physical_bounds_report, _quant_manifest,
+    _rank_timeline_report, _sandwich_norm_bench, _spill_cliff, _torch_compile_report, _twincore_parity,
+    _vk_bottleneck_report, _vk_decode_xray_report,
+)
+from coreglass.xray_roofline import (  # noqa: F401 - re-exported for existing callers
+    _kernel_roofline_report, _model_roofline_report, _roofline_report, _split_crossover_report,
+)
+from coreglass.xray_spirv import (  # noqa: F401 - re-exported for existing callers
+    _pipeline_shaders, _spirv, _spirv_rows, _spirv_sites,
 )
 from coreglass.xray_vulkan import (  # noqa: F401 - re-exported for existing callers
     _BRW_COMPACT, _BRW_GRF, _BRW_PROMOTED, _DECODE_WORK, _DISPATCH_COUNTERS, _NUM_LABEL, _RADV_CLOSE, _RADV_FIELD,
     _RADV_HEADER_NUM, _RADV_KEY, _RADV_NAME, _RADV_OPEN, _SHADER_LINE, _SHADER_NAME, _SHADER_NOTES, _SPILLS_FILLS,
     _brw_fields, _chrome_trace, _count_dispatch, _decode_ab, _decode_dispatch_bounds, _decode_dispatch_ns,
     _decode_rank, _decode_rate, _decode_uint, _decode_window, _decode_work_mismatches, _pipeline_stats, _radv_stage,
-    _shader_view, _shaderdb, _spirv, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
+    _shader_view, _shaderdb, _vulkan_compile, _vulkan_decode_arm, _vulkan_decode_compare, _vulkan_trace,
     occupancy_agx, occupancy_amd, occupancy_xe, parse_shaderdb_text,
 )
 
-def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None):
+def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, litertlm_metrics=None, matrix_shape=None):
     """Parse every receipt; returns the xray report dict. `device` names the
     hardware profile or TCO device to price measured tok/s rows against; when
     omitted, a receipt's own device metadata is used when it resolves."""
@@ -121,6 +135,10 @@ def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, liter
             skipped.append({"src": str(p), "error": "unrecognized receipt format"})
         else:
             records.append(rec)
+    if matrix_shape is not None:
+        if skipped or len(records) != 1 or records[0]["kind"] != "spirv-coopmat":
+            raise ValueError("--matrix-shape requires one cooperative matrix SPIR-V shader")
+        xray_coopmat.add_utilization(records[0], matrix_shape)
     return build_report(records, skipped, device=device, refs=refs, tco_kw=tco_kw, bounds_gap=bounds_gap)
 
 

@@ -4,6 +4,120 @@
 
 ### Added
 
+- The `ANE vision decode` workflow (G26) measures one text-line decode, pixels to text, on the
+  offline M1 8 GiB VM and records the median and p95. The recogniser (PP-OCRv5 English) runs on
+  the ANE of the M1 that hosts the VM, over vsock, because the VM has no ANE;
+  `tools/ci/ane_vision_host.py` serves that one pinned program and stops after the first failed
+  submit. The gate fails a pull request when the receipt is missing, is from another commit or CI
+  run, is older than 24 hours, or does not show the ANE for every decode.
+- `tests/test_xray_kind_parity_gate.py` (G12) fails, by name, for a receipt kind that `coreglass xray` reads and
+  that has no exit-code parity case with a valid and a malformed receipt. It reads the kinds from the dispatch
+  in `coreglass/xray_parse.py` and its readers, and a case that skips or fails covers nothing.
+  `tests/xray/test_kind_exit_parity.py` has a case for each kind.
+- `coreglass xray shader.ll` reads textual Metal AIR as a receipt (G12): static loads, stores, FP
+  arithmetic, multiply-add calls, SIMD-group 8x8 MMA and Metal 4 `matmul2d` sites per kernel, and
+  `--diff before.ll after.ll` compares them. A file that does not name a complete set of defined kernels is
+  refused whole, with exit 2. `tests/xray/test_metal_air_mix_exit_parity.py` holds the app and the shell to
+  the same exit code on valid and malformed files, for a read, for `--ci-gate` and for `--counter-gate`.
+- `coreglass xray` reports static evidence of subgroup broadcasts, threadgroup bank conflicts and register
+  spills per Metal or Vulkan kernel (G12): `kernels[].shader_analysis`, and `shader_summary` with the count
+  of kernels per status. A prediction is `modeled` and trips no gate.
+  `tests/xray/test_shader_risk_exit_parity.py` holds valid and malformed receipts of the three signals to
+  the same exit code, text, error and written file in the app as in a shell.
+- `tests/xray/test_cuda_l2_sectors_exit_parity.py` (G12) holds `coreglass xray` to its exit codes on the
+  theoretical L2 sectors of a CUDA SASS receipt, the same in the app as in a shell: 0 with the total of
+  each sector column, 2 and the reason on a malformed receipt, and 3 from `--counter-gate`, which has
+  nothing to check there. The app's ingest endpoint takes a receipt only when the shell ends with 0.
+- `tests/xray/test_spirv_barrier_sites_parity.py` (G12) holds `coreglass xray` to its exit codes on the
+  barrier sites of a SPIR-V module with two entry points and a shared helper, the same in the app as in a
+  shell: 0 with the sites of each entry point, 2 on a barrier that cannot be read, and 3 from
+  `--counter-gate` when no entry point is on both sides. A change in the number of sites trips no gate.
+- `tests/xray/test_metal4_air_exit_parity.py` (G12) runs malformed Metal 4 AIR receipts from the app and
+  from a shell. Most are whole JSON that the metal-xray parser takes and fails on. `coreglass xray` ends
+  with 2 and the reason on both sides, and the app's ingest endpoint refuses each of them.
+- `tests/xray/test_roofline_receipt_parity.py` (G12) holds the parser of roofline receipts to its exit
+  codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
+  malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
+  bundled roofline receipt with its FLOP count written as text.
+- The CUDA SASS L2 sector analyzer of `coreglass xray` has its own module, `coreglass/xray_cuda_l2.py` (G12):
+  the sector columns of the Nsight Compute Source page, their counters, their rows and the flag on the PC with
+  the most excessive sectors. It was part of `ncu_source.py` and `xray_cuda.py`. The reports are the same.
+  `coreglass.xray` no longer re-exports 15 private constants of `xray_cuda.py` that nothing read from there.
+- The ANE MIL analyzer of `coreglass xray` has its own module, `coreglass/xray_ane_mil.py` (G12): dispatch
+  plans, ANEC and ANEP packages, fusion, SRAM and DMA. It was part of `xray_ane.py`, which keeps the
+  timings. The reports are the same.
+- The Metal 4 AIR analyzer of `coreglass xray` has its own module, `coreglass/xray_air.py` (G12): the
+  instruction mix per kernel, the NAX module census and the AIR profile metrics. It was part of
+  `xray_metal.py`. The reports are the same.
+- The roofline analyzers of `coreglass xray` have their own module, `coreglass/xray_roofline.py` (G12): the
+  roofline, model-roofline, kernel-roofline and split-crossover receipts. They were part of `xray_reports.py`
+  and `xray_cuda.py`. The reports are the same.
+- The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
+  to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
+- `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE
+  dispatches of one workload, named per layer, so the two GPU backends are compared with the same
+  ANE dispatch. `tests/xray/test_ane_layer_parity.py` runs every capture from the form of the app
+  and as its own process and holds them to the same exit code, text, error and written file: 0 for
+  a comparison, 2 when nothing that was given could be judged — a nonpositive, textual or subnormal
+  `dispatch_us`, an unknown field, a duplicate or nameless layer, an unknown backend, an empty
+  `layers` list or a bad `prov` — and 1 from `--validate` on a saved report with a finding. The
+  app's ingest endpoint takes the receipt only when the shell ends with 0.
+  Comparisons only join entries of one layer, so a layer where Metal wins and the next where Vulkan
+  wins never borrows the other's clock. SRAM and register limits are risk indicators, never proof of
+  a spill; only a `spill_bytes` counter reports one. A DRAM row divides off-chip bytes by the
+  dispatch time against the backend's sustained bandwidth and shows the transfer floor; a missing
+  limit leaves the rate without a ceiling.
+
+- The desktop Apply receipt is now gated on the offline M1 8 GiB VM (G26):
+  `tools/ci/action_loop_m1.py` runs the `action_loop_budget` harness on the target and adds the
+  two gates a hosted container cannot make. The machine gate reads Apple M1 CPU IDs on every
+  vCPU and exactly 8 GiB of guest RAM from the device tree of the QEMU virt guest (-cpu host
+  -m 8G) — never MemTotal, which is smaller than the configured memory and proves nothing. The
+  network gate runs the measurement under `unshare --net` (loopback only) with `strace -f` on
+  the whole desktop tree — the harness, its tkinter target, Xvfb and the capture, OCR and click
+  children — and counts every outbound connect or send attempt, even a failed one; strace's
+  `<unfinished ...>`/`<... resumed>` halves are joined so an address on either is read, loopback
+  and unaddressed sends are not counted, an unparseable address counts as outbound, and a trace
+  missing any program or any PID's completion is rejected rather than read as zero. Socket
+  opens (including xdpyinfo's AF_INET address-family probe) are recorded as evidence but only
+  an attempt gates. The
+  `coreglass/action-loop-run/v1` receipt keeps its p95 and peak RAM gate (`analyze_run`) and
+  gains `vm`, `target`, `external_network_calls`, `network_audit` and `gate` fields; it passes
+  only when the p95 is under 1 s, peak RAM under 2 GiB, every click landed, and the trace
+  counted zero outbound calls. `--control` is the audit's negative control: one deliberate
+  connect to an RFC 5737 address that the namespace must refuse and the trace must record,
+  exiting 1 when counted and 2 when the audit saw nothing. The `m1-desktop` job of
+  `Action loop latency` (dispatch on main only) runs it on a
+  `[self-hosted, Linux, ARM64, m1-8g-vm]` runner and uploads the receipt, screen and trace for
+  30 days; the hosted `m1-smoke` job runs the same wrapper, the control and a `--smoke`
+  measurement (receipt marked `target: smoke`, host machine budget relaxed, p95 and RAM gates
+  kept) so a broken audit fails every PR.
+
+- `tools/ci/browser_workflow.py` (G26) runs five browser actions in a row — navigate, type, select,
+  click and verify — each from a fresh screen capture through local OCR to an effect that the page
+  confirms, and writes a `coreglass/browser-workflow-run/v1` receipt over 30 rounds. It fails when
+  the p95 of any action, or of all five together, is 1.5 s or more, when the peak RSS of the process
+  tree is 4 GiB or more, when an action fails, on a machine over 4 CPUs or 8 GiB, and when any network
+  interface but loopback is up. The `browser-workflow` job runs it on every pull request in a
+  4-CPU / 8 GiB container without a network; `m1-browser-workflow` (dispatch on main only) runs it
+  on the M1 8 GiB VM. That job installs Chromium and libatomic when Chromium does not start on the VM,
+  and trusts the Arch Linux ARM build key by its full fingerprint, because the image has only the
+  Arch Linux keyring.
+- `tools/browser_action_loop.py` and `tools/ci/browser_workflow.py` (G26) give the browser 60 s to
+  start, and every later command 20 s as before. No receipt times the start. A timeout now ends with the
+  last lines of the browser's own log.
+
+- The `budget` job of the `Action loop latency` workflow (G26) measures the desktop action loop
+  the way a small VM runs it and fails when it does not fit: a container pinned to 4 CPUs and
+  8 GiB (`--memory-swap` equal to `--memory`, so nothing swaps out of the budget) repeats
+  capture -> OCR -> click 30 times on a virtual display, and `coreglass.action_loop.analyze_run`
+  recomputes the numbers from those turns themselves. It gates p95 latency under 1 s
+  (nearest rank, no interpolation) and peak RAM of the loop's whole process tree under 2 GiB,
+  refuses a receipt measured on a machine bigger than the budget, and treats a click that did
+  not land where OCR pointed as a finding rather than a fast turn.
+  `tools/ci/action_loop_budget.py` writes the `coreglass/action-loop-run/v1` receipt and keeps it
+  as an artifact; the single-turn `latency` job and the browser job are unchanged.
+
 - The `airgap_audit_coreglass` CI job (G16) also runs SelfForge, Remnic, Darkhorse, Coreglass and
   NeuralSplice together in one network namespace with no way out, and publishes one stack-wide
   receipt, `out/airgap-stack-receipt.json`. `tools/ci/airgap_stack_receipt.py` fails the job when a
@@ -20,6 +134,22 @@
   push to `main`. `tests/test_ane_safety_spec.py` tries both sides of every bound of
   `specs/ane-safety.json`, so a loosened bound or a deleted invariant fails the build;
   `check-specs` alone passed an invariant that was deleted together with its evidence.
+
+- The `coreglass-numeric-spec` CI job (G14) fails a pull request when the numerics and rounding
+  spec bundle, `specs/bundles/numerics.json`, is missing or stale. It is stale when
+  `specs/numerics.json` changed without it, and when its last refresh is more than 90 days ago.
+  Refresh it with `python3 -m tools.ci.numeric_spec_bundle --write`.
+
+- The ANE safety spec bundle (G14): `specs/bundles/ane-safety.json` is the digest-pinned copy of
+  the ANE safety spec that omarchy-mlx vendors — pack name and title, every invariant verbatim,
+  and the SHA-256 of the `ane-safety.json` it was generated from. The `ane-safety-bundle` CI job
+  runs `python3 -m tools.ci.ane_safety_bundle --check`, so a pull request that deletes the
+  bundle, corrupts it, edits it by hand, or changes the spec without regenerating the bundle
+  fails with a message that names the bundle; the job also deletes and corrupts the bundle in
+  the checkout and requires the check to fail naming each. Regenerate after a spec change with
+  `python3 -m tools.ci.ane_safety_bundle --write`. The bundle's own SHA-256 is pinned in the
+  Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`, which `--write` does not touch: a
+  loosened bound with a regenerated bundle fails until the pin is changed by hand.
 
 - `tools/browser_action_loop.py` (G26): the action loop on a browser, timed from screen to
   action. It captures one region of a page in headless Chrome, reads it with local tesseract,
@@ -419,6 +549,10 @@
 
 ### Fixed
 
+- `coreglass xray` refuses a SPIR-V module that has no `OpMemoryModel`, or in which a compute entry point
+  reaches a function without a body (G12). It counted the barrier sites of such a function as 0 and ended
+  with 0; now it ends with 2, the same in the app as in a shell. Inside a `vulkan-compile-stats/1` receipt
+  such a module is flagged and has no counts, and the timings of the receipt are still reported.
 - `xray` receipt ingest ends with 1 when the receipts judge to no row (an empty
   or otherwise unjudgeable receipt), before writing any report, ending with the
   same verdict as the app ingest endpoint, which refuses such a receipt; a mix

@@ -79,6 +79,60 @@ capability without a known cap, fails as `unjudged`.
 
 ## CI
 
+### Cross-repository coverage
+
+[`receipts/spec-gate-coverage.json`](receipts/spec-gate-coverage.json) lists the five G14
+repos and the jobs that enforce Coreglass spec families. Each entry records the
+workflow, its GitHub Actions job ID (not the display label), and the full Coreglass
+commit SHA. Coreglass checks its own revision under test, so `pin_source: self`
+records the audited baseline SHA rather than changing the workflow to test old specs.
+
+```sh
+python3 -m pip install PyYAML==6.0.3   # CI tooling only, not a Coreglass runtime dependency
+python3 -m unittest -v tools.ci.test_spec_gate_coverage
+python3 -m tools.ci.check_spec_gate_coverage
+```
+
+The checker reads the local Coreglass workflow and the other four repos' `main`
+workflows. Update the manifest when a gate or upstream pin changes. It exits
+nonzero for broken claims, such as missing workflows, bypassable jobs, or pin
+drift. An empty gate list is a valid declaration and prints **not enforced**.
+The count includes repos with at least one verified gate, even if some families
+are missing. The family labels describe what each job checks; they do not claim
+that every invariant has hardware evidence. The checker audits workflow
+configuration, not branch protection, past CI results, or pack freshness.
+
+### Pack freshness
+
+Coverage proves a repo has a pin; [`tools/ci/check_spec_pin_currency.py`](../tools/ci/check_spec_pin_currency.py)
+proves the pin is current. It hashes the bundle — every `*.json` under `specs/` except the audit
+receipts in `specs/receipts/`, identified by git blob SHA-1, the same naming the trees API uses —
+reads each repo's pin from its live `main` workflows, and resolves the bundle at the pinned commit.
+A pin whose bundle differs is **stale**, a repo that declares no pin is **missing** (the
+`spark-pubmed-navigator` case until its gate declares `COREGLASS_PIN`), gates of one repo that pin
+different commits are **divergent**, and a pin that cannot be resolved (commit gone, rate limit,
+truncated tree) is **unknown**. Any repo of the five that is not current fails the job, and the
+receipt at `out/spec-pin-currency.json` is written even then.
+
+```sh
+python3 -m pip install PyYAML==6.0.3
+python3 -m unittest -v tools.ci.test_spec_pin_currency   # offline, on pull requests in python-tests.yml
+python3 -m tools.ci.check_spec_pin_currency --specs <coreglass main checkout>/specs
+```
+
+The offline tests run on every pull request in `python-tests.yml`; they plant stale, missing,
+divergent and unknown pins and require the checker to refuse each one. The live check runs in
+`.github/workflows/spec-pin-currency.yml` on pushes to `main`, once a day, and through
+`workflow_dispatch` — never on a pull request, because its result does not depend on the pull
+request and a failing pin would red every PR here without the PR being able to fix it. The
+current bundle is a checkout of `main`: consumers cannot pin a pull request, and after a bundle
+change lands the job stays red on `main` until the pin bumps land in the consumer repos, which
+the daily run and a manual dispatch re-check. Two repos may pin different commits and still
+pass: the goal binds the bundle bytes, not the commit. Coreglass itself is always current; it
+defines the bundle the other four are judged against.
+
+### Coreglass checks
+
 On pull requests and pushes to `main`, CI runs these checks from a full checkout before pytest:
 
 ```sh
@@ -99,6 +153,42 @@ has no Neural Engine and does not test a driver.
 ```sh
 python3 -m unittest -v tests.test_ane_safety_spec tests.test_spec_pack
 ```
+
+The `ane-safety-bundle` job guards `specs/bundles/ane-safety.json`, the digest-pinned copy of the ANE safety spec that
+`omarchy-mlx` vendors: the pack name and title, every invariant verbatim, and the SHA-256 of the `ane-safety.json` the
+bundle was generated from. A pull request that deletes the bundle, corrupts it, edits it by hand, or changes
+`ane-safety.json` without regenerating the bundle fails the job, and every failure names the bundle. Its negative
+controls delete and corrupt the bundle in the checkout and require the check to exit 1 naming each. Regenerate after a
+spec change, and read the bundle with no flags:
+
+```sh
+python3 -m tools.ci.ane_safety_bundle --write
+python3 -m tools.ci.ane_safety_bundle --check
+```
+
+The job also holds the SHA-256 of the bundle file to the Coreglass spec v1 receipt, `specs/receipts/spec-v1.json`.
+`--write` does not touch the receipt, so a pull request that loosens a bound and regenerates the bundle still fails, and
+so does one that deletes the receipt. To revise spec v1 on purpose, change the `sha256` in the receipt by hand in the
+same pull request; the failure prints the new digest, and the diff shows the reviewer that the pin moved.
+
+The bundle lives in `specs/bundles/` so the pack globs stay one level deep: `check-specs` and the workflow's spec-pack
+version step read `specs/*.json` only, and would judge a bundle in `specs/` as a pack. `tests/test_ane_safety_bundle.py`
+holds both sides: the committed bundle is fresh and byte-identical to a regenerated one, and each way of breaking it —
+missing, corrupt, stale, hand-edited, reformatted — is one finding that names the bundle.
+
+The `coreglass-numeric-spec` job guards `specs/bundles/numerics.json`, the dated copy of the numerics and rounding spec:
+every invariant of `numerics.json` verbatim, its SHA-256, and the day of the last refresh. The job fails when the bundle
+is missing, when `numerics.json` changed without it, when it was edited by hand, and when the last refresh is more than
+90 days ago. After that day every pull request fails until one refreshes the bundle; a warning starts 14 days before.
+Refresh it after a change of the spec, or after you have read the spec again and it still holds:
+
+```sh
+python3 -m tools.ci.numeric_spec_bundle --write
+python3 -m tools.ci.numeric_spec_bundle --check
+```
+
+`--write` dates the bundle today (UTC). It stops with exit code 2 when a rounding vector is wrong or a bound differs from
+the constant in the code. The window is `REFRESH_DAYS` in `tools/ci/numeric_spec_bundle.py`.
 
 When the Lean proof files, their runner or their invariant change, the Lean proof bench workflow installs the pinned
 Lean 4 toolchain, executes the kernel proof-coding suite, and judges the generated evidence before uploading it as a

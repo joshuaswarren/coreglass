@@ -76,13 +76,18 @@ def _waterfall(rows, top, width):
 
 
 def _bottlenecks(report, top, width):
-    rows = []
+    rows, layers = [], []
     for a in sorted(report["attribution"], key=lambda a: -(-1 if a.get("share") is None else a["share"])):
+        if a.get("tool_kind") == "coreglass:apple-layers":
+            # a dispatch has no share of a track: its comparison is the note, which the table cannot hold
+            layers.append(f"{a['label']}: {_num(a['value'], ' us')}; {a['note']}")
+            continue
         share = a.get("share")
         rows.append(("" if share is None else ("█" * round(share * BAR)).ljust(BAR, "·"),
                      "–" if share is None else f"{share * 100:.1f}%",
                      xray._fmt(a["value"], a["unit"]), a["component"], a["label"]))
-    return _table("BOTTLENECKS (share of each track)", ("share", "", "value", "where", "what"), rows, top, width)
+    lines = _notes("APPLE SILICON DISPATCHES BY LAYER", layers, top, width)
+    return lines + _table("BOTTLENECKS (share of each track)", ("share", "", "value", "where", "what"), rows, top, width)
 
 
 def _headroom(report, top, width):

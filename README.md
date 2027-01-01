@@ -315,6 +315,40 @@ coreglass xray --diff old.log new.log --compare --counter-gate 5   # registers, 
 A file that cannot be read is listed under "Skipped" with the reason, and the others are reported. When no file could be
 read, the command prints the report and exits `2`.
 
+**Vulkan cooperative matrices (WMMA).** Pass a `.spv` binary or `spirv-dis` text to count
+`VK_KHR_cooperative_matrix` loads, stores, multiply-adds and length queries. Each compute entry
+counts reachable sites once, even in a loop or a shared helper. The MMA percentage is the share
+of those four kinds of sites, not the share of GPU time.
+
+```sh
+coreglass xray tests/fixtures/receipts/coopmat.spvasm --matrix-shape 9 17 5
+```
+
+`--matrix-shape M N K` supplies the dense GEMM problem, not the instruction tile. For the fixture's
+8×16×4 tile, rounding each axis up gives 16×32×8: 765 useful MACs out of 4,096, or 18.68% tile
+utilization. Each tile shape is modeled separately. Without the problem size, xray only reports
+the static mix, tile shapes and work. Specialization-dependent tiles stay unknown.
+
+**Compare Apple Silicon dispatches by layer.** Run
+`python3 -m coreglass xray tests/fixtures/receipts/apple-layers.json` for a synthetic example, and add
+`--json` for the numbers. Use [the example](tests/fixtures/receipts/apple-layers.json) as a template for a
+`coreglass/apple-layers/v1` capture.
+
+Use one `device`, `workload` and `prov` (`measured`, `replay` or `demo`) per file, and give each layer a unique
+`name`. Each `metal`, `vulkan` or `ane` entry needs a `source` and a positive `dispatch_us` for the same work:
+device execution time for one dispatch, with the same timing statistic across backends, excluding host and
+transfer time. Omit a backend that did not run. X-Ray compares only entries of the same layer, so a layer where
+Metal wins and the next where Vulkan wins never borrows the other's clock. A GPU/ANE ratio of 1.5 means the GPU
+took 50% longer; the signed difference is GPU time minus ANE time. An unknown field, a duplicate or nameless
+layer, an unknown backend and an empty `layers` list are refused rather than half-reported.
+
+- Compare `sram_bytes` with `sram_limit_bytes` at the same scope, such as one GPU threadgroup or one ANE tile.
+  On the GPU, compare `registers_per_thread` with `register_limit_per_thread`. Limits indicate risk.
+  Supply `spill_bytes` only when a counter reports it: scratch allocation alone cannot establish a spill.
+- Supply off-chip `dram_bytes` for that dispatch and the backend's sustained `dram_gbps` in decimal GB/s.
+  X-Ray divides bytes by microseconds and 1,000 for achieved GB/s. The transfer floor in microseconds is bytes
+  divided by sustained GB/s and 1,000. A missing limit leaves the rate without a ceiling.
+
 **Offline Vulkan decode comparison.** Run
 `python3 -m coreglass xray tests/fixtures/receipts/vulkan-decode-compare.json` to replay the reported
 7.59 vs 53.48 tok/s (7.05×, about 113 ms/token apart). The reference engine and workload are unconfirmed;
@@ -436,6 +470,12 @@ X-Ray shows the sum over exported PCs and the top five SASS PCs **per counter an
 All-cycle warp samples and samples from cycles with no issue overlap; do not add them or interpret
 them as cycles or wall time. The sampled PC may be a waiter rather than the instruction that created
 the dependency. PTX/source lines and virtual registers are not hardware PC or bank assignments.
+
+When the Source export includes [theoretical L2 sectors](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#source-metrics),
+X-Ray ranks global, ideal global, excessive global and local sectors separately. `--summary` points to the
+SASS PC with the most reported excess so you can check coalescing and alignment. These are modeled sectors,
+not DRAM bytes or proof of bandwidth saturation. Missing columns stay unknown.
+
 The Nsight Details view keeps shared-memory load/store conflicts separate; the Source view keeps
 excess shared wavefronts and supported LDSM/STSM/LDGSTS conflict counters separate. It reports register-file
 bank conflicts only when the producer exports an explicit `register_file_bank_conflicts` count, not from
@@ -472,6 +512,20 @@ occupancy, waves, warps or threads, read as worse. Instruction count, code size 
 judged, because unrolling and larger tiles raise them on purpose. For Honeykrisp, `--diff` also shows changes in
 preamble instructions, native instructions, native immediate loads and texture operations without judging them.
 
+For Vulkan compute shaders, compare the SPIR-V before the driver compiles it:
+
+```bash
+spirv-dis before.spv -o before.spvasm
+spirv-dis after.spv -o after.spvasm
+coreglass xray after.spvasm --json
+coreglass xray --diff before.spvasm after.spvasm --compare
+```
+
+`kernels[].counters` counts `OpControlBarrier` and `OpMemoryBarrier` sites separately. Each compute entry point
+counts each function it calls, directly or indirectly, once. The workgroup and subgroup counts use the execution
+scope, not the memory scope. If a scope depends on a specialization constant, X-Ray omits the split for that entry.
+A change in these counts does not trip the counter gate. The counts tell you where to look, not how long threads waited.
+
 - `--counter-gate PCT` exits 3 when a counter got worse by more than PCT percent (points for a counter that is a
   percentage), when a kernel spills for the first time, or when neither the paired kernels nor the measured Metal
   scopes have a shared numeric counter. For example, ptxas registers and SASS-only instruction counts on the same
@@ -495,6 +549,19 @@ preamble instructions, native instructions, native immediate loads and texture o
   llama.cpp prints the first executable of a pipeline. Intel's driver can build one per SIMD width;
   `fossilize-replay --enable-pipeline-stats stats.csv` lists them all. When two threads compile at once, llama.cpp's
   lines mix. Those pipelines are left out and named, because the log does not say which line belongs to which.
+
+**Metal 4 AIR.** `coreglass xray --metal-air-cert kernel.ll --json` reports `units[].instruction_mix`
+per kernel. It counts each directly reachable function once. SIMD-group matrix multiplies and Metal 4
+`matmul2d` runs are separate fractions of the compute sites (ALU plus both matrix paths).
+ALU/memory divides arithmetic, bitwise, comparison and multiply-add sites by loads, stores and atomics.
+A vector instruction counts once. Matrix loads and stores count as memory, not matrix multiplies.
+
+`coreglass xray analyze.json` uses the counts carried by `metal-xray` instead. Compile statistics show
+matrix and tensor hits per entry-function basic block. These producer counts can include staging
+and fold helpers per call; `mma_ops` already includes tensor hits. The loop ratio divides weighted ALU
+ops (including conversions) by global and threadgroup loop loads and stores. Neither input measures time spent waiting:
+threadgroup barriers mark potential stalls, including sites that may repeat in loops. Missing inputs or
+zero denominators leave ratios unavailable. These metrics do not change the certification verdict.
 
 `--validate` runs the structured contract behind that output (`coreglass/xray_schema.py`,
 `coreglass/xray-schema/v1`): a saved `--json` report goes through the report contract and a bare receipt
@@ -526,6 +593,7 @@ Recognized receipts (sniffed by content, any mix in one call):
 | cuda-xray | `ptxas -v` / `nvcc -Xptxas=-v` stderr and `cuobjdump --dump-sass` text | per-kernel registers, smem/cmem/lmem/stack, barriers, spill bytes and SASS instr/local-op counts |
 | cuda-xray | `dossier --out` (`cuda-xray-dossier/1`) | SOL saturation per axis, max SOL %, gate status, verified app e2e share |
 | cuda-xray | world model (`cuda-xray-world-model/1`) | per-attempt SOL headroom history and KEEP/REJECT verdicts |
+| Metal AIR | `xcrun metal -std=metal4.0 -S -emit-llvm shader.metal -o shader.ll` | `xray --diff before.ll after.ll` compares static loads, stores, FP arithmetic, multiply-add calls, SIMD-group 8×8 MMA and Metal 4 `matmul2d` runs per kernel. Each function reached by direct calls in the module counts once. These are IR sites, not GPU execution counts. |
 | metal-xray | `analyze --output-format json` | AIR register/threadgroup/barrier proxies, modeled mem/compute/launch regime split; disjoint TG-SRAM peak/reclaimable, private alloca, PSO threads/TG cap (reflection), bank-conflict arrays and their padding suggestions, MMA/SIMD/Metal 4 tensor ops; loop/CFG shape, per-loop access classification and per-iteration byte volumes, barriers and atomics by space, the FP32/FP16/int/transcendental mix with shares; compile provenance and unspecialized-function-constant flags |
 | cpu-xray | live receipt (`host` + `memory_probe` + `static_discovery`) | stream GB/s, MLP probe and the pointer-chase latency ladder behind it (ns/load per tier, producer cliff ratios); host topology, cache sizes and PMU availability; hotspot shares and Amdahl speedup ceilings; live `live_*` exec counters. A `static_scan` receipt ranks as `modeled` with no measured share — a source score is not CPU work |
 | cpu-xray | `pprof` markdown report | per-function attributed/flat/cumulative sample % table (discovery evidence) |
