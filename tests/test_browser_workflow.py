@@ -119,6 +119,9 @@ class Workflow(unittest.TestCase):
         self.assertRegex(vm, r"key=[0-9A-F]{40}\n")
         self.assertIn('pacman-key --lsign-key "$key"', vm)
         self.assertNotIn("SigLevel", vm)
+        # An installed Chromium that does not start is repaired, not skipped.
+        self.assertIn("if ! chromium --version; then", vm)
+        self.assertIn("chromium libatomic\n", vm)
         self.assertIn("unshare --net", vm)
         self.assertIn("--m1", vm)
 

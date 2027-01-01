@@ -178,7 +178,7 @@ jobs:
           persist-credentials: false
       - name: Chromium, when the VM has none
         run: |
-          if ! command -v chromium; then
+          if ! chromium --version; then
             sudo pacman-key --init
             sudo pacman-key --populate
             # The image has the keyring of Arch Linux, and its packages come from Arch Linux ARM.
@@ -186,7 +186,8 @@ jobs:
             key=68B3537F39A313B3E574D06777193F152BDBE6A6
             sudo pacman-key --recv-keys "$key"
             sudo pacman-key --lsign-key "$key"
-            sudo pacman -Sy --needed --noconfirm archlinuxarm-keyring chromium
+            # Chromium does not start without libatomic, and no package here depends on it.
+            sudo pacman -Sy --needed --noconfirm archlinuxarm-keyring chromium libatomic
           fi
           chromium --version
       - name: 30 rounds of navigate, type, select, click and verify on the disconnected guest
