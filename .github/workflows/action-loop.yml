@@ -352,3 +352,28 @@ jobs:
           name: action-task-suite-receipt
           path: ${{ runner.temp }}/action-task-suite/receipt.json
           if-no-files-found: error
+
+  ocr-accuracy:
+    name: OCR accuracy on thirteen fixed images (eight languages)
+    # Exit 1: a case was read too badly. Exit 2: an image, a language or tesseract is missing, and
+    # no receipt is written, so the upload fails too.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: tesseract with the languages of the images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-ara tesseract-ocr-chi-sim tesseract-ocr-deu \
+            tesseract-ocr-fra tesseract-ocr-jpn tesseract-ocr-rus tesseract-ocr-spa
+      - name: read every image and compare it with its text
+        run: python3 tools/bench_ocr_accuracy.py -o "$RUNNER_TEMP/ocr-accuracy-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-accuracy-receipt
+          path: ${{ runner.temp }}/ocr-accuracy-receipt.json
+          if-no-files-found: error

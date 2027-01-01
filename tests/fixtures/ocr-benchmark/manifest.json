@@ -1,0 +1,18 @@
+{
+  "schema": "coreglass/ocr-accuracy-cases/v1",
+  "cases": [
+    {"name": "english_simple", "image": "test_01_english_simple.png", "language": "eng", "category": "latin", "size": 24, "lines": ["Hello World"], "font": "DejaVu Sans Book", "sha256": "d33a9d0a3b4038394d4f32a6fe871884c284f6ed9c200ec8168c090885b5095e"},
+    {"name": "english_punctuation", "image": "test_02_english_punctuation.png", "language": "eng", "category": "latin", "size": 24, "lines": ["The Quick Brown Fox, Jumps!"], "font": "DejaVu Sans Book", "sha256": "5505c6102299ef05bbc999b1ec5e959da83a4db7ac202489f79f788237da8756"},
+    {"name": "chinese_text", "image": "test_03_chinese.png", "language": "chi_sim", "category": "non_latin", "size": 24, "lines": ["你好世界 这是一个测试"], "font": "Noto Sans SC Regular", "sha256": "19424837df0b92675d67e818a8084104ce147810a16f83d2c861896f452daec3"},
+    {"name": "japanese_text", "image": "test_04_japanese.png", "language": "jpn", "category": "non_latin", "size": 24, "lines": ["こんにちは これはテストです"], "font": "Noto Sans SC Regular", "sha256": "71acb9ad3cd9534b8a7bc10be478e3ede266b827b919a7e5cf33d18e3e5435f0"},
+    {"name": "arabic_text", "image": "test_05_arabic.png", "language": "ara", "category": "non_latin", "size": 24, "lines": ["مرحبا بالعالم"], "font": "DejaVu Sans Book", "sha256": "c84b258235349a9e0d674538d3272422f43143e859979424e8e5a92722a77354"},
+    {"name": "russian_text", "image": "test_06_russian.png", "language": "rus", "category": "non_latin", "size": 24, "lines": ["Привет мир это тест"], "font": "DejaVu Sans Book", "sha256": "4b3d5d1b4c09f1c9aa32d3b213723d830da6d86d74b726c967b5a751a1fe6939"},
+    {"name": "spanish_text", "image": "test_07_spanish.png", "language": "spa", "category": "latin", "size": 24, "lines": ["Configuración guardada, ¿desea continuar mañana?"], "font": "DejaVu Sans Book", "sha256": "75c8c68ae1353eab82d7de2a50262341e7c3f383212cc29e0112970c9a801984"},
+    {"name": "french_text", "image": "test_08_french.png", "language": "fra", "category": "latin", "size": 24, "lines": ["Réglages déjà enregistrés, fenêtre fermée"], "font": "DejaVu Sans Book", "sha256": "8fc9ee79cbbae2870c50540dbeb09fbe936781d3bd8a535e8dbdc3f26a3e8f45"},
+    {"name": "german_text", "image": "test_09_german.png", "language": "deu", "category": "latin", "size": 24, "lines": ["Änderungen übernehmen und Fenster schließen"], "font": "DejaVu Sans Book", "sha256": "2d5917809eaffe94c970b6687f5e13c25af9d31c44c4200e21c9a84f5b0255a6"},
+    {"name": "mixed_english_chinese", "image": "test_10_mixed_english_chinese.png", "language": "eng+chi_sim", "category": "mixed_language", "size": 24, "lines": ["Hello 世界 Test 测试"], "font": "Noto Sans SC Regular", "sha256": "7afa4e390170cd63255a9d173de21f87e0c3027feae49c06cd81eba39634d457"},
+    {"name": "multi_line_layout", "image": "test_11_complex_layout.png", "language": "eng", "category": "layout", "size": 24, "lines": ["Title: Test Document", "Section 1: Introduction", "This is a multi-line", "document with complex", "layout and structure."], "font": "DejaVu Sans Book", "sha256": "cbdfaadf027e3c9b7867c705d83698a0f957b8bdc5146311c020dad267ce6de2"},
+    {"name": "small_font_ui", "image": "test_12_small_font.png", "language": "eng", "category": "small_text", "size": 12, "lines": ["Save Cancel Apply Settings"], "font": "DejaVu Sans Book", "sha256": "3fa7a947df36a095ade55b264b709c157453b0f016b401fc88f38dfa152f1065"},
+    {"name": "icon_buttons", "image": "test_13_icon_buttons.png", "language": "eng", "category": "icons", "size": 24, "icons": true, "max_cer": 0.5, "lines": ["OK", "Cancel", "Next", "Back"], "font": "DejaVu Sans Book", "sha256": "cff2c9dbe7d7ff4b0a7d947bdfd7cc036cf3617afc5cd06766126c67df2749f3"}
+  ]
+}
