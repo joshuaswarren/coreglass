@@ -39,6 +39,9 @@
 - The Metal 4 AIR analyzer of `coreglass xray` has its own module, `coreglass/xray_air.py` (G12): the
   instruction mix per kernel, the NAX module census and the AIR profile metrics. It was part of
   `xray_metal.py`. The reports are the same.
+- The roofline analyzers of `coreglass xray` have their own module, `coreglass/xray_roofline.py` (G12): the
+  roofline, model-roofline, kernel-roofline and split-crossover receipts. They were part of `xray_reports.py`
+  and `xray_cuda.py`. The reports are the same.
 - The SPIR-V analyzer of `coreglass xray` has its own module, `coreglass/xray_spirv.py` (G12), next
   to `xray_metal.py` and `xray_cuda.py`. It was part of `xray_vulkan.py`. The reports are the same.
 - `coreglass xray` reads a `coreglass/apple-layers/v1` capture (G12): the Metal, Vulkan and ANE

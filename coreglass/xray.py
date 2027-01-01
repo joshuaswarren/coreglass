@@ -11,7 +11,7 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, metal, mlx, spirv, vulkan
+  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, metal, mlx, roofline, spirv, vulkan
   xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
@@ -65,9 +65,8 @@ from coreglass.xray_cuda import (  # noqa: F401 - re-exported for existing calle
     _cuda_dev_check, _cuda_diff_receipt, _cuda_dossier, _cuda_inst_count, _cuda_llmprobe, _cuda_pick,
     _cuda_pick_cache, _cuda_profile, _cuda_ptxas_sass_text, _cuda_safe_kernel, _cuda_tile_ir, _cuda_trace,
     _cuda_verify_sync, _cuda_wall, _cuda_width_total, _cuda_world, _cuverflo_scan, _dally_tax_receipt,
-    _gemm_split_k, _is_memset_launch, _kernel_roofline_report, _lachesis_verify_flags, _llmprobe_completions,
-    _ncu_csv, _ncu_source_csv, _pick_speedup, _ptx_gate_report, _splitk_trace, _stall_rows, cuda_resources,
-    splitk_injections,
+    _gemm_split_k, _is_memset_launch, _lachesis_verify_flags, _llmprobe_completions, _ncu_csv, _ncu_source_csv,
+    _pick_speedup, _ptx_gate_report, _splitk_trace, _stall_rows, cuda_resources, splitk_injections,
 )
 from coreglass.xray_diff import (  # noqa: F401 - re-exported for existing callers
     DIFF_SCHEMA, _TIME_DIFF_UNITS, _diff_alarms, _diff_direction, _diff_fold, _diff_groups, _diff_key, _diff_row,
@@ -98,9 +97,12 @@ from coreglass.xray_render import (  # noqa: F401 - re-exported for existing cal
 from coreglass.xray_reports import (  # noqa: F401 - re-exported for existing callers
     _attune_handoff, _attunekv_report, _bw_profile, _cp_kv, _dump_num, _exl3_kslab_bench, _gate_report,
     _ggml_matmuls, _ggml_timings, _hawkeye_check, _iso_claim, _litertlm, _locate_report, _looped_moe,
-    _mem_cliff_report, _model_roofline_report, _odr_elfmap, _optimizer_facts, _physical_bounds_report,
-    _quant_manifest, _rank_timeline_report, _roofline_report, _sandwich_norm_bench, _spill_cliff,
-    _split_crossover_report, _torch_compile_report, _twincore_parity, _vk_bottleneck_report, _vk_decode_xray_report,
+    _mem_cliff_report, _odr_elfmap, _optimizer_facts, _physical_bounds_report, _quant_manifest,
+    _rank_timeline_report, _sandwich_norm_bench, _spill_cliff, _torch_compile_report, _twincore_parity,
+    _vk_bottleneck_report, _vk_decode_xray_report,
+)
+from coreglass.xray_roofline import (  # noqa: F401 - re-exported for existing callers
+    _kernel_roofline_report, _model_roofline_report, _roofline_report, _split_crossover_report,
 )
 from coreglass.xray_spirv import (  # noqa: F401 - re-exported for existing callers
     _pipeline_shaders, _spirv, _spirv_rows, _spirv_sites,
