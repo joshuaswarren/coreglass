@@ -125,11 +125,25 @@ def watts(argv):
     return positive(reading, "wall watts")
 
 
+# Each worker keeps its completed-iteration count in its own 8-byte slot of stdout.
+BURN = """import math, os, sys, time
+slot, done, end = 8 * int(sys.argv[1]), 0, time.monotonic() + 60
+while time.monotonic() < end:
+    math.factorial(10000)
+    done += 1
+    os.pwrite(1, done.to_bytes(8, "little"), slot)
+"""
+
+
+def iterations(progress, cores):
+    data = os.pread(progress.fileno(), 8 * cores, 0)
+    return sum(int.from_bytes(data[i:i + 8], "little") for i in range(0, len(data), 8))
+
+
 def energy_phases(meter, playback, cores):
-    burn = [sys.executable, "-c", ("import math,time\nend=time.monotonic()+60\n"
-                                   "while time.monotonic()<end: math.factorial(10000)")]
+    burn = [[sys.executable, "-c", BURN, str(worker)] for worker in range(cores)]
     results = {}
-    for phase, jobs in (("idle", []), ("decode_1080p", [playback]), ("all_core", [burn] * cores)):
+    for phase, jobs in (("idle", []), ("decode_1080p", [playback]), ("all_core", burn)):
         print(f"energy: {phase}", file=sys.stderr)
         children = []
         with tempfile.TemporaryFile(mode="w+") as progress:
@@ -139,6 +153,7 @@ def energy_phases(meter, playback, cores):
                 time.sleep(WARMUP)
                 # One watt reading per second, integrated over equal windows.
                 start = time.monotonic()
+                before = iterations(progress, cores) if phase == "all_core" else 0
                 samples = []
                 for second in range(1, ENERGY_SECONDS + 1):
                     samples.append(watts(meter))
@@ -148,11 +163,14 @@ def energy_phases(meter, playback, cores):
                     time.sleep(left)
                     if any(child.poll() is not None for child in children):
                         raise ValueError(f"{phase}: workload stopped before the end of the sample window")
+                after = iterations(progress, cores) if phase == "all_core" else 0
             finally:
                 for child in children:
                     child.kill()
                     child.wait()
             results[phase] = {"samples_w": samples}
+            if phase == "all_core":
+                results[phase]["iterations"] = after - before
             if phase == "decode_1080p":
                 progress.seek(0)
                 times = re.findall(r"^out_time_us=(\d+)", progress.read(), re.MULTILINE)

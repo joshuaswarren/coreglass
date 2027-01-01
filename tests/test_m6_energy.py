@@ -21,15 +21,18 @@ class EnergyTest(unittest.TestCase):
         self.video = self.root / "clip.mp4"
         self.video.write_bytes(b"clip")
 
-    def capture(self, system, *, size="1920x1080", progress=34_800_000, stopped=False, slow=False, bad_meter=False):
+    def capture(self, system, *, size="1920x1080", progress=34_800_000, stopped=False, slow=False, bad_meter=False,
+                rate=100):
         linux = system == "linux"
         watts = [2, 3] + [2.5] * 28 + [5] * 30 + [30] * 30 if linux else [3.59] * 30 + [8] * 30 + [60] * 30
         output = self.root / f"{system}.json"
-        clock, reads, self.children = 0, [], []
+        clock, reads, self.children, burns = 0, [], [], []
 
         def advance(seconds):
             nonlocal clock
             clock += seconds
+            for fd, worker in burns:
+                os.pwrite(fd, int(clock * rate).to_bytes(8, "little"), 8 * worker)
 
         def command(tool, *args, **kwargs):
             if tool == "ffmpeg":
@@ -57,6 +60,8 @@ class EnergyTest(unittest.TestCase):
             else:
                 self.assertEqual(argv[:2], [sys.executable, "-c"])
                 self.assertIn("math.factorial", argv[2])
+                self.assertEqual(int(argv[3]), len(burns))
+                burns.append((stdout.fileno(), len(burns)))
             child = mock.Mock()
             child.poll.return_value = 1 if stopped else None
             self.children.append(child)
@@ -66,6 +71,7 @@ class EnergyTest(unittest.TestCase):
                 "--rig-id", "a" * 32, "--vaapi-device", "/dev/dri/custom", "-o", str(output)]
         self.stderr = io.StringIO()
         with (mock.patch.object(sys, "argv", argv), mock.patch.object(os, "cpu_count", return_value=4),
+              mock.patch.object(os, "getloadavg", return_value=(0.25, 0, 0)),
               mock.patch.object(suite.bench, "target", return_value=(system, "M6")),
               mock.patch.object(suite.platform, "mac_ver", return_value=("27.2.1", "", "")),
               mock.patch.object(suite.bench.shutil, "which", return_value="meter"),
@@ -91,6 +97,10 @@ class EnergyTest(unittest.TestCase):
         self.assertEqual(linux["phases"]["idle"], {"samples_w": [2, 3] + [2.5] * 28, "mean_w": 2.5, "joules": 75})
         self.assertEqual(macos["phases"]["decode_1080p"]["playback_us"], 34_800_000)
         self.assertEqual(macos["phases"]["all_core"]["joules"], 1800)
+        # 4 workers * 100/s * 30 s: the warmup's iterations are not counted.
+        self.assertEqual(macos["phases"]["all_core"]["iterations"], 12000)
+        self.assertEqual(macos["phases"]["all_core"]["joules_per_iteration"], 0.15)
+        self.assertEqual(macos["load1"], 0.25)
         proc = self.compare_cli()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
@@ -99,6 +109,20 @@ class EnergyTest(unittest.TestCase):
         self.assertEqual(result["percentages"], {"idle": 143.6, "decode_1080p": 160, "all_core": 200})
         self.assertEqual(result["energy_pct"], round(statistics.geometric_mean([143.6, 160, 200]), 2))
         self.assertTrue(result["ok"])
+
+    def test_half_the_power_for_half_the_work_is_not_more_efficient(self):
+        result = suite.compare(self.capture("linux", rate=50), self.capture("macos"))
+        self.assertEqual(result["percentages"]["all_core"], 100)
+        self.assertEqual(result["passed"], {"idle": True, "decode_1080p": True, "all_core": False})
+        self.assertFalse(result["ok"])
+
+    def test_real_workers_count_iterations(self):
+        playback = [sys.executable, "-c", "import time; print('out_time_us=99000000', flush=True); time.sleep(60)"]
+        with (mock.patch.object(suite.bench, "WARMUP", 1), mock.patch.object(suite.bench, "ENERGY_SECONDS", 1),
+              contextlib.redirect_stderr(io.StringIO())):
+            phases = suite.bench.energy_phases(["echo", "5"], playback, 2)
+        self.assertGreater(phases["all_core"]["iterations"], 1)
+        self.assertNotIn("iterations", phases["idle"])
 
     def test_one_miss_fails_before_rounding_and_saves_both_boots(self):
         linux, macos = self.capture("linux"), self.capture("macos")
@@ -123,7 +147,7 @@ class EnergyTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 suite.compare(linux | {"inputs": linux["inputs"] | change}, macos)
         for change in ({"os": "macos"}, {"prov": "demo"}, {"decoder": "software"}, {"schema": "other"},
-                       {"os_version": ""}, {"started_utc": "2026-12-30"}):
+                       {"os_version": ""}, {"started_utc": "2026-12-30"}, {"load1": -1}, {"load1": None}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 suite.compare(linux | change, macos)
 
@@ -138,8 +162,14 @@ class EnergyTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 linux["phases"]["decode_1080p"] = playback | change
                 suite.compare(linux, macos)
-        del linux["phases"]["all_core"]
         linux["phases"]["decode_1080p"] = playback
+        all_core = linux["phases"]["all_core"]
+        for change in ({"iterations": 0}, {"iterations": True}, {"iterations": 1.5}, {"iterations": 6000},
+                       {"joules_per_iteration": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                linux["phases"]["all_core"] = all_core | change
+                suite.compare(linux, macos)
+        del linux["phases"]["all_core"]
         (self.root / "linux.json").write_text(json.dumps(linux))
         proc = self.compare_cli("-o", "bad.json")
         self.assertEqual((proc.returncode, proc.stdout), (2, ""))

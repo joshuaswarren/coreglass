@@ -12,6 +12,8 @@ For a shared target follow AGENTS.md and run the capture under --gpu-step.
         --macos captures/energy-Darwin.json -o captures/energy.json
 
 The meter command must print watts or Shelly apower JSON within one second.
+All-core is scored in joules per completed iteration, so throttling cannot win.
+The receipt records load1 before the capture; check that the machine was quiet.
 Comparison exits 0 on pass, 1 on a miss (with receipt), 2 on invalid input.
 """
 
@@ -46,7 +48,14 @@ def totals(name, phase):
         raise ValueError("1080p decode did not keep up with real time")
     # Sum decimal meter readings exactly. At 1 Hz each watt contributes one joule.
     joules = sum(Fraction(str(bench.positive(w, name))) for w in samples)
-    return joules, {"joules": float(joules), "mean_w": float(joules / len(samples))}
+    summary = {"joules": float(joules), "mean_w": float(joules / len(samples))}
+    if name != "all_core":
+        return joules, summary
+    # Equal windows don't mean equal work here: charge the energy to the work done.
+    count = phase["iterations"]
+    if type(count) is not int or count < 1:
+        raise ValueError("all_core: expected a positive count of completed iterations")
+    return joules / count, summary | {"joules_per_iteration": float(joules / count)}
 
 
 def check_inputs(inputs):
@@ -73,12 +82,13 @@ def measure(args):
     check_inputs(inputs)
     playback = bench.decode_command(system, args.video, args.vaapi_device, realtime=True)
     started = datetime.datetime.now(datetime.UTC).isoformat()
+    load1 = os.getloadavg()[0]
     phases = bench.energy_phases(meter, playback, inputs["cores"])
     for name in PHASES:
         phases[name].update(totals(name, phases[name])[1])
     return {"schema": RUN_SCHEMA, "prov": "measured", "os": system, "started_utc": started,
             "os_version": platform.release() if system == "linux" else platform.mac_ver()[0],
-            "decoder": DECODER[system], "inputs": inputs, "phases": phases}
+            "decoder": DECODER[system], "load1": load1, "inputs": inputs, "phases": phases}
 
 
 def validate(run, system):
@@ -90,15 +100,17 @@ def validate(run, system):
     started = datetime.datetime.fromisoformat(run["started_utc"])
     if started.utcoffset() != datetime.timedelta(0):
         raise ValueError(f"{system}: expected UTC start time")
+    if type(run["load1"]) not in (int, float) or not 0 <= run["load1"] < float("inf"):
+        raise ValueError(f"{system}: expected load1 before the capture")
     check_inputs(run["inputs"])
-    joules = {}
+    costs = {}
     for name in PHASES:
         phase = run["phases"][name]
-        joules[name], summary = totals(name, phase)
+        costs[name], summary = totals(name, phase)
         for key, value in summary.items():
             if bench.positive(phase[key], key) != value:
                 raise ValueError(f"{system}.{name}.{key} disagrees with the meter readings")
-    return joules
+    return costs
 
 
 def compare(linux, macos):
@@ -107,12 +119,12 @@ def compare(linux, macos):
         raise ValueError("cannot compare: rig, hardware, clip, tools or sampling window differ between boots")
     percentages, passed = {}, {}
     for name in PHASES:
-        # Equal windows: lower draw wins. A good phase cannot hide a miss in another.
+        # Lower energy wins. A good phase cannot hide a miss in another.
         score = 100 * b[name] / a[name]
         passed[name] = score >= TARGET_PCT
         percentages[name] = bench.positive(float(score), name)
     return {"schema": "coreglass/m6-mini-energy-comparison/v1", "prov": "measured",
-            "basis": "100 * macOS wall joules / Linux wall joules; higher favors Linux",
+            "basis": "100 * macOS wall joules / Linux wall joules (all_core: joules per iteration); higher favors Linux",
             "target_pct": float(TARGET_PCT), "percentages": percentages,
             "energy_pct": round(statistics.geometric_mean(percentages.values()), 2),
             "passed": passed, "ok": all(passed.values()), "linux": linux, "macos": macos}
