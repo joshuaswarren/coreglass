@@ -294,11 +294,125 @@ jobs:
         # An exception in a thread or a finalizer is only a warning to pytest. Here it fails the test.
         run: |
           .venv/bin/python -m pytest -q --strict-markers --strict -rsxX \
+            -o xfail_strict=true \
             -W error::pytest.PytestUnhandledThreadExceptionWarning \
             -W error::pytest.PytestUnraisableExceptionWarning \
             --junitxml=out/pytest.xml tests
       - name: every skip is declared in tests/declared_skips.json
         run: python3 -m tools.ci.skip_gate out/pytest.xml
+
+  g12-parity-zero-skips:
+    # G12 CI gate on Linux: runs every xray, roofline and receipt suite plus the
+    # CLI/app exit-code parity and kind-coverage gates. Fails the build on any
+    # skipped test (including skipped subTests and xfails) or any CLI/app
+    # exit-code divergence, then verifies both failure modes with negative controls.
+    name: g12/skip-and-exit-parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        # tests/test_app_xray_cost.py renders the app page with node; missing node must not skip.
+        with:
+          node-version: 24
+      - name: project venv with test deps
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q pytest -e '.[tensor-xray]'
+      - name: xray, roofline, receipt and CLI/app exit-parity suites (zero skips)
+        run: |
+          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX \
+            -o xfail_strict=true \
+            -W error::pytest.PytestUnhandledThreadExceptionWarning \
+            -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml=out/g12-parity.xml \
+            tests/xray/ tests/roofline/ tests/receipt/ \
+            tests/test_app_cli_runs.py tests/test_app_xray_cost.py \
+            tests/test_xray_diff_json_parity.py tests/test_xray_kind_parity_gate.py \
+            tests/test_suite_is_unittest.py tests/test_skip_gate.py
+      - name: fail on any skip, xfail, failure, or empty run
+        run: |
+          python3 -m tools.ci.skip_gate --zero-skips out/g12-parity.xml
+          echo 'G12: 0 skipped'
+      - name: "negative controls: silent skips and CLI/app exit-code mismatch must fail the gate"
+        run: |
+          set -euo pipefail
+          ctrl="$RUNNER_TEMP/g12-controls"
+          mkdir -p "$ctrl"
+          cat > "$ctrl/test_silent_skip.py" <<'EOF'
+          import unittest
+          class SilentSkipControl(unittest.TestCase):
+              @unittest.skip("silent skip control")
+              def test_skipped(self):
+                  self.assertTrue(True)
+          EOF
+          cat > "$ctrl/test_subtest_skip.py" <<'EOF'
+          import unittest
+          class SubtestSkipControl(unittest.TestCase):
+              def test_subtest_skipped(self):
+                  with self.subTest(case="skip"):
+                      self.skipTest("silent subtest skip control")
+                  with self.subTest(case="ok"):
+                      self.assertTrue(True)
+          EOF
+          cat > "$ctrl/test_xfail.py" <<'EOF'
+          import unittest
+          class XfailControl(unittest.TestCase):
+              @unittest.expectedFailure
+              def test_xfailed(self):
+                  self.assertEqual(1, 2)
+          EOF
+          for spec in \
+            "test_silent_skip.py:undeclared skip:" \
+            "test_subtest_skip.py:undeclared skip:" \
+            "test_xfail.py:pytest.xfail:"
+          do
+            case="${spec%%:*}"
+            expect="${spec#*:}"
+            .venv/bin/python -m pytest -q --strict-markers --strict -o xfail_strict=true \
+              --junitxml="$ctrl/$case.xml" "$ctrl/$case"
+            code=0
+            python3 -m tools.ci.skip_gate --zero-skips "$ctrl/$case.xml" > "$ctrl/$case.log" 2>&1 || code=$?
+            sed 's/^::error:://' "$ctrl/$case.log"
+            if [ "$code" -ne 1 ] || ! grep -q "$expect" "$ctrl/$case.log" || ! grep -q 'skip-gate: FAIL:' "$ctrl/$case.log"; then
+              echo "::error::skip gate negative control $case did not fail with '$expect' (exit $code)"
+              exit 1
+            fi
+          done
+          # CLI/app exit-code divergence negative control: force app exit code 0 when CLI exits 2.
+          # Exit 0 only on a genuine parity AssertionError (zero errors, >=1 test ran); any uncaught
+          # Python exception (ImportError, AttributeError, SyntaxError) exits non-zero and fails the step.
+          if ! .venv/bin/python - <<'EOF' > "$ctrl/exit-parity.log" 2>&1
+          import sys, unittest
+          from unittest import mock
+          sys.path.insert(0, "tests")
+          from coreglass import app_tools
+          real_status = app_tools.Tools.status
+          def divergent_status(self, job):
+              res = real_status(self, job)
+              if res.get("code") == 2:
+                  res = {**res, "code": 0}
+              return res
+          with mock.patch.object(app_tools.Tools, "status", divergent_status):
+              suite = unittest.defaultTestLoader.discover("tests/roofline", pattern="test_roofline_exit_parity.py")
+              result = unittest.TextTestRunner(verbosity=0).run(suite)
+          ok = (
+              result.testsRun >= 1
+              and bool(result.failures)
+              and not result.errors
+              and all("AssertionError" in tb for _, tb in result.failures)
+          )
+          sys.exit(0 if ok else 1)
+          EOF
+          then
+            cat "$ctrl/exit-parity.log"
+            echo "::error::exit-code parity negative control did not catch a CLI/app exit-code divergence"
+            exit 1
+          fi
+          echo "G12 negative controls verified (silent skip, subtest skip, xfail, CLI/app exit divergence)"
 
   xray-macos:
     # tests/test_xray_term.py asks a real Metal device for its memory limit, and
@@ -330,36 +444,15 @@ jobs:
       - name: xray, roofline and receipt modules
         shell: bash
         run: |
-          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX tests/xray/ tests/roofline/ tests/receipt/ \
-            tests/test_*xray*.py tests/test_*profile*.py tests/test_app_cli_runs.py tests/test_suite_is_unittest.py | tee pytest.log
-          # Plugins can print cleanup messages after the pytest summary.
-          if grep -E '[1-9][0-9]* (skipped|xfailed|xpassed)' pytest.log; then
-            echo '::error::a test in these modules was skipped, xfailed or xpassed'
-            exit 1
-          fi
-          echo 'G12: 0 skipped'
-
-  g12-parity-zero-skips:
-    # The exit-code parity suites of xray (tests/xray/), app against shell, on Linux. No test may skip, xfail or xpass.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: project venv with test deps
-        run: |
-          python3 -m venv .venv
-          .venv/bin/pip install -q pytest -e '.[tensor-xray]'
-      - name: tests/xray/ with zero skips
-        shell: bash  # with pipefail, so that a failed or an empty run fails the step
-        run: |
-          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX tests/xray/ | tee pytest.log
-          if grep -E '[1-9][0-9]* (skipped|xfailed|xpassed)' pytest.log; then
-            echo '::error::a test in tests/xray/ was skipped, xfailed or xpassed'
-            exit 1
-          fi
+          .venv/bin/python -m pytest -q --strict-markers --strict -rsxX \
+            -o xfail_strict=true \
+            -W error::pytest.PytestUnhandledThreadExceptionWarning \
+            -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml=out/xray-macos.xml \
+            tests/xray/ tests/roofline/ tests/receipt/ \
+            tests/test_*xray*.py tests/test_*profile*.py tests/test_app_cli_runs.py \
+            tests/test_suite_is_unittest.py tests/test_skip_gate.py
+          python3 -m tools.ci.skip_gate --zero-skips out/xray-macos.xml
           echo 'G12: 0 skipped'
 
   ane-safety-spec:
