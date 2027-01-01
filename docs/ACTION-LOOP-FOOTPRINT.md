@@ -109,9 +109,10 @@ one core at a time, because every stage is the runner waiting on one single-thre
 - `decide`, the only stage that is the runner's own work, is 0.65 ms of wall and 0.14 ms of CPU.
 
 **Wall and CPU.** The CPU numbers are time the kernel accounted to the runner and its children,
-so they do not depend on what else the host was doing. The wall numbers do: the host carried a
-load average of 5.65 when the run began, and the spread from p50 to max (OCR 235 to 511 ms) is
-that waiting. A quieter machine would show the same CPU ms and shorter walls.
+so no waiting is in them; the wall numbers carry all of it. The host had a load average of 5.65
+when the run began, and the spread from p50 to max (OCR 235 to 511 ms) is that waiting. CPU time
+is not immune to a shared host either — cache contention and clock changes moved the same read
+between 223 and 324 ms across the thirty turns — but it moves far less than the walls do.
 
 **The observer.** The profiler reads the process tree every 25 ms and at every boundary; that cost
 25 ms of CPU per cycle (4.3% of the cycle's CPU), measured with `time.thread_time()` and taken

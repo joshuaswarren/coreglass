@@ -744,12 +744,15 @@ class Driver(unittest.TestCase):
                 mock.patch.object(bench.importlib.util, "find_spec", return_value=object()), \
                 redirect_stderr(io.StringIO()) as err:
             self.assertEqual(bench.main(["-o", str(self.out)]), 2)
-        self.assertIn("needs local tesseract, xdotool, scrot, Xvfb, xdpyinfo; no cloud fallback", err.getvalue())
+        said = err.getvalue()
+        self.assertTrue(said.startswith("bench_action_profile: ProfileError: needs local tesseract, xdotool, scrot, "
+                                        "Xvfb, xdpyinfo"), said)  # then tkinter too, where it is not installed
+        self.assertTrue(said.rstrip().endswith("no cloud fallback"), said)
         self.assertFalse(self.out.exists())
         with mock.patch.object(bench.importlib.util, "find_spec", return_value=None), \
                 mock.patch.object(bench.shutil, "which", return_value="/bin/x"), redirect_stderr(io.StringIO()) as err:
             self.assertEqual(bench.main(["-o", str(self.out)]), 2)
-        self.assertIn("python3-tk (tkinter)", err.getvalue())
+        self.assertIn("needs local python3-tk (tkinter); no cloud fallback", err.getvalue())
         self.assertFalse(self.out.exists())
 
     def test_the_receipt_is_written_with_its_verdict_and_the_exit_status_follows(self):

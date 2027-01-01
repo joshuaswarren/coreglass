@@ -404,9 +404,9 @@ def census(cmd, runs=5, env=None, timeout=60.0):
     return {"command": list(cmd), "runs": runs, "exit": [row[0] for row in rows],
             "ram_source": "/proc/PID/status VmHWM of the child, read until it exited",
             "peak_rss_bytes": {"max": max(peaks, default=0),
-                               "mean": round(sum(peaks) / len(peaks)) if peaks else 0},
+                               "mean": round(math.fsum(peaks) / len(peaks)) if peaks else 0},
             "cpu_ms": {"max": round(max(cpus, default=0), 3),
-                       "mean": round(sum(cpus) / len(cpus), 3) if cpus else 0}}
+                       "mean": round(math.fsum(cpus) / len(cpus), 3) if cpus else 0}}
 
 
 # --- the summary -------------------------------------------------------------------------

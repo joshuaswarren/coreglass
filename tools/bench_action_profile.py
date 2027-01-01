@@ -141,8 +141,12 @@ def census(image, x, y, runs):
 
 def tool_versions():
     """What read the pixels and what drew them, for anyone repeating the run."""
+
     def first_line(cmd):
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:  # a package manager the system does not have leaves the version unknown, not a fault
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
         lines = (proc.stdout or proc.stderr).splitlines()
         return lines[0].strip() if lines else "unknown"
 
