@@ -9,6 +9,7 @@ import json
 import shutil
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -60,11 +61,11 @@ class Benchmark(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err):
             return bench.main(["--test-dir", str(self.dir), "-o", str(self.out), *args])
 
-    def stubbed(self, read=perfect, languages=LANGUAGES):
-        def run(*_args):
-            return mock.Mock(stdout="\n".join(["languages:", *sorted(languages)]))
+    def stubbed(self, read=perfect, languages=LANGUAGES, version="tesseract 5.3.0", args=()):
+        def run(*call):
+            return mock.Mock(stdout=version if "--version" in call else "\n".join(["languages:", *sorted(languages)]))
         with mock.patch.object(bench, "tesseract", run), mock.patch.object(bench, "read_image", read):
-            return self.main()
+            return self.main(*args)
 
     def change_manifest(self, change):
         path = self.dir / "manifest.json"
@@ -105,7 +106,11 @@ class Benchmark(unittest.TestCase):
             "fixed cases once, ": lambda cases: cases[1].update(name=cases[0]["name"]),
             "with an image of its own": lambda cases: cases[1].update(image=cases[0]["image"]),
             "cannot be read": lambda cases: cases[0].pop("image"),
-            "max_cer must be": lambda cases: cases[0].update(max_cer=1),
+            "max_cer must be": lambda cases: cases[-1].update(max_cer=1),
+            "english_simple: max_cer and": lambda cases: cases[0].update(max_cer=0.5),
+            "icon_buttons: max_cer and": lambda cases: cases[-1].pop("icons"),
+            "size must be": lambda cases: cases[0].update(size=-1),
+            "empty or no text": lambda cases: cases[0].update(name=7),
         }
         original = (self.dir / "manifest.json").read_bytes()
         for reason, change in changes.items():
@@ -127,34 +132,55 @@ class Benchmark(unittest.TestCase):
     def test_a_list_of_images_is_not_an_image(self):
         # tesseract opens the files that a text file names.
         self.replace("english_simple", str(bench.CASE_DIR / "test_01_english_simple.png").encode())
-        self.assert_refused(self.stubbed(), "english_simple: .* is not a PNG image")
+        self.assert_refused(self.stubbed(), "english_simple: .* is not a whole PNG image")
+
+    def test_a_damaged_image_leaves_no_receipt(self):
+        good = (self.dir / "test_01_english_simple.png").read_bytes()
+        flipped = bytearray(good)
+        flipped[len(good) // 2] ^= 1
+        for name, data in {"empty": b"", "cut": good[:-20], "no end": good[:-12], "flipped bit": bytes(flipped),
+                           "more after the end": good + b"x"}.items():
+            with self.subTest(name):
+                self.replace("english_simple", data)
+                self.assert_refused(self.stubbed(), "is not a whole PNG image")
+
+    def test_tesseract_without_a_version_leaves_no_receipt(self):
+        self.assert_refused(self.stubbed(version=""), "states no version")
+
+    def test_a_limit_that_is_no_rate_leaves_no_receipt(self):
+        for limit in ("nan", "1", "-0.1"):
+            with self.subTest(limit):
+                self.out.write_text('{"ok": true}', encoding="utf-8")
+                self.assert_refused(self.stubbed(args=[f"--max-cer={limit}"]), "--max-cer must be")
 
     def test_a_copy_of_another_image_leaves_no_receipt(self):
         self.replace("icon_buttons", (self.dir / "test_01_english_simple.png").read_bytes())
         self.assert_refused(self.stubbed(), "icon_buttons: .* is the image of english_simple")
 
-    def fake_tesseract(self, text="Hello World", tsv=None, stderr=""):
-        header = "\t".join(["level", *"abcdefghi", "conf", "text"])
+    def fake_tesseract(self, text="Hello", tsv=None, stderr=""):
+        header = "\t".join(bench.TSV_HEADER)
         row = "\t".join(["5", *"111111111", "96.5", "Hello"])
 
         def run(*args):
             if "tsv" in args:
                 Path(f"{args[1]}.txt").write_text(text, encoding="utf-8")
                 Path(f"{args[1]}.tsv").write_text(f"{header}\n{row}\n" if tsv is None else tsv, encoding="utf-8")
-            return mock.Mock(stdout="\n".join(["languages:", *sorted(LANGUAGES)]), stderr=stderr)
+            stdout = "tesseract 5.3.0" if "--version" in args else "\n".join(["languages:", *sorted(LANGUAGES)])
+            return mock.Mock(stdout=stdout, stderr=stderr)
         with mock.patch.object(bench, "tesseract", run):
             return self.main()
 
     def test_malformed_tesseract_output_leaves_no_receipt(self):
-        header = "\t".join(["level", *"abcdefghi", "conf", "text"])
+        header = "\t".join(bench.TSV_HEADER)
         start = "\t".join(["5", *"111111111"])
         self.assertEqual(self.fake_tesseract(), 1)  # well formed, but the same text for every image
-        for tsv, reason in (("", "no readable result"), (f"{header}\n", "disagree"), (f"{start}\t96\tHello\n", "no header"),
+        for tsv, reason in (("", "no header"), (f"{header}\n", "different words"), ("conf\ttext\n", "no header"),
+                            (f"{header}\n{start}\t96\tOther\n", "different words"),
                             (f"{header}\n{start}\tNaN\tHello\n", "between 0 and 100"),
                             (f"{header}\n{start}\t96\n", "12 columns")):
             with self.subTest(reason):
                 self.assert_refused(self.fake_tesseract(tsv=tsv), reason)
-        self.assert_refused(self.fake_tesseract(text=""), "disagree")
+        self.assert_refused(self.fake_tesseract(text=""), "different words")
 
     def test_a_language_that_does_not_load_leaves_no_receipt(self):
         self.assert_refused(self.fake_tesseract(stderr="Failed loading language 'chi_sim'"), "could not load")
@@ -187,7 +213,8 @@ class Benchmark(unittest.TestCase):
         confidences = {row["confidence"] for row in json.loads(self.out.read_text(encoding="utf-8"))["cases"]}
         self.assertGreater(len(confidences), 1)
 
-        self.replace("english_simple", bench.PNG + b"and nothing else")
+        end = b"IEND"  # a whole PNG, but one without an image in it
+        self.replace("english_simple", bench.PNG + bytes(4) + end + zlib.crc32(end).to_bytes(4, "big"))
         self.assert_refused(self.main(), "tesseract .* exited")
         self.replace("english_simple", (bench.CASE_DIR / "test_03_chinese.png").read_bytes())
         self.assertEqual(self.main(), 1)

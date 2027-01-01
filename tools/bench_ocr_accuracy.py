@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -52,6 +53,8 @@ CASES = ("english_simple", "english_punctuation", "chinese_text", "japanese_text
          "spanish_text", "french_text", "german_text", "mixed_english_chinese", "multi_line_layout",
          "small_font_ui", "icon_buttons")
 PNG = b"\x89PNG\r\n\x1a\n"
+TSV_HEADER = ["level", "page_num", "block_num", "par_num", "line_num", "word_num", "left", "top", "width", "height",
+              "conf", "text"]
 MAX_CER = 0.1
 PSM = "6"  # one uniform block of text
 TIMEOUT_S = 60
@@ -97,12 +100,17 @@ def read_manifest(folder):
             raise InputError(f"{path}: schema is not {CASES_SCHEMA}")
         cases = manifest["cases"]
         for case in cases:
-            if not all(case[key] for key in ("name", "image", "language", "category", "size")):
-                raise InputError(f"{path}: a case has an empty field: {case}")
-            if not normalize(" ".join(case["lines"])):
+            if not all(isinstance(case[key], str) and case[key] for key in ("name", "image", "language", "category")):
+                raise InputError(f"{path}: a case has a field that is empty or no text: {case}")
+            if type(case["size"]) is not int or case["size"] <= 0:
+                raise InputError(f"{path}: {case['name']}: size must be a whole number above 0")
+            if not isinstance(case["lines"], list) or not normalize(" ".join(case["lines"])):
                 raise InputError(f"{path}: {case['name']} has no expected text")
             if not 0 <= case.get("max_cer", 0) < 1:
                 raise InputError(f"{path}: {case['name']}: max_cer must be 0 or more and under 1")
+            # The higher limit is for what tesseract reads in place of an icon; the label check comes with it.
+            if ("max_cer" in case) != (case.get("icons") is True):
+                raise InputError(f"{path}: {case['name']}: max_cer and \"icons\": true go together")
         names, images = [case["name"] for case in cases], {case["image"] for case in cases}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise InputError(f"{path}: cannot be read: {error!r}") from None
@@ -110,6 +118,22 @@ def read_manifest(folder):
         raise InputError(f"{path}: needs each of the {len(CASES)} fixed cases once, with an image of its own: "
                          f"{', '.join(CASES)}")
     return manifest
+
+
+def is_png(data):
+    """True for a PNG whose chunks are all there, each with the checksum it states."""
+    at = len(PNG)
+    if not data.startswith(PNG):
+        return False
+    while at + 12 <= len(data):
+        size = int.from_bytes(data[at:at + 4], "big")
+        kind, body, end = data[at + 4:at + 8], data[at + 4:at + 8 + size], at + 12 + size
+        if zlib.crc32(body).to_bytes(4, "big") != data[end - 4:end]:
+            return False
+        if kind == b"IEND":
+            return end == len(data)
+        at = end
+    return False
 
 
 def check_images(folder, cases):
@@ -120,8 +144,8 @@ def check_images(folder, cases):
             raise InputError(f"{case['name']}: no image {path}")
         data = path.read_bytes()
         # tesseract takes a text file for a list of images, and would read those instead.
-        if not data.startswith(PNG):
-            raise InputError(f"{case['name']}: {path} is not a PNG image")
+        if not is_png(data):
+            raise InputError(f"{case['name']}: {path} is not a whole PNG image")
         digest = hashlib.sha256(data).hexdigest()
         if digest != case.get("sha256"):
             raise InputError(f"{case['name']}: {path} is not the image the manifest names (SHA-256)")
@@ -142,15 +166,17 @@ def check_languages(cases):
         raise InputError(f"tesseract has no language data for {', '.join(sorted(missing))}")
 
 
-def word_confidences(table):
-    """The confidence of each word in the TSV of tesseract; ValueError when the table is malformed."""
-    header, *lines = table.splitlines()
-    if header.split("\t")[-2:] != ["conf", "text"]:
+def word_confidences(table, text):
+    """The confidence of each word in the TSV of tesseract; ValueError when it is malformed or not of `text`."""
+    header, *rows = [line.split("\t") for line in table.removesuffix("\n").split("\n")]
+    if header != TSV_HEADER:
         raise ValueError("the TSV has no header")
-    rows = [line.split("\t") for line in lines]
-    if any(len(row) != 12 for row in rows):
+    if any(len(row) != len(TSV_HEADER) for row in rows):
         raise ValueError("a TSV row does not have 12 columns")
-    found = [float(row[10]) for row in rows if row[11].strip()]
+    words = [row for row in rows if row[11].strip()]
+    if "".join("".join(row[11].split()) for row in words) != "".join(text.split()):
+        raise ValueError("the text and the TSV hold different words")
+    found = [float(row[10]) for row in words]
     if not all(math.isfinite(value) and 0 <= value <= 100 for value in found):
         raise ValueError("a word confidence is not between 0 and 100")
     return found
@@ -168,9 +194,7 @@ def read_image(path, language):
             raise InputError(f"{path}: tesseract could not load {language}: {proc.stderr.strip()}")
         try:
             text = base.with_suffix(".txt").read_text(encoding="utf-8")
-            confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"))
-            if bool(confidences) != bool(text.strip()):
-                raise ValueError("the text and the TSV disagree on whether there are words")
+            confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"), text)
         except (OSError, ValueError) as error:
             raise InputError(f"{path}: tesseract left no readable result: {error}") from None
     return text, sum(confidences) / len(confidences) if confidences else None, ms
@@ -181,6 +205,9 @@ def run(folder, max_cer):
     cases = read_manifest(folder)["cases"]
     check_images(folder, cases)
     check_languages(cases)
+    version = tesseract("--version").stdout.split("\n")[0].strip()
+    if not re.match(r"tesseract v?\d", version):
+        raise InputError(f"tesseract states no version: {version!r}")
     rows = []
     for case in cases:
         expected = "\n".join(case["lines"])
@@ -212,8 +239,7 @@ def run(folder, max_cer):
             "languages": sorted({lang for row in rows for lang in row["language"].split("+")}),
         },
         "cases": rows,
-        "system": {"tesseract": tesseract("--version").stdout.split("\n")[0], "psm": int(PSM),
-                   "platform": f"{platform.system()} {platform.machine()}"},
+        "system": {"tesseract": version, "psm": int(PSM), "platform": f"{platform.system()} {platform.machine()}"},
     }
 
 
@@ -290,11 +316,11 @@ def main(argv=None):
     parser.add_argument("--generate-test-images", action="store_true", help="draw the images again first (needs Pillow)")
     parser.add_argument("--font", action="append", default=[], help="font file to try first when drawing (repeatable)")
     args = parser.parse_args(argv)
-    if not 0 <= args.max_cer < 1:
-        parser.error("--max-cer must be 0 or more and under 1")  # an empty read has a rate of 1
 
     try:
         args.output.unlink(missing_ok=True)
+        if not 0 <= args.max_cer < 1:  # an empty read has a rate of 1
+            raise InputError("--max-cer must be 0 or more and under 1")
         if args.generate_test_images:
             generate(args.test_dir, args.font)
         receipt = run(args.test_dir, args.max_cer)
