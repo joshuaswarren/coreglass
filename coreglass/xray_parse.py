@@ -185,6 +185,7 @@ from coreglass import (
     metal_nax, optimizer_facts, physical_bounds, pipeline_stats, rank_timeline, roofline, shader_profile,
     spirv, split_crossover, token_ab, vk_decode_xray, xray_coopmat,
 )
+from coreglass.xray_air import _metal_air_mix, _metal_nax
 from coreglass.xray_ane import _ane_calls, _ane_islands, _ane_raw, _ane_text, _hwxc_benchmark
 from coreglass.xray_ane_mil import _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan
 from coreglass.xray_apple import SCHEMA as _APPLE_LAYERS_SCHEMA
@@ -201,8 +202,8 @@ from coreglass.xray_cuda import (
     _kernel_roofline_report, _ncu_csv, _ncu_source_csv, _ptx_gate_report, _splitk_trace,
 )
 from coreglass.xray_metal import (
-    _gpudebug_profiles, _hk_anatomy, _metal_air_mix, _metal_analyze, _metal_counters, _metal_dispatch_profile,
-    _metal_nax, _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
+    _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile,
+    _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
 )
 from coreglass.xray_mlx import (
     _is_mlx_gpu_profile, _is_mlx_wave, _is_optbench_row, _mlx_gpu_profile, _mlx_waves, _omarchy_census,

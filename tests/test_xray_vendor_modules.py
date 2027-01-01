@@ -16,6 +16,7 @@ from pathlib import Path
 
 from coreglass import (
     xray,
+    xray_air,
     xray_ane,
     xray_ane_mil,
     xray_build,
@@ -37,6 +38,7 @@ PKG = Path(xray.__file__).resolve().parent
 MODULES = {
     "common": xray_common,
     "mlx": xray_mlx,
+    "air": xray_air,
     "ane": xray_ane,
     "ane_mil": xray_ane_mil,
     "cuda": xray_cuda,
@@ -57,6 +59,7 @@ SAMPLE = {
     "common": ("_att", "_finite", "_track_row", "_waterfall_rows"),
     "mlx": ("_optbench_eval", "_mlx_gpu_profile", "_sushi_timeline", "_unwrap",
             "ingest_mlx_phases"),
+    "air": ("_air_mix", "_metal_air_mix", "_metal_nax", "_matrix_densities", "_air_profile_metrics"),
     "ane": ("_ane_text", "_ane_call_rows", "_hwxc_benchmark"),
     "ane_mil": ("_hwxc_plan", "_anec_package", "_anep_package"),
     "cuda": ("cuda_resources", "_cuda_analyze", "_cuda_ptxas_sass_text", "_cuda_wall"),
@@ -219,6 +222,14 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual(xray_metal._metal_byte_count(1024.0), 1024)
         self.assertEqual(xray_metal._tg_residency_tier(8192), 4)
         self.assertIsNone(xray_metal._tg_residency_tier(-1))
+
+    def test_air_instruction_mix_and_text_without_its_kernels(self):
+        text = (Path(__file__).with_name("fixtures") / "receipts" / "metal-air.ll").read_text()
+        record = xray_air._metal_air_mix(text, "shader.ll")
+        self.assertEqual((record["tool"], record["kind"]), ("metal", "air-mix"))
+        counts = {k["kernel"]: k["counters"] for k in record["kernels"]}
+        self.assertEqual((counts["tile"]["air_simd_mma"], counts["tensor"]["air_matmul2d"]), (1, 1))
+        self.assertIsNone(xray_air._metal_air_mix("!air.kernel = !{!0}\n!0 = !{ptr @gone}\n", "shader.ll"))
 
     def test_spirv_kernel_rows_and_text_that_is_no_shader(self):
         text = (Path(__file__).with_name("fixtures") / "receipts" / "reduce.spvasm").read_text()
