@@ -695,7 +695,7 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
             except ValueError as exc:
                 failures.append(f"census-failed: {exc}")
                 continue
-            before = ((baseline.get("processes") or {}).get(key) or {}).get("peak_rss_bytes", {}).get("max") \
+            before = (((baseline.get("processes") or {}).get(key) or {}).get("peak_rss_bytes") or {}).get("max") \
                 if isinstance(baseline, dict) else None
             if isinstance(before, (int, float)) and before > 0 and peak_here > before * (1 + headroom):
                 failures.append(f"ram-regression: {key} peaks at {_mib(peak_here)} MiB; the baseline's "
@@ -706,8 +706,8 @@ def analyze(receipt, ram_budget_bytes=DEFAULT_RAM_BYTES, cpus=DEFAULT_CPUS, memo
             failures.append("baseline-unreadable: the baseline is not a coreglass/action-profile/v1 receipt")
         else:
             for name in STAGES:
-                theirs = ((baseline.get("stages") or {}).get(name) or {}).get("rss_bytes", {}).get("peak")
-                mine = made.get(name, {}).get("rss_bytes", {}).get("peak")
+                theirs = (((baseline.get("stages") or {}).get(name) or {}).get("rss_bytes") or {}).get("peak")
+                mine = (made.get(name) or {}).get("rss_bytes", {}).get("peak")
                 if mine is None:
                     continue
                 if isinstance(theirs, (int, float)) and theirs > 0 and mine > theirs * (1 + headroom):

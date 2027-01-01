@@ -19,6 +19,8 @@ Exit 0: the gate passed. With `--baseline`, the committed receipt whose stage an
 the run may exceed by at most `--ram-headroom`; CPU and wall time are not compared.
 Exit 1: the gate failed; the receipt is written and says why.
 Exit 2: the profile could not run. No receipt is written, and an earlier one at the path is gone.
+The receipt goes to `out/action-profile.json` unless `-o` names another file: the committed
+baseline under `receipts/` is written only by name.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ from coreglass import action_loop, action_profile, action_tasks  # noqa: E402
 from tools import action_task_suite as suite  # noqa: E402
 
 DESKTOP_TASKS = tuple(scene for scene in action_tasks.TASKS if scene["surface"] == "desktop")
-DEFAULT_OUT = ROOT / "receipts" / "action-loop-footprint" / "receipt.json"
+DEFAULT_OUT = ROOT / "out" / "action-profile.json"  # the committed baseline is written by name
 
 
 class ProfileError(RuntimeError):
@@ -271,7 +273,7 @@ def main(argv=None):
         if baseline:
             receipt["baseline"] = {"path": baseline["path"]} if "error" not in baseline else baseline
         write_whole(args.out, json.dumps(receipt, indent=1) + "\n")
-    except (ProfileError, suite.SuiteError, action_loop.ActionLoopError, OSError, ValueError) as exc:
+    except Exception as exc:  # anything else is a run that could not happen: no receipt, exit 2
         print(f"bench_action_profile: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(action_profile.markdown(receipt))

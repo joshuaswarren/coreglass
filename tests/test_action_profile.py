@@ -557,6 +557,10 @@ class Gate(unittest.TestCase):
         self.assertIn("baseline-unreadable: the baseline is not a coreglass/action-profile/v1 receipt",
                       failures(receipt(), baseline={"path": "x.json", "error": "no such file"}))
         self.assertEqual(ap.analyze(receipt(), baseline=baseline)["baseline"], {"path": baseline["path"]})
+        # A leaf that is null in the baseline is no number to compare with, not a crash.
+        sparse = {"schema": ap.SCHEMA, "stages": {"ocr": {"rss_bytes": None}},
+                  "processes": {"scrot": None, "tesseract": {"peak_rss_bytes": None}}}
+        self.assertEqual(failures(receipt(), baseline=sparse), [])
 
     def test_markdown_prints_every_stage_the_census_and_the_verdict(self):
         doc = receipt()
@@ -822,6 +826,12 @@ class Driver(unittest.TestCase):
                 redirect_stderr(io.StringIO()):
             self.assertEqual(bench.main(["-o", str(self.out)]), 2)
         self.assertFalse(self.out.exists())
+        self.out.write_text("an earlier receipt")
+        # A fault of the driver itself is still a run that could not happen: no traceback, no receipt.
+        with mock.patch.object(bench, "run", side_effect=KeyError("stages")), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(bench.main(["-o", str(self.out)]), 2)
+        self.assertIn("bench_action_profile: KeyError: 'stages'", err.getvalue())
+        self.assertFalse(self.out.exists())
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
             bench.main(["--rounds", "0"])
         self.assertEqual(stopped.exception.code, 2)
@@ -829,7 +839,7 @@ class Driver(unittest.TestCase):
     def test_the_ten_desktop_tasks_are_the_workflow(self):
         self.assertEqual([scene["id"] for scene in bench.DESKTOP_TASKS], [f"d{n:02d}" for n in range(1, 11)])
         self.assertTrue(all(scene["surface"] == "desktop" for scene in bench.DESKTOP_TASKS))
-        self.assertEqual(bench.DEFAULT_OUT, RECEIPT)
+        self.assertEqual(bench.DEFAULT_OUT, ROOT / "out" / "action-profile.json")  # never the baseline
 
 
 if __name__ == "__main__":
