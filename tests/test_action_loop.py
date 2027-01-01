@@ -48,6 +48,16 @@ class Locate(unittest.TestCase):
         self.assertEqual(got["box"], [64, 73, 237 + 115 - 64, 33])
         self.assertEqual(got["point"][0], (64 + 352) // 2)
 
+    def test_a_word_with_a_taller_box_stays_in_its_own_label(self):
+        # tesseract boxes a digit taller than the word beside it, so its top edge is higher.
+        # Sorting by the top would read this row as "1 Deploy 2 Deploy" and lose both labels.
+        words = [{"text": "Deploy", "conf": 95.0, "box": [149, 157, 110, 26]},
+                 {"text": "1", "conf": 95.0, "box": [244, 153, 18, 34]},
+                 {"text": "Deploy", "conf": 96.0, "box": [541, 157, 110, 26]},
+                 {"text": "2", "conf": 96.0, "box": [636, 153, 18, 34]}]
+        self.assertEqual(action_loop.locate(words, "Deploy 1")["text"], "Deploy 1")
+        self.assertEqual(action_loop.locate(words, "Deploy 2")["text"], "Deploy 2")
+
     def test_a_label_matches_whole_words_only(self):
         words = [{"text": "Applies", "conf": 99.0, "box": [10, 10, 60, 20]},
                  {"text": "Apply", "conf": 90.0, "box": [10, 100, 50, 20]}]

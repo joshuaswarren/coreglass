@@ -1,0 +1,6 @@
+{
+ "schema": "coreglass/action-task-suite-baseline/v1",
+ "completion_rate": 1.0,
+ "receipt": "receipts/action-task-suite/receipt.json",
+ "note": "Committed floor for the G26 task suite: all twenty fixed tasks completed. The gate fails when a run completes fewer."
+}
