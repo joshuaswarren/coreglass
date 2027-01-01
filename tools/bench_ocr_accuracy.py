@@ -61,6 +61,9 @@ MAX_CER = 0.04
 MAX_CER_ICONS = 0.5
 PSM = "6"  # one uniform block of text
 TIMEOUT_S = 60
+# What tesseract prints about a sound image with sound language data. It exits 0 on most faults of either.
+NOTICE = re.compile(r"Estimating resolution as \d+|Detected \d+ diacritics|Empty page!!"
+                    r"|Warning: Invalid resolution \d+ dpi\. Using \d+ instead\.")
 FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
          "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
@@ -161,9 +164,9 @@ def read_image(data, language):
         start = time.perf_counter()
         proc = tesseract(str(image), str(base), "-l", language, "--psm", PSM, "txt", "tsv")
         ms = (time.perf_counter() - start) * 1000
-        # Broken language data is only a warning while another language of the case loads.
-        if "Failed loading language" in proc.stderr:
-            raise InputError(f"tesseract could not load {language}: {proc.stderr.strip()}")
+        faults = [line for line in proc.stderr.splitlines() if line.strip() and not NOTICE.fullmatch(line.strip())]
+        if faults:
+            raise InputError(f"tesseract reports a fault with {language}: {'; '.join(faults)}")
         try:
             text = base.with_suffix(".txt").read_text(encoding="utf-8")
             confidences = word_confidences(base.with_suffix(".tsv").read_text(encoding="utf-8"), text)
@@ -293,10 +296,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        args.output.unlink(missing_ok=True)
         if args.generate_test_images:
             print(f'MANIFEST_SHA256 = "{generate(args.test_dir, args.font)}"')
             return 0
+        args.output.unlink(missing_ok=True)
         receipt = run(args.test_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False, allow_nan=False) + "\n",

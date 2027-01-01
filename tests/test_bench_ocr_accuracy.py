@@ -180,8 +180,12 @@ class Benchmark(Case):
             return perfect(data, language)
         self.assertEqual(self.stubbed(read), 0)
 
-    def test_a_language_that_does_not_load_leaves_no_receipt(self):
-        self.assert_refused(self.fake_tesseract(stderr="Failed loading language 'chi_sim'"), "could not load")
+    def test_a_fault_that_tesseract_only_prints_leaves_no_receipt(self):
+        self.assertEqual(self.fake_tesseract(stderr="Estimating resolution as 232\nDetected 3 diacritics\n"), 1)
+        for fault in ("Failed loading language 'chi_sim'", "Bad magic number on dawg: 213 vs 42",
+                      "libpng warning: IEND: invalid"):
+            with self.subTest(fault):
+                self.assert_refused(self.fake_tesseract(stderr=f"Estimating resolution as 232\n{fault}\n"), fault)
 
     def test_missing_tesseract_leaves_no_receipt(self):
         with mock.patch.object(action_loop.subprocess, "run", side_effect=FileNotFoundError):
