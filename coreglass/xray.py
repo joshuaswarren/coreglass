@@ -11,7 +11,7 @@ Each other part has its own module, and its names are re-exported here for the c
   xray_build     records to report, and the ranked summary
   xray_diff      before/after comparison and its CI gates
   xray_render    markdown, and the bundle for `coreglass build`
-  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, cuda_l2, metal, mlx, roofline, spirv, vulkan
+  xray_<vendor>  the analyzers: ane, ane_mil, cpu, cuda, cuda_l2, hk_anatomy, metal, mlx, roofline, spirv, vulkan
   xray_reports   the analyzers of coreglass's own schemas
   xray_common    the row builders that all of them share
 
@@ -72,13 +72,16 @@ from coreglass.xray_diff import (  # noqa: F401 - re-exported for existing calle
     _diff_tco, _diff_tco_markdown, _gate_worst, _is_rate_unit, _is_time_unit, _range_direction, counter_gate,
     counter_gate_failure, diff, diff_gate, diff_label, diff_markdown,
 )
+from coreglass.xray_hk_anatomy import (  # noqa: F401 - re-exported for existing callers
+    _HKFA_COMPUTE, _HKFA_END, _HKFA_HEADER, _HKFA_PRE, _HKFA_PROG, _HKFA_RENDER, _HKFA_SUBMIT, _HKFA_TSNS,
+    _HKFA_UNMODELED, _HKFA_US, _hk_anatomy,
+)
 from coreglass.xray_metal import (  # noqa: F401 - re-exported for existing callers
     CODE_SIZE_CLIFF_FLOOR_BYTES, CODE_SIZE_CLIFF_RATIO, CODE_SIZE_LABEL, METAL_SHAPE_LABELS, METAL_TOOL,
-    PSO_THREADS_LABEL, SPILL_LABEL, TG_LABELS, TG_RESIDENCY_TIERS, _HKFA_COMPUTE, _HKFA_END, _HKFA_HEADER,
-    _HKFA_PRE, _HKFA_PROG, _HKFA_RENDER, _HKFA_SUBMIT, _HKFA_TSNS, _HKFA_UNMODELED, _HKFA_US, _TG_PER_CORE,
-    _gpudebug_profiles, _hk_anatomy, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters,
-    _metal_dispatch_profile, _metal_group_note, _metal_groups, _metal_occupancy, _metal_shader_profile,
-    _metal_shape_row, _metal_spill_total, _metal_stream_xray, _shader_profile_ab, _tg_residency_tier,
+    PSO_THREADS_LABEL, SPILL_LABEL, TG_LABELS, TG_RESIDENCY_TIERS, _TG_PER_CORE,
+    _gpudebug_profiles, _metal_alarm, _metal_analyze, _metal_byte_count, _metal_counters, _metal_dispatch_profile,
+    _metal_group_note, _metal_groups, _metal_occupancy, _metal_shader_profile, _metal_shape_row,
+    _metal_spill_total, _metal_stream_xray, _shader_profile_ab, _tg_residency_tier,
 )
 from coreglass.xray_mlx import (  # noqa: F401 - re-exported for existing callers
     _MLX_HOST, _MLX_PHASE_MARKS, _gpu_clock, _grid_note, _host_bounds, _is_mlx_gpu_profile, _is_mlx_wave,

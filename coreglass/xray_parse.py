@@ -201,8 +201,9 @@ from coreglass.xray_cuda import (
     _cuda_trace, _cuda_verify_sync, _cuda_wall, _cuda_world, _cuverflo_scan, _dally_tax_receipt, _ncu_csv,
     _ncu_source_csv, _ptx_gate_report, _splitk_trace,
 )
+from coreglass.xray_hk_anatomy import _hk_anatomy
 from coreglass.xray_metal import (
-    _gpudebug_profiles, _hk_anatomy, _metal_analyze, _metal_counters, _metal_dispatch_profile,
+    _gpudebug_profiles, _metal_analyze, _metal_counters, _metal_dispatch_profile,
     _metal_shader_profile, _metal_stream_xray, _shader_profile_ab,
 )
 from coreglass.xray_mlx import (

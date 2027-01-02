@@ -113,6 +113,10 @@
   codes: `coreglass xray` ends with 0 on a valid receipt and with 2, and the parser's reason, on a
   malformed one, the same in the app as in a shell. `tests/fixtures/malformed/roofline.json` is the
   bundled roofline receipt with its FLOP count written as text.
+- The Honeykrisp frame anatomy analyzer of `coreglass xray` has its own module, `coreglass/xray_hk_anatomy.py`
+  (G12, #321). It was part of `xray_metal.py`. The CUDA, Metal, CPU and frame anatomy analyzers, each one
+  function of 155 to 249 lines before, now have a parse, a measure and a verdict step, and
+  `tests/test_xray_vendor_modules.py` tests the steps one at a time. The reports are the same.
 - The CUDA SASS L2 sector analyzer of `coreglass xray` has its own module, `coreglass/xray_cuda_l2.py` (G12):
   the sector columns of the Nsight Compute Source page, their counters, their rows and the flag on the PC with
   the most excessive sectors. It was part of `ncu_source.py` and `xray_cuda.py`. The reports are the same.

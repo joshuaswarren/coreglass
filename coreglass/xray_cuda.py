@@ -456,6 +456,270 @@ def _cuda_width_total(inst, key):
         return None
     return _cuda_inst_count(inst.get(key), "total")
 
+# The instruction counters that a census sums per kernel name, and how its note calls them.
+_CUDA_CENSUS_OPS = (("async_copy_count", "async copies"), ("tma_count", "TMA ops"),
+                    ("tma_control_count", "TMA control ops"), ("pdl_count", "PDL ops"),
+                    ("shfl_count", "SHFL ops"), ("atomic_count", "atomics"),
+                    ("bar_sync_count", "BAR.SYNC ops"))
+
+_CUDA_CENSUS_FORMATS = (("fp8_ops", "FP8 ops"), ("nvfp4_ops", "NVFP4 ops"))
+
+_CUDA_CENSUS_BUCKETS = (("global_loads", "global loads"), ("global_stores", "global stores"),
+                        ("shared_loads", "shared loads"), ("shared_stores", "shared stores"))
+
+_CUDA_NARROW_WIDTHS = ("64b", "32b", "16b", "8b", "other")
+
+# The static checks of Workbook #248, in the order in which a flag is matched to one.
+_CUDA_STATIC_CHECKS = (("local_spill", "local_spill_bytes"), ("icache", "I-cache"), ("tcgen05", "tcgen05"))
+
+_CUDA_MANY_REGISTERS = 128
+
+
+def _cuda_kernel_facts(k, receipt_arch):
+    """Parse step: one kernel record with its counts read and its missing counts kept apart from zero."""
+    inst = k.get("instructions") if isinstance(k.get("instructions"), dict) else {}
+    occ = k.get("occupancy") or {}
+    occ_pct = occ.get("theoretical_occupancy_pct") if isinstance(occ, dict) else None
+    if occ_pct is None and isinstance(occ, (int, float)):
+        occ_pct = occ
+    regs = k.get("registers")
+    return {"record": k, "name": k.get("short_name") or k.get("name") or k.get("kernel", "?"),
+            "arch": k.get("arch") or receipt_arch, "inst": inst,
+            "loads": _cuda_inst_count(inst, "local_loads"), "stores": _cuda_inst_count(inst, "local_stores"),
+            "spills": (k.get("spill_stores") or 0) + (k.get("spill_loads") or 0),
+            "occ": occ, "occ_pct": occ_pct, "regs": regs,
+            "many_regs": bool(regs and regs >= _CUDA_MANY_REGISTERS), "local_b": k.get("local_mem_bytes") or 0}
+
+
+def _cuda_kernel_counters(fact, src):
+    """Measure step: the counters of one kernel that `--diff` compares."""
+    k, name, arch = fact["record"], fact["name"], fact["arch"]
+    return kernel_counters.kernel(
+        f"{name} [{arch}]" if arch else name, src, ident=f"{k.get('name') or k.get('kernel') or name} [{arch}]",
+        registers=fact["regs"], spill_ops=kernel_counters.total(k.get("spill_stores"), k.get("spill_loads")),
+        local_bytes=k.get("local_mem_bytes"), occupancy=fact["occ_pct"],
+        local_ops=kernel_counters.total(fact["loads"], fact["stores"]),
+        instructions=_cuda_inst_count(fact["inst"], "total_instructions"))
+
+
+def _cuda_pressure_row(fact, src):
+    """Measure step: the spills of a kernel, else its many registers, else its local memory, else None."""
+    spills, regs, local_b = fact["spills"], fact["regs"], fact["local_b"]
+    if spills:
+        value, unit = spills, "spill-ops"
+    elif fact["many_regs"]:
+        value, unit = regs, "registers"
+    elif local_b:
+        value, unit = local_b, "bytes"
+    else:
+        return None
+    note = f"{regs or '?'} regs"
+    if fact["occ_pct"] is not None:
+        note += f", occupancy {fact['occ_pct']}"
+    if unit == "bytes":
+        note += f", {local_b} B local"
+    return _att("gpu", fact["name"], value, unit, src, note=note)
+
+
+def _cuda_census(facts):
+    """Measure step: the SASS instruction counts, summed per kernel name.
+
+    The producer reports one record per *template instantiation*, and demangles them
+    all to one short_name (a fattn cubin yields 36 records named flash_attn_ext_vec).
+    One row per record would repeat the same label a dozen times and bury the rest of
+    the report, so the census sums per name — the kernel the lane patches is the name."""
+    census = {}
+    for fact in facts:
+        inst = fact["inst"]
+        if not inst:
+            continue
+        slot = census.setdefault(fact["name"], {"instantiations": 0, "source": inst.get("source"),
+                                                "counters": {}, "tensor": {}, "widths": {},
+                                                "narrow": 0, "global_loads": 0})
+        slot["instantiations"] += 1
+        for key in (*(key for key, _ in _CUDA_CENSUS_OPS + _CUDA_CENSUS_FORMATS), "total_instructions"):
+            n = _cuda_inst_count(inst, key)
+            if n is not None:
+                slot["counters"][key] = slot["counters"].get(key, 0) + n
+        for bucket, _ in _CUDA_CENSUS_BUCKETS:
+            for width in ("128b", *_CUDA_NARROW_WIDTHS):
+                n = _cuda_inst_count(inst.get(bucket), width)
+                if n is not None:
+                    slot["widths"][bucket] = slot["widths"].get(bucket, 0) + n
+        tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
+        for cls in tensor:
+            n = _cuda_inst_count(tensor, cls)
+            if n:
+                slot["tensor"][cls] = slot["tensor"].get(cls, 0) + n
+        slot["narrow"] += sum(_cuda_inst_count(inst.get("global_loads"), width) or 0 for width in _CUDA_NARROW_WIDTHS)
+        slot["global_loads"] += _cuda_width_total(inst, "global_loads") or 0
+    return census
+
+
+def _cuda_census_rows(census, src):
+    """Measure step: one row per kernel name, then the share of its global loads that are narrow."""
+    rows = []
+    for name, slot in census.items():
+        counters = slot["counters"]
+        total = counters.get("total_instructions")
+        if total is None:
+            continue
+        bits = [f"{counters[key]} {label}" for key, label in _CUDA_CENSUS_OPS if counters.get(key)]
+        bits += [f"{slot['widths'][key]} {label}" for key, label in _CUDA_CENSUS_BUCKETS if slot["widths"].get(key)]
+        if slot["tensor"]:
+            bits.append("tensor: " + ", ".join(f"{n} {cls}" for cls, n in
+                                               sorted(slot["tensor"].items(), key=lambda kv: -kv[1])))
+        bits += [f"{counters[key]} {label}" for key, label in _CUDA_CENSUS_FORMATS if counters.get(key)]
+        note = "; ".join(bits) or "no bucketed ops"
+        if slot["instantiations"] > 1:
+            note += f"; summed over {slot['instantiations']} instantiations"
+        if slot["source"]:
+            note += f" [{slot['source']}]"
+        rows.append(_att("gpu", f"{name} SASS census", total, "instrs", src, note=note))
+    for name, slot in census.items():
+        # A narrow-access share is the coalescing smell the producer's heuristic names
+        # but does not quantify: loads narrower than 128 b as a share of all global loads.
+        narrow, loads = slot["narrow"], slot["global_loads"]
+        if narrow and loads and _finite(narrow) and _finite(loads):
+            rows.append(_att(
+                "gpu", f"{name} narrow global loads", narrow, "loads", src,
+                share=round(narrow / loads, 4),
+                note=f"{round(100.0 * narrow / loads, 1)}% of {loads} global loads are "
+                     "under 128 b; rule: width buckets / total"))
+    return rows
+
+
+def _cuda_cliff_rows(facts, src):
+    """Measure step: the headroom at the next register cliff.
+
+    The occupancy model names the cliff: how many registers to cut to gain a block
+    per SM, and what still caps it afterwards. That is the actionable headroom, and
+    it is already a factor (blocks after / active blocks). Instantiations of one
+    kernel share a short_name, so keep one row per name: the worst (lowest) occupancy,
+    since that is the one a lane must fix first."""
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    worst = {}
+    for fact in facts:
+        cliff = fact["occ"].get("next_register_cliff") if isinstance(fact["occ"], dict) else None
+        if not isinstance(cliff, dict):
+            continue
+        after, now = cliff.get("net_occupancy_after_pct"), fact["occ_pct"]
+        if not number(after) or not number(now) or after <= now:
+            continue
+        if fact["name"] not in worst or now < worst[fact["name"]][0]["occ_pct"]:
+            worst[fact["name"]] = (fact, cliff)
+    return [_head(
+        f"occupancy at {cliff.get('target_registers')} regs ({name})",
+        fact["occ_pct"], round(cliff["net_occupancy_after_pct"], 2), "%", src, prov="modeled",
+        note=(f"cap {cliff.get('target_registers')} regs from {fact['regs']} "
+              f"(-{cliff.get('registers_to_save')}), giving "
+              f"{cliff.get('net_active_blocks_after')}/{fact['occ'].get('max_blocks_per_sm')} blocks/SM"
+              + (f"; still capped by {', '.join(cliff['other_constraints_blocking'])}"
+                 if cliff.get("other_constraints_blocking") else "")))
+        for name, (fact, cliff) in worst.items()]
+
+
+def _cuda_unmeasured(facts):
+    """Measure step: the evidence of the counters that this receipt could not measure, or None.
+
+    `unavailable_fields` / `unavailable_reasons` name them: unknowns, one entry per
+    distinct (kernel, field set), never a zero."""
+    unmeasured = {}
+    for fact in facts:
+        k = fact["record"]
+        missing = [f for f in (k.get("unavailable_fields") or []) if isinstance(f, str)]
+        if not missing:
+            continue
+        reasons = k.get("unavailable_reasons") or {}
+        key = (k.get("short_name") or k.get("kernel") or fact["name"], tuple(missing))
+        unmeasured.setdefault(key, [f"{f} ({reasons[f]})" if reasons.get(f) else f
+                                    for f in missing])
+    if not unmeasured:
+        return None
+    return {"unknowns": [{"what": "analyze counters unavailable", "kernel": kernel, "values": values}
+                         for (kernel, _missing), values in unmeasured.items()],
+            "limitations": [f"{kernel}: {len(missing)} counter(s) unmeasured in this receipt "
+                            f"({', '.join(missing[:6])}{', ...' if len(missing) > 6 else ''})"
+                            for kernel, missing in unmeasured]}
+
+
+def _cuda_memory_flags(fact, receipt_arch):
+    """Verdict step: spills, local memory and register pressure of one kernel."""
+    k, name, spills, local_b = fact["record"], fact["name"], fact["spills"], fact["local_b"]
+    local_ops = (fact["loads"] or 0) + (fact["stores"] or 0)
+    flags = []
+    # ptxas spills and SASS local ops are two independent measurements of the
+    # same traffic. A receipt whose ptxas block was unavailable reports null
+    # spill counts but real local-load/store instructions; reading only the
+    # null spill keys loses the spill entirely.
+    if not spills and local_ops:
+        flags.append(f"{name}: {local_ops} SASS local-memory ops (loads "
+                     f"{fact['loads']}, stores "
+                     f"{fact['stores']}) with no ptxas spill count — "
+                     f"{k.get('stack_bytes') or 0} B stack frame; local traffic is real even "
+                     "when the spill bytes are unmeasured")
+    if spills:
+        flags.append(f"{name}: {spills} spill ops (stores {k.get('spill_stores')}, "
+                     f"loads {k.get('spill_loads')}), {local_b} B local memory")
+    if fact["many_regs"]:
+        flags.append(f"{name}: {fact['regs']} registers — occupancy cliff risk on {receipt_arch}")
+    if local_b:
+        flags.append(f"{name}: {local_b} B local memory per thread")
+    return flags
+
+
+def _cuda_static_flags(fact):
+    """Verdict step: Workbook #248, static local_spill_bytes==0 / 128 KiB L1 I-cache /
+    tcgen05-on-SM120 checks over the facts of one kernel."""
+    inst = fact["inst"]
+    tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
+    return list(bench_gates.cuda_static_checks(
+        fact["name"], fact["record"], arch=fact["arch"],
+        instr_count=_cuda_inst_count(inst, "total_instructions"), tcgen05_ops=tensor.get("tcgen05") or 0))
+
+
+def _cuda_static_check(flag):
+    """The name of the static check that wrote this flag, or None."""
+    return next((check for check, text in _CUDA_STATIC_CHECKS if text in flag), None)
+
+
+def _cuda_heuristic_flags(fact):
+    """Verdict step: the producer's own heuristics that are severe or about memory and occupancy."""
+    heur = fact["record"].get("heuristics") or []
+    if isinstance(heur, dict):
+        heur = [{"name": name, "severity": severity} for name, severity in heur.items()]
+    flags = []
+    for h in _dicts(heur):
+        sev = str(h.get("severity", "")).lower()
+        msg = str(h.get("message", ""))
+        if sev in ("high", "medium") or any(
+                w in f"{h.get('name') or ''} {msg}".lower()
+                for w in ("spill", "occup", "roofline", "bound", "local")):
+            flags.append(f"{fact['name']}: {h.get('name', 'heuristic')} "
+                         f"[{sev or '?'}] — {msg[:160]}")
+    return flags
+
+
+def _cuda_sync_flags(fact):
+    """Verdict step: a kernel with sync primitives needs verify-sync before it runs on a GPU."""
+    k = fact["record"]
+    gate = k.get("verify_sync_gate")
+    if not isinstance(gate, dict) or not gate.get("applicable"):
+        return []
+    name = k.get("short_name") or k.get("name") or "?"
+    prims = gate.get("detected_primitives") or []
+    tpls = gate.get("matched_templates") or gate.get("recommended_templates") or []
+    prim_s = ", ".join(str(p) for p in prims[:8]) or "sync primitives"
+    tpl_s = f"; litmus templates: {', '.join(str(t) for t in tpls)}" if tpls else ""
+    flags = [f"{name}: verify-sync applicable ({prim_s}){tpl_s} — run cuda-xray verify-sync before GPU"]
+    cmds = gate.get("recommended_commands") or []
+    if cmds:
+        flags.append(f"{name}: suggested — {cmds[0][:200]}")
+    return flags
+
+
 def _cuda_analyze(d, path):
     """cuda-xray `analyze --out` (`cuda-xray-analyze/1`): per-kernel resources, the SASS instruction
     census, the occupancy ladder and labeled heuristics.
@@ -466,236 +730,27 @@ def _cuda_analyze(d, path):
     `unavailable_reasons` map naming every counter it could not measure. Those land here as rows,
     headroom and evidence unknowns — a null counter is an unknown, never a zero."""
     src = _src(path)
-    out = {"tool": "cuda-xray", "kind": "analyze", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"arch": d.get("arch"), "chip": d.get("chip")}}
-    total_spills = 0
-    unknowns, limitations = [], []
-    kernel_facts = []
-    static_fail = {"local_spill": 0, "icache": 0, "tcgen05": 0}
-    out["kernels"] = []
-    for k in d.get("kernels") or []:
-        if not isinstance(k, dict):
-            continue
-        name = k.get("short_name") or k.get("name") or k.get("kernel", "?")
-        inst = k.get("instructions") if isinstance(k.get("instructions"), dict) else {}
-        local_ops = (_cuda_inst_count(inst, "local_loads") or 0) + (_cuda_inst_count(inst, "local_stores") or 0)
-        # ptxas spills and SASS local ops are two independent measurements of the
-        # same traffic. A receipt whose ptxas block was unavailable reports null
-        # spill counts but real local-load/store instructions; reading only the
-        # null spill keys loses the spill entirely.
-        spills = (k.get("spill_stores") or 0) + (k.get("spill_loads") or 0)
-        total_spills += spills
-        occ = k.get("occupancy") or {}
-        occ_pct = (occ.get("theoretical_occupancy_pct") if isinstance(occ, dict) else None)
-        if occ_pct is None and isinstance(occ, (int, float)):
-            occ_pct = occ
-        regs = k.get("registers")
-        arch = k.get("arch") or d.get("arch")
-        out["kernels"] += kernel_counters.kernel(
-            f"{name} [{arch}]" if arch else name, src, ident=f"{k.get('name') or k.get('kernel') or name} [{arch}]",
-            registers=regs, spill_ops=kernel_counters.total(k.get("spill_stores"), k.get("spill_loads")),
-            local_bytes=k.get("local_mem_bytes"), occupancy=occ_pct,
-            local_ops=kernel_counters.total(_cuda_inst_count(inst, "local_loads"), _cuda_inst_count(inst, "local_stores")),
-            instructions=_cuda_inst_count(inst, "total_instructions"))
-        local_b = k.get("local_mem_bytes") or 0
-        if not spills and local_ops:
-            out["flags"].append(f"{name}: {local_ops} SASS local-memory ops (loads "
-                                f"{_cuda_inst_count(inst, 'local_loads')}, stores "
-                                f"{_cuda_inst_count(inst, 'local_stores')}) with no ptxas spill count — "
-                                f"{k.get('stack_bytes') or 0} B stack frame; local traffic is real even "
-                                "when the spill bytes are unmeasured")
-        if spills:
-            out["flags"].append(f"{name}: {spills} spill ops (stores {k.get('spill_stores')}, "
-                                f"loads {k.get('spill_loads')}), {local_b} B local memory")
-        if regs and regs >= 128:
-            out["flags"].append(f"{name}: {regs} registers — occupancy cliff risk on "
-                                f"{d.get('arch', '?')}")
-        if local_b:
-            out["flags"].append(f"{name}: {local_b} B local memory per thread")
-        # Workbook #248: static local_spill_bytes==0 / 128 KiB L1 I-cache /
-        # tcgen05-on-SM120 checks over the receipt's per-kernel facts.
-        tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
-        for flag in bench_gates.cuda_static_checks(
-                name, k, arch=k.get("arch") or d.get("arch"),
-                instr_count=_cuda_inst_count(inst, "total_instructions"),
-                tcgen05_ops=tensor.get("tcgen05") or 0):
-            out["flags"].append(flag)
-            if "local_spill_bytes" in flag:
-                static_fail["local_spill"] += 1
-            elif "I-cache" in flag:
-                static_fail["icache"] += 1
-            elif "tcgen05" in flag:
-                static_fail["tcgen05"] += 1
-        heur = k.get("heuristics") or []
-        if isinstance(heur, dict):
-            heur = [{"name": kk, "severity": vv} for kk, vv in heur.items()]
-        for h in heur if isinstance(heur, list) else []:
-            if not isinstance(h, dict):
-                continue
-            sev = str(h.get("severity", "")).lower()
-            msg = str(h.get("message", ""))
-            if sev in ("high", "medium") or any(
-                    w in f"{h.get('name') or ''} {msg}".lower()
-                    for w in ("spill", "occup", "roofline", "bound", "local")):
-                out["flags"].append(f"{name}: {h.get('name', 'heuristic')} "
-                                    f"[{sev or '?'}] — {msg[:160]}")
-        if spills or (regs and regs >= 128) or local_b:
-            note = f"{regs or '?'} regs"
-            if occ_pct is not None:
-                note += f", occupancy {occ_pct}"
-            if local_b and not spills and not (regs and regs >= 128):
-                note += f", {local_b} B local"
-            out["attribution"].append(_att(
-                "gpu", name,
-                spills or (regs if regs and regs >= 128 else 0) or local_b,
-                "spill-ops" if spills else ("registers" if regs and regs >= 128 else "bytes"),
-                src, note=note))
-        kernel_facts.append((name, k, occ, occ_pct, inst))
-
-    # The producer reports one record per *template instantiation*, and demangles them
-    # all to one short_name (a fattn cubin yields 36 records named flash_attn_ext_vec).
-    # One row per record would repeat the same label a dozen times and bury the rest of
-    # the report, so the census sums per name — the kernel the lane patches is the name.
-    census, narrow_by_name = {}, {}
-    for name, _k, _occ, _pct, inst in kernel_facts:
-        if not inst:
-            continue
-        slot = census.setdefault(name, {"instantiations": 0, "source": inst.get("source"),
-                                       "counters": {}, "tensor": {}, "widths": {}})
-        slot["instantiations"] += 1
-        for key in ("async_copy_count", "tma_count", "tma_control_count", "pdl_count",
-                    "shfl_count", "atomic_count", "bar_sync_count", "total_instructions",
-                    "fp8_ops", "nvfp4_ops"):
-            n = _cuda_inst_count(inst, key)
-            if n is not None:
-                slot["counters"][key] = slot["counters"].get(key, 0) + n
-        for bucket_key in ("global_loads", "global_stores", "shared_loads", "shared_stores"):
-            bucket = inst.get(bucket_key) if isinstance(inst.get(bucket_key), dict) else {}
-            for width in ("128b", "64b", "32b", "16b", "8b", "other"):
-                n = bucket.get(width)
-                if isinstance(n, int) and not isinstance(n, bool):
-                    slot["widths"][f"{bucket_key}.{width}"] = (
-                        slot["widths"].get(f"{bucket_key}.{width}", 0) + n)
-        tensor = inst.get("tensor_ops") if isinstance(inst.get("tensor_ops"), dict) else {}
-        for cls, n in tensor.items():
-            if isinstance(n, int) and not isinstance(n, bool) and n:
-                slot["tensor"][cls] = slot["tensor"].get(cls, 0) + n
-        # narrow global loads per name, for the coalescing share below
-        slots = narrow_by_name.setdefault(name, [0, 0])
-        gl = inst.get("global_loads") if isinstance(inst.get("global_loads"), dict) else {}
-        for width in ("64b", "32b", "16b", "8b", "other"):
-            n = gl.get(width)
-            if isinstance(n, int) and not isinstance(n, bool):
-                slots[0] += n
-        total_loads = _cuda_width_total(inst, "global_loads")
-        if total_loads:
-            slots[1] += total_loads
-
-    for name, slot in census.items():
-        bits = []
-        for key, label in (("async_copy_count", "async copies"), ("tma_count", "TMA ops"),
-                           ("tma_control_count", "TMA control ops"), ("pdl_count", "PDL ops"),
-                           ("shfl_count", "SHFL ops"), ("atomic_count", "atomics"),
-                           ("bar_sync_count", "BAR.SYNC ops")):
-            n = slot["counters"].get(key)
-            if n:
-                bits.append(f"{n} {label}")
-        for key, label in (("global_loads", "global loads"), ("global_stores", "global stores"),
-                           ("shared_loads", "shared loads"), ("shared_stores", "shared stores")):
-            total = sum(v for kk, v in slot["widths"].items() if kk.startswith(key + "."))
-            if total:
-                bits.append(f"{total} {label}")
-        if slot["tensor"]:
-            bits.append("tensor: " + ", ".join(f"{n} {cls}" for cls, n in
-                                               sorted(slot["tensor"].items(), key=lambda kv: -kv[1])))
-        for key, label in (("fp8_ops", "FP8 ops"), ("nvfp4_ops", "NVFP4 ops")):
-            n = slot["counters"].get(key)
-            if n:
-                bits.append(f"{n} {label}")
-        total = slot["counters"].get("total_instructions")
-        if total is None:
-            continue
-        note = "; ".join(bits) or "no bucketed ops"
-        if slot["instantiations"] > 1:
-            note += f"; summed over {slot['instantiations']} instantiations"
-        if slot["source"]:
-            note += f" [{slot['source']}]"
-        out["attribution"].append(_att("gpu", f"{name} SASS census", total, "instrs", src, note=note))
-    for name, (narrow, gl_total) in narrow_by_name.items():
-        # A narrow-access share is the coalescing smell the producer's heuristic names
-        # but does not quantify: loads narrower than 128 b as a share of all global loads.
-        if not (narrow and gl_total and _finite(narrow) and _finite(gl_total)):
-            continue
-        out["attribution"].append(_att(
-            "gpu", f"{name} narrow global loads", narrow, "loads", src,
-            share=round(narrow / gl_total, 4),
-            note=f"{round(100.0 * narrow / gl_total, 1)}% of {gl_total} global loads are "
-                 "under 128 b; rule: width buckets / total"))
-    # The occupancy model names the cliff: how many registers to cut to gain a block
-    # per SM, and what still caps it afterwards. That is the actionable headroom, and
-    # it is already a factor (blocks after / active blocks). Instantiations of one
-    # kernel share a short_name, so keep one row per name: the worst (lowest) occupancy,
-    # since that is the one a lane must fix first.
-    cliffs = {}
-    for name, k, occ, occ_pct, _inst in kernel_facts:
-        cliff = occ.get("next_register_cliff") if isinstance(occ, dict) else None
-        if not isinstance(cliff, dict):
-            continue
-        after = cliff.get("net_occupancy_after_pct")
-        if not isinstance(after, (int, float)) or isinstance(after, bool):
-            continue
-        if not isinstance(occ_pct, (int, float)) or isinstance(occ_pct, bool) or after <= occ_pct:
-            continue
-        prev = cliffs.get(name)
-        if prev is None or occ_pct < prev[1]:
-            cliffs[name] = (k, occ_pct, cliff, occ)
-    for name, (k, occ_pct, cliff, occ) in cliffs.items():
-        out["headroom"].append(_head(
-            f"occupancy at {cliff.get('target_registers')} regs ({name})",
-            occ_pct, round(cliff["net_occupancy_after_pct"], 2), "%", src, prov="modeled",
-            note=(f"cap {cliff.get('target_registers')} regs from {k.get('registers')} "
-                  f"(-{cliff.get('registers_to_save')}), giving "
-                  f"{cliff.get('net_active_blocks_after')}/{occ.get('max_blocks_per_sm')} blocks/SM"
-                  + (f"; still capped by {', '.join(cliff['other_constraints_blocking'])}"
-                     if cliff.get("other_constraints_blocking") else ""))))
-
-    # `unavailable_fields` / `unavailable_reasons` name every counter this receipt could
-    # not measure: unknowns, one entry per distinct (kernel, field set), never a zero.
-    unmeasured = {}
-    for name, k, _occ, _pct, _inst in kernel_facts:
-        missing = [f for f in (k.get("unavailable_fields") or []) if isinstance(f, str)]
-        if not missing:
-            continue
-        reasons = k.get("unavailable_reasons") or {}
-        key = (k.get("short_name") or k.get("kernel") or name, tuple(missing))
-        unmeasured.setdefault(key, [f"{f} ({reasons[f]})" if reasons.get(f) else f
-                                    for f in missing])
-    for (kernel, missing), values in unmeasured.items():
-        unknowns.append({"what": "analyze counters unavailable",
-                         "kernel": kernel, "values": values})
-        limitations.append(f"{kernel}: {len(missing)} counter(s) unmeasured in this receipt "
-                           f"({', '.join(missing[:6])}{', ...' if len(missing) > 6 else ''})")
-    if total_spills:
-        out["flags"].insert(0, f"{total_spills} total spill ops across {d.get('kernel_count', '?')} kernels")
-    vsg = d.get("verify_sync_gate")
-    if isinstance(vsg, dict):
-        _apply_verify_sync_gate(out, vsg, src, scope="analyze-summary")
-    for k in _dicts(d.get("kernels")):
-        kg = k.get("verify_sync_gate")
-        if not isinstance(kg, dict) or not kg.get("applicable"):
-            continue
-        name = k.get("short_name") or k.get("name") or "?"
-        prims = kg.get("detected_primitives") or []
-        tpls = kg.get("matched_templates") or kg.get("recommended_templates") or []
-        prim_s = ", ".join(str(p) for p in prims[:8]) or "sync primitives"
-        tpl_s = f"; litmus templates: {', '.join(str(t) for t in tpls)}" if tpls else ""
-        out["flags"].append(
-            f"{name}: verify-sync applicable ({prim_s}){tpl_s} — run cuda-xray verify-sync before GPU")
-        cmds = kg.get("recommended_commands") or []
-        if cmds:
-            out["flags"].append(f"{name}: suggested — {cmds[0][:200]}")
-    if unknowns or limitations:
-        out["evidence"] = {"unknowns": unknowns, "limitations": limitations}
+    facts = [_cuda_kernel_facts(k, d.get("arch")) for k in d.get("kernels") or [] if isinstance(k, dict)]
+    pressure = [row for fact in facts if (row := _cuda_pressure_row(fact, src))]
+    out = {"tool": "cuda-xray", "kind": "analyze",
+           "attribution": pressure + _cuda_census_rows(_cuda_census(facts), src),
+           "headroom": _cuda_cliff_rows(facts, src),
+           "flags": [], "meta": {"arch": d.get("arch"), "chip": d.get("chip")},
+           "kernels": [row for fact in facts for row in _cuda_kernel_counters(fact, src)]}
+    if total_spills := sum(fact["spills"] for fact in facts):
+        out["flags"].append(f"{total_spills} total spill ops across {d.get('kernel_count', '?')} kernels")
+    static_fail = {check: 0 for check, _ in _CUDA_STATIC_CHECKS}
+    for fact in facts:
+        static = _cuda_static_flags(fact)
+        for check in filter(None, map(_cuda_static_check, static)):
+            static_fail[check] += 1
+        out["flags"] += _cuda_memory_flags(fact, d.get("arch", "?")) + static + _cuda_heuristic_flags(fact)
+    if isinstance(d.get("verify_sync_gate"), dict):
+        _apply_verify_sync_gate(out, d["verify_sync_gate"], src, scope="analyze-summary")
+    for fact in facts:
+        out["flags"] += _cuda_sync_flags(fact)
+    if evidence := _cuda_unmeasured(facts):
+        out["evidence"] = evidence
     _diagnose_empty(out, "no usable analyze rows", ["kernels"])
     if any(static_fail.values()):
         out["meta"]["static_check_failures"] = static_fail
