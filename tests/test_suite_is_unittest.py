@@ -11,6 +11,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).parent
 STRICT = ("xray", "roofline", "receipt")
+# Top-level G12 test modules pinned by path (matched by tests/test_*xray*.py on macOS) stay under the same zero-skip guard.
+STRICT_TOP_LEVEL = ("test_xray_sass_l2_roofline.py",)
 SKIPS = {"skip", "skipIf", "skipUnless", "skipTest", "SkipTest", "expectedFailure", "xfail", "importorskip"}
 
 
@@ -45,15 +47,17 @@ class SuiteIsUnittestTest(unittest.TestCase):
         for guard in ("@unittest.skipUnless(x, 'y')\ndef f(): pass", "@pytest.mark.xfail\ndef f(): pass", "self.skipTest('x')",
                       "from unittest import skipIf as when", "@forms.needs_node\ndef f(): pass"):
             self.assertTrue(skips(ast.parse(guard)), guard)
-        found = {str(path.relative_to(TESTS)): names for name in STRICT for path in sorted((TESTS / name).rglob("*.py"))
+        paths = [path for name in STRICT for path in sorted((TESTS / name).rglob("*.py"))]
+        paths += [TESTS / name for name in STRICT_TOP_LEVEL]
+        found = {str(path.relative_to(TESTS)): names for path in paths
                  if (names := skips(ast.parse(path.read_text(encoding="utf-8"))))}
         self.assertEqual(found, {})
 
     def test_roofline_and_receipt_tests_are_in_their_folders(self):
-        # the macOS job runs tests/roofline/, tests/receipt/, and tests/test_*xray*.py; files without
-        # "xray" in their name beside those folders would drop out of the macOS job
+        # the macOS job runs tests/roofline/ and tests/receipt/ and has no glob for files beside them
+        # apart from explicitly tracked top-level strict G12 modules matched by tests/test_*xray*.py
         self.assertEqual([p.name for p in sorted(TESTS.glob("test_*.py"))
-                          if ("roofline" in p.name or "receipt" in p.name) and "xray" not in p.name], [])
+                          if ("roofline" in p.name or "receipt" in p.name) and p.name not in STRICT_TOP_LEVEL], [])
 
 
 if __name__ == "__main__":

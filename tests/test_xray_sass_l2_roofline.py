@@ -115,7 +115,10 @@ class test_truncated_sass_fails(unittest.TestCase):
              "expected a named kernel with SASS rows"),
             ("truncated trailing fields after L2 Global on 66-column export",
              hgt_truncated_row, {**FIXTURE_FILES, "details.csv": hgt_details.encode("utf-8")},
-             "truncated SASS row"),
+             "expected 66 fields in SASS row, got 24"),
+            ("column-shifted SASS row from unquoted comma in instruction",
+             SOURCE.replace('"STG.E [R4.64], R9"', 'STG.E [R4.64], R9'), FIXTURE_FILES,
+             "expected 8 fields in SASS row, got 9"),
         )
 
         for label, bad_source, base_files, expected_error in cases:
@@ -174,6 +177,7 @@ class test_truncated_sass_fails(unittest.TestCase):
                     report = json.loads(in_shell[1])
                     self.assertEqual(report["attribution"], [])
                     self.assertEqual(len(report["skipped"]), 1)
+                    self.assertIn("unrecognized receipt format", report["skipped"][0]["error"])
 
             # xray on a kernel-roofline receipt with missing or malformed SASS-derived fields
             base_receipt = kernel_roofline.inspect(FIXTURE_DIR / "capture.json")["capture"]
@@ -184,10 +188,10 @@ class test_truncated_sass_fails(unittest.TestCase):
             bad_unresolved = json.loads(json.dumps(base_receipt))
             bad_unresolved["dispatches"][0]["ncu_source_csv"] = "source.csv"
 
-            for name, doc in (
-                ("missing-work-flops.json", bad_missing_flops),
-                ("null-l2-sectors.json", bad_null_sectors),
-                ("unresolved-source-csv.json", bad_unresolved),
+            for name, doc, expected_error in (
+                ("missing-work-flops.json", bad_missing_flops, "work_flops: expected a nonnegative finite number"),
+                ("null-l2-sectors.json", bad_null_sectors, "l2_theoretical_sectors: expected a nonnegative finite number"),
+                ("unresolved-source-csv.json", bad_unresolved, "resolve native counter inputs"),
             ):
                 with self.subTest(command="xray", case=name):
                     in_app, in_shell = app_runs.both(
@@ -199,6 +203,7 @@ class test_truncated_sass_fails(unittest.TestCase):
                     report = json.loads(in_shell[1])
                     self.assertEqual(report["attribution"], [])
                     self.assertEqual(len(report["skipped"]), 1)
+                    self.assertIn(expected_error, report["skipped"][0]["error"])
 
 
 if __name__ == "__main__":

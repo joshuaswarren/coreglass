@@ -76,8 +76,8 @@ def launch_work(text, *, count_flops=True):
                 for label, count in counts.items():
                     if count is None:
                         raise ValueError(f"Source page line {line}: {label!r} is not a count")
-                if len(row) < width:
-                    raise ValueError(f"Source page line {line}: truncated SASS row ({len(row)} of {width} fields)")
+                if len(row) != width:
+                    raise ValueError(f"Source page line {line}: expected {width} fields in SASS row, got {len(row)}")
                 if (pc := int(first, 16)) in pcs:
                     raise ValueError(f"Source page line {line}: {first} is repeated")
                 pcs.add(pc)
