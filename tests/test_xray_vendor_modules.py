@@ -334,6 +334,67 @@ class DirectModuleCalls(unittest.TestCase):
         self.assertEqual(xray_cuda._cuda_static_check("attn: local_spill_bytes=8 B != 0"), "local_spill")
         self.assertIsNone(xray_cuda._cuda_static_check("attn: clean"))
 
+    def test_cuda_cliff_keeps_the_lowest_occupancy_of_a_name(self):
+        def fact(pct, after, regs):
+            return xray_cuda._cuda_kernel_facts(
+                {"short_name": "attn", "registers": regs, "occupancy": {
+                    "theoretical_occupancy_pct": pct, "max_blocks_per_sm": 16,
+                    "next_register_cliff": {"target_registers": 64, "net_occupancy_after_pct": after}}}, "sm_120")
+        low, high = fact(25.0, 50.0, 200), fact(50.0, 75.0, 100)
+        for facts in ([low, high], [high, low]):
+            (row,) = xray_cuda._cuda_cliff_rows(facts, "c.json")
+            self.assertEqual((row["value"], row["ceiling"]), (25.0, 50.0))
+            self.assertIn("cap 64 regs from 200", row["note"])
+        self.assertEqual(xray_cuda._cuda_cliff_rows([fact(50.0, 50.0, 100)], "c.json"), [])  # no gain, no headroom
+
+    def test_cuda_verdict_steps_and_the_unmeasured_counters(self):
+        fact = xray_cuda._cuda_kernel_facts({
+            "name": "attn", "instructions": {"tensor_ops": {"tcgen05": 2}},
+            "heuristics": {"spill risk": "low", "style": "low", "width": "HIGH"},
+            "unavailable_fields": ["registers"], "unavailable_reasons": {"registers": "no ptxas"},
+            "verify_sync_gate": {"applicable": True, "detected_primitives": ["bar"], "recommended_commands": ["run it"]},
+        }, "sm_120")
+        self.assertEqual([xray_cuda._cuda_static_check(f) for f in xray_cuda._cuda_static_flags(fact)], ["tcgen05"])
+        self.assertEqual([f.split(" —")[0] for f in xray_cuda._cuda_heuristic_flags(fact)],
+                         ["attn: spill risk [low]", "attn: width [high]"])
+        self.assertEqual(xray_cuda._cuda_sync_flags(fact), [
+            "attn: verify-sync applicable (bar) — run cuda-xray verify-sync before GPU", "attn: suggested — run it"])
+        self.assertEqual(xray_cuda._cuda_unmeasured([fact, fact])["unknowns"], [
+            {"what": "analyze counters unavailable", "kernel": "attn", "values": ["registers (no ptxas)"]}])
+        clean = xray_cuda._cuda_kernel_facts({"name": "attn"}, "sm_120")
+        self.assertIsNone(xray_cuda._cuda_unmeasured([clean]))
+        self.assertIsNone(xray_cuda._cuda_pressure_row(clean, "c.json"))
+        self.assertEqual(xray_cuda._cuda_sync_flags(clean), [])
+
+    def test_metal_measure_steps(self):
+        facts = xray_metal._metal_facts({"air_profile": {
+            "function_name": "tile", "loop_fp32_ops": 3, "loop_int_bitops": 1, "mma_ops": 2, "barriers_total": 1}})
+        rows = {r["label"]: r for r in xray_metal._metal_op_rows(facts, "m.json")}
+        self.assertEqual(list(rows), ["MMA ops", "loop FP32 ops", "loop int/bit ops", "barriers"])
+        self.assertEqual(rows["loop FP32 ops"]["share"], 0.75)
+        regimes = xray_metal._metal_regime_rows(
+            [{"est_total_us": 10.0, "est_mem_us": 6.0, "est_compute_us": 4.0}, {"est_mem_us": 99.0}], "m.json")
+        self.assertEqual([(r["label"], r["value"]) for r in regimes],
+                         [("mem regime", 6.0), ("compute regime", 4.0), ("launch regime", None)])
+        self.assertEqual(xray_metal._metal_regime_rows([{"est_mem_us": 99.0}], "m.json"), [])  # no total, no share
+        self.assertTrue(xray_metal._metal_compile_rows(facts, "m.json"))
+        facts["prov"] = {"compile_succeeded": False}
+        self.assertEqual(xray_metal._metal_compile_rows(facts, "m.json"), [])
+
+    def test_hk_program_rows_and_evidence(self):
+        log = xray_hk_anatomy._hk_parse(
+            "# hk frame anatomy pid=1 chip=T8132(0x8132) ts_hz=24000000 every=1 ts=all ring_recs=64\n"
+            "R s=1 cb=0 i=0 fb=64x64x1 ms=4 tile=32x32 tib=16B draws=7 api=7 pass=1 vs=bbbbbbbb:d3:i90:g20:t512:sp0\n")
+        progs = xray_hk_anatomy._hk_programs(log["streams"])
+        (row,), kernels = xray_hk_anatomy._hk_program_rows(progs, "hk.log")
+        self.assertEqual((row["label"], row["value"]), ("vs program bbbbbbbb", 90))
+        self.assertIn("scratch not reported", row["note"])
+        self.assertEqual(len(kernels), 1)
+        self.assertEqual(xray_hk_anatomy._hk_evidence(log, progs)["unknowns"], [
+            {"what": "unmodeled anatomy record fields", "values": ["pass"]},
+            {"what": "program scratch bytes not emitted", "values": ["bbbbbbbb"]}])
+        self.assertIsNone(xray_hk_anatomy._hk_evidence({"unmodeled": set(), "observations": []}, []))
+
     def test_cpu_steps_report_a_bad_bandwidth_and_a_source_scan(self):
         facts = xray_cpu._cpu_facts({
             "host": {"p_cores": 8, "e_cores": True}, "memory_probe": {"stream_read_gbs": -1},
