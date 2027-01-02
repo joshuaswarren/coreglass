@@ -18,7 +18,7 @@ from pathlib import Path
 
 DECLARED = Path(__file__).resolve().parents[2] / "tests" / "declared_skips.json"
 # Tests in the G12 strict parity suites may never be declared as skips.
-STRICT_PREFIXES = ("tests.xray.", "tests.roofline.", "tests.receipt.")
+STRICT_PREFIXES = ("tests.xray.", "tests.roofline.", "tests.receipt.", "tests.test_xray_sass_l2_roofline.")
 
 
 def findings(root: ET.Element, declared: dict) -> tuple[list[str], str]:
