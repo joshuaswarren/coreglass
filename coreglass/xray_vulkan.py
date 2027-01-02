@@ -22,6 +22,7 @@ from coreglass.xray_common import (
     _comp,
     _component,
     _counter,
+    _diagnose_empty,
     _dicts,
     _finite,
     _g,
@@ -757,6 +758,7 @@ def _pipeline_stats(path, found):
     if found["unmapped"]:
         out.setdefault("evidence", {}).setdefault("unknowns", []).append(
             {"what": "statistics coreglass has no counter for", "values": found["unmapped"]})
+    _diagnose_empty(out, "no usable pipeline statistics rows", ["rows"])
     return out
 
 def _decode_ab(path, runs):

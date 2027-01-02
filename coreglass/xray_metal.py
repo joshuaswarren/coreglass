@@ -21,6 +21,7 @@ from coreglass.xray_common import (
     _att,
     _comp,
     _counter,
+    _diagnose_empty,
     _dicts,
     _finite,
     _g,
@@ -311,6 +312,7 @@ def _metal_analyze(d, path):
     if est.get("eligible_for_ranking") is False:
         out["flags"].append("cost estimate not eligible for ranking: "
                             + "; ".join(est.get("limitations") or []))
+    _diagnose_empty(out, "no usable Metal analyze rows", ["cost_estimate", "air_profile"])
     return out
 
 def _metal_shader_profile(d, path):
@@ -539,6 +541,7 @@ def _metal_stream_xray(d, path):
         cat = f.get("category")
         msg = f.get("message") or f.get("summary") or str(f)
         out["flags"].append(f"[{sev or 'info'}] {f'{cat}: ' if cat else ''}{msg}")
+    _diagnose_empty(out, "no measurable stream activity", ["critical_path", "ssd", "gpu", "cpu"])
     return out
 
 def _shader_profile_ab(doc, path):

@@ -83,6 +83,11 @@
   that has no exit-code parity case with a valid and a malformed receipt. It reads the kinds from the dispatch
   in `coreglass/xray_parse.py` and its readers, and a case that skips or fails covers nothing.
   `tests/xray/test_kind_exit_parity.py` has a case for each kind.
+- A recognized `coreglass xray` receipt whose analyzer produces no rows, flags or evidence now raises
+  `XrayEmptyReceiptError` (G12) instead of entering a report under a valid-looking tool name. An analyzer that
+  legitimately finds nothing measurable must say so in the evidence envelope; the CUDA, Metal, ANE, CPU, Vulkan
+  and coreglass diagnostic readers now name their empty inputs there. `tests/xray/test_no_silent_failure.py`
+  patches an analyzer into the silent failure mode and checks both the exception and the skipped ingest.
 - `coreglass xray shader.ll` reads textual Metal AIR as a receipt (G12): static loads, stores, FP
   arithmetic, multiply-add calls, SIMD-group 8x8 MMA and Metal 4 `matmul2d` sites per kernel, and
   `--diff before.ll after.ll` compares them. A file that does not name a complete set of defined kernels is

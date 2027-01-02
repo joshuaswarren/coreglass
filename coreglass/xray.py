@@ -88,7 +88,7 @@ from coreglass.xray_mlx import (  # noqa: F401 - re-exported for existing caller
     _period, _sushi_timeline, _tick_flags, _unwrap, _valid_mlx_wave, ingest_mlx_phases,
 )
 from coreglass.xray_parse import (  # noqa: F401 - re-exported for existing callers
-    _detect_json, _parse, _scrub_huge, parse,
+    XrayEmptyReceiptError, _detect_json, _parse, _raise_if_empty, _scrub_huge, parse,
 )
 from coreglass.xray_render import (  # noqa: F401 - re-exported for existing callers
     BUNDLE_SCHEMA, _cell, _compile_value, _fmt, markdown, to_bundle,
@@ -126,6 +126,7 @@ def ingest(paths, device=None, refs=None, tco_kw=None, bounds_gap=None, *, liter
         try:
             if litertlm_metrics:
                 rec = _litertlm({**litertlm.read_header(Path(p)), **litertlm_metrics}, p)
+                _raise_if_empty(rec, p)
             else:
                 rec = parse(p)
         except Exception as exc:  # noqa: BLE001 — one bad receipt never sinks the report

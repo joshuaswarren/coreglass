@@ -12,6 +12,7 @@ from coreglass import (
 from coreglass.xray_common import (
     _comp,
     _counter,
+    _diagnose_empty,
     _dicts,
     _head,
     _src,
@@ -223,6 +224,7 @@ def _hwxc_plan(d, path):
                                            "verbatim from the plan"]}
     if d.get("deviceCalls") is False:
         out["flags"].append("dry-run plan: no device calls were made")
+    _diagnose_empty(out, "no usable MIL dispatch-plan rows", ["programs"])
     return out
 
 # ANEC program-pack manifest (mil-hwxc `--format anec` output): schema
@@ -289,6 +291,7 @@ def _anec_package(d, path):
     # Workbook #224 (@anemll findings): static quant lint — silent FP16
     # fallback, FP8 groups wider than 64, and edge-of-range zero-points.
     out["flags"].extend(guards.anec_quant_lint(d))
+    _diagnose_empty(out, "no usable ANEC package rows", ["programs"])
     return out
 
 def _anep_package(d, path):
@@ -306,11 +309,13 @@ def _anep_package(d, path):
     slots = _count(layout.get("slotCount"))
     if slots is not None:
         counters.append(_counter("ane", "ane_slots", "driver slots", slots, "slots", src))
-    return {"tool": "mil-hwxc", "kind": "anep-package", "attribution": counters, "headroom": [], "flags": [],
-            "compile": [_comp("ane", kind, _total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
-                        for kind, rows in sorted(kinds.items())],
-            "meta": {"schema": d.get("schema"), "target": d.get("target"), "soc": d.get("soc"),
-                     "artifact_format": d.get("artifactFormat"), "programs": len(programs),
-                     "task_descriptors": stats["task_descriptors"],
-                     "package_bytes": stats["program_bytes"], "slots": slots,
-                     "rows": d.get("rows"), "column_tiles": d.get("columnTiles")}}
+    out = {"tool": "mil-hwxc", "kind": "anep-package", "attribution": counters, "headroom": [], "flags": [],
+           "compile": [_comp("ane", kind, _total(rows, "taskDescriptors"), "TDs", src, note=note(rows))
+                       for kind, rows in sorted(kinds.items())],
+           "meta": {"schema": d.get("schema"), "target": d.get("target"), "soc": d.get("soc"),
+                    "artifact_format": d.get("artifactFormat"), "programs": len(programs),
+                    "task_descriptors": stats["task_descriptors"],
+                    "package_bytes": stats["program_bytes"], "slots": slots,
+                    "rows": d.get("rows"), "column_tiles": d.get("columnTiles")}}
+    _diagnose_empty(out, "no usable ANEP package rows", ["programs"])
+    return out
