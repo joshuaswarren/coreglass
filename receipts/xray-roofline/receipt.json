@@ -1,13 +1,13 @@
 {
   "schema": "coreglass/xray-roofline-bench/v1",
-  "timestamp": "2027-01-01T23:42:53+00:00",
+  "timestamp": "2027-01-02T00:04:29+00:00",
   "tested_commit": {
     "repository": "joshuaswarren/coreglass",
     "commit": "578c3c64b52909b1364180b59fe6884c642174e7",
     "modified": false
   },
   "probe_sha256": {
-    "bench_xray_roofline.py": "1b060249380417a484540f1c32bc5c2c78c47adbf224da45eff817891e4af56e",
+    "bench_xray_roofline.py": "805dee212f4f913a011e61256a42f2382f36fef4d489d372a5d77237b1342402",
     "bench_xray_roofline_parity.py": "802b992ef481500032a6db8e1199869ab88b6e1c489c4784adc2949c957ce32b",
     "bench_xray_roofline.c": "851a1980cc996f906dc904b666f74e4b7cc90ae0f1a0fcfc2d4950631aaebe62"
   },
@@ -19,8 +19,8 @@
     "cflags": "-O3 -mavx2 -mfma",
     "threads": 1,
     "load_average_1min_before_after": [
-      45.44,
-      50.11
+      60.12,
+      64.61
     ]
   },
   "array_size": {
@@ -30,15 +30,15 @@
   "roofs": {
     "prov": "measured",
     "compute": {
-      "value": 54.86500579625926,
+      "value": 55.12860397864858,
       "unit": "GFLOP/s"
     },
     "memory": {
-      "value": 32.140892195267035,
+      "value": 33.93292188692735,
       "unit": "GB/s"
     },
     "ridge": {
-      "value": 1.7070156442122195,
+      "value": 1.624634747409914,
       "unit": "FLOP/byte"
     },
     "how": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes."
@@ -61,40 +61,40 @@
         "unit": "FLOP/byte"
       },
       "median_time": {
-        "value": 11.638665,
+        "value": 11.298375,
         "unit": "ms"
       },
       "best_time": {
-        "value": 10.544314,
+        "value": 10.159955,
         "unit": "ms"
       },
       "worst_time": {
-        "value": 31.780853999999998,
+        "value": 17.802308,
         "unit": "ms"
       },
       "achieved": {
-        "value": 2.883002818622239,
+        "value": 2.9698345116001197,
         "unit": "GFLOP/s"
       },
       "roof": {
-        "value": 4.017611524408379,
+        "value": 4.241615235865919,
         "unit": "GFLOP/s"
       },
       "bound": "memory",
       "floor_time": {
-        "value": 8.351804,
+        "value": 7.910737333333333,
         "unit": "ms"
       },
       "roof_utilization": {
-        "value": 71.7591235764583,
+        "value": 70.01659383170883,
         "unit": "%"
       },
       "roofline_receipt": {
         "schema": "coreglass/roofline/v1",
         "prov": "modeled",
         "profile": {
-          "F": 54865005796.25926,
-          "BW": 32140892195.267036,
+          "F": 55128603978.648575,
+          "BW": 33932921886.927357,
           "calibration": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes.",
           "prov": "measured",
           "name": "AMD EPYC 7443P 24-Core Processor, 1 thread"
@@ -102,14 +102,14 @@
         "flops": 33554304.0,
         "bytes": 268434432.0,
         "arithmetic_intensity": 0.125,
-        "ridge_flops_per_byte": 1.7070156442122195,
+        "ridge_flops_per_byte": 1.624634747409914,
         "bound": "memory",
-        "floor_ms": 8.351804,
-        "ceiling_tflops": 0.0040176115244083795,
-        "compute_ms": 0.6115793393807999,
-        "memory_ms": 8.351804,
-        "measured_ms": 11.638665,
-        "speedup_ceiling": 1.3935510220306895
+        "floor_ms": 7.910737333333333,
+        "ceiling_tflops": 0.0042416152358659195,
+        "compute_ms": 0.608655064311,
+        "memory_ms": 7.910737333333333,
+        "measured_ms": 11.298375,
+        "speedup_ceiling": 1.4282328592041906
       }
     },
     {
@@ -129,40 +129,40 @@
         "unit": "FLOP/byte"
       },
       "median_time": {
-        "value": 22.953425499999998,
+        "value": 23.195439999999998,
         "unit": "ms"
       },
       "best_time": {
-        "value": 21.286949,
+        "value": 20.643298,
         "unit": "ms"
       },
       "worst_time": {
-        "value": 25.435230999999998,
+        "value": 29.350903000000002,
         "unit": "ms"
       },
       "achieved": {
-        "value": 47.509896943268885,
+        "value": 47.0141924447219,
         "unit": "GFLOP/s"
       },
       "roof": {
-        "value": 54.86500579625926,
+        "value": 55.12860397864858,
         "unit": "GFLOP/s"
       },
       "bound": "compute",
       "floor_time": {
-        "value": 19.876328529875998,
+        "value": 19.7812895901075,
         "unit": "ms"
       },
       "roof_utilization": {
-        "value": 86.59417100892414,
+        "value": 85.28094138376984,
         "unit": "%"
       },
       "roofline_receipt": {
         "schema": "coreglass/roofline/v1",
         "prov": "modeled",
         "profile": {
-          "F": 54865005796.25926,
-          "BW": 32140892195.267036,
+          "F": 55128603978.648575,
+          "BW": 33932921886.927357,
           "calibration": "fp64, one pinned thread. F: AVX2 FMA on registers, best of 30 rounds. BW: triad, the fastest of read_one, read_two, triad, best round; bytes counted from array sizes.",
           "prov": "measured",
           "name": "AMD EPYC 7443P 24-Core Processor, 1 thread"
@@ -170,14 +170,14 @@
         "flops": 1090514880.0,
         "bytes": 134217216.0,
         "arithmetic_intensity": 8.125,
-        "ridge_flops_per_byte": 1.7070156442122195,
+        "ridge_flops_per_byte": 1.624634747409914,
         "bound": "compute",
-        "floor_ms": 19.876328529875998,
-        "ceiling_tflops": 0.05486500579625926,
-        "compute_ms": 19.876328529875998,
-        "memory_ms": 4.175902,
-        "measured_ms": 22.953425499999998,
-        "speedup_ceiling": 1.1548121407582308
+        "floor_ms": 19.7812895901075,
+        "ceiling_tflops": 0.05512860397864858,
+        "compute_ms": 19.7812895901075,
+        "memory_ms": 3.9553686666666663,
+        "measured_ms": 23.195439999999998,
+        "speedup_ceiling": 1.1725949359540184
       }
     }
   ],

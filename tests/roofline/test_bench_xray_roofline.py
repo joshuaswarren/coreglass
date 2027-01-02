@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 from coreglass import roofline, xray
 from tools import bench_xray_roofline as bench
@@ -30,6 +32,10 @@ class CommittedReceipt(unittest.TestCase):
         self.assertRegex(receipt["tested_commit"]["commit"], r"\A[0-9a-f]{40}\Z")
         self.assertIs(receipt["tested_commit"]["modified"], False)
         self.assertEqual((receipt["ok"], receipt["failed"], bench.verdict(receipt)), (True, [], []))
+
+    def test_it_comes_from_the_probes_in_the_tree(self):
+        # A changed FLOP or byte count needs a new measurement.
+        self.assertEqual(committed()["probe_sha256"][bench.SOURCE.name], hashlib.sha256(bench.SOURCE.read_bytes()).hexdigest())
 
     def test_the_numbers_have_units_and_follow_from_the_saved_inputs(self):
         receipt = committed()
@@ -96,17 +102,36 @@ class BadRuns(unittest.TestCase):
         with self.assertRaises(bench.BenchError):
             bench.parse("dot 2 16 0.5\n")
 
-    def test_a_checkout_with_changes_is_refused(self):
+    def test_a_cache_sized_array_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ended:
+            bench.main(["--mib", "1"])
+        self.assertEqual(ended.exception.code, 2)
+
+    def refused(self, tmp):
+        """What the benchmark says when it does not run to a receipt."""
+        out, errors = Path(tmp) / "r.json", io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(bench.main(["--checkout", tmp, "-o", str(out)]), 2)
+        self.assertFalse(out.exists())
+        return errors.getvalue()
+
+    def test_a_checkout_that_changes_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+            commit = [*git, "commit", "-q", "--allow-empty", "-m", "x"]
             subprocess.run([*git, "init", "-q"], check=True)
-            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            subprocess.run(commit, check=True)
+            timings = {name: (2.0, 16.0, [1.0]) for name in ("fma_peak", *bench.ROOFS, *bench.KERNELS)}
+            emitted = json.dumps(committed()["measurements"][0]["roofline_receipt"])
+
+            def suites(*_):
+                subprocess.run([*commit, "--amend", "-m", "moved"], check=True)
+
+            with mock.patch.multiple(bench, cpu_name=lambda: "CPU", measure=lambda *_: (timings, [0, 0]), run_suites=suites,
+                                     parity=lambda _, __, cases: [{"emitted": emitted} for _ in cases]):
+                self.assertIn("moved from", self.refused(tmp))
             (Path(tmp) / "new.py").write_text("")
-            out, errors = Path(tmp) / "r.json", io.StringIO()
-            with contextlib.redirect_stderr(errors):
-                self.assertEqual(bench.main(["--checkout", tmp, "-o", str(out)]), 2)
-            self.assertIn("has changes", errors.getvalue())
-            self.assertFalse(out.exists())
+            self.assertIn("has changes", self.refused(tmp))
 
 
 if __name__ == "__main__":

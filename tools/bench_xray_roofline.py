@@ -162,7 +162,8 @@ def parity(checkout, python, cases):
 
 def run_suites(checkout, python, folder):
     xml = folder / "pytest.xml"
-    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    # PYTEST_ADDOPTS could deselect tests, and a deselected test is not a skip.
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTEST_ADDOPTS")}
     options = {"cwd": checkout, "env": env, "capture_output": True, "text": True}
     done = subprocess.run([python, *PYTEST, f"--junitxml={xml}", *SUITES], check=False, **options)
     if not xml.exists():
@@ -201,6 +202,8 @@ def bench(args):
               for name, row in zip(KERNELS, model, strict=True)),
             ("xray without BW", {"r.json": json.dumps(broken)}, "xray", {"paths": ["r.json"]}, 2)])
         tests = run_suites(checkout, args.python, folder)
+    if (now := run([*git, "rev-parse", "HEAD"]).strip()) != commit:
+        raise BenchError(f"{checkout} moved from {commit} to {now} during the run")
     keep = ("name", "command", "expected_exit", "app_exit", "shell_exit", "same_output")
     receipt = {
         "schema": SCHEMA, "timestamp": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
@@ -232,6 +235,8 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, default=30, help="timed rounds of each probe")
     parser.add_argument("-o", type=Path, default=ROOT / "out" / "xray-roofline.json", help="where the receipt goes")
     args = parser.parse_args(argv)
+    if args.mib < 64:
+        parser.error("--mib: at least 64, or the memory roof is that of a cache")
     try:
         receipt = bench(args)
     except BenchError as error:
