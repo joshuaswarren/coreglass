@@ -18,6 +18,7 @@ from coreglass.xray_common import (
     _at_least,
     _att,
     _counter,
+    _diagnose_empty,
     _finite,
     _head,
     _jsonl,
@@ -704,4 +705,5 @@ def _omarchy_census(d, path):
             note="wall median minus GPU median; rule: steady window"))
     out["meta"].update({"tok_s": steady.get("tok_s_from_wall"),
                         "tokens": d.get("tokens")})
+    _diagnose_empty(out, "no usable op-census counters", ["steady", "top_kernels_by_gpu_ms"])
     return out

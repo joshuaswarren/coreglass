@@ -15,6 +15,7 @@ from coreglass.xray_common import (
     _att,
     _component,
     _counter,
+    _diagnose_empty,
     _dicts,
     _finite,
     _fnum,
@@ -183,6 +184,7 @@ def _cpu_xray(d, path):
                     note=f"{h.get('source_location') or '?'}; live sampled share"))
         for w in rep.get("warnings") or []:
             out["flags"].append(f"{tag}: {w}")
+    _diagnose_empty(out, "no usable cpu-xray rows", ["host", "memory_probe", "static_discovery"])
     return out
 
 # ---------------------------------------------------------------------------

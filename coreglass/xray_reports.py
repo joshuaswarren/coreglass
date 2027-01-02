@@ -27,6 +27,7 @@ from coreglass.shader_analysis import SPILL_CLIFF
 from coreglass.xray_common import (
     _att,
     _comp,
+    _diagnose_empty,
     _dicts,
     _finite,
     _fnum,
@@ -201,8 +202,9 @@ def _odr_elfmap(d, path):
     the ODR hazard: template instantiations and static tables colliding
     between Metal/C++ kernel headers of one link unit."""
     src = _src(path)
+    objects = d.get("objects") or []
     out = {"tool": "coreglass", "kind": "odr-elfmap", "attribution": [], "headroom": [],
-           "flags": [], "meta": {"objects": len(d.get("objects") or [])}}
+           "flags": [], "meta": {"objects": len(objects)}}
     # ODR risk tiers: lowercase nm types and u/v/w are file-local or
     # weak-object symbols the linker always folds safely, and U is
     # undefined — none is ever a duplicate-definition risk. Uppercase
@@ -212,7 +214,7 @@ def _odr_elfmap(d, path):
     # definition in two objects is a link/AOT failure waiting to happen.
     _LOCAL = set("Uuvw")
     seen = {}
-    for obj in d.get("objects") or []:
+    for obj in objects:
         p = obj.get("path", "?")
         for sym in obj.get("symbols") or []:
             name = sym.get("name") or "?"
@@ -240,6 +242,12 @@ def _odr_elfmap(d, path):
         else:
             out["attribution"].append(_att("gpu", name, len(paths), "object", src,
                                            note=f"type {hits[0][1]}: {hits[0][2]}"))
+    if objects:
+        scanned = [str(obj.get("path", "?")) for obj in objects if isinstance(obj, dict)]
+        _diagnose_empty(out, "objects scanned without duplicate-capable global symbols", scanned or ["objects"],
+                        section="observations")
+    else:
+        _diagnose_empty(out, "no objects scanned", ["objects"])
     return out
 
 def _spill_cliff(d, path):
@@ -393,6 +401,7 @@ def _bw_profile(d, path):
         else:
             out["compile"].append(_comp("gpu", "optimal miss split q*", round(m * b_p / b_h, 6),
                                         "fraction", src, note=f"q* = m * B_P / B_H with m={m}"))
+    _diagnose_empty(out, "no usable bandwidth probe rows", ["dma_probe", "gemv_probe", "overlap"])
     return out
 
 def _twincore_parity(d, path):
@@ -688,8 +697,10 @@ def _vk_bottleneck_report(d, path):
         if isinstance(f.get("detail"), str) and f["detail"].strip():
             flags.append(f"{f.get('kind', 'finding')}: {f['detail']}")
 
-    return {"tool": "coreglass", "kind": "vk-bottleneck", "attribution": attribution, "headroom": headroom,
-            "compile": compiled, "flags": flags, "meta": meta}
+    out = {"tool": "coreglass", "kind": "vk-bottleneck", "attribution": attribution, "headroom": headroom,
+           "compile": compiled, "flags": flags, "meta": meta}
+    _diagnose_empty(out, "no usable Vulkan bottleneck rows", ["axes", "bottlenecks", "findings"])
+    return out
 
 def _physical_bounds_report(d, path):
     # The emitted report retains the input fields. Recompute rather than trust saved ratios or findings.

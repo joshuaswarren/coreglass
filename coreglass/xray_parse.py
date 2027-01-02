@@ -190,7 +190,7 @@ from coreglass.xray_ane import _ane_calls, _ane_islands, _ane_raw, _ane_text, _h
 from coreglass.xray_ane_mil import _ANEC_SCHEMA, _anec_package, _anep_package, _hwxc_plan
 from coreglass.xray_apple import SCHEMA as _APPLE_LAYERS_SCHEMA
 from coreglass.xray_apple import analyze as _apple_layers
-from coreglass.xray_common import _finite, _jsonl
+from coreglass.xray_common import _finite, _jsonl, _record_has_content
 from coreglass.xray_cpu import (
     _cme_latency, _cpu_xray, _cpuxray_pprof_text, _engine_stats, _onedisp_text, _perf_json_rows, _perf_stat,
     _perf_stat_text, _ring_timeline,
@@ -223,6 +223,25 @@ from coreglass.xray_vulkan import (
     _chrome_trace, _decode_ab, _pipeline_stats, _shaderdb, _vulkan_compile, _vulkan_decode_compare, _vulkan_trace,
     parse_shaderdb_text,
 )
+
+
+class XrayEmptyReceiptError(ValueError):
+    """A recognized xray analyzer returned a receipt shell with nothing to judge.
+
+    A zero-row record is not a measurement. When it carries no diagnostic either, accepting it would put a
+    plausible tool name in a report while the analyzer said nothing at all. A flags- or evidence-only record is
+    different: the analyzer did speak, as a header-only cuobjdump capture does when it cannot certify LOCAL:0.
+    """
+
+
+def _raise_if_empty(rec, path):
+    """Fail a recognized analyzer whose normalized record has neither rows nor a diagnostic."""
+    if rec is None or _record_has_content(rec):
+        return
+    tool = rec.get("tool", "unknown-tool")
+    kind = rec.get("kind", "unknown-kind")
+    raise XrayEmptyReceiptError(
+        f"{path}: xray analyzer {tool}:{kind} silently returned an empty receipt: zero rows and no diagnostic")
 
 
 def _detect_json(d):
@@ -385,6 +404,8 @@ def parse(path):
     if lost:
         evidence = rec.setdefault("evidence", {})
         evidence["unknowns"] = [*evidence.get("unknowns", []), {"what": "no value in the receipt", "values": lost}]
+    if rec is not None:
+        _raise_if_empty(rec, path)
     return rec
 
 

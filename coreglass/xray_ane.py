@@ -13,6 +13,7 @@ from coreglass.xray_common import (
     _att,
     _comp,
     _counter,
+    _diagnose_empty,
     _dicts,
     _finite,
     _head,
@@ -98,6 +99,7 @@ def _ane_raw(values, path):
            "timeline": []}
     ms = [v / 1e6 for v in values if _finite(v)]
     if not ms:
+        _diagnose_empty(out, "no finite exec-time samples", [f"{len(values)} samples"])
         return out
     _latency_rows(out, _latency("per-call exec", ms), src)
     if len(ms) < 2:
@@ -225,6 +227,7 @@ def _hwxc_benchmark(d, path):
         out["attribution"].append(_att("host", "end to end", round(end, 4), "ms/iteration", src,
                                        note="first transfer to last readback; includes host composition "
                                             "between programs"))
+    _diagnose_empty(out, "no usable benchmark timings", ["endToEnd", "programs"])
     return out
 
 def _ane_islands(d, path):

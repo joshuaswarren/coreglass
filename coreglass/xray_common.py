@@ -74,6 +74,36 @@ def _dicts(value):
     """The dict entries of a receipt's list field; a null field or a stray non-dict entry never sinks the receipt."""
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
+
+_ROW_SECTIONS = ("attribution", "headroom", "timeline", "compile", "kernels", "waterfall")
+# Report-level inferences are derived from rows, so an inference-only record
+# still has nothing a gate can inspect; it is not a diagnostic exemption.
+_EVIDENCE_SECTIONS = ("observations", "unknowns", "limitations")
+
+
+def _record_has_content(rec):
+    """Rows, flags or evidence a reader can act on; bare metadata alone is not content."""
+    evidence = rec.get("evidence") or {}
+    return (any(rec.get(key) for key in _ROW_SECTIONS)
+            or any(rec.get("flags") or ())
+            or any(evidence.get(key) for key in _EVIDENCE_SECTIONS))
+
+
+def _diagnose_empty(rec, what, values, *, section="unknowns"):
+    """Explain an intentionally empty record; returns True when the diagnosis was added.
+
+    An analyzer can legitimately find nothing measurable in a recognized receipt. That empty result is not silent
+    only when it says why. Rows or an existing diagnostic need no boilerplate.
+    """
+    if _record_has_content(rec):
+        return False
+    rows = rec.setdefault("evidence", {}).setdefault(section, [])
+    row = {"what": what, "values": list(values)}
+    if row not in rows:
+        rows.append(row)
+    return True
+
+
 def _positive(v):
     """A measured rate, size or duration only counts as a finite number above zero."""
     return v if _finite(v) and v > 0 else None

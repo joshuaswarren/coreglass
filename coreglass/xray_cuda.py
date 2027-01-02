@@ -16,6 +16,7 @@ from coreglass import (
 from coreglass.xray_common import (
     _att,
     _comp,
+    _diagnose_empty,
     _dicts,
     _finite,
     _g,
@@ -152,6 +153,8 @@ def _cuda_ptxas_sass_text(text, path):
             out = {"tool": "cuda-xray", "kind": "cuobjdump-resource", "attribution": [],
                    "headroom": [], "flags": list(local_reasons), "meta": {"local_ok": local_ok},
                    "timeline": [], "compile": []}
+            _diagnose_empty(out, "cuobjdump LOCAL certification", ["all functions report LOCAL:0"],
+                            section="observations")
             return out
         return None
     out = {"tool": "cuda-xray", "kind": "ptxas-sass", "attribution": [], "headroom": [],
@@ -391,6 +394,7 @@ def _cuda_profile(d, path):
                                   k.get("id") or k.get("kernel") or str(i))
     if not stall_rows:
         _stall_rows(out, ncu, "primary kernel", src, used_labels)  # summary-only receipts
+    _diagnose_empty(out, "no usable CUDA profile rows", ["timeline", "kernel_metrics"])
     return out
 
 def _ncu_csv(text, path):
@@ -436,6 +440,7 @@ def _cuda_trace(d, path):
             note=f"{h.get('calls')} calls; source {'matched' if matched else 'not matched'}"))
     if _finite(d.get("host_gap_pct")) and d["host_gap_pct"]:
         out["flags"].append(f"GPU idle {d['host_gap_pct']}% of the trace span (gaps between kernels)")
+    _diagnose_empty(out, "no usable CUDA trace rows", ["hotspots"])
     return out
 
 def _cuda_inst_count(inst, key):
@@ -691,6 +696,7 @@ def _cuda_analyze(d, path):
             out["flags"].append(f"{name}: suggested — {cmds[0][:200]}")
     if unknowns or limitations:
         out["evidence"] = {"unknowns": unknowns, "limitations": limitations}
+    _diagnose_empty(out, "no usable analyze rows", ["kernels"])
     if any(static_fail.values()):
         out["meta"]["static_check_failures"] = static_fail
     return out
@@ -851,6 +857,7 @@ def _cuda_dossier(d, path):
         out["flags"].append(str(w))
     if gate.get("status") and str(gate.get("status")).startswith("BLOCK"):
         out["flags"].append(f"dossier gate {gate.get('status')}: {gate.get('reason', '')}")
+    _diagnose_empty(out, "no usable dossier rows", ["gate"])
     return out
 
 def _cuda_world(d, path):
@@ -874,6 +881,7 @@ def _cuda_world(d, path):
         out["attribution"].append(_att(
             "gpu", "attempts by verdict", sum(by_status.values()), "count", src,
             note=", ".join(f"{k}={v}" for k, v in sorted(by_status.items()))))
+    _diagnose_empty(out, "no usable world-model attempts", ["attempts"])
     return out
 
 def _pick_speedup(stats):
@@ -971,6 +979,7 @@ def _dally_tax_receipt(d, path):
     out = {"tool": "coreglass", "kind": "dally-tax", "attribution": [], "headroom": [],
            "flags": [], "compile": [], "meta": {}}
     _attach_dally_tax(out, d, src)
+    _diagnose_empty(out, "no usable Dally tax rows", ["dally"])
     return out
 
 def _cuda_pick(d, path):
@@ -1052,6 +1061,7 @@ def _cuda_pick_cache(d, path):
         out["attribution"].append(_att(
             "gpu", "cached pick winners", total, "count", src,
             note="; ".join(winners[:12])))
+    _diagnose_empty(out, "no cached pick winners", ["by_sm"])
     return out
 
 def _cuda_tile_ir(d, path):
