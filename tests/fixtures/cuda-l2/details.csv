@@ -1,0 +1,3 @@
+"ID","Kernel Name","CC","Section Name","Metric Name","Metric Unit","Metric Value"
+"0","void axpy_rows<float>(float*, const float*, float)","8.0","Command line profiler metrics","gpu__time_duration.sum","ns","16,000"
+"0","void axpy_rows<float>(float*, const float*, float)","8.0","Command line profiler metrics","dram__bytes.sum","byte","8,388,608"

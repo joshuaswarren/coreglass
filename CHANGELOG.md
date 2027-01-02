@@ -4,6 +4,14 @@
 
 ### Added
 
+- `coreglass kernel-roofline` places a CUDA launch on an L2 roofline (G12). `ncu_source_csv` names the
+  SASS Source page of the launch that `ncu_csv` timed: its executed FADD, FMUL and FMA give the FLOPs,
+  and its theoretical L2 sectors give the traffic. The report has the arithmetic intensity, the achieved
+  bandwidth and, with `l2_gbps` in the calibration, the roof; `xray` shows the first two.
+  A page of another kernel, a missing column or an operation with no known count is refused.
+  `tests/xray/test_cuda_l2_roofline_receipt.py` writes `out/g12-cuda-l2-roofline.json` from an example
+  capture, with the tested commit, and the `g12/skip-and-exit-parity` job publishes it.
+
 - A pull request cannot merge into main while a G12 check is red or missing. The repository
   ruleset "main: G12 checks must pass" requires `pytest`, `g12/skip-and-exit-parity` and
   `g12/xray-macos-no-skips`, and `tests/test_skip_gate.py` fails when one of those jobs is
