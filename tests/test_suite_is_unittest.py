@@ -50,8 +50,10 @@ class SuiteIsUnittestTest(unittest.TestCase):
         self.assertEqual(found, {})
 
     def test_roofline_and_receipt_tests_are_in_their_folders(self):
-        # the macOS job runs tests/roofline/ and tests/receipt/ and has no glob for files beside them
-        self.assertEqual([p.name for p in sorted(TESTS.glob("test_*.py")) if "roofline" in p.name or "receipt" in p.name], [])
+        # the macOS job runs tests/roofline/, tests/receipt/, and tests/test_*xray*.py; files without
+        # "xray" in their name beside those folders would drop out of the macOS job
+        self.assertEqual([p.name for p in sorted(TESTS.glob("test_*.py"))
+                          if ("roofline" in p.name or "receipt" in p.name) and "xray" not in p.name], [])
 
 
 if __name__ == "__main__":
