@@ -223,7 +223,7 @@ class AppEndpoints(unittest.TestCase):
 
 class AsyncPipelineKernels(unittest.TestCase):
     """Compile and execute SM120 CUDA + Xe2 SYCL async-pipeline cells via host shims
-    under ASan/UBSan to verify bounds safety, 16B alignment, handler-scoped local_accessor,
+    under UBSan to verify bounds safety, 16B alignment, handler-scoped local_accessor,
     and bit-exact parity between naive and optimized kernels (#519)."""
 
     def test_xe2_async_pipelines_use_handler_local_accessor_and_match_naive(self):
@@ -594,7 +594,7 @@ int main() {
             (t / "cuda_bf16.h").write_text(cuda_bf16_shim)
             (t / "cuda_pipeline.h").write_text(cuda_pipeline_shim)
             (t / "main.cpp").write_text(harness)
-            # Compile .cu files as C++ against the shim headers under ASan/UBSan
+            # Compile .cu files as C++ against the shim headers under UBSan
             exe = t / "sm120_check"
             cmd = [
                 cxx, "-std=c++20", "-O1", "-g", "-pthread",
